@@ -6,6 +6,33 @@
   gap: var(--dcl-space-16);
 }
 
+.navCover {
+  background-size: cover;
+}
+
+/* The overlay leaves the backdrop to its host on desktop. Mobile paints its own. */
+@media (min-width: 1024px) {
+  .navCover {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .navCover::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--dcl-bg-navbar);
+    -webkit-backdrop-filter: saturate(1.8) blur(20px);
+    backdrop-filter: saturate(1.8) blur(20px);
+  }
+}
+
+.priceRanges {
+  display: grid;
+  gap: var(--dcl-space-24);
+}
+
 .stack {
   display: flex;
   flex-direction: column;
@@ -13,11 +40,81 @@
   gap: var(--dcl-space-16);
 }
 
+/* A Shop card's actions row, as wide as a card: the first action takes what the square at its end leaves. */
+.actionsRow {
+  display: flex;
+  gap: var(--dcl-space-8);
+  width: 236px;
+}
+.actionsRow > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A filter section's checkboxes and radios, stacked with their 20px mark on the titles' line space/12 in: each
+   mark's 32px box holds it 6px in. */
+.marks {
+  composes: stack;
+  padding-inline-start: calc(var(--dcl-space-12) - 6px);
+}
+
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   align-items: start;
   gap: var(--dcl-space-24);
+}
+
+.placeCards {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--dcl-space-24);
+}
+
+/* The translucent place surfaces are shown on the design canvas. */
+.placeComparison {
+  background-color: var(--dcl-neutrals-pale-black);
+  padding: var(--dcl-space-16);
+}
+
+.placeCards > div {
+  display: grid;
+  gap: var(--dcl-space-12);
+  width: min(358px, 100%);
+}
+
+.placeCards h3 {
+  margin: 0;
+}
+
+.placeFriends {
+  display: flex;
+  align-items: center;
+}
+
+.placeFriends > :not(:first-child) {
+  margin-inline-start: calc(-1 * var(--dcl-space-8));
+}
+
+.placeFriendsCount {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: var(--dcl-space-24);
+  height: var(--dcl-space-24);
+  border-radius: 50%;
+  background: var(--dcl-neutrals-shadow);
+  color: var(--dcl-neutrals-white);
+  font-size: var(--dcl-font-size-body-xs);
+}
+
+.placeFavorite {
+  color: var(--dcl-brand-ruby);
+}
+
+.placeFavorite > path {
+  stroke: var(--dcl-neutrals-white);
 }
 
 /* A stack whose items keep their own width up to the stage's, padding included: a bar too wide for the stage
@@ -42,6 +139,46 @@
 .field {
   width: 100%;
   max-width: 420px;
+}
+
+/* A full-width column for rows that fill their container (search results). */
+.entries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  width: 100%;
+  max-width: 464px;
+}
+
+/* The Explorer's light surface, for components drawn on it. */
+.lightRoom {
+  box-sizing: border-box;
+  padding: var(--dcl-space-8);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-neutrals-snow);
+}
+
+/* The purchase modal's brand surface (560px, 16px at the sides) for the pieces it holds. */
+.purchaseSurface {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 560px;
+  padding: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-bg-surface-brand);
+}
+
+/* The Buy Credits step's packs: two to a row, space/12 apart. */
+.packGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dcl-space-12);
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 /* The surface tokens a Tooltip host supplies, from the foundations. A portal tip takes them as its own class. */
@@ -196,6 +333,15 @@
   padding-bottom: 56px;
 }
 
+/* ShopCard tiles: 150px columns, 24px apart for the ring a hovered card draws 8px around it. */
+.shopTiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 150px);
+  align-items: start;
+  gap: 26px var(--dcl-space-24);
+  padding: var(--dcl-space-12);
+}
+
 /* A PagedRail's row: 600px wide, with room at the sides for its arrows. */
 .railRoom {
   box-sizing: border-box;
@@ -232,4 +378,46 @@
     var(--dcl-neutrals-pale-black) 0 24px,
     var(--dcl-neutrals-shadow) 24px 48px
   );
+}
+
+.sectionField {
+  width: 100%;
+  padding-bottom: var(--dcl-space-48);
+}
+
+/* Room above the language selector for its list, on the footer's surface. */
+.languageRoom {
+  padding: 260px var(--dcl-space-24) var(--dcl-space-24);
+  background: var(--dcl-bg-surface);
+}
+
+/* A 200px square, the size the Explorer community form gives its picture. */
+.square200 {
+  width: 200px;
+  height: 200px;
+}
+
+/* The event detail in place, as a host's dialog would hold it. */
+.eventDetailFrame {
+  width: 100%;
+  max-width: 880px;
+  height: 937px;
+}
+
+/* The HUD's popup layer: a dim backdrop that centres the event detail. */
+.eventDetailBackdrop {
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--dcl-space-16);
+  background: var(--dcl-bg-backdrop);
+}
+
+@media (min-width: 768px) {
+  .placeDetails {
+    --place-scale: min(calc((100vw - 48px) / 1180px), 0.74);
+  }
 }

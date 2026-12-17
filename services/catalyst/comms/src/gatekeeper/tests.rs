@@ -41,6 +41,9 @@ mod capture_replay;
 #[path = "cast_tests.rs"]
 mod cast;
 
+#[path = "scene_rooms_tests.rs"]
+mod scene_rooms;
+
 #[path = "toolkit_moderation_tests.rs"]
 mod toolkit_moderation;
 
@@ -571,6 +574,42 @@ async fn ungated_routes_are_untouched_by_the_fail_closed_gate() {
 }
 
 #[tokio::test]
+async fn scene_bans_with_equal_timestamps_page_by_address() {
+    let Some(pool) = scratch().await else { return };
+    let moderation = super::Moderation::with_social(
+        pool.clone(),
+        Arc::new(crate::interfaces::test_support::StubDirectory::default()),
+    );
+    let scene = tag();
+    sqlx::query(
+        "INSERT INTO social.scene_bans(place_id, banned_address, banned_by, banned_at)
+         SELECT $1, '0x' || lpad(to_hex(i), 40, '0'), 'moderator',
+                timestamp '2026-01-01' + (i % 3) * interval '1 second'
+         FROM generate_series(1, 20) AS i ORDER BY i DESC",
+    )
+    .bind(&scene)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut expected: Vec<u32> = (1..=20).collect();
+    expected.sort_by_key(|&i| (std::cmp::Reverse(i % 3), i));
+    for (page_index, expected_page) in expected.chunks(5).enumerate() {
+        let (addresses, total) = moderation
+            .list_scene_ban_addresses(&scene, 5, i64::try_from(page_index * 5).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(total, 20);
+        assert_eq!(
+            addresses,
+            expected_page
+                .iter()
+                .map(|i| format!("0x{i:040x}"))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
 async fn world_ban_keys_on_resolved_scene_id_not_world_name() {
     let Some(pool) = scratch().await else { return };
     let m = super::Moderation::with_social(
@@ -580,7 +619,7 @@ async fn world_ban_keys_on_resolved_scene_id_not_world_name() {
     let world_name = format!("{}.eth", tag());
     let resolved_scene_id = format!("bafkrei{}", tag());
     let (user, moderator) = (wallet(), wallet());
-    m.scene_ban(&resolved_scene_id, &user, &moderator, &[], "Scene")
+    m.scene_ban(&resolved_scene_id, &user, &moderator, &[], "Scene", None)
         .await
         .unwrap();
     assert!(
@@ -621,7 +660,7 @@ async fn world_ban_keys_on_resolved_scene_id_not_world_name() {
         "an empty page past the start keeps the exact total"
     );
     assert_eq!(
-        m.scene_unban(&resolved_scene_id, &user, "Scene")
+        m.scene_unban(&resolved_scene_id, &user, "Scene", None)
             .await
             .unwrap(),
         1
@@ -1325,7 +1364,7 @@ async fn the_scene_adapter_mints_for_a_clean_wallet_and_refuses_platform_and_sce
 
     state
         .moderation
-        .scene_ban(&scene_id, &me, &wallet(), &[], "Scene")
+        .scene_ban(&scene_id, &me, &wallet(), &[], "Scene", None)
         .await
         .unwrap();
     let err = handlers::get_scene_adapter(
@@ -1918,7 +1957,7 @@ async fn world_ban_status_uses_requested_parcel_and_completed_ban_result() {
     );
     state
         .moderation
-        .scene_ban("bafkreiworldscene", &user, &wallet(), &[], "Scene")
+        .scene_ban("bafkreiworldscene", &user, &wallet(), &[], "Scene", None)
         .await
         .unwrap();
     assert_eq!(
@@ -3545,7 +3584,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
 async fn world_mint_refuses_at_capacity() {
     use crate::rooms::ResolvedRoom;
     use crate::world_identity::{RealmId, WorldName};
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     sqlx::query("INSERT INTO worlds.worlds(name) VALUES('alice.dcl.eth') ON CONFLICT DO NOTHING")
@@ -4503,28 +4542,103 @@ async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses()
     );
 }
 
+/// A room no node hosts answers `ListParticipants` 503 only after the psrpc timeout, and LiveKit
+/// lists every occupied room: the live rosters share one `ListRooms` and read only listed rooms,
+/// whatever count the listing reports. A roster LiveKit cannot give is unknown, never empty.
+#[tokio::test(flavor = "current_thread")]
+async fn live_rosters_read_only_listed_rooms_and_are_unknown_without_an_answer() {
+    use crate::shared::livekit::test_support::FakeLivekit;
+    let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
+    let wallet =
+        serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_1"});
+    let livekit = Arc::new(FakeLivekit::default());
+    livekit.host("world-busy.eth", vec![wallet.clone()]);
+    // Joined before the stored count followed.
+    livekit.host("world-joined.eth", vec![wallet]);
+    livekit.list("world-joined.eth", 0);
+    // Listed, but no node answers for it.
+    livekit.list("world-orphaned.eth", 1);
+    let (api_url, server) = livekit.serve().await;
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    state.livekit.configured = true;
+    state.livekit.api_url = api_url;
+    let state = Arc::new(state);
+    let (busy, joined, absent, orphaned) = tokio::join!(
+        state.live_participants(true, "busy.eth"),
+        state.live_participants(true, "joined.eth"),
+        state.live_participants(true, "absent.eth"),
+        state.live_participants(true, "orphaned.eth"),
+    );
+    let expected = Some(vec![
+        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+    ]);
+    assert_eq!(busy, expected);
+    assert_eq!(joined, expected);
+    assert_eq!(absent, Some(Vec::new()));
+    assert_eq!(orphaned, None);
+    assert_eq!(livekit.rooms_asked("ListRooms").len(), 1);
+    let mut read = livekit.rooms_asked("ListParticipants");
+    read.sort();
+    assert_eq!(
+        read,
+        vec!["world-busy.eth", "world-joined.eth", "world-orphaned.eth"]
+    );
+    // A failed listing is unknown, without a participant read, and kept for the TTL.
+    *livekit.list_reply.lock() = Some((500, r#"{"code":"internal"}"#.into()));
+    state.listed_rooms.clear();
+    assert_eq!(state.live_participants(true, "busy.eth").await, None);
+    assert_eq!(state.live_participants(true, "joined.eth").await, None);
+    assert_eq!(livekit.rooms_asked("ListRooms").len(), 2);
+    // A 200 without the `rooms` array is no listing either.
+    *livekit.list_reply.lock() = Some((200, "{}".into()));
+    state.listed_rooms.clear();
+    assert_eq!(state.live_participants(true, "busy.eth").await, None);
+    assert_eq!(livekit.rooms_asked("ListRooms").len(), 3);
+    assert_eq!(livekit.rooms_asked("ListParticipants").len(), 3);
+    *livekit.list_reply.lock() = None;
+    state.listed_rooms.clear();
+    assert_eq!(state.live_participants(true, "busy.eth").await, expected);
+    // A room that closed after it was listed is empty, not unknown.
+    *livekit.participants_reply.lock() = Some((
+        404,
+        r#"{"code":"not_found","msg":"requested room does not exist"}"#.into(),
+    ));
+    assert_eq!(
+        state.live_participants(true, "busy.eth").await,
+        Some(Vec::new())
+    );
+    let logged = logs.text();
+    assert_eq!(
+        logged.matches("ListRooms failed").count(),
+        1,
+        "one warning per failure streak: {logged}"
+    );
+    assert!(
+        logged.contains("no node answered its participant read"),
+        "{logged}"
+    );
+    server.abort();
+}
+
 #[tokio::test]
 async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure() {
-    let observed = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
-    let capture = observed.clone();
-    let fixture = axum::Router::new().route(
-        "/twirp/livekit.RoomService/ListParticipants",
-        axum::routing::post(move |Json(body): Json<serde_json::Value>| {
-            let capture = capture.clone();
-            async move {
-                capture
-                    .lock()
-                    .push(body["room"].as_str().unwrap().to_string());
-                Json(serde_json::json!({"participants":[
-                    {"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-                    {"identity":"authoritative-server"}, {"identity":"not-a-wallet"}
-                ]}))
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let livekit = Arc::new(crate::shared::livekit::test_support::FakeLivekit::default());
+    for room in [
+        "w1:7:foo.ethSignedScene",
+        "scene:LocalPreview:SignedScene",
+        "world-foo.eth",
+        "scene:main:SignedScene",
+    ] {
+        livekit.host(
+            room,
+            vec![
+                serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_1"}),
+                serde_json::json!({"identity":"authoritative-server","sid":"PA_2"}),
+                serde_json::json!({"identity":"not-a-wallet","sid":"PA_3"}),
+            ],
+        );
+    }
+    let (api_url, server) = livekit.serve().await;
     let mut state = comms_state(lazy_pool(), Settings::for_tests());
     state.livekit.configured = true;
     state.livekit.api_url = api_url;
@@ -4592,7 +4706,7 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         Some(expected)
     );
     assert_eq!(
-        *observed.lock(),
+        livekit.rooms_asked("ListParticipants"),
         vec![
             "w1:7:foo.ethSignedScene",
             "scene:LocalPreview:SignedScene",
@@ -4923,11 +5037,10 @@ async fn community_voice_status_routes_answer_inactive_when_the_store_fails() {
     );
 }
 
-/// The webhook replica applies the room event and publishes it for every other
-/// replica; a refused publish never fails the webhook.
+/// The webhook replica publishes the room event for every other replica; a refused
+/// publish never fails the webhook.
 #[tokio::test]
-async fn a_verified_room_event_is_applied_and_published_and_a_refused_publish_is_still_acknowledged()
- {
+async fn a_verified_room_event_is_published_and_a_refused_publish_is_still_acknowledged() {
     use super::webhook::test_support::webhook_jwt;
     use crate::protocol::bus::room_events::{RoomEvent, RoomEventKind, RoomType, SUBJECT};
     let event = |id: &str, kind: &str| {
@@ -4956,9 +5069,6 @@ async fn a_verified_room_event_is_applied_and_published_and_a_refused_publish_is
         )
         .with_bus(bus.clone()),
     );
-    let topology = Arc::new(crate::topology::Topology::default());
-    state.presence.attach_topology(topology.clone());
-    let wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let app = super::router(state);
     let joined = event("published-join", "participant_joined");
     assert_eq!(
@@ -4973,10 +5083,6 @@ async fn a_verified_room_event_is_applied_and_published_and_a_refused_publish_is
     assert_eq!(decoded.room_type, RoomType::World as i32);
     assert_eq!(decoded.realm_name, "w.dcl.eth");
     assert_eq!(decoded.event_id, "published-join");
-    assert!(
-        topology.snapshot().is_online(wallet),
-        "applied here at once"
-    );
 
     bus.refuse_publishes(true);
     let left = event("refused-leave", "participant_left");
@@ -4984,24 +5090,15 @@ async fn a_verified_room_event_is_applied_and_published_and_a_refused_publish_is
         post_webhook(&app, Some(&webhook_jwt(&left, &key, &secret)), &left).await,
         StatusCode::OK
     );
-    assert!(
-        !topology.snapshot().is_online(wallet),
-        "applied here even when the publish is refused"
-    );
 }
 
-/// One replica whose webhook feeds an attached online view over `bus`.
+/// One replica whose webhook publishes its room events over `bus`.
 type LiveRoster = Arc<parking_lot::Mutex<std::collections::HashMap<String, serde_json::Value>>>;
 
 async fn presence_webhook_state(
     bus: Arc<super::bus::InProcessBus>,
     scenes: Arc<dyn crate::interfaces::SceneIdentity>,
-) -> Option<(
-    axum::Router,
-    Arc<crate::topology::Topology>,
-    Arc<RecordingSink>,
-    LiveRoster,
-)> {
+) -> Option<(axum::Router, Arc<RecordingSink>, LiveRoster)> {
     let sink = Arc::new(RecordingSink::default());
     let pool = crate::db::scratch::isolated_pool(4).await?;
     let mut state = CommsState::new(
@@ -5019,9 +5116,7 @@ async fn presence_webhook_state(
     .with_room_event_sink(sink.clone());
     let roster = super::webhook::test_support::live_participants(&mut state).await;
     let state = Arc::new(state);
-    let topology = Arc::new(crate::topology::Topology::default());
-    state.presence.attach_topology(topology.clone());
-    Some((super::router(state), topology, sink, roster))
+    Some((super::router(state), sink, roster))
 }
 
 async fn signed_participant_event(
@@ -5048,14 +5143,12 @@ async fn signed_participant_event(
 }
 
 /// An old session's leave that the webhook's own ordering supersedes (the
-/// player reconnected) is still applied and published, and leaves the newer
-/// session online.
+/// player reconnected) is still published, in order.
 #[tokio::test]
-async fn a_superseded_late_leave_is_published_and_the_reconnected_wallet_stays_online() {
+async fn a_superseded_late_leave_is_still_published() {
     use crate::protocol::bus::room_events::{RoomEvent, RoomEventKind, SUBJECT};
-    let wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let bus = Arc::new(super::bus::InProcessBus::new());
-    let Some((app, topology, _, roster)) =
+    let Some((app, _, roster)) =
         presence_webhook_state(bus.clone(), Arc::new(known_lobby_scenes("w.dcl.eth"))).await
     else {
         return;
@@ -5100,11 +5193,10 @@ async fn a_superseded_late_leave_is_published_and_the_reconnected_wallet_stays_o
     assert_eq!(published.len(), 3);
     assert_eq!(published[2].event_id, "late-leave-a");
     assert_eq!(published[2].kind, RoomEventKind::Left as i32);
-    assert!(topology.snapshot().is_online(wallet), "PA_b is still live");
 }
 
 /// A room whose LiveKit name is not its canonical name is one occupancy reads
-/// refuse; its events still reach the access log but never online status.
+/// refuse; its events still reach the access log but are never published.
 #[tokio::test]
 async fn an_event_in_a_room_reads_refuse_is_neither_applied_nor_published() {
     /// Resolves every room to the world's canonical scene room under another name.
@@ -5152,8 +5244,7 @@ async fn an_event_in_a_room_reads_refuse_is_neither_applied_nor_published() {
         }
     }
     let bus = Arc::new(super::bus::InProcessBus::new());
-    let Some((app, topology, sink, roster)) =
-        presence_webhook_state(bus.clone(), Arc::new(Renamed)).await
+    let Some((app, sink, roster)) = presence_webhook_state(bus.clone(), Arc::new(Renamed)).await
     else {
         return;
     };
@@ -5169,7 +5260,6 @@ async fn an_event_in_a_room_reads_refuse_is_neither_applied_nor_published() {
     .await;
     assert_eq!(sink.0.lock().len(), 1, "the access log still gets it");
     assert!(bus.published().is_empty());
-    assert!(topology.snapshot().wallets.is_empty());
 }
 
 /// Kicks a seated wallet through the moderator route against a

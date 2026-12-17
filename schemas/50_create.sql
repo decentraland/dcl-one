@@ -354,6 +354,7 @@ CREATE TABLE builder.terms_acceptances (
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     attempts integer NOT NULL DEFAULT 0,
     next_attempt_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    forward_claim uuid,
     forwarded_at timestamp without time zone,
     CONSTRAINT terms_acceptances_pkey PRIMARY KEY (id),
     CONSTRAINT terms_acceptances_signer_lowercase_check CHECK (signer = lower(signer)),
@@ -514,6 +515,25 @@ CREATE INDEX validation_requests_collection_created_idx
 CREATE INDEX validation_requests_settled_idx ON builder.validation_requests (settled_at)
     WHERE settled_at IS NOT NULL;
 
+CREATE TABLE builder.validation_pictures (
+    validation_id uuid NOT NULL,
+    claim_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    hash text NOT NULL,
+    size integer NOT NULL,
+    width smallint NOT NULL,
+    height smallint NOT NULL,
+    created_at timestamp without time zone NOT NULL,
+    CONSTRAINT validation_pictures_pkey PRIMARY KEY (validation_id, claim_id, item_id, hash),
+    CONSTRAINT validation_pictures_validation_id_fkey FOREIGN KEY (validation_id)
+        REFERENCES builder.validation_requests (id) ON DELETE CASCADE,
+    CONSTRAINT validation_pictures_size_check CHECK (size BETWEEN 1 AND 2097152),
+    CONSTRAINT validation_pictures_dimensions_check
+        CHECK (width BETWEEN 1 AND 2048 AND height BETWEEN 1 AND 2048)
+);
+
+CREATE INDEX validation_pictures_hash_idx ON builder.validation_pictures (hash);
+
 CREATE TABLE builder.validator_seen_signatures (
     signature text NOT NULL,
     expires_at timestamp without time zone NOT NULL,
@@ -589,9 +609,9 @@ CREATE INDEX images_wearable_items_idx ON camera_reel.images
 -- writes follow the upload rate. Reads: each consumer pages `id > $cursor
 -- ORDER BY id LIMIT n` (the primary key) and keeps its cursor in its own
 -- schema; the outbox holds no consumer state and rows are never updated.
--- Retention: the fleet-wide `camera-photo-events-retention` job deletes rows
--- older than 30 days in bounded batches by `created_at` (the second index),
--- so the table holds about 30 days of events. `payload` is the upstream
+-- The hourly `camera-photo-events-retention` handler deletes rows older
+-- than 30 days by `created_at` (the second index), skipping locked rows.
+-- Each pass deletes up to 100 batches of 1,000. `payload` is the upstream
 -- event body `{type, subType, key, timestamp, metadata}`; `photo_id` names
 -- an images row as a fact (no FK: the photo may be deleted later).
 CREATE TABLE camera_reel.photo_events (

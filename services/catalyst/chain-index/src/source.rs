@@ -28,6 +28,9 @@ pub enum Source {
     LandAuthzIndex,
     /// `shop.nft*` after a published fold (`nft_index`).
     NftIndex,
+    /// The nft index, unpublished until an owed backfill folds: on, so
+    /// nothing to configure.
+    NftIndexBackfill,
     /// Polygon collection factories and creatorship events.
     CollectionsIndex,
     /// Historical Polygon curation committee membership.
@@ -41,8 +44,6 @@ pub enum Source {
     RentalsIndex,
     /// The Polygon third-party registry after a published fold.
     ThirdPartyRegistryIndex,
-    /// The same registry on a reader whose API chain cannot serve it.
-    ThirdPartyRegistryChain,
     /// The CouponManager state reader (`coupons`).
     CouponManager,
     /// Wert's partner keys and API (`POST /v1/wert/sign`).
@@ -64,15 +65,13 @@ impl Source {
             Self::ItemsMirror => "items-mirror",
             Self::TradesMirror => "trades-mirror",
             Self::LandAuthzIndex => "land-authz-index",
-            Self::NftIndex => "nft-index",
+            Self::NftIndex | Self::NftIndexBackfill => "nft-index",
             Self::SalesIndex => "sales-index",
             Self::CollectionsIndex => "collections-index",
             Self::CommitteeIndex => "committee-index",
             Self::TradeEventsIndex => "trade-events-index",
             Self::RentalsIndex => "rentals-index",
-            Self::ThirdPartyRegistryIndex | Self::ThirdPartyRegistryChain => {
-                "third-party-registry-index"
-            }
+            Self::ThirdPartyRegistryIndex => "third-party-registry-index",
             Self::CouponManager => "coupon-manager",
             Self::Wert => "wert",
             Self::Transak => "transak",
@@ -81,7 +80,7 @@ impl Source {
     }
 
     /// The variable an operator sets to make the source available; `None`
-    /// for a deferred source (nothing to configure yet).
+    /// for a deferred source (nothing to configure yet) or an owed backfill.
     pub fn configure(self) -> Option<&'static str> {
         match self {
             Self::CollectionsSubgraph(graph::Network::Ethereum) => {
@@ -102,7 +101,6 @@ impl Source {
             Self::TradeEventsIndex => Some("MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED"),
             Self::RentalsIndex => Some("SHOP_RENTALS_INDEX_ENABLED"),
             Self::ThirdPartyRegistryIndex => Some("MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED"),
-            Self::ThirdPartyRegistryChain => Some("ETH_NETWORK"),
             Self::CouponManager => Some("TRADE_RPC_URLS"),
             Self::Wert => Some(
                 "WERT_PRIVATE_KEY_FILE, WERT_PUBLICATION_FEES_PRIVATE_KEY_FILE, WERT_API_URL, WERT_API_KEY",
@@ -110,7 +108,7 @@ impl Source {
             Self::Transak => Some(
                 "TRANSAK_API_URL, TRANSAK_API_GATEWAY_URL, TRANSAK_API_KEY, TRANSAK_API_SECRET, TRANSAK_REFRESH_ACCESS_TOKEN_AUTH, TRANSAK_REFERRER_DOMAIN",
             ),
-            Self::Deferred(_) => None,
+            Self::NftIndexBackfill | Self::Deferred(_) => None,
         }
     }
 }

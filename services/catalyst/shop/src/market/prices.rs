@@ -307,6 +307,7 @@ mod tests {
                 && sql.contains("unified_trades")
                 && !sql
                     .replace(&crate::market::catalog::listing_nft_tail_ctes_sql(), "")
+                    .replace(&crate::market::trade_events::caught_up_sql("c"), "")
                     .contains("LIMIT"),
             "{sql}"
         );

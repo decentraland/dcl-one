@@ -25,7 +25,10 @@ import { inWorldCart } from '@dcl/one-ui/apps/shop/cartStore'
 import { beginCartReconcile, confirmCartReconcile, editCartReconcile, useCartReconciliations } from '@dcl/one-ui/apps/shop/purchaseQuery'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { pending } from '@explorer-core/lib/analytics'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { openItemPurchase, type SceneShell } from '@dcl/one-ui/apps/shop/scenePurchase'
+import { DEFAULT_LIST_ID } from '@shop/market/lib/favorites'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { fakeProfileState } from '@hud/test/harness'
 import { PopupHost, resetPopups, ToastHost } from '@hud/design'
@@ -74,14 +77,18 @@ const listing = (): Record<string, unknown> => ({
   chainId: row.chainId
 })
 
-/** The catalogue (the Golden Armor), and the home's outfits when given. */
-function serveCatalogue(outfits: unknown[] = []): void {
+/**
+ * The catalogue (the Golden Armor, or the rows given), and the home's outfits when given. `sale` lays a creator's sale on
+ * the listing, with creator sales on.
+ */
+function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[] = [row], sale?: Record<string, unknown>): void {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input), location.href)
-      if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [row], total: 1 })
-      if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [listing()], total: 1 })
+      if (url.pathname.endsWith('/dapps.json') && sale != null) return Response.json({ flags: { 'dapps-shop-creator-sales': true } })
+      if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: items, total: items.length })
+      if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [{ ...listing(), ...sale }], total: 1 })
       if (url.pathname.endsWith('/v1/outfits')) return Response.json({ outfits })
       return new Response('', { status: 404 })
     })
@@ -100,7 +107,7 @@ function answerShell(capabilities: Record<string, unknown> = { v: 1, buyer: BUYE
 
 const LOOK = [{ urn: 'urn:decentraland:off-chain:base-avatars:BaseMale', category: 'body_shape' }] as Wearable[]
 
-function renderShop(): void {
+function renderShop(over: Partial<InWorldShopProps> = {}): InWorldShopProps {
   const props: InWorldShopProps = {
     shop: { open: true, toggle: vi.fn() },
     profile: fakeProfileState(),
@@ -113,7 +120,8 @@ function renderShop(): void {
     nametag: vi.fn(),
     emote: vi.fn(),
     rotate: vi.fn(),
-    zoom: vi.fn()
+    zoom: vi.fn(),
+    ...over
   }
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -122,6 +130,7 @@ function renderShop(): void {
       <ToastHost />
     </QueryClientProvider>
   )
+  return props
 }
 
 /** Opens the item's panel and presses ADD TO CART `times` times. */
@@ -165,7 +174,92 @@ describe('the in-world Shop’s cart', () => {
     await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
   })
 
+  describe("a line's heart", () => {
+    /** The Shop's reads with the buyer's favourites list, empty at first; each save waits for `answer`. */
+    function favourites(refuse = false): { picks: unknown[]; answer: () => void } {
+      serveCatalogue()
+      const catalogue = globalThis.fetch
+      const saved = new Set<string>()
+      const picks: unknown[] = []
+      let answer = (): void => undefined
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (pathname.endsWith(`/v1/lists/${DEFAULT_LIST_ID}/picks`)) return Response.json({ ok: true, data: { results: [...saved].map((itemId) => ({ itemId })), total: saved.size } })
+        if (!pathname.includes('/v1/picks/')) return catalogue(input, init)
+        const id = decodeURIComponent(pathname.split('/v1/picks/')[1]!)
+        const body = JSON.parse(String(init?.body)) as { pickedFor?: string[] }
+        picks.push([id, body])
+        await new Promise<void>((resolve) => (answer = resolve))
+        if (refuse) return new Response('', { status: 500 })
+        if (body.pickedFor) saved.add(id)
+        else saved.delete(id)
+        return Response.json({ ok: true, data: { pickedByUser: saved.has(id) } })
+      })
+      return { picks, answer: () => answer() }
+    }
+    async function openCart(): Promise<HTMLElement> {
+      answerShell()
+      // The shell holds the login: it signs the list and the hearts as the buyer.
+      const usual = shell.request.getMockImplementation()!
+      const identity = {
+        ephemeralIdentity: { address: CREATOR, publicKey: '0x04' },
+        expiration: new Date(Date.now() + 3600_000).toISOString(),
+        authChain: [
+          { type: 'SIGNER', payload: BUYER, signature: '' },
+          { type: 'ECDSA_EPHEMERAL', payload: `Ephemeral address: ${CREATOR}`, signature: '0x00' }
+        ]
+      }
+      shell.request.mockImplementation(async (method: string, params?: unknown) =>
+        method === 'identity' ? { address: BUYER, identity } : method === 'sign' ? '0x5151' : usual(method, params)
+      )
+      renderShop({ profile: fakeProfileState({ data: { address: BUYER, name: 'Mojito', hasClaimedName: true, isGuest: false } }) })
+      await addFromPanel()
+      // With the item's panel closed, only the cart asks for the saved ids.
+      await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+      await userEvent.click(cartButton())
+      return screen.findByRole('region', { name: 'Your cart' })
+    }
+    const heart = (cart: HTMLElement): HTMLElement => within(cart).getByRole('button', { name: /Golden Armor (to|from) favourites$/ })
+
+    it('saves the item to the buyer’s favourites and removes it, keeping the focus while each is sent', async () => {
+      const { picks, answer } = favourites()
+      const cart = await openCart()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      expect(heart(cart)).toHaveAccessibleName('Add Golden Armor to favourites')
+      expect(heart(cart)).toHaveAttribute('aria-pressed', 'false')
+      await userEvent.click(heart(cart))
+      // It turns at once, and takes no second press until the first is answered.
+      expect(heart(cart)).toHaveAccessibleName('Remove Golden Armor from favourites')
+      expect(heart(cart)).toHaveAttribute('aria-pressed', 'true')
+      expect(heart(cart)).toHaveAttribute('aria-disabled', 'true')
+      expect(heart(cart)).toHaveFocus()
+      await userEvent.click(heart(cart))
+      await waitFor(() => expect(picks).toEqual([[row.id, { pickedFor: [DEFAULT_LIST_ID] }]]))
+      answer()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      await userEvent.click(heart(cart))
+      await waitFor(() => expect(picks[1]).toEqual([row.id, { unpickedFrom: [DEFAULT_LIST_ID] }]))
+      answer()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      expect(heart(cart)).toHaveAccessibleName('Add Golden Armor to favourites')
+      // The line itself is untouched.
+      expect(within(cart).getByText('Your Cart (1)')).toBeInTheDocument()
+    })
+
+    it('turns back, and says so, when the save is refused', async () => {
+      const { picks, answer } = favourites(true)
+      const cart = await openCart()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      await userEvent.click(heart(cart))
+      await waitFor(() => expect(picks).toHaveLength(1))
+      answer()
+      await waitFor(() => expect(heart(cart)).toHaveAccessibleName('Add Golden Armor to favourites'))
+      expect(await screen.findByText("Your favourites couldn't be updated. Try again in a moment.")).toBeInTheDocument()
+    })
+  })
+
   it('lists the cart: how many of each, the total, and taking one out', async () => {
+    const first = pending().length
     serveCatalogue()
     answerShell()
     renderShop()
@@ -183,6 +277,27 @@ describe('the in-world Shop’s cart', () => {
     await userEvent.click(within(cart).getAllByRole('button', { name: 'Remove Golden Armor' })[0])
     expect(within(cart).getByText('Your cart is empty.')).toBeInTheDocument()
     expect(within(cart).getByRole('button', { name: 'Checkout' })).toBeDisabled()
+    const events = pending().slice(first)
+    expect(events.filter((event) => ['Shop Added To Cart', 'shop_cart_opened', 'Shop Removed From Cart'].includes(event.event))
+      .map((event) => [event.event, event.properties.cart_size, event.properties.platform])).toEqual([
+      ['Shop Added To Cart', 1, 'explorer'],
+      ['Shop Added To Cart', 2, 'explorer'],
+      ['shop_cart_opened', 2, 'explorer'],
+      ['Shop Removed From Cart', 0, 'explorer']
+    ])
+  })
+
+  it.each([
+    ['has ended, at the price before it', -60, '500'],
+    ['still runs, at the sale\'s price', 3600, '400']
+  ])('adds an item whose creator\'s sale %s', async (_, endsIn, total) => {
+    serveCatalogue([], [row], { priceCredits: 400, compareAtCredits: 500, saleEndsAt: Math.floor(Date.now() / 1000) + endsIn })
+    answerShell()
+    renderShop()
+    await addFromPanel()
+    await userEvent.click(cartButton())
+    const cart = await screen.findByRole('region', { name: 'Your cart' })
+    expect(within(cart).getByText('Total').nextElementSibling).toHaveTextContent(total)
   })
 
   it('keeps a guest’s cart for the account that signs in', async () => {
@@ -322,6 +437,59 @@ describe('the in-world Shop’s cart', () => {
     expect(shell.request).not.toHaveBeenCalledWith('shop.buy', expect.anything())
   })
 
+  // The Ethereum item at the Golden Armor's address and ID, listed first: credits buy only the Polygon one.
+  const ethereumTwin = { ...row, name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 }
+  const lookOn = (network?: string) => ({
+    id: 'o3',
+    name: 'Twin Look',
+    thumbnailHash: '',
+    items: [{ contractAddress: CONTRACT, itemId: '1', ...(network ? { network } : {}) }],
+    gradientFrom: '#ff0000',
+    gradientTo: '#0000ff'
+  })
+
+  for (const [order, rows] of [
+    ['listed first', [ethereumTwin, row]],
+    ['listed second', [row, ethereumTwin]]
+  ] as const) {
+    it(`sends an outfit that names the Ethereum item (${order}) to the web Shop on its BUY, though its Polygon twin sells in credits`, async () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      serveCatalogue([lookOn('ETHEREUM')], [...rows])
+      answerShell()
+      renderShop()
+      await userEvent.click(await screen.findByRole('tab', { name: 'All' }))
+      await userEvent.click(await outfitBuy('Twin Look'))
+      await continueToWeb()
+      expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/items/outfits/o3'), '_blank', 'noopener')
+      expect(shell.request).not.toHaveBeenCalledWith('shop.buy', expect.anything())
+    })
+  }
+
+  it('sends an outfit saved without a network to the web Shop on its BUY when both networks have its item', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    serveCatalogue([lookOn()], [row, ethereumTwin])
+    answerShell()
+    renderShop()
+    await userEvent.click(await screen.findByRole('tab', { name: 'All' }))
+    await userEvent.click(await outfitBuy('Twin Look'))
+    await continueToWeb()
+    expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/items/outfits/o3'), '_blank', 'noopener')
+    expect(shell.request).not.toHaveBeenCalledWith('shop.buy', expect.anything())
+  })
+
+  it('buys the Polygon item an outfit names on its BUY, past the Ethereum twin listed first', async () => {
+    serveCatalogue([lookOn('MATIC')], [ethereumTwin, row])
+    answerShell()
+    renderShop()
+    await userEvent.click(await screen.findByRole('tab', { name: 'All' }))
+    const buy = await outfitBuy('Twin Look')
+    await waitFor(() => expect(within(buy.parentElement!.parentElement!).getByText('500')).toBeInTheDocument())
+    await userEvent.click(buy)
+    await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.anything()))
+    const [, params] = shell.request.mock.calls.find(([m]) => m === 'shop.buy')!
+    expect(params).toMatchObject({ items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }] })
+  })
+
   it('sends an outfit to the web Shop when the shell can’t open its purchase', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     serveCatalogue([{ id: 'o1', name: 'Neon Night', thumbnailHash: '', items: [{ contractAddress: CONTRACT, itemId: '1' }], gradientFrom: '#ff0000', gradientTo: '#0000ff' }])
@@ -383,6 +551,67 @@ describe('the in-world Shop’s cart', () => {
     // Heard again (GO TO BACKPACK publishes it again): nothing more leaves.
     emit({ operation: OP(2), state: 'succeeded', txHash: '0xabc', cart: true, next: 'backpack' })
     expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
+  })
+
+  it("leaves the Go to backpack of a cart purchase the passport's BUY showed again, still settling, to the passport, and still lets go of what it bought", async () => {
+    serveCatalogue()
+    answerShell()
+    const props = renderShop()
+    await addFromPanel(3)
+    await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 3 items'))
+    // The passport's BUY on the item: the shell answers with the cart's purchase holding it, still settling, shown again.
+    const passport = new Set<(message: Record<string, unknown>) => void>()
+    const own: SceneShell = {
+      request: (async () => ({ v: 1, operation: OP(5), buyer: BUYER, state: 'pending', items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], cart: true })) as unknown as SceneShell['request'],
+      listen: (_type, handler) => {
+        passport.add(handler)
+        return () => passport.delete(handler)
+      }
+    }
+    const onBackpack = vi.fn()
+    expect(await openItemPurchase({ contract: CONTRACT, itemId: '1' }, 'pointer', onBackpack, undefined, own)).toBe('busy')
+    // Each event reaches the Shop's page and the passport, as the shell's posts reach every listener.
+    const post = (event: Record<string, unknown>): void => {
+      emit(event)
+      act(() => passport.forEach((heard) => heard({ type: SHOP_EVENT, v: 1, buyer: BUYER, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], ...event })))
+    }
+    post({ operation: OP(5), state: 'succeeded', txHash: '0xabc', cart: true })
+    await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+    post({ operation: OP(5), state: 'succeeded', txHash: '0xabc', cart: true, next: 'backpack' })
+    post({ operation: OP(5), state: 'succeeded', txHash: '0xabc', cart: true, next: 'backpack' })
+    expect(onBackpack).toHaveBeenCalledTimes(1)
+    expect(props.onNavigate).not.toHaveBeenCalledWith('backpack')
+    expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
+  })
+
+  it("leaves a checkout's Go to backpack, said on its last part, to the passport following the part holding its item", async () => {
+    serveCatalogue()
+    answerShell()
+    const props = renderShop()
+    await addFromPanel(3)
+    await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 3 items'))
+    // The passport's BUY on the item: the shell answers with the checkout's first part, which holds it, still settling.
+    const passport = new Set<(message: Record<string, unknown>) => void>()
+    const own: SceneShell = {
+      request: (async () => ({ v: 1, operation: OP(6), buyer: BUYER, state: 'pending', items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], cart: true })) as unknown as SceneShell['request'],
+      listen: (_type, handler) => {
+        passport.add(handler)
+        return () => passport.delete(handler)
+      }
+    }
+    const onBackpack = vi.fn()
+    expect(await openItemPurchase({ contract: CONTRACT, itemId: '1' }, 'pointer', onBackpack, undefined, own)).toBe('busy')
+    const post = (event: Record<string, unknown>): void => {
+      emit(event)
+      act(() => passport.forEach((heard) => heard({ type: SHOP_EVENT, v: 1, buyer: BUYER, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], ...event })))
+    }
+    const last = { operation: OP(7), state: 'succeeded', txHash: '0xabc', cart: true, items: [{ contract: CONTRACT, itemId: '2', quantity: 1 }] }
+    post({ operation: OP(6), state: 'succeeded', txHash: '0xabc', cart: true })
+    post(last)
+    post({ ...last, next: 'backpack', parts: [OP(6), OP(7)] })
+    post({ ...last, next: 'backpack', parts: [OP(6), OP(7)] })
+    expect(onBackpack).toHaveBeenCalledTimes(1)
+    expect(props.onNavigate).not.toHaveBeenCalledWith('backpack')
   })
 
   it('leaves another account’s purchase to that account’s cart', async () => {
@@ -468,6 +697,124 @@ describe('the in-world Shop’s cart', () => {
       await userEvent.click(cartButton())
       await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
       await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.objectContaining({ cart: true, receipts: true })))
+    })
+
+    it('buys the cart as storage holds it on CHECKOUT, at its stamp, to a shell that buys a cart at it', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      // Another tab writes the cart between this render and the click: two of it now, under its own stamp.
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const stored = JSON.parse(localStorage.getItem(key)!) as { lines: { quantity: number }[]; stamp: string }
+      expect(stored.stamp).toEqual(expect.any(String))
+      localStorage.setItem(key, JSON.stringify({ ...stored, lines: stored.lines.map((l) => ({ ...l, quantity: 2 })), stamp: 'other-tab-0001' }))
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() =>
+        expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.objectContaining({ cart: true, receipts: true, cartStamp: 'other-tab-0001', items: [{ contract: CONTRACT, itemId: '1', quantity: 2 }] }))
+      )
+    })
+
+    it('asks the shell to sign a guest in on CHECKOUT, with no stamp and their cart left as it is', async () => {
+      // A guest login, to a shell that buys a cart at its stamp: the guest's cart has none.
+      answerShell({ v: 1, buyer: '0x' + '55'.repeat(20), wallet: null, credits: false, reason: 'guest', cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      const kept = localStorage.getItem('dcl-inworld-shop:cart:v2:guest')
+      await userEvent.click(cartButton())
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.anything()))
+      const [, params] = shell.request.mock.calls.find(([m]) => m === 'shop.buy')!
+      expect(params).toMatchObject({ v: 1, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], method: 'credits', cart: true })
+      expect(params).not.toHaveProperty('cartStamp')
+      expect(screen.queryByText(/couldn't be saved/)).toBeNull()
+      expect(localStorage.getItem('dcl-inworld-shop:cart:v2:guest')).toBe(kept)
+    })
+
+    it.each([
+      ['its only line has no units', (stored: { lines: { quantity: number }[] }) => JSON.stringify({ ...stored, lines: [{ ...stored.lines[0], quantity: 0 }] })],
+      ['it isn’t JSON', () => '{not json']
+    ])('says to change a cart none of which it can read on CHECKOUT (%s), and asks the shell for nothing', async (_case, broken) => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const raw = broken(JSON.parse(localStorage.getItem(key)!) as { lines: { quantity: number }[] })
+      localStorage.setItem(key, raw)
+      // Toasts outlive their test (the module's store): a new one is what this CHECKOUT said.
+      const said = (): number => screen.queryAllByText(/couldn't read your cart, so nothing was bought. Change your cart/).length
+      const before = said()
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
+    it('says to change a cart it can’t read whole on CHECKOUT, and asks the shell for nothing', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      // Another writer leaves a second line with no units: the cart shows the first, and can't be bought from as it stands.
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const stored = JSON.parse(localStorage.getItem(key)!) as { lines: { itemId: string; quantity: number }[] }
+      const raw = JSON.stringify({ ...stored, lines: [...stored.lines, { ...stored.lines[0], itemId: '2', quantity: 0 }] })
+      localStorage.setItem(key, raw)
+      await userEvent.click(cartButton())
+      // Toasts outlive their test (the module's store): a new one is what this CHECKOUT said.
+      const said = (): number => screen.queryAllByText(/couldn't read your cart, so nothing was bought. Change your cart/).length
+      const before = said()
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
+    it('stamps no older cart without a lock across tabs on CHECKOUT: it says why and asks the shell for nothing', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      // Last written by an older page (no stamp), in a browser without Web Locks.
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const { stamp: _stamp, ...older } = JSON.parse(localStorage.getItem(key)!) as { stamp?: string }
+      const raw = JSON.stringify(older)
+      localStorage.setItem(key, raw)
+      delete (navigator as { locks?: unknown }).locks
+      const said = (): number => screen.queryAllByText(/can't keep a purchase from your cart to one window, so nothing was bought/).length
+      const before = said()
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
+    it('asks the shell for nothing on CHECKOUT while a change of the cart isn’t saved', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      // Storage refuses the next write of the cart: the second unit is this page's only, kept to replay.
+      const real = Storage.prototype.setItem
+      const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k.startsWith('dcl-inworld-shop:cart:v2:')) throw new Error('full')
+        real.call(this, k, v)
+      })
+      try {
+        await addFromPanel()
+        await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+        await userEvent.click(cartButton())
+        await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+        expect(await screen.findByText(/couldn't be saved, so nothing was bought/)).toBeInTheDocument()
+        expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      } finally {
+        refuse.mockRestore()
+      }
     })
 
     it('says nothing of receipts, and takes none, from a page without a lock across tabs', async () => {

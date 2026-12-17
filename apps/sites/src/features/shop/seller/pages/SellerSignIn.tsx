@@ -5,9 +5,10 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 import accessibility from "../../ShopAccessibility.module.css";
 
-import { StarWalletIcon } from "@dcl/one-ui";
+import { Button, EmptyState, StarWalletIcon } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import signInIllustration from "./assets/signin-empty.svg?url";
+import styles from "./SellerSignIn.module.css";
 import "./sellerpages.css";
 
 export function ShopSignInPanel({ page, title, body, testId = "shop-signin-gate" }: { page: string; title: string; body: string; testId?: string }) {
@@ -15,20 +16,23 @@ export function ShopSignInPanel({ page, title, body, testId = "shop-signin-gate"
   return (
     <div className="seller-page">
       <h1 className={accessibility.visuallyHidden}>{page}</h1>
-      <div className="seller-empty-centered">
-        <div className="seller-empty" data-fill="true" data-testid={testId}>
-          <img className="seller-empty__art" src={signInIllustration} alt="" aria-hidden="true" />
-          <div className="seller-empty__text">
-            <p className="seller-empty__title">{title}</p>
-            <p className="seller-empty__body">{body}</p>
-          </div>
-          {host?.onSignIn ? (
-            <button type="button" className="seller-empty__cta" onClick={() => host.onSignIn?.()}>
+      <EmptyState
+        className={styles.gate}
+        appearance="shop"
+        titleAs="h2"
+        variant="screen"
+        icon={<img className={styles.art} src={signInIllustration} alt="" />}
+        title={title}
+        subtitle={body}
+        actions={
+          host?.onSignIn ? (
+            <Button size="md" onClick={() => host.onSignIn?.()}>
               Sign in
-            </button>
-          ) : null}
-        </div>
-      </div>
+            </Button>
+          ) : null
+        }
+        data-testid={testId}
+      />
     </div>
   );
 }
@@ -49,9 +53,9 @@ export function MarketSignIn() {
         extension or your email account
       </p>
       {host?.onSignIn ? (
-        <button type="button" className="seller-market-signin__connect" onClick={() => host.onSignIn?.()}>
+        <Button size="md" className={styles.connect} onClick={() => host.onSignIn?.()}>
           Connect
-        </button>
+        </Button>
       ) : null}
     </div>
   );

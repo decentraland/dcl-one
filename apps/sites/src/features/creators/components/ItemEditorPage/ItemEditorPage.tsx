@@ -108,6 +108,8 @@ const RIGHT_MIN_PCT = 20
 
 const isBodyShape = (value: string): value is BodyShape => BodyShape.validate(value)
 
+const NO_DRAFT_READ = { files: undefined, isPending: false, isError: false }
+
 /** A navigation held back by unsaved changes: another item, or out of the editor entirely. */
 type PendingNavigation = { kind: 'item'; item: Item } | { kind: 'away'; to: string }
 
@@ -251,15 +253,21 @@ const ItemEditorPage = () => {
       : items
     return pickDressedItems(withDraft, dressedItemIds, bodyShape)
   }, [items, previewSelected, form.draft.category, dressedItemIds, bodyShape])
-  const draftFiles = useDraftPreviewFiles(previewSelected)
-  const source = useMemo<AvatarPreviewSource>(
-    () => ({
+  const draftReads = useDraftPreviewFiles(previewItems, bodyShape)
+  const draftPreview = (previewSelected && draftReads[previewSelected.id]) || NO_DRAFT_READ
+  const draftFiles = draftPreview.files
+  const source = useMemo<AvatarPreviewSource>(() => {
+    const drafts: Record<string, Record<string, Blob>> = {}
+    for (const [itemId, read] of Object.entries(draftReads)) {
+      if (read.files && itemId !== previewSelected?.id) drafts[itemId] = read.files
+    }
+    return {
       kind: 'items',
       items: previewItems,
-      unsaved: previewSelected && draftFiles ? { itemId: previewSelected.id, blobs: draftFiles } : undefined
-    }),
-    [previewItems, previewSelected, draftFiles]
-  )
+      unsaved: previewSelected && draftFiles ? { itemId: previewSelected.id, blobs: draftFiles } : undefined,
+      drafts
+    }
+  }, [previewItems, previewSelected, draftFiles, draftReads])
   const collectionEmotes = useMemo(() => items.filter(item => item.type === ItemType.EMOTE), [items])
   const subjectEmote = useMemo(() => previewItems.find(item => item.type === ItemType.EMOTE) ?? null, [previewItems])
   const previewedWearables = useMemo(() => previewItems.filter(item => item.type === ItemType.WEARABLE), [previewItems])
@@ -497,7 +505,10 @@ const ItemEditorPage = () => {
 
   /** PUTs the built item, refreshes the cached list and toasts. */
   async function commit(item: Item, save: SaveItemVariables): Promise<Item> {
-    const saved = await saveItemAsync({ ...save, previous: item, previousVideo: item.video })
+    const answer = await saveItemAsync({ ...save, previous: item, previousVideo: item.video })
+    // The node answers a linked item's save with its collection's published state, while the list says the item's own,
+    // which decides whether its files are read signed.
+    const saved = { ...answer, isPublished: item.isPublished }
     queryClient.setQueryData<Item[]>(allCollectionItemsKey(address, collectionId ?? undefined), current =>
       current?.map(candidate => (candidate.id === saved.id ? saved : candidate))
     )
@@ -655,6 +666,8 @@ const ItemEditorPage = () => {
       onLoad={onPreviewLoad}
       onError={onPreviewError}
       onController={setController}
+      isPending={draftPreview.isPending}
+      error={draftPreview.isError ? t('item_editor.preview_error') : undefined}
     >
       <PlaybackBar
         previewId={PREVIEW_ID}

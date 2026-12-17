@@ -57,6 +57,22 @@ def runner_jobs(path):
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
+    def test_active_gates_reject_failed_or_cancelled_dependencies(self):
+        # Run the gates' actual scripts with the results an active workflow can receive.
+        for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (CREATOR_HUB, 'result', 'lint'),
+                                      (WORKFLOW.with_name('bevy-explorer-ci.yml'), 'gate', 'clippy')]:
+            body = path.read_text().split(f'\n  {job}:\n', 1)[1]
+            script = textwrap.dedent(re.search(r'(?m)^        run: \|\n((?:          .*\n)+)', body).group(1))
+            for status in ('success', 'skipped', 'failure', 'cancelled'):
+                with self.subTest(workflow=path.name, status=status):
+                    env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', ACTION='synchronize', HELD='false',
+                               CHANGES='success', RUST='success', CLIPPY='success', SMOKE=status,
+                               TOOLING='success', WEB='success', RESULTS=json.dumps({dependency: {'result': status}}))
+                    result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if status in ('success', 'skipped') else 1,
+                                     result.stdout + result.stderr)
+
     def test_the_disk_step_deletes_the_unused_sdks_only_at_25_gb_free_or_less(self):
         steps = disk_steps()
         self.assertEqual(set(steps), {'rust', 'smoke', 'social-voice-release'})
@@ -204,8 +220,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         # They need only the dev shell, so smoke does not wait for them and they skip its caches.
         found = jobs()
         smoke, tooling = found['smoke'], found['tooling']
-        suite = 'nix develop --command python3 -m unittest discover -s tooling/tests -v\n'
-        self.assertEqual(sum(body.count('unittest discover -s tooling/tests -v') for body in found.values()), 1)
+        suite = "nix develop --command python3 tooling/run-unittest-parallel.py -s tooling/tests -p 'test_*.py' -v\n"
+        self.assertEqual(sum(body.count("tooling/run-unittest-parallel.py -s tooling/tests -p 'test_*.py' -v") for body in found.values()), 1)
         self.assertIn(suite, tooling)
         self.assertIn('    name: Tooling tests\n', tooling)
         self.assertIn('    needs: changes\n', tooling)
@@ -590,36 +606,53 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     self.assertNotEqual(previous, current)
                     previous = current
 
-    def test_creator_hub_workflows_track_shared_tooltip_sources(self):
+    def test_creator_hub_workflows_track_shared_ui_sources(self):
         ci = CREATOR_HUB.read_text()
         push_patterns = re.findall(r"^      - '([^']+)'$", ci, re.M)
-        pr_pattern = re.search(r"grep -qE '([^']+)'", ci)[1]
-        shared_filter = {'library/ui/components/Tooltip/**', 'library/ui/package.json'}
+        selection = json.loads((WORKFLOW.parents[2] / 'apps/creator-hub/e2e-selection.json').read_text())['creator-hub']
+
+        def selected(path):
+            return any(fnmatch.fnmatch(path, pattern) for pattern in selection)
+
+        roots = ['assets', 'components', 'foundations', 'hooks', 'apps/shop', 'apps/sites']
+        files = ['index.ts', 'css-modules.d.ts', 'text-styles.ts', 'content.helpers.ts', 'link.helpers.ts', 'package.json']
+        shared_filter = {f'library/ui/{root}/**' for root in roots} | {f'library/ui/{file}' for file in files}
+
         def ui_paths(paths):
             return {path for path in paths if path.startswith('library/ui/')}
 
-        renderer_filter = shared_filter | {'library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas/**'}
+        renderer_filter = shared_filter | {'library/ui/apps/creatorHub.ts'}
         self.assertEqual(ui_paths(push_patterns), renderer_filter)
-        for path in ['library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas/ParcelAtlas.tsx',
-                     'library/ui/components/Tooltip/Tooltip.tsx',
-                     'library/ui/components/Tooltip/Tooltip.module.css', 'library/ui/package.json']:
+        for path in ['library/ui/apps/creatorHub.ts', 'library/ui/index.ts', 'library/ui/components/Button/Button.tsx',
+                     'library/ui/components/Modal/ModalPortalContext.ts', 'library/ui/foundations/foundations.css',
+                     'library/ui/apps/sites/assets/video_landing.webm', 'library/ui/package.json',
+                     'library/ui/css-modules.d.ts']:
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatch(path, pattern) for pattern in push_patterns))
-                self.assertRegex(path, pr_pattern)
-        for unrelated in ['docs/ui-components.md', 'library/ui/components/Button/Button.tsx',
-                          'library/ui/index.ts', 'library/ui/pnpm-lock.yaml']:
-            self.assertNotRegex(unrelated, pr_pattern)
+                self.assertTrue(selected(path))
+        for unrelated in ['docs/ui-components.md', 'library/ui/gallery/README.md',
+                          'library/ui/apps/creatorHub.test.ts', 'library/ui/pnpm-lock.yaml']:
+            self.assertFalse(selected(unrelated), unrelated)
 
         for workflow in ['build', 'e2e']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
-            cached = re.findall(r"'(library/ui/[^']+)'", source)
+            cached = re.findall(r"'(library/ui/[^',]+)'", source)
             self.assertEqual(set(cached), renderer_filter if workflow == 'build' else shared_filter, workflow)
+            for shared_config in ['tsconfig.one-ui.json', 'pnpm-workspace.yaml']:
+                self.assertIn(f"'apps/creator-hub/{shared_config}'", source)
+        atoms = 'apps/creator-hub/packages/creator-hub/renderer/src/atoms'
+        self.assertIn(f"'{atoms}/**'", CREATOR_HUB.with_name('creator-hub-e2e.yml').read_text())
         for workflow in ['inspector', 'desktop']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             version_paths = re.search(r'change_path: "([^"]+)"', source)[1].split()
-            patterns = renderer_filter if workflow == 'desktop' else shared_filter
-            self.assertEqual(ui_paths(version_paths), {path.removesuffix('/**') for path in patterns}, workflow)
+            imported = {'library/ui/components/Tooltip', 'library/ui/package.json'}
             if workflow == 'inspector':
+                imported |= {'library/ui/foundations'}
+            if workflow == 'desktop':
+                imported |= {'library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas'}
+            self.assertEqual(ui_paths(version_paths), imported, workflow)
+            if workflow == 'inspector':
+                self.assertIn(atoms, version_paths)
                 note_paths = re.search(r"paths: '([^']+)'", source)[1].split(',')
                 sections = re.search(r"section_names: '([^']+)'", source)[1].split(',')
                 self.assertEqual(set(version_paths), set(note_paths))
@@ -657,6 +690,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                       found['test_builds_ended'])
         self.assertIn('    needs: [ changes, creator-hub ]\n', found['prune_pre_releases'])
         self.assertIn('creator-hub, asset-packs-pr, inspector-pr, creator-hub-pr, prune_pre_releases ]', found['result'])
+        self.assertIn("if: ${{ (!cancelled() || github.event_name != 'pull_request') }}", found['result'])
         self.assertIn('any(.value.result == "failure" or .value.result == "cancelled")', found['result'])
         # No other job reads the label: the checks every pull request needs stay unconditional.
         conditions = {name: re.findall(r'(?m)^    if: (.*)$', job) for name, job in found.items()}
@@ -699,7 +733,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         changes = jobs()['changes']
         self.assertIn('run: python3 tooling/dev-ci.py\n', changes)
-        self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha }}', changes)
+        self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
         self.assertIn('app: [sites, play]', web)
@@ -708,8 +742,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertEqual(len(selected), 4)
         for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
                              ('sites', 'sites test'),
-                             ('sites', 'sites test:browser')]:
-            step = next(step for step in selected if f'pnpm --dir apps/{command}\n' in step)
+                             ('play', 'sites test:browser')]:
+            matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
+            self.assertEqual(len(matches), 1, command)
+            step, = matches
             self.assertIn(f"if: matrix.app == '{app}' && needs.changes.outputs.web-units != 'false'", step)
         # The /play web host's types (and library/shop's and library/web-core's) are checked in the play leg.
         for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites')):

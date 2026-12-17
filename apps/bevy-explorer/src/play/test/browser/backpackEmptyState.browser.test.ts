@@ -83,3 +83,59 @@ describe.each([
     expect(covered).toEqual([]);
   });
 });
+
+// Where the HUD runs the in-world Shop, the Backpack's Shop and claim-a-NAME links are the kit's buttons, which open
+// it; they are drawn as the links to the web are.
+type Drawn = { tag: string; box: { top: number; height: number; left?: number; width?: number }; style: Record<string, string> };
+const STYLE = ["color", "backgroundImage", "backgroundColor", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "textTransform", "textDecorationLine", "borderTopWidth", "borderTopLeftRadius", "paddingTop", "paddingLeft", "cursor"];
+
+const drawn = (selector: string, whole: boolean) =>
+  evaluate<Drawn>(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    const r = el.getBoundingClientRect();
+    const computed = getComputedStyle(el);
+    const style = Object.fromEntries(${JSON.stringify(STYLE)}.map((name) => [name, computed[name]]));
+    const box = ${whole} ? { top: r.top, height: r.height, left: r.left, width: r.width } : { top: r.top, height: r.height };
+    return { tag: el.tagName, box, style };
+  })()`);
+
+describe("the Backpack's links on a host with the in-world Shop", () => {
+  const EMPTY = STATES[1];
+  // This page loads the HUD's tokens without the foundations they name: the two colours these links take are set here.
+  beforeAll(() => evaluate(`(document.documentElement.style.setProperty('--brand', 'rgb(255, 45, 85)'), document.documentElement.style.setProperty('--text', 'rgb(252, 252, 252)'), null)`));
+
+  it("draws an empty category's Shop button as the Marketplace link", async () => {
+    const control = "[aria-label=Catalog] p :is(a, button)";
+    await show(true, EMPTY);
+    const link = await drawn(control, false);
+    await evaluate(`window.renderBackpack({ modal: true, failed: false, inWorldShop: true })`);
+    await until(`document.querySelector(${JSON.stringify(control)})?.tagName === 'BUTTON'`);
+    const button = await drawn(control, false);
+    expect(link.tag).toBe("A");
+    expect(button.style.color).toBe("rgb(255, 45, 85)");
+    // its corners only round the focus ring: it has no fill
+    expect({ ...button.style, borderTopLeftRadius: "" }).toEqual({ ...link.style, borderTopLeftRadius: "" });
+    expect(button.box).toEqual(link.box);
+  });
+
+  it("draws the outfits banner's GET A NAME button as its link", async () => {
+    const outfits = `[...document.querySelectorAll('[role=tab]')].find((tab) => tab.textContent.trim() === 'Saved Outfits')`;
+    const cta = (tag: string) => `[...document.querySelectorAll(${JSON.stringify(tag)})].find((el) => el.textContent.trim() === 'GET A NAME')`;
+    const mark = async (tag: string) => {
+      await until(outfits);
+      await evaluate(`${outfits}.click()`);
+      await until(cta(tag));
+      await evaluate(`${cta(tag)}.setAttribute('data-test-cta', '')`);
+      return drawn("[data-test-cta]", true);
+    };
+    await evaluate(`window.renderBackpack({ modal: false, failed: false })`);
+    const link = await mark("a");
+    await evaluate(`window.renderBackpack({ modal: false, failed: false, inWorldShop: true })`);
+    const button = await mark("button");
+    expect(button.style.color).toBe("rgb(252, 252, 252)");
+    expect(button.style.backgroundImage).toContain("linear-gradient");
+    expect(button.style).toEqual(link.style);
+    expect(button.box).toEqual(link.box);
+  });
+});
+

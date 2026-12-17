@@ -8,7 +8,9 @@ use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method};
 use sqlx::Row;
 
-use super::rows::{place_columns, row_to_place, viewer_columns, world_thumbnail_key};
+use super::rows::{
+    INTERACTIONS_JOIN, place_columns, row_to_place, viewer_columns, world_thumbnail_key,
+};
 use super::{PlaceRow, PlacesComponent};
 use crate::SharedState;
 use crate::shared::errors::{ApiDataTotal, ApiError};
@@ -232,7 +234,7 @@ impl PlacesComponent {
             .collect();
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE place_identity = ANY($1){}",
+            "SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE place_identity = ANY($1){}",
             place_columns(),
             viewer_columns(2),
             if local_only { " AND local" } else { "" }
@@ -262,7 +264,7 @@ impl PlacesComponent {
         // so a concurrent retirement cannot cause a fallback to upstream.
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "WITH scene AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE place_identity = $1) \
+            "WITH scene AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE place_identity = $1) \
              SELECT scene.*, p.identity::text AS canonical_id FROM explore.world_scene_place p \
              LEFT JOIN scene ON scene.id = p.identity::text WHERE p.identity = $1",
             place_columns(),
@@ -310,7 +312,7 @@ impl PlacesComponent {
         self.require_discoverable_world(&world).await?;
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "WITH visible AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE world_name = $1{}), \
+            "WITH visible AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE world_name = $1{}), \
              page AS (SELECT * FROM visible ORDER BY deployed_at DESC NULLS LAST, id LIMIT $4 OFFSET $5) \
              SELECT page.*, totals.total FROM (SELECT count(*)::bigint AS total FROM visible) totals \
              LEFT JOIN page ON true ORDER BY deployed_at DESC NULLS LAST, id",
@@ -355,7 +357,7 @@ pub async fn get_world_scene_places(
         }
     };
     let viewer = state.viewer(&headers, method.as_str(), uri.path()).await;
-    let (places, total) = state
+    let (mut places, total) = state
         .places
         .world_scene_places(
             &world,
@@ -364,6 +366,9 @@ pub async fn get_world_scene_places(
             get("offset", 0)?,
         )
         .await?;
+    // Each scene answers the players on its parcels inside its world, `null`
+    // while the population is unknown.
+    super::live::fill_user_counts_or_null(&mut places, &state.live.headcount());
     Ok(Json(ApiDataTotal::ok(places, total)))
 }
 
@@ -526,6 +531,16 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{page}");
         assert_eq!(page["total"], 2);
         assert_eq!(page["data"].as_array().unwrap().len(), 1);
+        // No population is attached: the headcount is unknown, `null` and never 0.
+        assert!(page["data"][0]["user_count"].is_null(), "{page}");
+        // Attached and empty: the scenes are known to hold nobody.
+        state
+            .live
+            .set_population(Arc::new(crate::places::live::tests::Fixed(
+                crate::places::live::Headcount::known(Arc::default()),
+            )));
+        let (_, empty) = get(&app, &format!("/api/worlds/{world}/scenes?limit=1")).await;
+        assert_eq!(empty["data"][0]["user_count"], 0, "{empty}");
         for spelling in [world.to_uppercase(), world.replacen('p', "%70", 1)] {
             assert_eq!(
                 get(&app, &format!("/api/worlds/{spelling}/scenes")).await.0,

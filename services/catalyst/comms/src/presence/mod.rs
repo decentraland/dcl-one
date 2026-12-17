@@ -15,14 +15,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
+use uuid::Uuid;
 
 mod recovery;
 pub use recovery::RecoveryFailure;
 #[cfg(test)]
+mod population_tests;
+#[cfg(test)]
 mod recovery_tests;
 
 pub(crate) const PUBLIC_TTL: Duration = Duration::from_secs(90);
-const ADMISSION_TTL: Duration = Duration::from_secs(5);
+pub(crate) const ADMISSION_TTL: Duration = Duration::from_secs(5);
 const AUTHORITATIVE_SERVER_IDENTITY: &str = "authoritative-server";
 
 #[derive(Debug, Clone, Copy)]
@@ -108,6 +111,18 @@ struct RecoveredRoom {
     generation: u64,
 }
 impl RecoveredRoom {
+    fn decoded_bytes(&self) -> usize {
+        self.name.len()
+            + self.sid.len()
+            + self.realm.len()
+            + self.scene.as_ref().map_or(0, String::len)
+            + self
+                .participants
+                .iter()
+                .map(|p| p.identity.len() + p.sid.len() + p.world_admission_grant.map_or(0, |_| 16))
+                .sum::<usize>()
+    }
+
     fn count(&self) -> i64 {
         crate::casts::len_i64(
             self.participants
@@ -120,6 +135,8 @@ impl RecoveredRoom {
 #[derive(Clone, Default)]
 struct Complete {
     rooms: Vec<RecoveredRoom>,
+    /// Start of room enumeration used to date admission evidence.
+    started: Option<Instant>,
     /// Relevant rooms left out because this node refuses their names.
     refused: Vec<String>,
     observed: Option<Observation>,
@@ -134,9 +151,195 @@ impl Complete {
                 .any(|room| room.legacy && scope.may_hold(&room.name))
     }
 }
+/// Both kinds of observation borrow identities from the immutable complete view.
+pub(crate) struct AdmissionRoster {
+    pub(crate) count: i64,
+    view: Arc<Complete>,
+    members: AdmissionMembers,
+    started: Instant,
+}
+
+enum AdmissionMembers {
+    Complete(Scope),
+    Scoped(ScopedMembers),
+}
+
+#[derive(Default)]
+struct ScopedMembers {
+    /// Room index in the complete view and the participants still present.
+    /// An empty mask includes every player in that room.
+    reused: Vec<(usize, Box<[u8]>)>,
+    /// Players seen only in the newer scoped read, grouped by room.
+    added: Vec<AddedRoom>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ObservedGrant {
+    id: Uuid,
+    joined_at_ms: i64,
+}
+
+impl ObservedGrant {
+    fn from_participant(p: &crate::shared::livekit::OccupancyParticipant) -> Option<Self> {
+        Some(Self {
+            id: p.world_admission_grant.filter(|_| p.joined_at_ms > 0)?,
+            joined_at_ms: p.joined_at_ms,
+        })
+    }
+}
+
+struct AddedRoom {
+    name: String,
+    players: Vec<(String, Option<ObservedGrant>)>,
+}
+
+impl ScopedMembers {
+    fn from_rooms(view: &Complete, rooms: Vec<RecoveredRoom>) -> Self {
+        let mut members = Self::default();
+        if rooms.is_empty() {
+            return members;
+        }
+        let indices: HashMap<_, _> = view
+            .rooms
+            .iter()
+            .enumerate()
+            .map(|(index, room)| (room.name.as_str(), index))
+            .collect();
+        for room in rooms {
+            let mut players: HashMap<_, _> = room
+                .participants
+                .into_iter()
+                .filter(|p| counts_as_player(&p.identity))
+                .map(|p| {
+                    let grant = ObservedGrant::from_participant(&p);
+                    (p.identity, grant)
+                })
+                .collect();
+            if let Some(&index) = indices.get(room.name.as_str()) {
+                let previous = &view.rooms[index].participants;
+                let mut reused = 0;
+                let mut mask = vec![0_u8; previous.len().div_ceil(8)];
+                for (i, p) in previous.iter().enumerate() {
+                    if players.get(&p.identity) == Some(&ObservedGrant::from_participant(p)) {
+                        players.remove(&p.identity);
+                        mask[i / 8] |= 1 << (i % 8);
+                        reused += 1;
+                    }
+                }
+                if reused != 0 {
+                    let all = previous
+                        .iter()
+                        .filter(|p| counts_as_player(&p.identity))
+                        .count();
+                    members.reused.push((
+                        index,
+                        if reused == all {
+                            Box::default()
+                        } else {
+                            mask.into_boxed_slice()
+                        },
+                    ));
+                }
+            }
+            if !players.is_empty() {
+                members.added.push(AddedRoom {
+                    name: room.name,
+                    players: players.into_iter().collect(),
+                });
+            }
+        }
+        members
+    }
+
+    /// Decoded participant records and bytes held in addition to the complete inventory.
+    fn retained(&self) -> (usize, usize) {
+        let mut bytes = std::mem::size_of_val(self.reused.as_slice())
+            + self
+                .reused
+                .iter()
+                .map(|(_, mask)| mask.len())
+                .sum::<usize>();
+        let mut records = 0;
+        for AddedRoom { name, players } in &self.added {
+            records += players.len();
+            bytes += name.len()
+                + players
+                    .iter()
+                    .map(|(id, grant)| {
+                        id.len() + grant.map_or(0, |_| std::mem::size_of::<ObservedGrant>())
+                    })
+                    .sum::<usize>();
+        }
+        (records, bytes)
+    }
+}
+
+impl AdmissionRoster {
+    pub(crate) fn fresh(&self) -> bool {
+        self.age() < ADMISSION_TTL
+    }
+
+    pub(crate) fn age(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    pub(crate) fn occupants(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries().map(|(room, identity, _)| (room, identity))
+    }
+
+    pub(crate) fn redemptions(&self) -> impl Iterator<Item = (&str, &str, Uuid, i64)> {
+        self.entries().filter_map(|(room, identity, grant)| {
+            grant.map(|g| (room, identity, g.id, g.joined_at_ms))
+        })
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (&str, &str, Option<ObservedGrant>)> {
+        let (scope, reused, added) = match &self.members {
+            AdmissionMembers::Complete(scope) => (Some(scope), &[][..], &[][..]),
+            AdmissionMembers::Scoped(members) => {
+                (None, members.reused.as_slice(), members.added.as_slice())
+            }
+        };
+        let complete_rooms = scope.into_iter().flat_map(|scope| {
+            self.view
+                .rooms
+                .iter()
+                .filter(move |room| scope.includes(room))
+                .map(|room| (room, &[][..]))
+        });
+        let shared_rooms = reused
+            .iter()
+            .map(|(index, mask)| (&self.view.rooms[*index], mask.as_ref()));
+        complete_rooms
+            .chain(shared_rooms)
+            .flat_map(|(room, mask)| {
+                room.participants
+                    .iter()
+                    .enumerate()
+                    .filter(move |(index, p)| {
+                        (mask.is_empty() || mask[*index / 8] & (1 << (*index % 8)) != 0)
+                            && counts_as_player(&p.identity)
+                    })
+                    .map(move |(_, p)| {
+                        (
+                            room.name.as_str(),
+                            p.identity.as_str(),
+                            ObservedGrant::from_participant(p),
+                        )
+                    })
+            })
+            .chain(added.iter().flat_map(|AddedRoom { name, players }| {
+                players
+                    .iter()
+                    .map(move |(id, grant)| (name.as_str(), id.as_str(), *grant))
+            }))
+    }
+}
+
 struct AdmissionSample {
-    count: i64,
-    observed: Observation,
+    membership_records: usize,
+    membership_bytes: usize,
+    roster: Arc<AdmissionRoster>,
     unknown_generation: u64,
     generations: HashMap<String, u64>,
 }
@@ -156,14 +359,12 @@ pub struct Presence {
     admission_flight: tokio::sync::Semaphore,
     waiters: tokio::sync::Semaphore,
     dirty: tokio::sync::Notify,
-    // Social's online view: World room events and every read's World participants.
-    topology: std::sync::OnceLock<Arc<crate::topology::Topology>>,
-    // The World participants the background read in flight has listed so far.
-    partial: Mutex<Option<PartialRead>>,
+    // The population view: the one answer to who is in a World, for the public routes.
+    population: std::sync::OnceLock<Arc<crate::population::View>>,
+    // Listed rooms the last background read found no node answering for.
+    unanswered: Mutex<Vec<crate::shared::livekit::OccupancyRoom>>,
 }
 
-/// A read's start and the `(sid, identity)` World participants it has listed.
-type PartialRead = (Instant, Vec<(String, String)>);
 impl Default for Presence {
     fn default() -> Self {
         Self {
@@ -173,8 +374,8 @@ impl Default for Presence {
             admission_flight: tokio::sync::Semaphore::new(1),
             waiters: tokio::sync::Semaphore::new(64),
             dirty: tokio::sync::Notify::new(),
-            topology: std::sync::OnceLock::new(),
-            partial: Mutex::new(None),
+            population: std::sync::OnceLock::new(),
+            unanswered: Mutex::new(Vec::new()),
         }
     }
 }
@@ -205,46 +406,36 @@ impl Presence {
         self.dirty.notify_one();
     }
 
-    /// Feeds World room events and every complete observation's World participants
-    /// to `topology` (once).
-    pub fn attach_topology(&self, topology: Arc<crate::topology::Topology>) {
-        if self.topology.set(topology).is_ok() {
-            let complete = self.complete();
-            if let Some(observed) = &complete.observed {
-                self.observe_world(&complete.rooms, observed.mono, true);
-            }
-        }
+    /// Gives the public World routes (`/live-data`, `/wallet/{w}/connected-world`) and
+    /// the `/worlds/status` comms block the population view to read (once). Without one
+    /// they answer as unavailable.
+    pub fn attach_population(&self, population: Arc<crate::population::View>) -> bool {
+        self.population.set(population).is_ok()
     }
 
-    /// One verified World join or leave, from this replica's webhook or another's.
-    /// Genesis presence comes from Pulse islands, so other rooms are ignored.
+    /// The current population, unless the view is missing, `Unavailable`, or holds only
+    /// what Pulse published before its first member pass (`as_of() == 0`: no members were
+    /// ever taken, so an empty view says nothing about who is online).
+    fn population(&self) -> Result<Arc<crate::population::Population>, PresenceUnavailable> {
+        let population = self.population.get().ok_or(PresenceUnavailable)?.read();
+        if !population.is_known() {
+            return Err(PresenceUnavailable);
+        }
+        Ok(population)
+    }
+
+    /// One verified join or leave, from this replica's webhook or another's. The event
+    /// invalidates the room's occupancy read; it says nothing about who is online, which
+    /// only the population view answers.
     pub fn apply_room_event(&self, event: &crate::protocol::bus::room_events::RoomEvent) {
-        use crate::protocol::bus::room_events::{RoomEventKind, RoomType};
-        let Some(topology) = self.topology.get() else {
+        use crate::protocol::bus::room_events::RoomEventKind;
+        if !matches!(
+            RoomEventKind::try_from(event.kind),
+            Ok(RoomEventKind::Joined | RoomEventKind::Left)
+        ) {
             return;
-        };
-        let joined = match RoomEventKind::try_from(event.kind) {
-            Ok(RoomEventKind::Joined) => true,
-            Ok(RoomEventKind::Left) => false,
-            _ => return,
-        };
-        if event.room_type == RoomType::World as i32 && counts_as_player(&event.identity) {
-            topology.apply_world_event(&event.participant_sid, &event.identity, joined);
         }
-    }
-
-    /// A complete read of every World room that started at `started`.
-    fn observe_world(&self, rooms: &[RecoveredRoom], started: Instant, complete: bool) {
-        let Some(topology) = self.topology.get() else {
-            return;
-        };
-        let participants = rooms
-            .iter()
-            .filter(|r| r.is_world && !r.legacy)
-            .flat_map(|r| &r.participants)
-            .filter(|p| counts_as_player(&p.identity))
-            .map(|p| (p.sid.as_str(), p.identity.as_str()));
-        topology.observe_world(started, participants, complete);
+        self.invalidate_room(&event.room);
     }
 
     fn complete(&self) -> Arc<Complete> {
@@ -270,28 +461,24 @@ impl Presence {
             Err(PresenceUnavailable)
         }
     }
-    /// The world of the wallet's latest join. Equal join times, including
-    /// missing timestamps, select the first world in name order.
+    /// The World a wallet is in, from the population view: the wallet is a member (a
+    /// live native Pulse session, matched without case) whose realm is a World.
+    /// Cast, bots, the authoritative host and voice-only participants are not members.
     pub fn get_peer_world(&self, wallet: &str) -> Result<Option<String>, PresenceUnavailable> {
-        let view = self.visible()?;
-        if wallet.eq_ignore_ascii_case(AUTHORITATIVE_SERVER_IDENTITY) {
-            return Ok(None);
-        }
-        Ok(view
-            .rooms
-            .iter()
-            .filter(|room| room.is_world)
-            .flat_map(|room| {
-                room.participants
-                    .iter()
-                    .filter(|p| {
-                        counts_as_player(&p.identity) && p.identity.eq_ignore_ascii_case(wallet)
-                    })
-                    .map(|p| (p.joined_at_ms, std::cmp::Reverse(room.realm.as_str())))
-            })
-            .max()
-            .map(|(_, world)| world.0.to_owned()))
+        Ok(self.population()?.world_of(&wallet.to_lowercase()))
     }
+    /// Members per World from the population view, sorted by World name; only Worlds
+    /// with a member appear.
+    pub fn world_realm_counts(&self) -> Result<Vec<(String, i64)>, PresenceUnavailable> {
+        Ok(self
+            .population()?
+            .world_counts()
+            .into_iter()
+            .map(|(world, members)| (world, crate::casts::len_i64(members)))
+            .collect())
+    }
+    /// LiveKit lobby occupancy per World, read by the presence archive until it moves to
+    /// the population view; no public answer reads it.
     pub fn world_counts(&self) -> Vec<(String, i64)> {
         self.visible()
             .map_or_else(|_| Vec::new(), |view| Self::counts_of(&view))
@@ -389,25 +576,28 @@ impl Presence {
         .then_some(roster.observed.utc)
     }
 
+    #[cfg(test)]
     fn admission_count(&self, scope: &Scope) -> Option<i64> {
+        self.cached_admission(scope).map(|roster| roster.count)
+    }
+
+    pub(crate) fn cached_admission(&self, scope: &Scope) -> Option<Arc<AdmissionRoster>> {
         let state = self.state.lock();
         if let Some(sample) = state.admission.get(scope).filter(|sample| {
-            sample.observed.fresh(ADMISSION_TTL)
+            sample.roster.fresh()
                 && sample.unknown_generation == state.unknown_generation
                 && sample
                     .generations
                     .iter()
                     .all(|(name, generation)| state.generations.get(name) == Some(generation))
         }) {
-            return Some(sample.count);
+            return Some(sample.roster.clone());
         }
         let complete = &state.complete;
+        let started = complete.started?;
         if complete.unknown_generation != state.unknown_generation
             || complete.uncertain_for(scope)
-            || !complete
-                .observed
-                .as_ref()
-                .is_some_and(|o| o.fresh(ADMISSION_TTL))
+            || started.elapsed() >= ADMISSION_TTL
         {
             return None;
         }
@@ -419,7 +609,14 @@ impl Presence {
         selected
             .iter()
             .all(|r| state.generations.get(&r.name) == Some(&r.generation))
-            .then(|| selected.iter().map(|r| r.count()).sum())
+            .then(|| {
+                Arc::new(AdmissionRoster {
+                    count: selected.iter().map(|room| room.count()).sum(),
+                    view: complete.clone(),
+                    members: AdmissionMembers::Complete(scope.clone()),
+                    started,
+                })
+            })
     }
 
     // Compatibility fixtures for cross-crate route tests. Production webhooks
@@ -429,6 +626,7 @@ impl Presence {
         let mut state = self.state.lock();
         state.complete = Arc::new(Complete {
             rooms: vec![],
+            started: Some(Instant::now()),
             refused: vec![],
             observed: Some(Observation::now()),
             unknown_generation: state.unknown_generation,
@@ -468,14 +666,35 @@ impl Presence {
                 identity: identity.into(),
                 sid: format!("fixture:{identity}"),
                 joined_at_ms: 0,
+                world_admission_grant: None,
             });
         }
+        view.started = Some(observed.mono);
         view.observed = Some(observed);
         state.generations.entry(room.into()).or_insert(0);
-        let complete = state.complete.clone();
-        drop(state);
-        self.observe_world(&complete.rooms, Instant::now(), true);
     }
+    #[cfg(test)]
+    pub(crate) fn peer_joined_with_grant(
+        &self,
+        identity: &str,
+        world: &str,
+        room: &str,
+        scene: bool,
+        grant: Uuid,
+        joined_at_ms: i64,
+    ) {
+        self.peer_joined(identity, world, room, scene);
+        let mut state = self.state.lock();
+        let player = Arc::make_mut(&mut state.complete)
+            .rooms
+            .iter_mut()
+            .find(|r| r.name == room)
+            .and_then(|r| r.participants.iter_mut().find(|p| p.identity == identity))
+            .expect("the fixture joined the player to the room");
+        player.world_admission_grant = Some(grant);
+        player.joined_at_ms = joined_at_ms;
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn peer_left(&self, identity: &str, room: &str, _: bool) {
         let mut state = self.state.lock();
@@ -483,11 +702,6 @@ impl Presence {
             if r.name == room {
                 r.participants.retain(|p| p.identity != identity);
             }
-        }
-        let complete = state.complete.clone();
-        drop(state);
-        if complete.observed.is_some() {
-            self.observe_world(&complete.rooms, Instant::now(), true);
         }
     }
 }
@@ -560,14 +774,15 @@ pub struct LiveDataResponse {
 pub async fn live_data(
     State(presence): State<Arc<Presence>>,
 ) -> Result<Json<LiveDataResponse>, ApiError> {
-    // Capture membership and source clock from the same immutable generation.
-    let complete = presence.visible().map_err(unavailable)?;
-    let counts = Presence::counts_of(&complete);
-    let last_updated = complete
-        .observed
-        .as_ref()
-        .ok_or_else(|| unavailable(PresenceUnavailable))?
-        .utc
+    // Capture membership and source clock from the same immutable state.
+    let population = presence.population().map_err(unavailable)?;
+    let counts = population
+        .world_counts()
+        .into_iter()
+        .map(|(world, members)| (world, crate::casts::len_i64(members)))
+        .collect::<Vec<_>>();
+    let last_updated = chrono::DateTime::from_timestamp_millis(population.as_of())
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let total: i64 = counts.iter().map(|(_, c)| c).sum();
     let per_world = counts

@@ -10,7 +10,7 @@
 //! | --- | --- | --- |
 //! | a contract's role | the static registry of the LAND, estate and NAME registrars per chain, then `shop.collections` (the collections mirror, only after a complete pass; on a network the collections index owns, only while it answers the read's purpose) | [`item_facts`], [`contract_role`] |
 //! | a collection item | `shop.items` (the items mirror, only after a complete pass; on an owned network, as for the role) | [`item_facts`] |
-//! | a signed trade | `shop.trades` (+ its typed asset rows) or the decoded calldata | [`signed_trade_from_trade_in`], [`signed_trade_from_sol`], [`decode_use_credits`] |
+//! | a signed trade | `shop.trades` (+ its typed asset rows) or the decoded calldata | [`signed_trade_from_trade_in`], [`decode_use_credits`] |
 //! | a NAME's registration | `DCLRegistrar.ownerOf(tokenId)` on the NAMEs chain | [`name_token_from_owner_call`] |
 //! | the CreditsManager's typed routes | the pinned deployment (docs/shop/CONTRACTS.md, "Addresses") | [`manager_routes`] |
 //!
@@ -20,8 +20,9 @@
 //! `acceptWithCoupon`, the CollectionStore `buy`, anything else is a custom
 //! call whose `data` the contract never decodes. Of those we decode one, the
 //! CollectionManager's `createCollection`
-//! ([`CustomEffect::CollectionPublication`]); every other is
-//! [`CustomEffect::Opaque`].
+//! ([`CustomEffect::CollectionPublication`]), and `execute` on dcl-one's own
+//! NAME executor ([`CustomEffect::NameRoute`], its route left to the relay
+//! guard); every other is [`CustomEffect::Opaque`].
 
 use std::sync::LazyLock;
 
@@ -36,7 +37,7 @@ use super::types::{
     ItemRecord, Lookup, ManaWei, SignedTrade, StoreItem, TokenRecord, TradeAsset, TradeAssetType,
     TradeCoupon, chain_id_column,
 };
-use crate::checkout::trade::{SolTrade, TradeIn};
+use crate::checkout::trade::TradeIn;
 use crate::evm::abi::{ItemToBuy, buyCall, executeOrderCall, offchain};
 use crate::market::catalogue::{self, NetworkState, Purpose};
 
@@ -494,21 +495,6 @@ pub fn signed_trade_from_trade_in(
     })
 }
 
-/// The broker's validated trade (its on-chain form) as the rule's signed trade.
-pub fn signed_trade_from_sol(trade: &SolTrade, venue: ContractRef) -> SignedTrade {
-    let asset = |a: &crate::checkout::trade::SolAsset| TradeAsset {
-        asset_type: TradeAssetType::from_code(a.assetType.try_into().unwrap_or(u64::MAX)),
-        contract: EvmAddress::new(a.contractAddress),
-        value: a.value,
-    };
-    SignedTrade {
-        venue,
-        signer: EvmAddress::new(trade.signer),
-        sent: trade.sent.iter().map(asset).collect(),
-        received: trade.received.iter().map(asset).collect(),
-    }
-}
-
 fn signed_trade_from_offchain(trade: &offchain::Trade, venue: ContractRef) -> SignedTrade {
     let asset = |a: &offchain::Asset| TradeAsset {
         asset_type: TradeAssetType::from_code(a.assetType.try_into().unwrap_or(u64::MAX)),
@@ -680,6 +666,14 @@ pub fn decode_use_credits(
             }
         } else {
             opaque()
+        }
+    } else if selector == EXECUTOR_EXECUTE_SELECTOR
+        && crate::credits::name_route::registry_executors(chain_id.0).contains(&target)
+    {
+        ExternalCall::Custom {
+            venue,
+            selector,
+            effect: CustomEffect::NameRoute,
         }
     } else if target == routes.collection_manager {
         if selector == crate::credits::publication::createCollectionCall::SELECTOR {

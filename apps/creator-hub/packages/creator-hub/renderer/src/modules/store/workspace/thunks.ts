@@ -84,6 +84,17 @@ const installForcedSdkUpdate = async (path: string) => {
   }
 };
 
+const updateUnguardedProtocol = async (path: string) => {
+  try {
+    await npm.updateUnguardedProtocol(path);
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'workspace', event: 'protocol-update' },
+      extra: { path },
+    });
+  }
+};
+
 export const installProject = createAsyncThunk(
   'npm/install',
   async ({ path, packages }: { path: string; packages?: string[] }, { dispatch }) => {
@@ -96,7 +107,10 @@ export const installProject = createAsyncThunk(
       });
       throw error;
     }
-    if (!packages) await installForcedSdkUpdate(path);
+    if (!packages) {
+      await installForcedSdkUpdate(path);
+      await updateUnguardedProtocol(path);
+    }
     await npm.getContextFiles(path);
     await dispatch(fetchSdkCommandsVersion(path));
   },
@@ -127,6 +141,19 @@ export const updatePackages = createAsyncThunk(
     );
     if (latestPackages.length === 0) return;
     await dispatch(installProject({ path: project.path, packages: latestPackages })).unwrap();
+  },
+);
+// Updates a scene whose SDK is known to be too old for the Bevy editor. The SDK is always part of
+// the install, beside whatever else the outdated check reported: that check can time out or skip a
+// commit build, and the scene still needs a newer SDK. A version the check found for the SDK wins.
+export const updateSdk = createAsyncThunk(
+  'workspace/updateSdk',
+  async (project: Project, { dispatch }) => {
+    const dependencyAvailableUpdates: DependencyState = {
+      [PACKAGES.SDK_PACKAGE]: { current: '', latest: 'latest' },
+      ...project.dependencyAvailableUpdates,
+    };
+    await dispatch(updatePackages({ ...project, dependencyAvailableUpdates })).unwrap();
   },
 );
 export const updateAvailableDependencyUpdates = createAsyncThunk(
@@ -197,8 +224,12 @@ export const runProject = createAsyncThunk(
     let dependencyAvailableUpdates: DependencyState = {};
 
     try {
-      if (hasNodeModules) await installForcedSdkUpdate(project.path);
-      else await dispatch(installProject({ path: project.path })).unwrap();
+      if (hasNodeModules) {
+        await installForcedSdkUpdate(project.path);
+        await updateUnguardedProtocol(project.path);
+      } else {
+        await dispatch(installProject({ path: project.path })).unwrap();
+      }
       dependencyAvailableUpdates = await workspace.getOutdatedPackages(project.path);
     } catch (error) {
       console.warn(

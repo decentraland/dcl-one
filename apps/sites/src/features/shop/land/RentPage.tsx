@@ -7,13 +7,14 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Button, CheckboxLabel, InputWebCreatorTools, Radio, Spinner } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
-import { chainLabel } from "@shop/model/chain";
-import { manaWei, type ManaWei } from "@shop/model/money";
+import { chainLabel, type ChainId } from "@shop/model/chain";
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
+import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
@@ -23,9 +24,14 @@ import { BackLink, LandTokenDetails, LandTokenHighlights, LandTokenMap } from ".
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
 import { erc20Abi, readContract, rpcReader, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { useTxWatch, type TxLook } from "../market/components/useTxWatch";
+import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
+import { RELOAD_IF_CANCELLED } from "../market/lib/tx";
+import { nonceKnown } from "@shop/market/lib/sent";
 import { Mana, shortDateText } from "./format";
 import { CREATOR_HUB_HREF } from "./ManageAsset";
 import {
+  DAY_MS,
   isOwnedBy,
   isRentalExecuted,
   isRentalOpen,
@@ -33,19 +39,19 @@ import {
   rentalEndDate,
   type RentalListing,
 } from "@shop/land/rentalTerms";
-import { acceptRentalListing, type RentalTxStage } from "./rentals";
+import { acceptRentalListing, lookAtRental, NOT_TAKEN, RentalUnavailableError, rentalsCanTake, type RentalTxStage } from "./rentals";
 import { fetchTiles, type TilesResult } from "./tiles";
-import { txOutcome, type TxOutcome } from "./txText";
+import { REVERTED, txOutcome, type TxOutcome } from "./txText";
 import { useLandWallet } from "./useLandWallet";
 import { useResource } from "./useResource";
 import "./land.css";
 
-const DAY_MS = 86_400_000;
 
 export function rentalOffer(rental: RentalListing, periodIndex: number | null, session: Parameters<typeof present>[1], now: number = Date.now()): PurchaseOffer {
   const asset = tokenAsset(rental.chainId, evmAddress(rental.contractAddress), rental.tokenId);
   const eligibility = present(restrictions("rental", "secondary", rental.chainId, false), session, rental.chainId);
   const period = periodIndex === null ? null : rental.periods[periodIndex];
+  const total = period ? parseManaWei(pricePerRent(period)) : null;
   const venue = evmAddress(landNetwork(rental.chainId).rentals);
   return {
     asset,
@@ -53,7 +59,8 @@ export function rentalOffer(rental: RentalListing, periodIndex: number | null, s
     sale: "secondary",
     bundle: false,
     eligibility,
-    quotes: period ? [{ method: "mana", amount: manaWei(pricePerRent(period)) }] : [],
+    // No quote for a total no contract can take, which a listing posted elsewhere may carry: it can't be rented.
+    quotes: total === null ? [] : [{ method: "mana", amount: total }],
     unavailable: [],
     settlement: [{ method: "mana", key: { method: "mana", chainId: rental.chainId, contract: venue, call: { kind: "one", asset } } }],
     available: null,
@@ -68,18 +75,29 @@ export type RentPageProps = {
   contractAddress?: string;
   tokenId?: string;
   now?: () => number;
-  timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
+  timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number }; watchMs?: number };
 };
 
 type Phase =
-  | { kind: "select" }
+  | { kind: "select"; note?: string }
   | { kind: "confirm" }
   | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
   | { kind: "done"; rental: RentalListing; txHash: string }
-  | { kind: "outcome"; outcome: TxOutcome; txHash: string | null };
+  /** Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing before it. */
+  | { kind: "pending"; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook> }
+  | { kind: "outcome"; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
+
+/** What was sent and is still confirming, while the page keeps looking at it. */
+const RENTAL_STILL_PENDING = "Your rental was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also leave: it goes on either way.";
+const RENT_APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was rented yet. We'll keep checking here, and you can finish your rental once it confirms.";
+const RENT_APPROVAL_CONFIRMED = "Your MANA approval confirmed. Press Rent to finish your rental.";
+const RENTAL_DROPPED = "Your rental was cancelled or replaced in your wallet. Nothing was rented.";
+const RENT_APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one.";
+const RENT_ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. Press Rent to finish your rental: your wallet will ask for the new one first.";
 
 const STAGE_TEXT: Record<RentalTxStage, string> = {
   checking: "Checking your MANA allowance…",
+  clearing: CLEARING_FIRST,
   "awaiting-approval": "Approve MANA for the Rentals contract in your wallet.",
   approving: "Waiting for the MANA approval to confirm…",
   "awaiting-confirmation": "Confirm the rental in your wallet.",
@@ -139,6 +157,29 @@ export default function RentPage(props: RentPageProps) {
       ? (signal) => readContract<bigint>(reader, landNetwork(chainId).mana, erc20Abi, "balanceOf", [wallet.account], signal)
       : null,
     [wallet.account, wallet.session.kind, chainId, reader],
+  );
+  // Unread, it doesn't hold the page: a rental reads it again before the wallet is asked anything.
+  const taken = useResource<{ id: string; can: boolean }>(
+    reader && rental && isRentalOpen(rental) ? async (signal) => ({ id: rental.id, can: await rentalsCanTake(reader, rental, signal) }) : null,
+    [reader, rental?.id, wallet.revision],
+  );
+  const pending = phase.kind === "pending" ? phase : null;
+  useTxWatch(
+    pending && pending.txHash,
+    () => pending!.look(),
+    (end) => {
+      if (!pending) return;
+      const { rented, txHash, clears } = pending;
+      if (end === "dropped") setPhase({ kind: "outcome", outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null });
+      else if (end === "reverted") setPhase({ kind: "outcome", outcome: REVERTED, txHash: rented ? txHash : null });
+      else if (rented) setPhase({ kind: "done", rental: rented, txHash });
+      else {
+        // The rental itself is the tenant's to confirm again: the LAND may have changed while the approval confirmed.
+        taken.reload();
+        setPhase({ kind: "select", note: clears ? RENT_ALLOWANCE_CLEARED : RENT_APPROVAL_CONFIRMED });
+      }
+    },
+    props.timing?.watchMs,
   );
 
   if (asset.status === "loading" && !result) {
@@ -209,18 +250,28 @@ export default function RentPage(props: RentPageProps) {
 
   const open = isRentalOpen(rental);
   const partOfEstate = d.kind === "parcel" && !!d.estate;
+  // A failed read keeps the answer before it, and a new one shows it meanwhile: only this listing's own counts.
+  const notTaken = taken.status !== "error" && taken.data?.id === rental?.id && taken.data?.can === false;
+  const unavailable =
+    d.kind === "estate" && d.parcels.length === 0
+      ? "This Estate has no parcels, so there is no land to rent."
+      : notTaken
+        ? NOT_TAKEN
+        : null;
   const isOwner = !!wallet.account && isOwnedBy({ chainId, contractAddress, tokenId, owner: result.nft.owner }, wallet.account, rental);
   const offer = rental ? rentalOffer(rental, periodIndex, wallet.session, now) : null;
+  const total = rental && periodIndex !== null ? pricePerRent(rental.periods[periodIndex]!) : null;
+  // What the contract can take of it: null for a total over uint256, which a listing posted elsewhere may carry.
+  const payable = parseManaWei(total);
   const view = !offer
     ? null
-    : periodIndex === null
+    : payable === null
       ? presentUnpriced(offer.eligibility)
       : presentPayment(offer, wallet.session, { manaBalance: balance.data != null ? (balance.data as ManaWei) : null });
   const manaOption = view?.options.find((o) => o.method === "mana") ?? null;
-  const total = rental && periodIndex !== null ? pricePerRent(rental.periods[periodIndex]!) : null;
   const wrongNetwork = !!wallet.provider && !wallet.onChain(chainId);
   const canRent =
-    open && !partOfEstate && !isOwner && periodIndex !== null && wallet.session.kind === "web3" && !!wallet.signer && !wrongNetwork && manaOption?.state.kind === "ready" && revalidation !== "checking";
+    open && !partOfEstate && !isOwner && !unavailable && periodIndex !== null && wallet.session.kind === "web3" && !!wallet.signer && !wrongNetwork && manaOption?.state.kind === "ready" && revalidation !== "checking";
 
   return (
     <div className="shop-landtoken shop-landtoken--rent" data-testid="land-rent-page">
@@ -247,22 +298,25 @@ export default function RentPage(props: RentPageProps) {
                 <p>
                   This is your LAND. <Link to={`${tokenHref}/manage`}>Manage its rental listing</Link>
                 </p>
+              ) : unavailable ? (
+                <p>
+                  {phase.kind === "outcome" ? phase.outcome.text : unavailable} <Link to={tokenHref}>See its page</Link>
+                </p>
               ) : rental ? (
                 <>
-                  <fieldset className="shop-land-periods" disabled={phase.kind === "renting"}>
+                  <fieldset className="shop-land-periods" disabled={phase.kind === "renting" || phase.kind === "pending"}>
                     <legend>Select a rental period</legend>
                     {rental.periods.map((p, i) => (
-                      <label key={`${p.minDays}-${p.maxDays}-${i}`}>
+                      <label key={`${p.minDays}-${p.maxDays}-${i}`} className="shop-land-period">
                         <span>
                           {p.maxDays} days
                           <small>
                             From {shortDateText(now)} to {shortDateText(now + p.maxDays * DAY_MS)} · <Mana wei={p.pricePerDay} suffix="/day" />
                           </small>
                         </span>
-                        <span>
-                          <Mana wei={pricePerRent(p)} />{" "}
-                          <input
-                            type="radio"
+                        <span className="shop-land-period__price">
+                          <Mana wei={pricePerRent(p)} />
+                          <Radio
                             name="shop-rent-period"
                             aria-label={`${p.maxDays} days`}
                             checked={periodIndex === i}
@@ -280,11 +334,11 @@ export default function RentPage(props: RentPageProps) {
               ) : null}
             </section>
 
-            {open && !partOfEstate && !isOwner && view ? (
+            {open && !partOfEstate && !isOwner && !unavailable && view ? (
               wallet.session.kind !== "web3" ? (
                 <ManaGuidance
                   guidance={view.guidance!}
-                  required={total !== null ? (total as ManaWei) : null}
+                  required={payable}
                   reasons={view.reasons}
                   item={{ name: result.nft.name, href: tokenHref }}
                   returnTo={here}
@@ -339,9 +393,12 @@ export default function RentPage(props: RentPageProps) {
                   ) : (
                     <p className="shop-land-page__sub">Select a period to see the total.</p>
                   )}
-                  {manaOption && manaOption.state.kind !== "ready" && total !== null ? (
+                  {total !== null && payable === null ? (
+                    <p role="status">This LAND can&apos;t be rented: its price is too large.</p>
+                  ) : manaOption && manaOption.state.kind !== "ready" && total !== null ? (
                     <p role="status">{manaOption.state.kind === "insufficientMana" ? "You don't have enough MANA to rent this LAND for that period." : optionStateText("mana", manaOption.state)}</p>
                   ) : null}
+                  {phase.kind === "select" && phase.note ? <p role="status">{phase.note}</p> : null}
                   {phase.kind === "select" ? (
                     <div className="shop-land-actions">
                       <Button size="md" onClick={() => setPhase({ kind: "confirm" })} disabled={!canRent}>
@@ -362,18 +419,21 @@ export default function RentPage(props: RentPageProps) {
                       }}
                       onConfirm={async (operator) => {
                         const provider = wallet.provider!;
+                        const tenant = wallet.signer!;
+                        const period = rental.periods[periodIndex]!;
                         let hash: string | null = null;
                         setPhase({ kind: "renting", stage: "checking", txHash: null });
                         try {
                           const out = await acceptRentalListing({
                             provider,
                             review: rentAttempts.begin(),
-                            account: wallet.signer!,
+                            account: tenant,
                             asset: { chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId ?? rental.id },
                             rental,
                             periodIndex,
                             operator,
-                            agreedWei: pricePerRent(rental.periods[periodIndex]!),
+                            agreedWei: pricePerRent(period),
+                            parcels: d.kind === "estate" ? d.parcels : undefined,
                             client: props.client,
                             reader: props.reader,
                             poll: props.timing?.poll,
@@ -383,8 +443,22 @@ export default function RentPage(props: RentPageProps) {
                           });
                           setPhase({ kind: "done", rental: out.rental, txHash: out.txHash });
                         } catch (e) {
+                          // What the page shows no longer holds: it is read again, so it doesn't offer the same rental.
+                          if (e instanceof RentalUnavailableError) {
+                            taken.reload();
+                            asset.reload();
+                          }
                           const outcome = txOutcome(e);
-                          setPhase({ kind: "outcome", outcome, txHash: hash });
+                          if (outcome.kind !== "pending") return setPhase({ kind: "outcome", outcome, txHash: hash });
+                          const { txHash, clears } = outcome;
+                          const { rentals } = landNetwork(chainId);
+                          const look = () =>
+                            hash
+                              ? lookAtRental(rental, txHash, tenant, period.maxDays)
+                              : clears
+                                ? lookAtClearing(chainId as ChainId, txHash, tenant, rentals)
+                                : lookAtApproval(chainId as ChainId, txHash, tenant, rentals, pricePerRent(period));
+                          setPhase({ kind: "pending", txHash, rented: hash ? rental : null, clears, look });
                         }
                       }}
                     />
@@ -393,6 +467,15 @@ export default function RentPage(props: RentPageProps) {
                     <p role="status" aria-live="polite">
                       {STAGE_TEXT[phase.stage]}
                     </p>
+                  ) : null}
+                  {pending ? (
+                    <div className="shop-land-note shop-land-note--warn" role="status">
+                      <Spinner variant="light" size={24} label="Checking with the network" />
+                      <p>{(pending.rented ? RENTAL_STILL_PENDING : RENT_APPROVAL_STILL_PENDING) + (nonceKnown(pending.txHash) ? "" : RELOAD_IF_CANCELLED)}</p>
+                      <a href={txHref(chainId, pending.txHash)} target="_blank" rel="noreferrer">
+                        View transaction
+                      </a>
+                    </div>
                   ) : null}
                   {phase.kind === "outcome" ? (
                     <div className={`shop-land-note ${phase.outcome.kind === "failed" ? "shop-land-note--error" : "shop-land-note--warn"}`} role={phase.outcome.kind === "failed" ? "alert" : "status"}>
@@ -407,7 +490,12 @@ export default function RentPage(props: RentPageProps) {
                           Try again
                         </Button>
                       ) : null}
-                      {phase.outcome.kind === "indexing" || phase.outcome.kind === "pending" ? (
+                      {phase.outcome.kind === "failed" && !phase.outcome.retry ? (
+                        <Button size="sm" variant="secondary" onClick={() => setPhase({ kind: "select" })}>
+                          Back to the periods
+                        </Button>
+                      ) : null}
+                      {phase.outcome.kind === "indexing" ? (
                         <Button size="sm" variant="secondary" onClick={asset.reload}>
                           Refresh
                         </Button>
@@ -454,7 +542,7 @@ function ConfirmRent({
     const frac = (total % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, "");
     return frac ? `${whole}.${frac}` : whole.toString();
   })();
-  const priceMatches = price.trim() !== "" && Number(price) === Number(totalText);
+  const priceMatches = parseTypedMana(price) === total;
   const operatorValid = /^0x[0-9a-fA-F]{40}$/.test(operator) && !/^0x0{40}$/.test(operator);
   return (
     <form
@@ -469,32 +557,22 @@ function ConfirmRent({
         <Mana wei={total} />.
       </p>
       <p>Please re-enter the price and the address who will have the operator permission to operate the LAND:</p>
-      <label>
-        Price (MANA)
-        <input className="shop-land-input" inputMode="decimal" placeholder={totalText} value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))} />
-      </label>
-      <label>
-        Operator address
-        <input
-          className="shop-land-input"
-          value={operator}
-          disabled={self}
-          aria-invalid={!operatorValid}
-          onChange={(e) => setOperator(e.target.value.trim())}
-        />
-        {!operatorValid ? <small role="alert">Please insert a valid address</small> : null}
-      </label>
-      <label className="shop-land-check">
-        <input
-          type="checkbox"
-          checked={self}
-          onChange={() => {
-            setSelf((s) => !s);
-            setOperator(self ? "" : account);
-          }}
-        />{" "}
-        I will be the operator of this LAND
-      </label>
+      <InputWebCreatorTools label="Price (MANA)" inputMode="decimal" placeholder={totalText} value={price} error={typedManaProblem(price)} onChange={(e) => setPrice(e.target.value)} />
+      <InputWebCreatorTools
+        label="Operator address"
+        value={operator}
+        disabled={self}
+        error={operatorValid ? undefined : "Please insert a valid address"}
+        onChange={(e) => setOperator(e.target.value.trim())}
+      />
+      <CheckboxLabel
+        label="I will be the operator of this LAND"
+        checked={self}
+        onCheckedChange={(on) => {
+          setSelf(on);
+          setOperator(on ? account : "");
+        }}
+      />
       <div className="shop-land-actions">
         <Button size="md" type="submit" disabled={!priceMatches || !operatorValid}>
           Confirm

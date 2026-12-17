@@ -124,6 +124,20 @@ CREATE TABLE explore.place (
 
 CREATE INDEX place_world_name_col_idx ON explore.place (lower(world_name));
 CREATE INDEX place_fetched_at_idx ON explore.place (fetched_at);
+-- The rows derived from this node's scenes (places/derive.rs): the derive's
+-- prune, the POI sync and the places mirror's retirement of them read these,
+-- not a scan of every mirrored row. Not partial: the planner uses an
+-- expression's statistics only from a non-partial index, and without them it
+-- takes `raw->>'source' = 'content'` for 0.5% of the rows. On a node that
+-- derives every scene (nearly every row) a partial index then won the
+-- derive's primary-key reads. Built concurrently
+-- (schema_migrate::CONCURRENT_INDEXES).
+CREATE INDEX place_source_fetched_idx ON explore.place ((raw->>'source'), fetched_at);
+-- The local rows an older binary left 'upstream' (places/mirror.rs
+-- RECLAIM_LOCAL, at every mirror pass, retirement and sweep): normally none.
+-- Built concurrently (schema_migrate::CONCURRENT_INDEXES).
+CREATE INDEX place_local_upstream_idx ON explore.place (id)
+    WHERE raw->>'local' = 'true' AND origin = 'upstream';
 CREATE INDEX place_positions_path_gin ON explore.place USING gin ((raw->'positions') jsonb_path_ops);
 
 -- No index on base_position: the destinations feed probes road_positions by
@@ -148,13 +162,16 @@ CREATE INDEX place_like_score_world_updated_idx ON explore.place
 -- `textsearch @@ to_tsquery(...)` of a searched list (query.rs build_where_from).
 CREATE INDEX place_textsearch_gin ON explore.place USING gin (textsearch);
 -- `LOWER(COALESCE(raw->>'owner', creator_address)) = $1` of an owner-filtered
--- list: the served owner is the document's, else the deployer's.
+-- list: the served owner is the document's (a derived place's is the owner
+-- its scene names, else its signed deployer), else the row's creator.
 CREATE INDEX place_owner_idx ON explore.place (LOWER(COALESCE(raw->>'owner', creator_address)));
 -- The creator filter of a list (query.rs CREATOR_FILTER_EXPRS), a BitmapOr
--- over the three: the row's column (a derived place's deployer, a mirrored
--- place's owner, else its creator), the creator a derived place's scene.json
--- names, and a mirrored place's own creator_address. Without them each leg
--- reads every row's document.
+-- over the three: the row's column (the creator a derived place's scene
+-- names, else its signed deployer; a mirrored place's owner, else its
+-- creator), a derived place's metadata_creator (the creator its scene names,
+-- NULL when it names none), and the document's own creator_address (a
+-- mirrored place's creator; a derived document repeats its column). Without
+-- them each leg reads every row's document.
 CREATE INDEX place_creator_idx ON explore.place (LOWER(creator_address));
 CREATE INDEX place_metadata_creator_idx ON explore.place (LOWER(raw->>'metadata_creator'));
 CREATE INDEX place_raw_creator_idx ON explore.place (LOWER(raw->>'creator_address'));
@@ -237,6 +254,19 @@ CREATE TABLE explore.world_place_updates (
 );
 
 CREATE INDEX world_place_updates_oldest_idx ON explore.world_place_updates (queued_at, world_name);
+
+-- An operator's request for a full derive pass now. A request raises
+-- requested_generation; the leased places-derive job acknowledges the
+-- generation a successful pass read before it started. Only table creation
+-- seeds the row.
+CREATE TABLE explore.place_derive_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    requested_generation bigint NOT NULL DEFAULT 0 CHECK (requested_generation >= 0),
+    completed_generation bigint NOT NULL DEFAULT 0 CHECK (completed_generation >= 0 AND completed_generation <= requested_generation),
+    requested_at timestamp without time zone,
+    completed_at timestamp without time zone
+);
+INSERT INTO explore.place_derive_control (singleton) VALUES (true);
 
 -- The read surface for every place/world query: the mirrored leg and the local leg.
 CREATE VIEW explore.place_indexed AS
@@ -482,6 +512,7 @@ CREATE TABLE explore.event (
     -- 'upstream': the mirror's row, whose own fields are never edited here;
     -- 'local': created on this node (events/moderation.rs create_as).
     origin          text NOT NULL DEFAULT 'upstream',
+    recurrence_checked_at timestamp without time zone,
     CONSTRAINT event_origin_known CHECK (origin IN ('upstream', 'local'))
 );
 
@@ -687,9 +718,9 @@ CREATE TABLE explore.seen_nonces (
     expires_at bigint NOT NULL,
     PRIMARY KEY (signer, nonce)
 );
--- The replay store's expiry sweep (`explore-nonce-sweep`, every 5 min):
--- `DELETE FROM explore.seen_nonces WHERE expires_at < $1`; the PK serves the
--- replay probe.
+-- The `explore-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX idx_seen_nonces_expires ON explore.seen_nonces (expires_at);
 
 -- ── mirror cursors and pass markers ────────────────────────────────────────
@@ -1267,10 +1298,14 @@ CREATE TABLE explore.satellite_region (
 );
 
 -- The genesis WorldManifest.json served at /world-manifest.json
--- (src/explore/api/world_manifest.rs), mirrored verbatim from
--- WORLD_MANIFEST_UPSTREAM_URL by the `world-manifest` pass. One row; a body
--- that is not an object of occupied/roads/empty arrays with at least one
--- occupied parcel never replaces it (the old timer's jq gate).
+-- (explore/src/api/world_manifest.rs). One row and one writer: with
+-- WORLD_MANIFEST_UPSTREAM_URL the `world-manifest` pass copies it verbatim
+-- (etag and last_modified are that upstream's validators), without it the
+-- `explorer-world-manifest` job computes it from content.active_pointers and
+-- explore.road_positions (no validators). A body that is not an object of
+-- occupied/roads/empty arrays with at least one occupied parcel never
+-- replaces it (the old timer's jq gate), and a node with no occupied parcel
+-- holds no row.
 CREATE TABLE explore.world_manifest (
     id              smallint PRIMARY KEY,
     blob_cid        text NOT NULL,
@@ -1327,8 +1362,9 @@ CREATE TABLE explore.opensea_nft (
     CONSTRAINT opensea_nft_token_digits CHECK (token_id ~ '^[0-9]{1,78}$'),
     CONSTRAINT opensea_nft_source_known CHECK (source IN ('local', 'cryptokitties', 'chain', 'fallback'))
 );
--- The hourly expiry job's `DELETE ... WHERE ctid IN (SELECT ctid ... WHERE
--- resolved_at < $1 LIMIT 1000)` (rows past twice the freshness window).
+-- On acquisition and hourly thereafter, `opensea-cache-expiry` selects rows
+-- past twice the freshness window, skipping locked rows and rechecking
+-- resolved_at on deletion. Each pass deletes up to 50 batches of 1,000.
 CREATE INDEX opensea_nft_resolved_at_idx ON explore.opensea_nft (resolved_at);
 
 -- A sparse removal outbox. Catalogue triggers preserve the place context before
@@ -1364,7 +1400,7 @@ CREATE TABLE explore.place_removal_state (
 -- Seed only when these objects are first created (schema_migrate's normal
 -- object seed rule), so an existing disabled catalogue is reconciled once.
 INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions, notify)
-SELECT id, CASE WHEN world THEN COALESCE(raw->>'owner', creator_address) ELSE raw->>'owner' END, world, world_name, base_position,
+SELECT id, CASE WHEN world THEN COALESCE(raw->>'owner', creator_address) WHEN raw ? 'deployer' THEN raw->>'deployer' ELSE raw->>'owner' END, world, world_name, base_position,
        COALESCE(raw->'positions', jsonb_build_array(base_position)), false
 FROM (
     SELECT DISTINCT ON (id) * FROM (
@@ -1422,7 +1458,12 @@ BEGIN
         -- (admin_grants) are frozen; maintenance checks those granters later.
         -- Read through MVCC without taking admin locks after catalogue locks.
         INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions, admin_keys, admin_grants, recipients, notify)
-        VALUES (place_key, CASE WHEN snapshot.world THEN COALESCE(snapshot.raw->>'owner', snapshot.creator_address) ELSE snapshot.raw->>'owner' END,
+        -- A derived Genesis place records its signed deployer (`raw.deployer`,
+        -- written by the derive pass alone): its `raw.owner` can be whatever
+        -- the scene's metadata names. A row without the key keeps `raw.owner`.
+        VALUES (place_key, CASE WHEN snapshot.world THEN COALESCE(snapshot.raw->>'owner', snapshot.creator_address)
+                                WHEN snapshot.raw ? 'deployer' THEN snapshot.raw->>'deployer'
+                                ELSE snapshot.raw->>'owner' END,
             snapshot.world, snapshot.world_name, snapshot.base_position, COALESCE(snapshot.raw->'positions', jsonb_build_array(snapshot.base_position)), event_admin_keys,
             COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_array(lower(btrim(admin_address)), lower(btrim(added_by))))
                       FROM social.scene_admins WHERE active AND snapshot.world AND place_id = ANY(event_admin_keys)), '[]'::jsonb),
@@ -1442,3 +1483,16 @@ CREATE TRIGGER place_removal_capture AFTER INSERT OR UPDATE OR DELETE ON explore
 FOR EACH ROW EXECUTE FUNCTION explore.capture_place_removal();
 CREATE TRIGGER local_world_removal_capture AFTER INSERT OR UPDATE OR DELETE ON explore.place_world_local
 FOR EACH ROW EXECUTE FUNCTION explore.capture_place_removal();
+
+CREATE TRIGGER satellite_region_projection_insert
+    AFTER INSERT ON explore.satellite_region REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('satellite', 'cx,cy,variant,blob_cid');
+CREATE TRIGGER satellite_region_projection_update
+    AFTER UPDATE ON explore.satellite_region REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('satellite', 'cx,cy,variant,blob_cid');
+CREATE TRIGGER satellite_region_projection_delete
+    AFTER DELETE ON explore.satellite_region REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('satellite', 'cx,cy,variant,blob_cid');
+CREATE TRIGGER satellite_region_projection_truncate
+    AFTER TRUNCATE ON explore.satellite_region
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('satellite', 'cx,cy,variant,blob_cid');

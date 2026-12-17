@@ -428,6 +428,54 @@ fn metadata_json(address: &str, place_id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let photo = image(
+        &owner,
+        &hash_bytes_v1(b"image"),
+        &hash_bytes_v1(b"thumb"),
+        false,
+        "",
+    );
+    let mut db = s.db().clone();
+    db.insert_image_within_limit(&photo, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    db.attach_photo_receipt(|_, _, _, _, _| {
+        Box::pin(async { Err(sqlx::Error::Protocol("receipt unavailable".into())) })
+    });
+    assert!(db.publish_ranking(photo.id).await.is_err());
+    assert!(events_of(&s, &owner).await.is_empty());
+    db.attach_photo_receipt(|conn, id, event, address, created| {
+        Box::pin(async move {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM camera_reel.photo_events WHERE id=$1 AND photo_id=$2
+             AND user_address=$3 AND created_at=$4 AND kind='photo-taken')",
+            )
+            .bind(event)
+            .bind(id)
+            .bind(address)
+            .bind(created.and_utc())
+            .fetch_one(conn)
+            .await?;
+            assert!(found);
+            Ok(())
+        })
+    });
+    db.publish_ranking_before(photo.id, Some(Instant::now() + Duration::from_secs(3)))
+        .await
+        .unwrap();
+    db.attach_photo_receipt(|_, _, _, _, _| panic!("duplicate receipt"));
+    db.publish_ranking(photo.id).await.unwrap();
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
+#[tokio::test]
 async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomplete_blobs() {
     let Some(mut s) = scratch(Settings::new(API_URL)).await else {
         return;
@@ -1624,6 +1672,11 @@ async fn keyset_pages_walk_the_offset_order_and_end_with_none() {
     }
     assert_eq!(walked, by_offset, "the keyset walk is the offset order");
     assert_eq!(pages, 3, "2 + 2 + 1: the short last page ends the walk");
+    let exact = db
+        .get_user_images_page(&a, &Page::After(None), 5, true)
+        .await
+        .unwrap();
+    assert_eq!((exact.images.len(), exact.next), (5, Some(None)));
     let p = db
         .get_user_images_page(&a, &Page::After(None), 0, true)
         .await
@@ -4016,11 +4069,28 @@ async fn retention_deletes_only_events_past_thirty_days() {
         .unwrap();
         ids.push((days, id));
     }
+    // A slow reader keeps its snapshot even as retention removes old events.
+    let mut reader = s.db().pool().begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let before = crate::events::read_after(&mut *reader, ids[0].1 - 1, 4)
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 4);
     let deleted =
         crate::events::delete_expired(s.db().pool(), chrono::Utc::now() - crate::events::RETENTION)
             .await
             .unwrap();
     assert!(deleted >= 2);
+    assert_eq!(
+        crate::events::read_after(&mut *reader, ids[0].1 - 1, 4)
+            .await
+            .unwrap(),
+        before
+    );
+    reader.commit().await.unwrap();
     let left: Vec<i64> = events_of(&s, &owner)
         .await
         .into_iter()

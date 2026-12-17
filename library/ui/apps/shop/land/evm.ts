@@ -6,6 +6,9 @@
 // node's read-only JSON-RPC relay (`/rpc/{network}`); writes always go through the buyer's wallet,
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
+import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
+import { bounded, READ_TIMEOUT_MS } from "../../../../web-core/bounded";
+import { learnNonce, nonceUsed, noteSent, type Ask } from "@shop/market/lib/sent";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
@@ -19,6 +22,7 @@ export type { ChainReader };
 
 export const erc721Abi = parseAbi([
   "function ownerOf(uint256 tokenId) view returns (address)",
+  "function getApproved(uint256 tokenId) view returns (address)",
   "function isApprovedForAll(address owner, address operator) view returns (bool)",
   "function setApprovalForAll(address operator, bool approved)",
   "function transferFrom(address from, address to, uint256 tokenId)",
@@ -28,36 +32,43 @@ export { erc20Abi };
 
 type RpcResponse = { result?: unknown; error?: { code?: number; message?: string } };
 
+type ReadMethod = "eth_call" | "eth_getTransactionReceipt" | "eth_getBlockByNumber";
+
 let rpcId = 0;
 
 /** The relay's network names (src/ops/rpc: `POST /rpc/{network}`). */
 const RPC_NETWORK: Record<number, string> = { 1: "mainnet", 11155111: "sepolia", 137: "polygon", 80002: "amoy" };
 
 /** Reads through the node's read-only JSON-RPC relay for `chainId` (rpc.decentraland.org's contract). */
-export function rpcReader(chainId: number, opts: { base?: string; fetchImpl?: typeof fetch } = {}): ChainReader {
+export function rpcReader(chainId: number, opts: { base?: string; fetchImpl?: typeof fetch } = {}): ChainReader & { request(method: ReadMethod, params: unknown[], signal?: AbortSignal): Promise<unknown> } {
   const network = RPC_NETWORK[chainId];
   if (!network) throw new RangeError(`No read relay for chain ${chainId}`);
   const url = `${catalystBase(opts.base)}/rpc/${network}`;
   const doFetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  async function request(method: ReadMethod, params: unknown[], signal?: AbortSignal): Promise<unknown> {
+    const res = await doFetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
+      signal,
+    });
+    if (!res.ok) {
+      // The unread body is released, not left holding the connection; a stream that already failed can't
+      // be, and that mustn't replace the status.
+      void res.body?.cancel().catch(() => {});
+      throw new Error(`The chain reader answered ${res.status}`);
+    }
+    const body = (await res.json()) as RpcResponse;
+    if (body.error) throw new Error(body.error.message ?? "The chain read failed");
+    return body.result;
+  }
   return {
     chainId,
+    request,
     async call(to, data, signal) {
-      const res = await doFetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "eth_call", params: [{ to, data }, "latest"] }),
-        signal,
-      });
-      if (!res.ok) {
-        // The unread body is released, not left holding the connection; a stream that already failed can't
-        // be, and that mustn't replace the status.
-        void res.body?.cancel().catch(() => {});
-        throw new Error(`The chain reader answered ${res.status}`);
-      }
-      const body = (await res.json()) as RpcResponse;
-      if (body.error) throw new Error(body.error.message ?? "The chain read failed");
-      if (typeof body.result !== "string" || !body.result.startsWith("0x")) throw new Error("The chain read returned no data");
-      return body.result as Hex;
+      const result = await request("eth_call", [{ to, data }, "latest"], signal);
+      if (typeof result !== "string" || !result.startsWith("0x")) throw new Error("The chain read returned no data");
+      return result as Hex;
     },
   };
 }
@@ -82,10 +93,16 @@ export class TxRevertedError extends Error {
   }
 }
 
-/** The transaction was handed to the network but has not confirmed within the wait: it may still land. */
+/**
+ * The transaction was handed to the network but has not confirmed within the wait: it may still land. `clears`: it is the
+ * clearing of an earlier allowance, so the new one is still to be approved.
+ */
 export class TxPendingError extends Error {
   override name = "TxPendingError";
-  constructor(readonly txHash: string) {
+  constructor(
+    readonly txHash: string,
+    readonly clears = false,
+  ) {
     super("The transaction is still pending.");
   }
 }
@@ -115,8 +132,16 @@ export async function sendTransaction(provider: Eip1193Provider, tx: TxRequest):
   assertReviewLive(tx.review);
   const hash = await provider.request({ method: "eth_sendTransaction", params: [params] });
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet returned no transaction hash.");
+  noteSent(hash, tx.from);
+  void learnNonce(asking(provider), hash);
   return hash;
 }
+
+/** The chain's answers through the wallet's own node, which knows what it just sent. */
+const asking =
+  (provider: Eip1193Provider): Ask =>
+  (method, params) =>
+    provider.request({ method, params });
 
 export class AccountChangedError extends Error {
   override name = "AccountChangedError";
@@ -158,16 +183,39 @@ export async function waitForReceipt(
       if (status === 1) return;
       throw new TxRevertedError(hash);
     }
+    void learnNonce(asking(provider), hash);
     if (now() >= deadline) throw new TxPendingError(hash);
     await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? 3000));
   }
 }
 
-export type ApprovalStage = "checking" | "awaiting-approval" | "approving";
+/** `clearing`: the wallet is asked to take an earlier allowance to zero, and it is waited for. */
+export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "approving";
+
+/**
+ * The approval each owner sent for each spender whose end this page hasn't seen. While it may still mine, another one isn't
+ * asked for: behind it, it would change one allowance into another and revert on Ethereum. It lives in this page's memory.
+ */
+const unconfirmedApprovals = new Map<string, { hash: string; clears: boolean }>();
+
+export function resetUnconfirmedAllowancesForTests(): void {
+  unconfirmedApprovals.clear();
+}
+
+/** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
+export async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolean> {
+  // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
+  const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, READ_TIMEOUT_MS).catch(() => otherwise);
+  const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
+  return receipt != null || answered(nonceUsed(asking(provider), hash), false);
+}
 
 /**
  * Makes sure `spender` may pull `required` of `token` from `owner`: skips a sufficient allowance, else
- * asks the wallet for one approval of exactly `required` and waits for it.
+ * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
+ * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`. While one it sent
+ * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing. The allowance says that it ended
+ * too (`tookEffect`).
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -186,19 +234,45 @@ export async function ensureAllowance(
 ): Promise<string | null> {
   const reader = opts.reader ?? walletReader(provider, opts.chainId);
   opts.onStage?.("checking");
+  const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
+  const earlier = unconfirmedApprovals.get(key);
+  const ended = !earlier || (await hasEnded(provider, earlier.hash));
+  const settled = async (hash: string, clears: boolean) => {
+    unconfirmedApprovals.set(key, { hash, clears });
+    try {
+      await waitForReceipt(provider, hash, opts.wait);
+    } catch (e) {
+      if (e instanceof TxPendingError) throw new TxPendingError(hash, clears);
+      unconfirmedApprovals.delete(key);
+      throw e;
+    }
+    unconfirmedApprovals.delete(key);
+  };
   const allowance = await readContract<bigint>(reader, opts.token, erc20Abi, "allowance", [opts.owner, opts.spender]);
+  if (earlier && !ended && !tookEffect(opts.chainId, earlier.clears, allowance)) {
+    // What an unfinished clearing is about to take away covers nothing.
+    if (!earlier.clears && allowance >= opts.required) return null;
+    throw new TxPendingError(earlier.hash, earlier.clears);
+  }
+  unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
-  opts.onStage?.("awaiting-approval");
-  const hash = await sendTransaction(provider, {
-    chainId: opts.chainId,
-    from: opts.owner,
-    to: opts.token,
-    data: encodeCall(erc20Abi, "approve", [opts.spender, opts.required]),
-    review: opts.review,
-  });
-  opts.onStage?.("approving");
-  await waitForReceipt(provider, hash, opts.wait);
-  return hash;
+  const approve = (amount: bigint) =>
+    sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review });
+  const clears = clearsFirst(opts.chainId, allowance);
+  if (clears) {
+    opts.onStage?.("clearing");
+    await settled(await approve(0n), true);
+  }
+  try {
+    opts.onStage?.("awaiting-approval");
+    const hash = await approve(opts.required);
+    opts.onStage?.("approving");
+    await settled(hash, false);
+    return hash;
+  } catch (e) {
+    // One still confirming says so with its own hash.
+    throw clears && !(e instanceof TxPendingError) ? new AllowanceClearedError(e) : e;
+  }
 }
 
 /** Makes sure `operator` may move every token of `registry` the owner holds (ERC-721 setApprovalForAll). */

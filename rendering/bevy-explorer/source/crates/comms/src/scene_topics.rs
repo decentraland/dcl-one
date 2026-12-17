@@ -4,7 +4,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_console::ConsoleCommand;
 use common::{
-    rpc::{RpcCall, RpcCallEvent, RpcOrigin, RpcStreamSender},
+    rpc::{PeerMessage, RpcCall, RpcCallEvent, RpcOrigin, RpcStreamSender},
     sets::SceneSets,
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
@@ -70,7 +70,7 @@ impl Plugin for SceneTopicsRoutingPlugin {
 #[derive(Component)]
 struct SceneTopicInbox {
     hash: String,
-    sender: RpcStreamSender<(String, Vec<u8>)>,
+    sender: RpcStreamSender<PeerMessage>,
 }
 
 /// Whether a scene's publish is a topic message within the size limit. The scene runtime is
@@ -139,7 +139,7 @@ impl SceneTopicRouter<'_, '_> {
                         .iter()
                         .map(|(scene, inbox)| (scene, inbox.hash.as_str(), &inbox.sender)),
                     scene_hash,
-                    || (sender, payload),
+                    || PeerMessage::new(sender, payload),
                 )
             })
             .flatten();
@@ -225,7 +225,7 @@ mod tests {
         app
     }
 
-    fn spawn_inbox(app: &mut App, hash: &str) -> common::rpc::RpcStreamReceiver<(String, Vec<u8>)> {
+    fn spawn_inbox(app: &mut App, hash: &str) -> common::rpc::RpcStreamReceiver<PeerMessage> {
         let (sender, receiver) = RpcStreamSender::channel_with_capacity(8);
         app.world_mut().spawn(SceneTopicInbox {
             hash: hash.to_owned(),
@@ -252,7 +252,7 @@ mod tests {
         deliver(&mut app, "bafyscene", vec![1, 0, b't']);
         assert_eq!(
             live.try_recv().unwrap(),
-            ("0x1".to_owned(), vec![1, 0, b't'])
+            PeerMessage::new("0x1", vec![1, 0, b't'])
         );
         let traffic = app.world().resource::<SceneMessageTraffic>();
         assert_eq!((traffic.received, traffic.receive_dropped), (1, 0));

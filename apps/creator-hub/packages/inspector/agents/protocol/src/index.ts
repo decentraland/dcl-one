@@ -5,7 +5,7 @@
  *
  * A standalone, dependency-free package (`@dcl/inspector-bevy-protocol`) both
  * sides depend on via `file:` — so neither reaches into the other's source. It
- * MUST stay pure types + constants with ZERO imports: the two sides build with
+ * MUST stay types, constants and pure functions with ZERO imports: the two sides build with
  * different toolchains/SDKs, and only a dependency-free module resolves + bundles
  * cleanly in both (the same reason bevy-editor keeps its bus protocol in a
  * pure-types `@dcl-editor/contract`). Vectors are plain `{x,y,z}`, entity ids are
@@ -14,6 +14,17 @@
 
 /** The BroadcastChannel name both sides open. */
 export const EDITOR_BUS_CHANNEL = 'dcl-editor-bus';
+
+/**
+ * Whether a `/scene_stats` reply says the engine has frozen the scene. It reports
+ * `status: blocked({"frozen", "gltfs loading"})`, one set of reasons, while frozen,
+ * and `status: running` otherwise. Both sides wait on this reading: the agent after
+ * a reload, the inspector after the first load.
+ */
+export function isFrozenSceneStatus(stats: string): boolean {
+  const blocked = /status:\s*blocked\(([^)]*)\)/i.exec(stats);
+  return blocked !== null && /"frozen"/i.test(blocked[1]);
+}
 
 /** A plain position on the wire (no engine vector type). */
 export interface BusVec3 {
@@ -68,7 +79,8 @@ export interface SpawnArea {
   // Babylon editor. Omitted/0 when there's no camera target.
   facingY?: number;
   // The spawn point's camera target (scene-local), drawn as its own marker nested
-  // under the spawn in the tree. Omitted when the spawn has no camera target.
+  // under the spawn in the tree. Sent only for the selected spawn point (the
+  // Babylon editor shows no other), and omitted when it has no camera target.
   cameraTarget?: BusVec3;
   // The spawn point's index in the scene metadata — so a viewport click on this
   // area's avatar/target markers can select the right spawn point / target.
@@ -103,6 +115,19 @@ export type BusActivity =
   | { kind: 'pointerTarget'; entity: number; point?: BusVec3; meshName?: string }
   | { kind: 'sceneClick'; entity: number; point?: BusVec3; meshName?: string }
   | { kind: 'playerMove'; position: BusVec3 };
+
+/**
+ * An NPC (an entity with AvatarShape). The engine gives a scene's avatars no collider, so the
+ * agent puts an invisible pointer box over each one and reports a click on it as a pick of
+ * `entity`. The pose is the entity's world pose, composed down its whole parent chain, and
+ * scene-local (the agent adds the scene offset).
+ */
+export interface AvatarHitbox {
+  entity: number;
+  position: BusVec3;
+  rotation: BusQuat;
+  scale: BusVec3;
+}
 
 /**
  * agent → inspector (`to: 'page'`). Viewport interaction results:
@@ -170,13 +195,15 @@ export type AgentToPage =
   // this once its bus is wired so the host can (re)send that state. Also fires
   // after an engine reboot (#1369/#1376), which restarts the agent.
   | { kind: 'editor-ready' }
-  // A Stop/reset (`reset-scene`) finished: the reloaded scene has been re-pinned
-  // and re-frozen (or the agent gave up after its retries — `ok:false`). Until
-  // this arrives the reloaded scene isn't pinned, so unfreeze/play targets nothing
-  // (#1420 false-play) and the editor overrides / animation pause aren't replayed
-  // (#1421 anims run a few frames). The host waits for this to re-enable Play and
+  // A Stop/reset (`reset-scene`) or a hot reload (`reload-scene`) finished: the
+  // reloaded scene has been re-pinned and re-frozen (or the agent gave up after its
+  // retries — `ok:false`). Until this arrives the reloaded scene isn't pinned, so
+  // unfreeze/play targets nothing (#1420 false-play) and the editor overrides /
+  // animation pause aren't replayed (#1421 anims run a few frames). The host waits for this to re-enable Play and
   // to reconcile overrides, instead of guessing with a fixed timeout.
-  | { kind: 'reset-complete'; ok: boolean }
+  // `id`: the `reset-scene` or `reload-scene` it answers. `reloaded: false`: the
+  // scene was not reloaded.
+  | { kind: 'reset-complete'; ok: boolean; id?: number; reloaded?: boolean }
   // The inspected scene logged a runtime error (a throw in main()/a system — the
   // engine records it as a SceneError). The agent polls the scene logs and reports
   // each NEW error so the host can notify the user and stop the scene (#1448).
@@ -280,17 +307,24 @@ export type PageToScene =
   // so the agent needs this to turn scene-local positions into engine-world ones.
   // Sent when the agent reports `editor-ready` and whenever the base changes.
   | { kind: 'set-scene-base'; base: { x: number; y: number } }
-  // Draw the scene's spawn AREAS (#1374): a translucent box per spawn point,
-  // always visible, so the user sees where the avatar can spawn (incl. ranges and
-  // multiple points). The inspector recomputes + resends the full set whenever the
-  // scene's spawnPoints metadata changes; an empty array clears them.
-  | { kind: 'set-spawn-areas'; areas: SpawnArea[] }
+  // Draw the scene's spawn AREAS (#1374): a translucent box per spawn point, so
+  // the user sees where the avatar can spawn (incl. ranges and multiple points).
+  // The inspector recomputes + resends the full set whenever the scene's
+  // spawnPoints metadata, the spawn selection or the run state changes; an empty
+  // array clears them. `shown` is false while the scene is not stopped (it plays,
+  // is paused, or a Play waits on a reload): the agent then draws nothing but
+  // keeps the areas, for the Stop teleport to the default spawn.
+  | { kind: 'set-spawn-areas'; areas: SpawnArea[]; shown: boolean }
   // Draw a placeholder marker for each entity whose GltfContainer asset is
   // missing/invalid (#1465), so a broken asset is visible in the viewport even
   // when deselected. The inspector recomputes + resends the full set whenever a
   // GltfContainer, its transform, or the asset catalog changes; an empty array
   // clears the markers.
   | { kind: 'set-broken-assets'; assets: BrokenAsset[] }
+  // Make the scene's NPCs clickable in the viewport (see AvatarHitbox). The inspector resends
+  // the full set when an AvatarShape, a transform or a Hide toggle changes, and sends an empty
+  // one while the scene runs, so a running scene's NPCs are not picked.
+  | { kind: 'set-avatar-hitboxes'; hitboxes: AvatarHitbox[] }
   // Freeze (`frozen: true`) or run (`false`) the inspected scene. Frozen = the
   // scene stops ticking (no SDK7 systems / timers / onUpdate) so it's a static
   // subject to edit; the editor agent keeps running regardless. Editor default is
@@ -303,7 +337,11 @@ export type PageToScene =
   // (leaves the editor-agent portable running), and re-runs the SDK7 code from
   // scratch so anything that moved (a walking NPC) returns to start. Freeze is
   // re-asserted by the inspector afterwards (a fresh scene starts running).
-  | { kind: 'reset-scene' }
+  // `reload-scene` is the same restart for a hot reload: it keeps the player where it
+  // stands instead of returning it to the spawn point. Both carry `id`, echoed in
+  // `reset-complete`, and `paused`: the scene lands paused, not stopped.
+  | { kind: 'reset-scene'; id?: number; paused?: boolean }
+  | { kind: 'reload-scene'; id?: number; paused?: boolean }
   // The fly-camera movement keys currently held on the HOST. While the editor
   // camera is free, the inspector swallows WASD / Space / E / Q on the engine window
   // (so the same keys can't also walk the engine's avatar — the engine never sees

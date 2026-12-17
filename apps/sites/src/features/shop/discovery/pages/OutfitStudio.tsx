@@ -5,14 +5,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, Modal, ShopOutfitItemPicker, ShopOutfitStudioList, Spinner, ChromeLink } from "@dcl/one-ui";
+import { Button, CoverUploader, EmptyState, InputWebCreatorTools, Modal, RadioLabel, ShopOutfitItemPicker, ShopOutfitStudioList, Spinner, ChromeLink } from "@dcl/one-ui";
 import { isShopApiError } from "@shop/api/client";
 import { BASE_FEMALE, BASE_MALE } from "@shop/detail/lib/bodyShape";
 import AvatarStage from "../../detail/components/AvatarStage";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { fetchCatalogByIds, fetchShopItems } from "@shop/discovery/api";
+import { fetchCatalogRowsByIds, fetchShopItems } from "@shop/discovery/api";
 import { cardPrice } from "@shop/discovery/cardPrice";
 import PriceTag, { formatCreditsFull } from "../components/PriceTag";
 import { useSeo } from "../catalogue-document";
@@ -33,10 +33,12 @@ import {
   outfitGradient,
   outfitItemKey,
   outfitRadialGradient,
+  outfitRefKey,
   OUTFIT_ERRORS,
   parseOutfitImport,
   saveOutfit,
   thumbnailUrl,
+  resolveOutfitItem,
   toggleOutfitItem,
   uploadThumbnail,
   type Outfit,
@@ -44,6 +46,7 @@ import {
   type OutfitDraft,
 } from "./outfits";
 import signInIllustration from "./outfit-assets/signin-empty.svg";
+import { outfitRefOf } from "@shop/discovery/lib/outfitRef";
 import "./outfitstudio.css";
 import { shopReads } from "@/data/lib/shop/reads";
 
@@ -290,10 +293,30 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   );
 
   const keys = useMemo(() => [...new Set((draft?.items ?? []).map(outfitItemKey))].sort(), [draft]);
-  const itemsQ = useShopQuery(keys.length ? ["outfit-items", ...keys] : null, (signal) => fetchCatalogByIds(keys, shopReads(signal)), { staleMs: 60_000 });
-  const byKey = useMemo(() => new Map((itemsQ.data ?? []).map((item) => [item.id.toLowerCase(), item])), [itemsQ.data]);
+  const itemsQ = useShopQuery(keys.length ? ["outfit-item-rows", ...keys] : null, (signal) => fetchCatalogRowsByIds(keys, shopReads(signal)), { staleMs: 60_000 });
+  // Each reference's own item (resolveOutfitItem): one saved without its network, at an address with an item on both
+  // networks, has none.
+  // Keyed by each reference's identity (outfitRefKey): the two networks' items at a shared address are two references.
+  const byKey = useMemo(() => {
+    const m = new Map<string, CatalogItem>();
+    for (const ref of draft?.items ?? []) {
+      const item = resolveOutfitItem(ref, itemsQ.data ?? []);
+      if (item && item !== "ambiguous") m.set(outfitRefKey(ref), item);
+    }
+    return m;
+  }, [draft, itemsQ.data]);
   const resolving = keys.length > 0 && itemsQ.isLoading && !itemsQ.data;
-  const selectedKeys = useMemo(() => new Set(keys), [keys]);
+  // The picker's rows named by the outfit: a named reference's own, and the item a reference without a network resolves to.
+  const selectedKeys = useMemo(() => {
+    const selected = new Set<string>();
+    for (const ref of draft?.items ?? []) {
+      if (ref.network) selected.add(outfitRefKey(ref));
+      const item = byKey.get(outfitRefKey(ref));
+      const named = item ? outfitRefOf(item) : null;
+      if (named) selected.add(outfitRefKey(named));
+    }
+    return selected;
+  }, [draft, byKey]);
 
   const nextItems = (item: CatalogItem) => toggleOutfitItem(draft?.items ?? [], item, byKey);
   const canPick = (item: CatalogItem) => !!item.itemId && nextItems(item).length <= MAX_OUTFIT_ITEMS;
@@ -304,6 +327,8 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   const [thumbLocal, setThumbLocal] = useState<string | null>(null);
   const thumbLocalRef = useRef<string | null>(null);
   const [thumbBusy, setThumbBusy] = useState(false);
+  // The upload or the save under way, from the moment it starts: each writes the draft's picture, so one waits for the other.
+  const working = useRef(false);
   const [thumbError, setThumbError] = useState<string | null>(null);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
@@ -330,7 +355,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   }
 
   async function onThumbFile(file: File | undefined) {
-    if (!file) return;
+    if (!file || working.current) return;
     setThumbError(null);
     if (!THUMB_TYPES.includes(file.type)) return setThumbError(OUTFIT_ERRORS.unsupported_type!);
     if (file.size > MAX_THUMBNAIL_BYTES) return setThumbError(OUTFIT_ERRORS.too_large!);
@@ -338,6 +363,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
     const url = URL.createObjectURL(file);
     thumbLocalRef.current = url;
     setThumbLocal(url);
+    working.current = true;
     setThumbBusy(true);
     try {
       update({ thumbnailHash: await uploadThumbnail(file, wallet.host?.identity ?? null) });
@@ -347,6 +373,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
       thumbLocalRef.current = null;
       setThumbLocal(null);
     } finally {
+      working.current = false;
       setThumbBusy(false);
     }
   }
@@ -358,13 +385,14 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   const hasWearable =
     !!draft &&
     draft.items.some((ref) => {
-      const item = byKey.get(outfitItemKey(ref));
+      const item = byKey.get(outfitRefKey(ref));
       return !item || isWearable(item);
     });
   const canPublish = !!draft && nameValid && !!draft.thumbnailHash && gradientValid && hasWearable && draft.items.length >= MIN_OUTFIT_ITEMS && draft.items.length <= MAX_OUTFIT_ITEMS;
 
   async function save(published: boolean) {
-    if (!draft || saving) return;
+    if (!draft || working.current) return;
+    working.current = true;
     setSaving(true);
     setSaveError(null);
     try {
@@ -384,14 +412,14 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
     } catch (e) {
       setSaveError(outfitErrorMessage(e));
     } finally {
+      working.current = false;
       setSaving(false);
     }
   }
 
-  const resolved = useMemo(() => (draft?.items ?? []).map((ref) => byKey.get(outfitItemKey(ref))).filter((i): i is CatalogItem => !!i), [draft, byKey]);
+  const resolved = useMemo(() => (draft?.items ?? []).map((ref) => byKey.get(outfitRefKey(ref))).filter((i): i is CatalogItem => !!i), [draft, byKey]);
   const urns = useMemo(() => resolved.filter(isWearable).map((i) => i.urn ?? itemUrn(i)).filter((u): u is NonNullable<typeof u> => !!u), [resolved]);
   const playing = playingEmote(resolved);
-  const playingKey = playing?.itemId ? outfitItemKey({ contractAddress: playing.contractAddress, itemId: playing.itemId }) : null;
   const body = draft?.bodyShape === "female" ? BASE_FEMALE : BASE_MALE;
 
   if (!draft) {
@@ -471,11 +499,9 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
 
           <div className="shop-studio__field">
             <span className="shop-studio__label">{COPY.bodyShape}</span>
-            <div className="shop-studio__shapes" role="group" aria-label={COPY.bodyShape}>
+            <div className="shop-studio__shapes" role="radiogroup" aria-label={COPY.bodyShape}>
               {(["unisex", "male", "female"] as OutfitBodyShape[]).map((shape) => (
-                <button key={shape} type="button" className="shop-studio__shape" data-selected={draft.bodyShape === shape || undefined} aria-pressed={draft.bodyShape === shape} onClick={() => update({ bodyShape: shape })}>
-                  {COPY.shape[shape]}
-                </button>
+                <RadioLabel key={shape} name="outfit-body-shape" label={COPY.shape[shape]} checked={draft.bodyShape === shape} onChange={() => update({ bodyShape: shape })} />
               ))}
             </div>
           </div>
@@ -487,30 +513,28 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
                 const label = field === "gradientFrom" ? COPY.gradientTop : COPY.gradientBottom;
                 return (
                   <div key={field} className="shop-studio__color">
-                    <input
-                      type="color"
+                    <InputWebCreatorTools
                       className="shop-studio__swatch"
+                      type="color"
+                      label={label}
                       value={isHexColor(draft[field]) ? draft[field] : DEFAULT_OUTFIT_GRADIENT.from}
-                      aria-label={label}
                       data-testid={field === "gradientFrom" ? "outfit-studio-gradient-from" : "outfit-studio-gradient-to"}
                       onChange={(e) => update({ [field]: e.target.value.toLowerCase() })}
                     />
-                    <span className="shop-studio__colormeta">
-                      <span>{label}</span>
-                      <input
-                        className="shop-studio__hex"
-                        value={draft[field]}
-                        maxLength={7}
-                        spellCheck={false}
-                        placeholder="#000000"
-                        aria-label={`${label} color hex code`}
-                        data-invalid={!isHexColor(draft[field]) || undefined}
-                        onChange={(e) => {
-                          const next = e.target.value.trim().toLowerCase();
-                          update({ [field]: next.startsWith("#") || next === "" ? next : `#${next}` });
-                        }}
-                      />
-                    </span>
+                    <InputWebCreatorTools
+                      className="shop-studio__hex"
+                      label={`${label} color hex code`}
+                      labelHidden
+                      value={draft[field]}
+                      maxLength={7}
+                      spellCheck={false}
+                      placeholder="#000000"
+                      aria-invalid={!isHexColor(draft[field]) || undefined}
+                      onChange={(e) => {
+                        const next = e.target.value.trim().toLowerCase();
+                        update({ [field]: next.startsWith("#") || next === "" ? next : `#${next}` });
+                      }}
+                    />
                   </div>
                 );
               })}
@@ -520,21 +544,20 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
 
           <div className="shop-studio__field">
             <span className="shop-studio__label">{COPY.thumbnail}</span>
-            {thumbSrc ? (
-              <span className="shop-studio__thumbpreview" data-busy={thumbBusy || undefined} style={{ background: outfitGradient(draft) }}>
-                <img src={thumbSrc} alt="" />
-              </span>
-            ) : null}
-            <label className="shop-studio__btn" data-variant="outline" data-size="sm" data-busy={thumbBusy || undefined}>
-              {thumbBusy ? COPY.uploading : COPY.upload}
-              <input type="file" accept={THUMB_TYPES.join(",")} hidden disabled={thumbBusy} onChange={(e) => void onThumbFile(e.target.files?.[0])} data-testid="outfit-studio-thumb-input" />
-            </label>
+            <CoverUploader
+              className="shop-studio__thumb"
+              label={COPY.upload}
+              title={COPY.upload}
+              image={thumbSrc}
+              accept={THUMB_TYPES.join(",")}
+              error={thumbError ?? undefined}
+              disabled={thumbBusy || saving}
+              onSelect={(file) => void onThumbFile(file)}
+            />
+            <p className="shop-studio__hint" role="status">
+              {thumbBusy ? COPY.uploading : null}
+            </p>
             <p className="shop-studio__hint">{COPY.thumbnailHint}</p>
-            {thumbError ? (
-              <p className="shop-studio__error" data-testid="outfit-studio-thumb-error">
-                {thumbError}
-              </p>
-            ) : null}
           </div>
 
           <div className="shop-studio__field">
@@ -559,39 +582,29 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
 
         <div className="shop-studio__form">
           <div className="shop-studio__field">
-            <label className="shop-studio__label" htmlFor="outfit-import">
-              {COPY.import}
-            </label>
-            <div className="shop-studio__importrow">
-              <input
-                id="outfit-import"
-                className="shop-studio__input"
-                value={importText}
-                spellCheck={false}
-                placeholder={COPY.importPlaceholder}
-                onChange={(e) => setImportText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") applyImport();
-                }}
-                data-testid="outfit-studio-import"
-              />
-              <Button variant="outline" size="sm" onClick={applyImport} disabled={importText.trim() === ""} data-testid="outfit-studio-import-apply">
-                {COPY.importApply}
-              </Button>
-            </div>
-            <p className="shop-studio__hint">{COPY.importHint}</p>
-            {importError ? (
-              <p className="shop-studio__error" data-testid="outfit-studio-import-error">
-                {importError}
-              </p>
-            ) : null}
+            <InputWebCreatorTools
+              className="shop-studio__input"
+              label={COPY.import}
+              value={importText}
+              spellCheck={false}
+              placeholder={COPY.importPlaceholder}
+              hint={COPY.importHint}
+              error={importError ?? undefined}
+              onChange={(e) => setImportText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") applyImport();
+              }}
+              data-testid="outfit-studio-import"
+              action={
+                <Button variant="outline" size="lg" onClick={applyImport} disabled={importText.trim() === ""} data-testid="outfit-studio-import-apply">
+                  {COPY.importApply}
+                </Button>
+              }
+            />
           </div>
 
           <div className="shop-studio__field">
-            <label className="shop-studio__label" htmlFor="outfit-name">
-              {COPY.name}
-            </label>
-            <input id="outfit-name" className="shop-studio__input" value={draft.name} maxLength={60} placeholder={COPY.namePlaceholder} onChange={(e) => update({ name: e.target.value })} data-testid="outfit-studio-name" />
+            <InputWebCreatorTools className="shop-studio__input" label={COPY.name} value={draft.name} maxLength={60} placeholder={COPY.namePlaceholder} onChange={(e) => update({ name: e.target.value })} data-testid="outfit-studio-name" />
           </div>
 
           <div className="shop-studio__field">
@@ -603,21 +616,21 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
             ) : (
               <ul className="shop-studio__selected">
                 {draft.items.map((ref) => {
-                  const key = outfitItemKey(ref);
+                  const key = outfitRefKey(ref);
                   const item = byKey.get(key);
                   return (
                     <li key={key} className="shop-studio__selrow" data-testid="outfit-studio-selected" data-missing={!item || undefined}>
                       {item ? <img className="shop-studio__selthumb" src={item.thumbnail} alt="" /> : <span className="shop-studio__selthumb" aria-hidden />}
                       <span className="shop-studio__selname">{item ? item.name : resolving ? " " : COPY.unavailable}</span>
-                      {key === playingKey ? (
+                      {item != null && item === playing ? (
                         <span className="shop-studio__selhint" data-testid="outfit-studio-plays-in-preview">
                           {COPY.playsInPreview}
                         </span>
                       ) : null}
-                      {item ? <PriceTag price={cardPrice(item, wallet.session)} compactView /> : null}
-                      <button type="button" className="shop-studio__iconbtn" aria-label={COPY.remove} title={COPY.remove} onClick={() => update({ items: draft.items.filter((r) => outfitItemKey(r) !== key) })}>
+                      {item ? <PriceTag price={cardPrice(item, wallet.session)} /> : null}
+                      <Button variant="text" size="md" iconOnly aria-label={COPY.remove} title={COPY.remove} onClick={() => update({ items: draft.items.filter((r) => outfitRefKey(r) !== key) })}>
                         <TrashIcon size={16} />
-                      </button>
+                      </Button>
                     </li>
                   );
                 })}
@@ -657,15 +670,15 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
           </p>
         ) : null}
         <div className="shop-studio__saveactions">
-          <Button variant="outline" data-testid="outfit-studio-save" disabled={saving || !nameValid} onClick={() => void save(draft.published)}>
+          <Button variant="outline" data-testid="outfit-studio-save" disabled={saving || thumbBusy || !nameValid} onClick={() => void save(draft.published)}>
             {saving ? COPY.saving : COPY.save}
           </Button>
           {draft.published ? (
-            <Button variant="inverse" data-testid="outfit-studio-unpublish" disabled={saving} onClick={() => void save(false)}>
+            <Button variant="inverse" data-testid="outfit-studio-unpublish" disabled={saving || thumbBusy} onClick={() => void save(false)}>
               {COPY.unpublish}
             </Button>
           ) : (
-            <Button variant="inverse" data-testid="outfit-studio-publish" disabled={saving || !canPublish} onClick={() => void save(true)}>
+            <Button variant="inverse" data-testid="outfit-studio-publish" disabled={saving || thumbBusy || !canPublish} onClick={() => void save(true)}>
               {COPY.publish}
             </Button>
           )}
@@ -691,24 +704,26 @@ function OutfitItemPicker({ selectedKeys, onPick, canPick }: { selectedKeys: Rea
 
   const first = PICKER_PAGE * pages;
   const q = useShopQuery(["outfit-picker", category, debounced, first], (signal) => fetchShopItems({ search: debounced || undefined, category, onSale: true, listingType: "primary", first, sortBy: "cheapest" }, shopReads(signal)), { staleMs: 60_000, keepPrevious: true });
+  // One choice per item, its network included: the two networks' items at a shared address are two choices.
   const seen = new Set<string>();
-  const items = (q.data?.items ?? []).filter((item) => {
-    if (!item.itemId) return false;
-    const key = `${item.contractAddress.toLowerCase()}-${item.itemId}`;
-    if (seen.has(key)) return false;
+  const choices = (q.data?.items ?? []).flatMap((item) => {
+    const ref = outfitRefOf(item);
+    if (!ref) return [];
+    const key = outfitRefKey(ref);
+    if (seen.has(key)) return [];
     seen.add(key);
-    return true;
+    return [{ item, key }];
   });
+  const items = choices.map((c) => c.item);
   const total = q.data?.total ?? 0;
   return (
     <ShopOutfitItemPicker
       category={category} query={query} onQuery={setQuery}
       onCategory={(key) => { setCategory(key); setQuery(""); }}
-      choices={items.map((item) => {
-        const key = `${item.contractAddress.toLowerCase()}-${item.itemId}`;
+      choices={choices.map(({ item, key }) => {
         const selected = selectedKeys.has(key);
         return { key, name: item.name, image: item.thumbnail, selected, disabled: !selected && !canPick(item),
-          onSelect: () => onPick(item), price: <PriceTag price={cardPrice(item, session)} compactView /> };
+          onSelect: () => onPick(item), price: <PriceTag price={cardPrice(item, session)} /> };
       })}
       error={q.error && !q.data ? OUTFIT_ERRORS.generic : undefined}
       loading={q.isLoading && !q.data} loadingMore={q.isLoading}

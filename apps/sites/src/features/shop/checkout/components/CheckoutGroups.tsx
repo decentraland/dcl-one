@@ -8,7 +8,7 @@
 import { ShopCreditsAmount, ShopManaAmount } from "@dcl/one-ui";
 import type { CartGroup } from "@shop/cart/partition";
 import { chainLabel } from "@shop/model/chain";
-import { creditsFloor, formatUsd } from "@shop/model/money";
+import { creditsFloor } from "@shop/model/money";
 import type { CartLine, GroupProgress } from "@shop/model/purchase";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { contractAt } from "@dcl/one-ui/apps/shop/checkout/chain/contracts";
@@ -87,7 +87,7 @@ export default function CheckoutGroups({ groups, lines, progress, results, walle
             </div>
             <p className="shop-group__via">
               {venue(group)} · {group.lineIds.map((id) => names.get(id) ?? "Item").join(", ")}
-              {total?.method === "credits" && total.quoted > 0 && total.quoted !== total.charged ? ` · priced ${formatUsd(total.quoted)}, charged in whole Credits` : ""}
+              {total?.method === "credits" && total.quoted > 0 && total.quoted !== total.charged ? " · charged in whole Credits" : ""}
             </p>
             <p className="shop-group__status" role={status.tone === "failed" ? "alert" : "status"}>
               {status.text}

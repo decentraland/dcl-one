@@ -1,5 +1,6 @@
 import React from 'react';
 
+// DCL-ONE Design System "general/duplicate".
 function DuplicateIcon() {
   return (
     <svg
@@ -8,6 +9,7 @@ function DuplicateIcon() {
       viewBox="0 0 24 24"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
+      aria-hidden
     >
       <path
         d="M20.7 13.7V5.70001C20.7 4.3193 19.5807 3.20001 18.2 3.20001H10.2C8.81924 3.20001 7.69995 4.3193 7.69995 5.70001V6.58087H6.69995V5.70001C6.69995 3.76702 8.26695 2.20001 10.2 2.20001H18.2C20.1329 2.20001 21.7 3.76702 21.7 5.70001V13.7C21.7 15.633 20.1329 17.2 18.2 17.2H17.5857V16.2H18.2C19.5807 16.2 20.7 15.0807 20.7 13.7Z"

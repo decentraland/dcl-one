@@ -3,16 +3,20 @@
 // RentalHistory/utils}.tsx, webapp/src/components/ManageAssetPage/{Highlights/Highlights,Map/Map}.tsx,
 // webapp/src/components/DetailsBox/DetailsBox.tsx, webapp/src/components/EstateUpgradeWarning/EstateUpgradeWarning.tsx
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import { Button } from "@dcl/one-ui";
+import { Button, ShopActivityRentals } from "@dcl/one-ui";
+import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import type { NftResult } from "@catalyst-api/market/NftResult";
-import { shortAddress } from "@shop/model/address";
+import { parseManaWei } from "@shop/model/money";
 import type { ShopClient } from "@shop/api/shop";
 import { nodeMapImage } from "@web-core/thumbnail";
 import { landData, landParcels } from "@shop/land/api";
 import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
-import { dateText, epochMs, Mana } from "./format";
+import { dateText, epochMs, manaNetwork } from "./format";
+import { AccountName } from "../components/AccountName";
+import { accountHref, ActivityLink } from "../detail/components/ItemActivity";
+import { saleWhen } from "../detail/components/TradeHistory";
 import LandMap from "./LandMap";
 import MapGridAge from "./MapGridAge";
 import { distanceText, estateProximity, parcelProximity, proximityIndex, PROXIMITY_TITLE, type ProximityKind } from "@shop/land/proximity";
@@ -92,7 +96,9 @@ export function LandDetails({ result, rental }: { result: NftResult; rental: Ren
         </div>
         <div>
           <dt>Owner</dt>
-          <dd title={result.nft.owner}>{shortAddress(result.nft.owner)}</dd>
+          <dd>
+            <AccountName address={result.nft.owner} />
+          </dd>
         </div>
         {result.order ? (
           <div>
@@ -156,56 +162,53 @@ const HISTORY_PAGE = 12;
 export function RentalHistory({ contractAddress, tokenId, client }: { contractAddress: string; tokenId: string; client?: ShopClient }) {
   const [page, setPage] = useState(1);
   const history = useResource(
-    (signal) => fetchRentalListings({ contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], limit: HISTORY_PAGE, page: (page - 1) * HISTORY_PAGE }, { client: client ?? shopClient(), signal }),
+    // every rental of this LAND (`history`), newest first, paged by offset as the rentals service reads it; each
+    // answer carries the page it was asked for
+    (signal) =>
+      fetchRentalListings(
+        { contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], history: true, sortDirection: "desc", limit: HISTORY_PAGE, offset: (page - 1) * HISTORY_PAGE },
+        { client: client ?? shopClient(), signal },
+      ).then((answer) => ({ page, answer })),
     [contractAddress, tokenId, page, client],
   );
-  const rows = history.data?.results ?? [];
-  if (history.status !== "ready" || rows.length === 0) return null;
-  const pages = Math.max(1, Math.ceil((history.data?.total ?? 0) / HISTORY_PAGE));
+  // the answer for the page asked for: right after a page change, the last page's answer still reads as ready for a render
+  const current = history.status === "ready" && history.data?.page === page ? history.data.answer : null;
+  const rows = current?.results ?? [];
+  const total = current?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE));
+  // A later page that came back empty while rentals remain: back to the last page the total still covers when it
+  // shrank under this one, else one page back (the count and the rows disagreeing for a moment), so the pager never
+  // goes with the rows. Each step waits for its own page's answer, and each lowers the page.
+  const emptyLater = !!current && rows.length === 0 && total > 0 && page > 1;
+  useEffect(() => {
+    if (emptyLater) setPage(Math.min(pages, page - 1));
+  }, [emptyLater, pages, page]);
+  const profiles = useProfiles(rows.flatMap((r) => [r.lessor, r.tenant]));
+  if (!current || rows.length === 0) return null;
   return (
     <section className="shop-land-box" aria-labelledby="shop-land-rentals">
       <h3 id="shop-land-rentals">Latest rentals</h3>
-      <table className="shop-land-table">
-        <thead>
-          <tr>
-            <th scope="col">Lessor</th>
-            <th scope="col">Tenant</th>
-            <th scope="col">Started at</th>
-            <th scope="col">Price</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const period = r.periods.find((p) => p.maxDays === r.rentedDays) ?? r.periods[0];
-            return (
-              <tr key={r.id}>
-                <td>{r.lessor ? shortAddress(r.lessor) : "-"}</td>
-                <td>{r.tenant ? shortAddress(r.tenant) : "-"}</td>
-                <td>{r.startedAt ? dateText(r.startedAt) : "-"}</td>
-                <td>
-                  {period ? (
-                    <>
-                      {r.rentedDays ?? period.maxDays} days at <Mana wei={period.pricePerDay} suffix="/day" />
-                    </>
-                  ) : (
-                    "-"
-                  )}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {pages > 1 ? (
-        <div className="shop-land-actions">
-          <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-            Previous
-          </Button>
-          <Button size="sm" variant="secondary" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>
-            Next
-          </Button>
-        </div>
-      ) : null}
+      <ShopActivityRentals
+        rows={rows.map((r) => {
+          const period = r.periods.find((p) => p.maxDays === r.rentedDays) ?? r.periods[0];
+          return {
+            key: r.id,
+            lessor: r.lessor ?? null,
+            tenant: r.tenant ?? null,
+            started: r.startedAt ? saleWhen(r.startedAt) : "—",
+            days: period ? `${r.rentedDays ?? period.maxDays} days` : "—",
+            mana: period ? parseManaWei(period.pricePerDay) : null,
+            network: manaNetwork(r.network),
+          };
+        })}
+        page={page - 1}
+        total={Math.max(total, (page - 1) * HISTORY_PAGE + rows.length)}
+        pageSize={HISTORY_PAGE}
+        onPage={(p) => setPage(p + 1)}
+        Link={ActivityLink}
+        accountHref={accountHref}
+        profiles={profiles}
+      />
     </section>
   );
 }

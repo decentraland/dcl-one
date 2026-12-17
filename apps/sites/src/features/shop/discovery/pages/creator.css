@@ -32,6 +32,11 @@
   margin-bottom: 16px;
 }
 
+/* An account's lists under their tabs (market/pages/Account). */
+.shop-creatorpage > .shop-account__items {
+  margin-top: var(--dcl-space-16);
+}
+
 @media (max-width: 900px) {
   .shop-creatorpage [data-shop-browse="root"] {
     grid-template-columns: minmax(0, 1fr);

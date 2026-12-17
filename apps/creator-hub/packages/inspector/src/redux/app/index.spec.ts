@@ -1,4 +1,12 @@
-import { appState, upsertThumbnail, updateThumbnails } from './index';
+import type { RootState } from '../store';
+import {
+  appState,
+  selectIsUnpublished,
+  updateProjectFiles,
+  updatePublishRules,
+  upsertThumbnail,
+  updateThumbnails,
+} from './index';
 
 const thumbnail = (path: string, byte: number) => ({ path, content: new Uint8Array([byte]) });
 
@@ -18,6 +26,26 @@ describe('redux/app', () => {
         ['thumbnails/b.png', 2],
         ['thumbnails/c.png', 3],
       ]);
+    });
+  });
+
+  describe('updatePublishRules', () => {
+    it('should replace the listed .dclignore and keep the listing', () => {
+      const listed = appState.reducer(
+        undefined,
+        updateProjectFiles({ paths: ['assets/a.glb'], dclIgnore: 'node_modules\n' }),
+      );
+      const saved = appState.reducer(listed, updatePublishRules('node_modules\n/assets/a.glb\n'));
+      expect(saved.projectFiles).toEqual({
+        paths: ['assets/a.glb'],
+        dclIgnore: 'node_modules\n/assets/a.glb\n',
+      });
+      expect(selectIsUnpublished({ app: saved } as RootState)('assets/a.glb')).toBe(true);
+    });
+
+    it('should do nothing before the scene folder is listed', () => {
+      const saved = appState.reducer(undefined, updatePublishRules('/assets/a.glb\n'));
+      expect(saved.projectFiles).toBeUndefined();
     });
   });
 });

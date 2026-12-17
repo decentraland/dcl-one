@@ -37,12 +37,26 @@ export const REMOTE_FLAG = {
    */
   manaInWorld: "shop-mana-in-world",
   /**
+   * Registering a NAME with Ethereum MANA from the Explorer shell (play/shell/shop/nameManaPurchase.ts), apart from
+   * item MANA payments: read before each review and again before each wallet request.
+   */
+  nameEthereumMana: "shop-name-ethereum-mana-in-world",
+  /**
    * Credits and MANA paying one item together (the MANA option's split, payment/present.ts): offered only with this on
    * AND an offer the node marks `splittable`, read per page render (never a module switch), with no host declaration.
    * The lock is the node's credits service reading the same key: off, it refuses a Credits part on both authorize
    * routes and marks no offer `splittable`, so the flag is turned on only where the node does.
    */
   creditsManaSplit: "shop-credits-mana-split",
+  /**
+   * Credits and MANA paying one in-world cart together (/play): the lines the balance covers in Credits, at most one line
+   * split between both, and the rest in MANA, each part its own purchase, in that order. Read only by the /play shell
+   * (play/shell/shop/purchase.ts), on top of `creditsManaSplit` and `manaInWorld`, and offered only to a HUD that takes the
+   * cart's parts by their receipts. Off, a cart pays all in Credits or all in MANA. Either way a cart's checkout runs as a plan
+   * of parts kept with receipts, which needs a HUD that sends the cart's stamp and takes receipts, and Web Locks: turning this
+   * off doesn't bring back the checkout from before it.
+   */
+  creditsManaCartSplit: "shop-credits-mana-cart-split",
   /**
    * Not the Shop's own: the Builder and Sites' creators preview read the same `dapps` key. On, the item page asks the
    * wearable-preview iframe for its Unity renderer (`unity`, `mode=marketplace`) where pickRenderer allows the full
@@ -56,6 +70,18 @@ export const REMOTE_FLAG = {
    * reads it.
    */
   bevyAvatarPreview: "shop-bevy-avatar-preview",
+  /**
+   * The web Shop's switch for the holiday campaign's decorations (the snowflake in the bar, beside Favorites). Off, the
+   * bar has no switch and every visitor gets the decorations, a visitor who turned them off before included.
+   */
+  holidayDecorationsSwitch: "shop-holiday-decorations-switch",
+  /**
+   * An email account paying on Ethereum from its own address: its ETH for the network fee and its Ethereum MANA for the
+   * price (Sites' features/shop/market/ethereum). It is not the final word: the web Shop offers it only with this on AND
+   * a thirdweb in-app session for the signed-in account here (`useEthereumByEmail`), and the in-app wallet's sender reads
+   * both again before each step. No host declares it, and neither the in-world Shop nor a Magic account uses it.
+   */
+  ethereumByEmail: "shop-ethereum-by-email",
 } as const;
 
 export type RemoteFlag = (typeof REMOTE_FLAG)[keyof typeof REMOTE_FLAG];

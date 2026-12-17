@@ -1,11 +1,11 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { IoIosArrowDown, IoIosArrowForward } from 'react-icons/io';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
-import { VscTrash as RemoveIcon } from 'react-icons/vsc';
-import { MdContentCopy as CopyIcon, MdContentPaste as PasteIcon } from 'react-icons/md';
+import { GeneralCopy, GeneralDelete, GeneralPaste, GeneralReset } from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
+import { titleCaseNode } from '../../lib/utils/title-case';
 import { Button } from '../Button';
 import { InfoTooltip } from '../ui/InfoTooltip';
+import { ArrowDownIcon } from '../Icons/Design';
 import MoreOptionsMenu from '../EntityInspector/MoreOptionsMenu';
 import { useComponentClipboard } from '../../hooks/sdk/useComponentClipboard';
 
@@ -27,7 +27,7 @@ import './Container.css';
 
 const Container: React.FC<React.PropsWithChildren<Props>> = props => {
   const [open, setOpen] = useState<boolean>(props.initialOpen ?? true);
-  const Icon = open ? <IoIosArrowDown className="icon" /> : <IoIosArrowForward className="icon" />;
+  const Icon = <ArrowDownIcon className={cx('icon', { collapsed: !open })} />;
 
   const { children, rightContentFromChildren } = useMemo(() => {
     const childrenArray = React.Children.toArray(props.children);
@@ -84,7 +84,9 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
   const {
     onCopyValues,
     onPasteValues,
+    onResetValues,
     enabled: clipboardEnabled,
+    canReset,
   } = useComponentClipboard(props.entity, props.component);
 
   const hasMenu = !!props.onRemoveContainer || clipboardEnabled;
@@ -105,7 +107,11 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                 size="sm"
                 onClick={onCopyValues}
               >
-                <CopyIcon /> Copy values
+                <GeneralCopy
+                  size="1em"
+                  aria-hidden
+                />{' '}
+                Copy Values
               </Button>
             ) : null}
             {clipboardEnabled ? (
@@ -114,7 +120,24 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                 size="sm"
                 onClick={onPasteValues}
               >
-                <PasteIcon /> Paste values
+                <GeneralPaste
+                  size="1em"
+                  aria-hidden
+                />{' '}
+                Paste Values
+              </Button>
+            ) : null}
+            {canReset ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onResetValues}
+              >
+                <GeneralReset
+                  size="1em"
+                  aria-hidden
+                />{' '}
+                Reset Values
               </Button>
             ) : null}
             {props.onRemoveContainer ? (
@@ -124,7 +147,11 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                 className="RemoveButton"
                 onClick={props.onRemoveContainer}
               >
-                <RemoveIcon /> Delete Component
+                <GeneralDelete
+                  size="1em"
+                  aria-hidden
+                />{' '}
+                Delete Component
               </Button>
             ) : null}
           </MoreOptionsMenu>
@@ -137,6 +164,8 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
     clipboardEnabled,
     onCopyValues,
     onPasteValues,
+    canReset,
+    onResetValues,
     props.onRemoveContainer,
   ]);
 
@@ -158,7 +187,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
           }}
         >
           {Icon}
-          <span>{props.label}</span>
+          <span>{props.keepCase ? props.label : titleCaseNode(props.label)}</span>
           {renderIndicator()}
           {shouldRenderRightContent && renderRightContent()}
         </div>

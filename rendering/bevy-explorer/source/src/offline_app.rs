@@ -9,6 +9,7 @@ use bevy::{
     app::{ScheduleRunnerPlugin, TaskPoolThreadAssignmentPolicy},
     log::LogPlugin,
     prelude::*,
+    render::{render_resource::PipelineCompilationMode, RenderPlugin},
     window::ExitCondition,
     winit::WinitPlugin,
 };
@@ -34,6 +35,16 @@ use crate::headless::scene_runtime_resources;
 /// The app, booted into `realm` (a catalyst root) with content resolved at `content_server`
 /// instead of the realm's advertised content server.
 pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> App {
+    offline_app_with_comms(config, realm, content_server, CommsPlugin)
+}
+
+/// Supply only the local scene state when an offline tool must never open a multiplayer session.
+pub fn offline_app_with_comms(
+    config: AppConfig,
+    realm: &str,
+    content_server: String,
+    comms: impl Plugin,
+) -> App {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -61,8 +72,15 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
             })
             .set(
                 bevy::gltf::GltfPlugin::default()
-                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                    .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
             )
+            // with async compilation a draw whose pipeline is still compiling is skipped, so the
+            // first frames a new camera type renders, and their readbacks, come back incomplete
+            .set(RenderPlugin {
+                pipeline_compilation_mode: PipelineCompilationMode::Sync,
+                ..default()
+            })
             .disable::<WinitPlugin>()
             .set(LogPlugin {
                 filter: "wgpu=error,naga=error,bevy_animation=error,avatar=info,ipfs=warn"
@@ -82,15 +100,17 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
     app.add_plugins(EmbedAssetsPlugin);
     app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
 
-    app.insert_resource(SceneLoadDistance {
+    let mut distance = SceneLoadDistance {
         load: config.scene_load_distance,
         unload: config.scene_unload_extra_distance,
         load_imposter: 0.0,
+        ring: 0.0,
         // the live keep ring alone, as headless: this app renders avatars and has no use for
         // the stand-ins' rings
-        ring: config.ring_range(false),
         stand_ins: false,
-    });
+    };
+    distance.set_ring(&config);
+    app.insert_resource(distance);
     app.insert_resource(config.audio.clone());
     app.insert_resource(config);
 
@@ -106,7 +126,7 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
         .add_plugins(SceneBoundPlugin)
         .add_plugins(SceneRunnerPlugin)
         .add_plugins(crate::client_window_focus::ClientWindowFocusPlugin)
-        .add_plugins(CommsPlugin)
+        .add_plugins(comms)
         .add_plugins(RestrictedActionsPlugin)
         .add_plugins(DclImposterPlugin {
             zip_output: None,

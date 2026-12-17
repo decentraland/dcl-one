@@ -7,42 +7,51 @@ import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
-import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
+import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
-import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type SituationalReaction } from '@explorer-core/engine/protocol'
-import { clickButton, screenViewed, sessionId, track } from '@explorer-core/lib/analytics'
+import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
+import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
+import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
+import { inWorldShopLine } from '@explorer-core/features/shop/shopApi'
 import { useStoredProfile } from '../login/useStoredProfile'
-import { inShell, postToShell } from '@explorer-core/lib/shell'
+import { walletLoginFailure } from './walletLoginError'
+import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
 import type { FatalError } from '@explorer-core/features/error/fatalError'
 import { createLoadingProgress } from '@explorer-core/features/session/loadingProgress'
 import { MOCK_HOLD_LOADING_PROGRESS, mockHold } from '@explorer-core/engine/mockBridge'
 import { useConnectivity } from './useConnectivity'
+import { LOADING_TIPS_FLAG, flaggedTips, type LoadingTipAudiences } from './loadingTips'
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
 import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginRequest } from '@explorer-core/lib/hudAutomation'
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
+import { REALM_HELD_PARAM } from '@explorer-core/lib/trustedRealm'
 import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
-import { closeTopPopup, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
+import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
+import { SCENE_BAN_NOTICE, SCENE_BAN_NOTICE_MS, SCENE_BAN_TOAST } from '../minimap/sceneBan'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
-import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
+import { toastFriendOnline } from '../friends/FriendOnlineToasts'
+import { toastFriendResult } from '../friends/friendToasts'
 import { clearNotificationToasts, queueNotificationToasts } from '../notifications/NotificationToast'
 import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
-import { clearGiftPopups, queueGiftPopups } from '../gifting/GiftReceivedPopup'
+import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
+import { shopInWorld } from '../shop/whereShopOpens'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
+import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
 import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, keyHintFor, setBindingsSnapshot, useBindingsSnapshot } from '../../lib/bindingLabels'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
-import { COMMUNITY_REQUEST_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
+import { COMMUNITY_DELETED_NOTIFICATIONS, COMMUNITY_REQUEST_NOTIFICATIONS, COMMUNITY_REREAD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import { nextRequestId } from '@explorer-core/engine/requestIds'
 import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed, receiveOwnProfile, receiveProfile, seedProfiles, setOwnProfile, setProfileRequester } from './profileStore'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
@@ -52,27 +61,29 @@ import { formatConsoleReply, parseChatCommand, resolveGoto, type GotoHere } from
 import { applyLanguageSetting, clearAutoTranslate } from '@explorer-core/features/chat/translation'
 import { clearPingMode, sendSoundEnabled, shouldPing } from '../chat/ping'
 import { useAskBeforeLeaving } from '../settings/askBeforeLeaving'
+import { setSettingsTab } from '../settings/settingsTab'
 import { risingIds, rowKeys } from '@explorer-core/features/chat/lineIds'
 import { communityChannel, communityIdOf } from '@explorer-core/engine/communityChannel'
 import { mentionName, mentionsName } from '@explorer-core/engine/mention'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
-import { lobbyStagePreset } from '@explorer-core/engine/lobbyStage'
+import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
 import { PARCEL_METERS, isGenesisSatelliteView } from '@explorer-core/features/map/atlas'
 import { EDITOR_BUILD } from '@explorer-core/features/editorHost/config'
 import { editorEntry } from '@explorer-core/features/editorHost/source'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
 import { streamHere } from '../voiceChat/streamHere'
 import { receiveMapReply, setMapTransport } from '@explorer-core/features/map/mapApi'
-import { setNativeQuit } from '../gate/exitApplication'
 import { nearbyPlayers, travelCount } from '@explorer-core/features/map/mapPeople'
 import { mapPins } from '@explorer-core/features/map/mapPins'
 import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
+import { communityEvents as communityEventsOf } from '../events/eventsStore'
 import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
   AvatarColorTarget,
   AppNotification,
+  BackpackSource,
   BindingEntry,
   ChangeRealmRequest,
   ChatMessage,
@@ -91,6 +102,7 @@ import type {
   CommunityMemberSection,
   CommunityMemberSectionMessage,
   CommunityPost,
+  EventData,
   InvitableCommunitiesMessage,
   CommunityChannel,
   CommunityMember,
@@ -105,9 +117,11 @@ import type {
   GalleryWriteMessage,
   GalleryWearablesMessage,
   ExternalUrlOpenedMessage,
+  PlatformBanCheckedMessage,
   SatelliteTileMessage,
   PlaceMessage,
   WorldAccessMessage,
+  FeatureFlagsMessage,
   SignedPlace,
   HoverAction,
   MinimapRotation,
@@ -143,6 +157,9 @@ import type {
 // press-a-key capture, or the HUD's own declared `text` focus. Engine fields live on the
 // canvas, so document.activeElement can't see them.
 type EngineFocusWindow = Window & { __engineTextFocus?: boolean }
+// The page leaves fullscreen on a Cancel that finds the cursor free and nothing the engine sees to
+// close (deploy/web/engine/boot.js __bevyExitFullscreen): this tells it the HUD closes something there.
+type HudCancelWindow = Window & { __hudTakesCancel?: () => boolean }
 
 // Unity's wording (CommunityCardController *_ERROR_MESSAGE); the raw HTTP error only goes to the log.
 // The screen the mock holds (`?mock=1&mockhold=…`): a property of the entry link, read once as the
@@ -172,13 +189,29 @@ const COMMUNITY_ERROR: Record<CommunityAction, string> = {
   fetchPosts: 'There was an error fetching the community announcements. Please try again.',
   createPost: 'There was an error creating the community announcement. Please try again.',
   deletePost: 'There was an error deleting the community announcement. Please try again.',
-  likePost: 'There was an error sending the like status to the community announcement. Please try again.'
+  likePost: 'There was an error sending the like status to the community announcement. Please try again.',
+  // the card's Notifications toggle
+  checkNotifications: 'There was an error checking the notifications opt-out status. Please try again.',
+  subscribeNotifications: 'There was an error subscribing notifications for this community. Please try again.',
+  unsubscribeNotifications: 'There was an error unsubscribing notifications for this community. Please try again.'
 }
 
-// Answers to invites and requests, and an unban, are toasted rather than shown on a card: the
-// Invites & Requests section has none.
-// The Announcements tab's failures are toasts too.
-const TOASTED_COMMUNITY_ACTIONS: ReadonlySet<CommunityAction> = new Set(['acceptInvite', 'rejectInvite', 'manageRequest', 'unban', 'fetchPosts', 'createPost', 'deletePost', 'likePost'])
+// Every failure is toasted. The read of one community is the exception:
+// its card says so in place, where the community would have been. These leave `error` alone too:
+// no card waits on them.
+const UNRECORDED_COMMUNITY_ACTIONS: ReadonlySet<CommunityAction> = new Set([
+  'acceptInvite',
+  'rejectInvite',
+  'manageRequest',
+  'unban',
+  'fetchPosts',
+  'createPost',
+  'deletePost',
+  'likePost',
+  'checkNotifications',
+  'subscribeNotifications',
+  'unsubscribeNotifications'
+])
 
 // The texts for the Invites & Requests section's reads and the Invite to Community submenu.
 export const INVITES_LOAD_ERROR: Record<CommunityInvitesMessage['failed'][number], string> = {
@@ -192,13 +225,12 @@ const INVITABLE_FAILED = "Error loading 'Invite to Community' menu option. Reope
 // A community member as the profile store keeps them: an unclaimed name with its #tag, as every
 // explorer shows it (the card reads a bare name as claimed).
 function memberProfiles(members: CommunityMember[]): Parameters<typeof seedProfiles>[0] {
-  return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName }))
+  return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName, nameColor: m.nameColor }))
 }
 
-// The engine's clock starts at 10:00 and runs at 12× (crates/visuals/src/day_night.rs start_clock).
-// Fallbacks only: the engine reports the time of day while the menu is open.
+// The engine's clock starts at 10:00 (crates/visuals/src/day_night.rs start_clock).
+// A fallback only: the engine reports the time of day while the menu is open.
 const SKYBOX_START_HOURS = 10
-const SKYBOX_DAY_SPEED = 12
 
 const NEARBY_VOICE_RESTRICTION = 'Nearby voice disabled'
 
@@ -244,8 +276,13 @@ export interface BackpackState {
   /** Ask again for the page last requested. */
   retry: () => void
   equipped: Wearable[]
+  /** Asks the engine for the look (equipped, body shape, colours, forced categories) once a session, without opening
+   *  the Backpack: what a try-on outside it (the shell's purchase dialog) dresses. */
+  loadLook?: () => void
   open: boolean
   toggle: () => void
+  /** Opens the Backpack, never a toggle (a purchase's Go to backpack). */
+  show: () => void
   /** Put a full equipped set on the Backpack's look (the explicit Equip action); deployed on close. */
   equip: (urns: string[]) => void
   /** The avatar's current body shape urn (items without a representation for it can't render). */
@@ -267,15 +304,15 @@ export interface BackpackState {
   /** Where the Shop draws its stage image on screen, for the scene to draw behind the preview avatar, and how its
    *  page draws the avatar (the catalogue's framing, unless given); null gives the preview the Backpack's backdrop
    *  back. */
-  stage: (rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming) => void
+  stage: (rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming, theme?: PreviewStageTheme) => void
   /** The Shop's nametag over the preview avatar, drawn by the engine; null takes it away. */
   nametag: (nametag: PreviewNametag | null) => void
   /** Play an emote on the preview avatar (again for every call); null stops it. */
   emote: (urn: string | null) => void
   /** Turn the preview avatar by `degrees` about its vertical axis (a drag over it). */
   rotate: (degrees: number) => void
-  /** Zoom the preview avatar's camera: `zoom` × the framing in use, 1 to PREVIEW_MAX_ZOOM, keeping the height
-   *  `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it). */
+  /** Zoom the preview avatar's camera: `zoom` × the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the
+   *  height `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it); zoomed out, about the feet. */
   zoom: (zoom: number, anchor: number) => void
   /** The wheel over the Backpack's preview avatar (previewScroll). */
   scroll: (delta: number) => void
@@ -373,6 +410,55 @@ export const BROWSE_ERROR = 'There was an error loading Communities. Please try 
 
 const NO_BROWSE: CommunityBrowse = { search: '', items: [], total: 0, loading: false, loadingMore: false }
 
+/** The open card's Members tab: the pages of members read so far. */
+export interface CommunityMembers {
+  /** The community they belong to. */
+  id: string
+  members: CommunityMember[]
+  /** Every member the community has (the service's total). */
+  total: number
+  /** The first page is being read. */
+  loading: boolean
+  /** A further page is being read. */
+  loadingMore: boolean
+  /** The first page could not be read: there are no rows to show. */
+  failed?: boolean
+}
+
+/** One of the open card's Members tab sections: the pages read so far. */
+export type CommunityMemberSectionRead = CommunityMemberSectionMessage & {
+  /** A further page is being read. */
+  loadingMore?: boolean
+}
+
+/** A list with a further page added: each row once, by address. */
+function withMemberPage<T extends CommunityMember>(prev: readonly T[], page: readonly T[]): T[] {
+  const held = new Set(prev.map((m) => m.address.toLowerCase()))
+  return [...prev, ...page.filter((m) => !held.has(m.address.toLowerCase()))]
+}
+
+/** How many photos the card's Photos tab reads at a time. */
+export const COMMUNITY_PHOTOS_PAGE = 15
+
+/** The open card's Photos tab: the public photos taken at the community's places, read so far. */
+export interface CommunityPhotos {
+  /** The community they belong to. */
+  id: string
+  photos: GalleryPhoto[]
+  /** How many photos the community's places have in all (the service's count). */
+  total: number
+  /** The first page is being read. */
+  loading: boolean
+  /** A further page is being read. */
+  loadingMore: boolean
+  /** Every page is held. */
+  done: boolean
+  /** The first page could not be read. */
+  failed: boolean
+  /** A further page could not be read. */
+  moreFailed: boolean
+}
+
 /** The open card's Announcements tab: the pages read so far, newest first. */
 export interface CommunityPosts {
   /** The community they belong to. */
@@ -396,9 +482,30 @@ export interface CommunityPosts {
   failed?: boolean
 }
 
+/** The open card's events: the pages read so far, as the service orders them. The events
+ *  themselves are the Events store's, so a reminder set on the card shows wherever else the event
+ *  is, and the other way round. */
+export interface CommunityEvents {
+  /** The community they belong to. */
+  id: string
+  events: EventData[]
+  /** Every event the list has (the service's total). */
+  total: number
+  /** The first page is being read. */
+  loading: boolean
+  /** A further page is being read. */
+  loadingMore: boolean
+  /** The first page could not be read. */
+  failed?: boolean
+}
+
+type CommunityEventsRead = Omit<CommunityEvents, 'events'> & { /** How many rows the pages read so far held. */ read: number }
+
 export interface CommunitiesState {
   /** My Communities: every community the user is a member of. */
   list: Community[]
+  /** `list` has been read for this account. */
+  loaded: boolean
   /** The browse grid, a page at a time. */
   browse: CommunityBrowse
   /** Read the grid's first page for a search ('' for every community), replacing the grid. */
@@ -437,9 +544,24 @@ export interface CommunitiesState {
   requestToJoin: (id: string) => void
   cancelRequest: (id: string, requestId: string) => void
   leave: (id: string) => void
-  /** The last community action the social-api rejected, for that community's modal. */
-  error: { id: string; message: string } | null
-  /** Per-community detail (members/posts/places/events) for the open modal. */
+  /** The last community action the social-api rejected, for that community's modal: a failed
+   *  read of the community is shown there, any other was toasted and only releases its buttons. */
+  error: { id: string; message: string; action: CommunityAction } | null
+  /** Whether the user receives the open card's community's notifications: null until asked for,
+   *  `subscribed` null until answered, `busy` while a switch runs. */
+  notifications: { id: string; subscribed: boolean | null; busy: boolean } | null
+  /** Read it (a member's card opening). */
+  loadNotifications: (id: string) => void
+  /** Receive a community's notifications or stop. The value shows at once; a failure is toasted
+   *  and puts the old one back. */
+  setNotifications: (id: string, subscribed: boolean) => void
+  /** The open card's members, a page at a time. */
+  members: CommunityMembers | null
+  /** Read the first page of a community's members (its card opening). */
+  loadMembers: (id: string) => void
+  /** Read the next page of them, if there is one and none is on its way. */
+  loadMoreMembers: () => void
+  /** Per-community detail (places/events/photos) for the open modal. */
   detail: CommunityDetailMessage | null
   /** Request a community's detail (call when its modal opens). */
   loadDetail: (id: string) => void
@@ -455,6 +577,9 @@ export interface CommunitiesState {
   /** How many invites and requests received wait on the user, for the sidebar's counter; null
    *  until read. */
   pendingCount: number | null
+  /** The join requests each private community the user owns or moderates received, by community
+   *  id, for its My Communities row; read with the counter and the Invites & Requests section. */
+  requestsReceived: Readonly<Record<string, number>>
   /** Read the counter alone (the Communities page opening). */
   loadInvitesCount: () => void
   /** Accept, reject or cancel an invite or a join request. `address` names the member when an
@@ -462,11 +587,13 @@ export interface CommunitiesState {
    *  the user's own invite. A failure is toasted. */
   manageRequest: (id: string, requestId: string, intention: 'accepted' | 'rejected' | 'cancelled', address?: string) => void
   /** The open card's Members tab sections (Banned, Requests, Invites), as last read. */
-  memberSections: Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>>
+  memberSections: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>
   /** The card for a community opened or closed (null), so a failure on it shows on the card. */
   cardOpen: (id: string | null) => void
-  /** Read one of the open card's Members tab sections. */
+  /** Read the first page of one of the open card's Members tab sections. */
   loadMemberSection: (id: string, section: CommunityMemberSection) => void
+  /** Read the next page of one, if there is one and none is on its way. */
+  loadMoreMemberSection: (id: string, section: CommunityMemberSection) => void
   /** The communities the user may invite the person last asked about to, or null until read. */
   invitable: InvitableCommunitiesMessage | null
   /** Read the communities the user may invite someone to (the Invite to Community submenu). */
@@ -475,6 +602,12 @@ export interface CommunitiesState {
   invite: (id: string, address: string) => void
   /** Lift a member's ban (the card's Banned section); the section is read again after it. */
   unban: (id: string, address: string) => void
+  /** The open card's photos, null until the card's places are read (they say where to look). */
+  photos: CommunityPhotos | null
+  /** Read the next page of photos, when the grid's end comes into view or the viewer nears it. */
+  loadMorePhotos: () => void
+  /** Read the photos again from the first page (after a failed read). */
+  retryPhotos: () => void
   /** The open card's announcements, null until its first page is asked for. */
   posts: CommunityPosts | null
   /** Read a community's first page of announcements (the card opening). */
@@ -485,6 +618,12 @@ export interface CommunitiesState {
   createPost: (id: string, content: string) => void
   /** Delete an announcement (the owner any, an author their own). */
   deletePost: (id: string, postId: string) => void
+  /** The open card's events, null until its first page is asked for. */
+  events: CommunityEvents | null
+  /** Read a community's first page of events (the card opening). */
+  loadEvents: (id: string) => void
+  /** Read the next page, when the list's end comes into view. */
+  loadMoreEvents: () => void
   /** Like or unlike an announcement; one request at a time for each. */
   likePost: (id: string, postId: string, like: boolean) => void
 }
@@ -543,6 +682,9 @@ export interface MinimapState {
   sceneTitle: string
   /** What the scene the player is standing in turns off, for the header's restrictions list. */
   restrictions: string[]
+  /** The ban that refuses the player the scene they stand in (the engine's scene admission), for the
+   *  header's mark; null while admitted, and for a platform ban, which has its own notice. */
+  sceneBan: SceneBanScope | null
   /** The place the player stands in, as Donate names it (a Genesis City parcel or a World); null in a preview,
    *  a local realm or between scenes. */
   donatePlace: DonatePlace | null
@@ -562,7 +704,7 @@ export interface MinimapState {
 // Places browses the places API over HTTP (no bridge data) — it only needs open/close.
 export interface PlacesState {
   open: boolean
-  toggle: () => void
+  toggle: (source?: EventsOpenSource) => void
   close: () => void
   /** One place read signed, with the player's own votes; null when the read failed. */
   readSigned: (id: string) => Promise<SignedPlace | null>
@@ -591,23 +733,63 @@ export interface EventsState {
 }
 
 // The Shop browses the public marketplace catalog over HTTP, like Places and Events.
+type ShopOpenSource = 'start_menu' | 'lobby'
+
 export interface ShopState {
   open: boolean
-  toggle: () => void
-  /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
-   *  is up; null once it closes. Absent where no scene request reaches the Shop. */
-  request?: ShopRequestMessage | null
+  toggle: (source?: ShopOpenSource) => void
+  /** The section the Shop was asked to open on, by a scene (`openExplorerUi`) or by another HUD surface
+   *  (`openSection`), while the Shop it opened is up; null once it closes. A new object per ask. Absent where no
+   *  such ask reaches the Shop. */
+  request?: ShopSectionAsk | null
+  /** Opens the Shop on a section, its home (`overview`) or Names, for another HUD surface (the Backpack's SHOP, a
+   *  claim-a-NAME button). Never a toggle. Absent where this host has no in-world Shop. */
+  openSection?: (section: ShopSection) => void
+  /** The item another HUD surface asked to open the Shop on (a passport card), while the Shop it
+   *  opened is up; null once it closes. A new object per ask, so the same item asked again is a new ask. */
+  item?: { urn: string; kind: ShopItemKind } | null
+  /** Opens the Shop on an item (a collections-v2 item urn) of `kind`: its panel beside Wearables or Emotes, the
+   *  item tried on. Absent where this host has no in-world Shop. */
+  openItem?: (urn: string, kind: ShopItemKind) => void
+  /** Opens the Shop on its first page, never as a toggle, for another HUD surface's own Shop button (the passport's
+   *  Explore the Shop). Absent where the navigation bar's Shop button opens no Shop in place (a host with no in-world
+   *  Shop, outside the mock HUD) or the scene editor holds the HUD. */
+  show?: () => void
+  /** Opens the host's purchase confirmation for one unit of an item (a collections-v2 item urn) over the HUD, no
+   *  Shop opening, and resolves with how the opening went; `unavailable` for any other urn. `input` is how BUY was
+   *  pressed; `onBackpack` runs on the purchase's Go to backpack while `signal` (the asking surface's life) lasts.
+   *  Absent where this host cannot buy there. */
+  buyItem?: (urn: string, input?: 'pointer' | 'keyboard', onBackpack?: () => void, signal?: AbortSignal) => Promise<ItemPurchaseOpening>
 }
 
-// Unity's sidebar Skybox menu: time of day, driven through the engine's `/time <hours> <speed>`.
+/** An ask to open the Shop on a section: a scene's request, or another HUD surface's. */
+export type ShopSectionAsk = ShopRequestMessage | { section: ShopSection }
+
+/** Which of the Shop's catalogues an item is in. */
+export type ShopItemKind = 'wearable' | 'emote'
+/** How opening a purchase over the HUD went: open (`opened`), another purchase holds the dialog or an earlier one holding
+ *  the item is still settling, shown again (`busy`), or the host would not open it (`unavailable`). `onBackpack` runs on
+ *  the Go to backpack of the operation opened, or of the earlier one shown again: for a checkout of several parts, the
+ *  part holding the item, whose Go to backpack is the checkout's, said on its last part and naming every part. */
+export type ItemPurchaseOpening = 'opened' | 'busy' | 'unavailable'
+/** Opens the host's purchase confirmation for one collection item over the HUD; `onBackpack` runs on its Go to backpack
+ *  until the purchase ends without one or `signal` aborts. */
+export type OpenItemPurchase = (item: ItemPurchaseItem, input?: 'pointer' | 'keyboard', onBackpack?: () => void, signal?: AbortSignal) => Promise<ItemPurchaseOpening>
+
+// Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> 0` and
+// `/time --day-cycle`.
+/** The minimap's Night/Day footer: the time of day, and the Auto switch and slider it opens. */
 export interface SkyboxState {
+  /** The footer's switch and slider are shown. */
   open: boolean
+  /** Show or hide them, leaving every panel as it is: they belong to the minimap. */
   toggle: () => void
-  /** Close the menu alone, leaving the chat and the other panels as they are (an outside press). */
-  close: () => void
+  /** Ask the engine for the time of day while the footer shows it; returns the way to stop. */
+  watch: () => () => void
   /** Hour of day shown on the slider, 0–24. */
   hours: number
-  /** The sky follows the engine's day cycle; the slider is locked while on. */
+  /** The sky follows the engine's day cycle; the slider is locked while on. Turning it on puts the
+   *  sky back at the time the cycle has reached, not at the hour the slider was left on. */
   progressing: boolean
   /** The scene the player stands in holds the time of day: the menu shows it and changes nothing. */
   sceneLocked: boolean
@@ -660,6 +842,8 @@ export interface ReelWrite {
 export interface GalleryState {
   open: boolean
   toggle: () => void
+  /** Opens the Gallery page, never as a toggle (the passport's Go to Gallery). */
+  show: () => void
   /** One page of the local player's own reel (signed, so private photos are included). */
   fetchPage: (offset: number, limit: number) => Promise<ReelPage>
   /** Per-photo metadata cache (place + people), filled lazily when a detail view opens. */
@@ -686,6 +870,8 @@ export interface NotificationsState {
   unread: number
   open: boolean
   toggle: () => void
+  /** Closes the panel and leaves every other panel as it is (toggle opens exclusively). */
+  close: () => void
   markAllRead: () => void
 }
 
@@ -693,6 +879,8 @@ export interface SettingsState {
   list: Setting[]
   open: boolean
   toggle: () => void
+  /** Open the page on a tab (a category such as 'Performance'); one already open only changes tab. */
+  openOn: (tab: string) => void
   set: (name: string, value: number) => void
   /** Fetch the settings without opening the page (once per session). */
   load: () => void
@@ -756,6 +944,9 @@ export interface FriendsState {
   /** Mutual friends by lowercase address, filled by loadMutuals. */
   mutuals: Record<string, MutualFriend[]>
   loadMutuals: (address: string) => void
+  /** Friend counts by lowercase address, filled by loadFriendCount; absent while the service has not told. */
+  friendCounts: Record<string, number>
+  loadFriendCount: (address: string) => void
 }
 
 export interface MutualFriend {
@@ -836,6 +1027,9 @@ export interface SessionHost {
   /** Opens the host's purchase confirmation for an item a scene asked to sell. Absent where the
    *  host cannot buy: such a request is answered `unavailable`. */
   purchaseSceneItem?: PurchaseSceneItem
+  /** Opens the same confirmation for an item a HUD surface sells (the passport's BUY). Absent where the host cannot
+   *  buy there. */
+  openItemPurchase?: OpenItemPurchase
 }
 
 export interface PortablesState {
@@ -896,7 +1090,7 @@ export interface CommunityConversation {
   mention: boolean
   /** The members online now, once asked for (when the tab is first shown); null until then. */
   members: CommunityMember[] | null
-  /** How many of `members` count: not the local user, not anyone they blocked. */
+  /** How many of `members` count: not the local user, not anyone blocked either way. */
   online: number
   /** Community chat's state from the engine while this tab is shown (the private chat room, and
    *  the server's message router in it); null until the first report. */
@@ -951,7 +1145,7 @@ export interface ChatState {
   /** Plays one of the chat's interface sounds (typing, emoji, buttons). */
   playSound: (sound: UiSound) => void
   /** Adds or removes the local user's reaction to a message on the channel shown. */
-  react: (messageId: string, emoji: string, remove: boolean) => void
+  react: (messageId: string, emoji: string, remove: boolean, participated?: boolean) => void
   /** Reacts with an emoji, shown over the local user's avatar. An emoji the wire does not carry does nothing. */
   sendReaction: (emoji: string) => void
   /** Hears each situational reaction as it plays, the local user's included, until the returned
@@ -1013,10 +1207,15 @@ const MAX_CHAT_LINES = 200
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
-// The least time between two plays of one repeating sound, an incoming line's or the chat input's:
-// lines of a conversation and typed characters each sound, and a flood of lines or a held key does
-// not restart the clip faster than it can be heard.
+// The least time between two plays of one repeating sound, an incoming line's, the chat input's, a
+// search field's, a slider's step or a friend coming online: lines of a conversation, typed
+// characters and steps of a drag each sound, and a flood of lines, a held key, a fast drag or
+// several friends arriving together does not restart the clip faster than it can be heard.
 const SOUND_FLOOR_MS = 100
+/** The sounds the page plays that repeat faster than they can be heard. A control's highlight is
+ *  not one: the pointer crossing a row of buttons sounds each of them. The sounds the session
+ *  plays itself (an incoming line, a friend coming online) are floored where it plays them. */
+const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'searchInput', 'sliderStep'])
 
 /** Whether `sound` is past the floor since its last play in `playedAt`; a play that is due is noted. */
 function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
@@ -1083,7 +1282,7 @@ export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
 
-type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage
+type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | PlatformBanCheckedMessage | FeatureFlagsMessage
 
 export type LoginStatus =
   | 'loading'
@@ -1107,6 +1306,8 @@ export interface LoginFlow {
   status: LoginStatus
   /** Root wallet address of the stored SSO identity (shown on the "welcome back" screen). */
   account: string | null
+  /** The current login was accepted by the engine. */
+  authenticated: boolean
   /** The kind of the sign-in that landed, for the player to end with Sign Out: null before one,
    *  after a sign-out, for a sign-in the scene owns, and for one the boot made (?guest=1, an
    *  unattended run), which a reload would only make again. */
@@ -1125,7 +1326,7 @@ export interface LoginFlow {
   loadStep: string | null
   /** Fresh sign-in: same-domain auth redirect (web), which starts `method` when given, or the engine's
    *  remote-wallet flow (native), which offers every method. */
-  startWithAccount: (method?: LoginMethod) => void
+  startWithAccount: (method?: LoginMethod, options?: { afterEmailVerification?: true }) => void
   /** Native fresh sign-in in flight (the browser is open): the methods screen waits with Cancel. */
   authPending: boolean
   /** The mock holds the returning-account screen (`mockhold=returning`): no splash, no entering on its own. */
@@ -1255,11 +1456,25 @@ export interface EngineSession {
   travelError: string | null
   dismissTravelError: () => void
   /** The signed-in wallet's known platform ban (null when not banned, unknown or failed), and
-   *  whether the last travel was refused for it. */
-  platformBan: { notice: PlatformBanNotice | null; travelRefused: boolean; dismissTravelRefused: () => void }
+   *  whether the last travel was refused for it. `recheck` (a click on a ban notification) has the
+   *  engine check now; `confirmed` once that check, or the last notice when it gave no answer,
+   *  says banned. */
+  platformBan: {
+    notice: PlatformBanNotice | null
+    travelRefused: boolean
+    dismissTravelRefused: () => void
+    confirmed: boolean
+    recheck: () => Promise<void>
+  }
+  /** What Auto Graphics last lowered. `id` goes up with each notice, so one with the same content
+   *  shows again. Null after sign-out or `dismiss`. */
+  autoGraphics: { notice: (AutoGraphicsNotice & { id: number }) | null; dismiss: () => void }
   /** The realm a HUD-requested travel is heading to, until the engine reports the outcome. The
    *  loader shows meanwhile. */
   travellingTo: string | null
+  /** The loading screen's tips the feature flags list; null until the engine answers, and when
+   *  the flags list none (the built-in tips show). */
+  loadingTips: LoadingTipAudiences | null
   /** Fatal engine error → full-screen error popup. 'launch' = boot panic (fatal), 'runtime' =
    *  post-launch crash bridged from the engine watchdog (dismissable). null when healthy. */
   fatalError: FatalError | null
@@ -1303,15 +1518,26 @@ export interface EngineSession {
   /** The portable experiences running beside the scene (smart wearables, scene-spawned portables). */
   portables: PortablesState
   editor: EditorHostState
-  mic: { enabled: boolean; available: boolean; sceneBlocked: boolean; refusals: number; toggle: () => void }
+  mic: {
+    enabled: boolean
+    available: boolean
+    sceneBlocked: boolean
+    refusals: number
+    keyHeld: boolean
+    toggle: () => void
+  }
   /** Saved mutes for nearby voice: lowercased addresses the user hushed, kept per account by the engine. */
   nearbyMutes: { muted: ReadonlySet<string>; set: (address: string, muted: boolean) => void }
   /** Private calls and community streams. */
   voiceChat: VoiceChatSession
   /** Trigger a sidebar nav action in the scene (open menu/popup, emotes, mic). */
-  nav: (action: NavAction) => void
-  /** `preset` is a LOBBY_STAGE_PRESETS id; `idleEmotes` applies to the lobby page alone. */
-  lobbyStage: { preset: string; set: (options: { preset?: string; idleEmotes?: boolean }) => void }
+  nav: (action: NavAction, options?: { preAuth?: true }) => void
+  /** `offered` lists the LOBBY_STAGE_PRESETS ids this session offers, the default one first, as the
+   *  system scene last said (remembered from the session before until it says); empty when it never has.
+   *  `preset` is the one on show: the stored choice while it is offered, else the default; null
+   *  while nothing is known to be offered. `set` stores a choice; `idleEmotes` applies to the lobby
+   *  page alone. */
+  lobbyStage: { preset: string | null; offered: readonly string[]; set: (options: { preset?: string; idleEmotes?: boolean }) => void }
   /** Open an `https:` url in the user's browser through the engine; resolves whether it opened. */
   openExternalUrl: (url: string) => Promise<boolean>
   /** One deep-zoom satellite detail tile for the map, as base64 JPEG bytes; null when the engine
@@ -1371,8 +1597,27 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // How the pending login is reported once it resolves: 'stored' reads the stored identity's kind
   // then (it loads alongside the status), null is a scene-owned login the page never ran.
   const pendingLoginType = useRef<LoginType | 'stored' | null>(null)
+  const pendingFreshLogin = useRef(false)
+  const authReturn = useRef(returnedFromAuth)
+  const resolvedLogin = useRef<{ cached: boolean; method: string } | null>(null)
+  const onboardingReported = useRef(false)
+  const browserVerificationReported = useRef<boolean | null>(null)
+  const reportLogin = useCallback((login: { cached: boolean; method: string }, newProfile?: boolean) => {
+    track(login.cached ? 'logged_in_cached' : 'logged_in', {
+      method: login.method,
+      ...(newProfile !== undefined && { is_new_account: newProfile })
+    })
+  }, [])
+  const resolveLogin = useCallback((login: { cached: boolean; method: string }, expectWelcome: boolean) => {
+    track(login.cached ? 'profile_fetching_cached' : 'profile_fetching')
+    track('auth_completed', { is_cached: login.cached })
+    if (expectWelcome) resolvedLogin.current = login
+    else reportLogin(login)
+  }, [reportLogin])
   const lastLoginType = useRef<LoginType | null>(null)
   const [signedInAs, setSignedInAs] = useState<LoginType | null>(null)
+  const [acceptedLogin, setAcceptedLogin] = useState<{ address: string | null } | null>(null)
+  const authenticated = acceptedLogin != null
   // the terms accepted on this install, as the welcome flow reported it (the engine knows otherwise)
   const termsOk = useRef(false)
   // The Google Ads conversion, once per page load (shell/googleTag.ts dedupes per tab session).
@@ -1443,6 +1688,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [lobby, setLobby] = useState(false)
   const lobbyRef = useRef(false)
   const [lobbyStageReady, setLobbyStageReady] = useState(false)
+  // What the engine last offered, remembered across sessions for the stand-in drawn before it answers.
+  const [lobbyStageOffered, setLobbyStageOffered] = useState<string[]>(() => {
+    try {
+      return knownStagePresets(JSON.parse(getPref(PREF.lobbyStageOffered) ?? '[]'))
+    } catch {
+      return []
+    }
+  })
   const [communitiesLoaded, setCommunitiesLoaded] = useState(false)
   const [signinStageReady, setSigninStageReady] = useState(false)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
@@ -1477,13 +1730,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the terms (undefined = none): it goes there once the welcome page is done.
   const welcomeLink = useRef<Destination>(null)
   const heldDest = useRef<Destination | undefined>(undefined)
+  // Native only: the engine holds the world on its own realm rather than enter the launch's, which
+  // its rule does not trust (`realmHeld`, lib/trustedRealm.ts; src/lib.rs). The launch gate has let
+  // the realm through by the time a session exists, so it is travelled to, like a link held for the
+  // terms. Captured once per session mount, as the boot flags are.
+  const realmHeld = useRef(new URLSearchParams(location.search).get(REALM_HELD_PARAM) === '1')
   // The engine launches once per page (boot.js), so after that a destination is a runtime travel.
   const launchedRef = useRef(false)
   // The last place recorded as visited (realm|title), so walking inside one scene records it once.
   const visitedTitle = useRef('')
   // The login captured on Jump in, run once the engine is launched (for the lobby, or straight at a
   // ?position/?realm destination).
-  const pendingLogin = useRef<((driver: LoginDriver) => Promise<unknown>) | null>(null)
+  const pendingLogin = useRef<((driver: LoginDriver) => Promise<string | void>) | null>(null)
   // Counts sign-outs, so a sign-in the engine answers after one (runPendingLogin) is known stale.
   const signOuts = useRef(0)
   // A welcome page ask, tagged with the sign-out count it goes out under, which its answer echoes:
@@ -1550,7 +1808,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const pushSystemMessageRef = useRef<(message: string) => void>(() => undefined)
   const [travelError, setTravelError] = useState<string | null>(null)
   const [platformBan, setPlatformBan] = useState<PlatformBanNotice | null>(null)
+  const [sceneBan, setSceneBan] = useState<SceneBanScope | null>(null)
   const [banRefusedTravel, setBanRefusedTravel] = useState(false)
+  const [autoGraphicsNotice, setAutoGraphicsNotice] = useState<(AutoGraphicsNotice & { id: number }) | null>(null)
+  const autoGraphicsSeq = useRef(0)
+  const dismissAutoGraphics = useCallback(() => setAutoGraphicsNotice(null), [])
+  const [banConfirmed, setBanConfirmed] = useState(false)
+  const platformBanRef = useRef(platformBan)
+  platformBanRef.current = platformBan
+  // the `signOuts` value of the re-check in flight
+  const banRecheckPending = useRef<number | null>(null)
   const [editorMode, setEditorModeState] = useState<EditorHudMode>('off')
   const [playerReady, setPlayerReady] = useState(false)
   // Ref twin of playerReady: the destination pick runs in a callback that would close over a
@@ -1584,6 +1851,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const closedCommunitiesRef = useRef<ReadonlySet<string>>(closedCommunities)
   closedCommunitiesRef.current = closedCommunities
   const [members, setMembers] = useState<NearbyMember[]>([])
+  // The block lists of the last `friends` message sent while social was available.
+  const [knownBlocks, setKnownBlocks] = useState<{ blocked: string[]; blockedBy: string[] }>({ blocked: [], blockedBy: [] })
   const [speaking, setSpeaking] = useState<ReadonlySet<string>>(() => new Set())
   const [nearbyMuted, setNearbyMuted] = useState<ReadonlySet<string>>(() => new Set())
   // `nearbyMuted`, readable before the next render
@@ -1607,8 +1876,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // requestFocusChat from a callback that would otherwise close over a stale value. Popups aren't in
   // here — they live in their own module store, so requestFocusChat asks it directly.
   const chatCoveredRef = useRef(false)
+  // Friends or a full-screen page (not the lobby, which toggleChat leaves open) hides an open chat.
+  const chatHiddenByPanelRef = useRef(false)
   // Brings back the UI the HideUi key hid (assigned below, once setUiHidden exists).
   const showUiRef = useRef<() => void>(() => {})
+  const focusChatInput = useCallback(() => {
+    // Release the browser pointer lock so the mouse stops driving the camera and you can type. On web
+    // camera-look IS the pointer lock; exiting it here (the always-firing focus path) reliably releases
+    // it, and the engine self-heals — update_pointer_lock drops camera-look on
+    // `!document.pointerLockElement`. No-op on native (no DOM pointer lock; the engine frees its own OS
+    // cursor grab from the Chat action).
+    document.exitPointerLock?.()
+    // the chat is part of the HUD: focusing it brings back a UI the HideUi key hid
+    showUiRef.current()
+    setChatFocusTick((t) => t + 1)
+  }, [])
   // Open + (re)focus chat — the engine's "Chat" system action (Enter, relayed by the bridge as
   // focusChat) funnels here, wherever keyboard focus sat when it fired.
   const requestFocusChat = useCallback(() => {
@@ -1617,21 +1899,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // hasOpenPopup() is read here, not during render: the popup stack is a module store that changes
     // without re-rendering this hook.
     if (chatCoveredRef.current || hasOpenPopup()) return
-    // Release the browser pointer lock so the mouse stops driving the camera and you can type. On web
-    // camera-look IS the pointer lock; exiting it here (the always-firing focus path) reliably releases
-    // it, and the engine self-heals — update_pointer_lock drops camera-look on
-    // `!document.pointerLockElement`. No-op on native (no DOM pointer lock; the engine frees its own OS
-    // cursor grab from the Chat action).
-    document.exitPointerLock?.()
-    // the chat is part of the HUD: Enter brings back a UI the HideUi key hid
-    showUiRef.current()
     // Friends is the only panel Enter closes: it shares the chat's bottom-left dock, so Chat renders
     // null behind it (App's `hidden`) and focusing without closing it would do nothing on screen.
     // The rest (profile, notifications, emotes) sit clear of the chat, so leave them open.
     setFriendsOpen(false)
     setChatOpen(true)
-    setChatFocusTick((t) => t + 1)
-  }, [])
+    focusChatInput()
+  }, [focusChatInput])
   const [pendingMention, setPendingMention] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   // The HideUi cycle: everything shown → Explorer HUD hidden → scene UI hidden too → shown.
@@ -1650,8 +1924,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [friendsOpen, setFriendsOpen] = useState(false)
   // In-flight friend actions as `op:address`, so their buttons disable until the service answers.
   const [friendPending, setFriendPending] = useState<ReadonlySet<string>>(new Set())
+  const trackedFriendActions = useRef(new Set<string>())
   const [mutualFriends, setMutualFriends] = useState<Record<string, MutualFriend[]>>({})
+  const [friendCounts, setFriendCounts] = useState<Record<string, number>>({})
   const [settings, setSettings] = useState<Setting[]>([])
+  const settingsRef = useRef(settings)
   const [settingsOpen, setSettingsOpen] = useState(false)
   // The binding table lives in the bindingLabels external store (leaf components — menu bar,
   // hover keycaps — read it without the session); this hook is its single writer and re-reads
@@ -1679,7 +1956,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [profileSaveError, setProfileSaveError] = useState<string | null>(null)
   // One submit per Passport form. A second form or color edit can be coalesced while the first
   // waits for its engine reply. Backpack and Welcome send their own updates independently.
-  const profileSubmit = useRef<{ address: string; quiet: boolean; requestId: number } | null>(null)
+  const profileSubmit = useRef<{ address: string; quiet: boolean; requestId: number; nameBefore?: string } | null>(null)
   const confirmedProfile = useRef<Profile | null>(null)
   const queuedProfileEditRef = useRef<{ edit: ProfileEdit; quiet: boolean } | null>(null)
   const startProfileSaveRef = useRef<(edit: ProfileEdit, quiet: boolean, address?: string) => void>(() => undefined)
@@ -1700,7 +1977,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [skyboxSceneLocked, setSkyboxSceneLocked] = useState(false)
   const [emotes, setEmotes] = useState<Emote[]>([])
   const [emotesOpen, setEmotesOpen] = useState(false)
-  const [mic, setMic] = useState({ enabled: false, available: false, sceneBlocked: false, refusals: 0 })
+  const [mic, setMic] = useState({ enabled: false, available: false, sceneBlocked: false, refusals: 0, keyHeld: false })
   const [voiceChatState, setVoiceChatState] = useState<VoiceChatState | null>(null)
   const [activeVoiceChats, setActiveVoiceChats] = useState<ActiveCommunityVoiceChat[]>([])
   const [activeVoiceChatsLoaded, setActiveVoiceChatsLoaded] = useState(false)
@@ -1726,6 +2003,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [outfitEquipping, setOutfitEquipping] = useState<number | null>(null)
   const [outfitHistory, setOutfitHistory] = useState<OutfitHistory>(NO_OUTFIT_HISTORY)
   const [backpackOpen, setBackpackOpen] = useState(false)
+  const backpackSource = useRef<BackpackSource>('explore')
   const [communities, setCommunities] = useState<Community[]>([])
   const [communityCards, setCommunityCards] = useState<Record<string, Community>>({})
   const [communityBrowse, setCommunityBrowse] = useState<CommunityBrowse>(NO_BROWSE)
@@ -1738,6 +2016,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     communityBrowseRef.current = next(communityBrowseRef.current)
     setCommunityBrowse(communityBrowseRef.current)
   }, [])
+  // A deleted community's card closes as it opens, so no list keeps the community.
+  const dropCommunity = useCallback((id: string) => {
+    if (communityBrowseRef.current.items.some((c) => c.id === id)) {
+      updateCommunityBrowse((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== id), total: Math.max(0, prev.total - 1) }))
+    }
+    setCommunityCards((prev) => {
+      if (prev[id] == null) return prev
+      const { [id]: _gone, ...rest } = prev
+      return rest
+    })
+    setCommunities((prev) => (prev.some((c) => c.id === id) ? prev.filter((c) => c.id !== id) : prev))
+  }, [updateCommunityBrowse])
   // The open card's announcements, and the page read last (0: none yet).
   const [communityPosts, setCommunityPosts] = useState<CommunityPosts | null>(null)
   const communityPostsRef = useRef<CommunityPosts | null>(null)
@@ -1746,12 +2036,32 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     communityPostsRef.current = next(communityPostsRef.current)
     setCommunityPosts(communityPostsRef.current)
   }, [])
+  // The open card's photos; `communityPhotosAsked` is the offset of the page on its way (-1: none),
+  // `communityPhotosNext` the offset the next page starts at, and `communityPhotosPlaces` the place
+  // ids the photos were read for: they are read again when the card's places change.
+  const [communityPhotos, setCommunityPhotos] = useState<CommunityPhotos | null>(null)
+  const communityPhotosRef = useRef<CommunityPhotos | null>(null)
+  const communityPhotosAsked = useRef(-1)
+  const communityPhotosNext = useRef(0)
+  const communityPhotosPlaces = useRef<string | null>(null)
+  const updateCommunityPhotos = useCallback((next: (prev: CommunityPhotos | null) => CommunityPhotos | null) => {
+    communityPhotosRef.current = next(communityPhotosRef.current)
+    setCommunityPhotos(communityPhotosRef.current)
+  }, [])
+  /** The card's photos from the first page; without places there is nothing to ask for. */
+  const startCommunityPhotos = useCallback((id: string, hasPlaces: boolean) => {
+    communityPhotosNext.current = 0
+    communityPhotosAsked.current = hasPlaces ? 0 : -1
+    updateCommunityPhotos(() => ({ id, photos: [], total: 0, loading: hasPlaces, loadingMore: false, done: !hasPlaces, failed: false, moreFailed: false }))
+    if (hasPlaces) driverRef.current?.send({ kind: 'getCommunityPhotos', id, offset: 0, limit: COMMUNITY_PHOTOS_PAGE })
+  }, [updateCommunityPhotos])
   const [communitiesOpen, setCommunitiesOpen] = useState(false)
   // read by the bridge handler, which outlives each render
   const communitiesOpenRef = useRef(false)
   communitiesOpenRef.current = communitiesOpen
   const [communityDetail, setCommunityDetail] = useState<CommunityDetailMessage | null>(null)
-  const [communityError, setCommunityError] = useState<{ id: string; message: string } | null>(null)
+  const [communityError, setCommunityError] = useState<CommunitiesState['error']>(null)
+  const [communityNotifications, setCommunityNotifications] = useState<CommunitiesState['notifications']>(null)
   const [communitySave, setCommunitySave] = useState<CommunitySave | null>(null)
   const [deletedCommunity, setDeletedCommunity] = useState<string | null>(null)
   const [communityPlaceOptions, setCommunityPlaceOptions] = useState<CommunityPlaceOptionsMessage | null>(null)
@@ -1764,7 +2074,25 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const communityInvitesRef = useRef<CommunityInvitesMessage | null>(null)
   communityInvitesRef.current = communityInvites
   const [pendingCount, setPendingCount] = useState<number | null>(null)
-  const [memberSections, setMemberSections] = useState<Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>>>({})
+  const [requestsReceived, setRequestsReceived] = useState<Readonly<Record<string, number>>>({})
+  // The open card's Members tab sections, kept in a ref too for the paging callbacks.
+  const [memberSections, setMemberSectionsState] = useState<Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>>({})
+  const memberSectionsRef = useRef<Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>>({})
+  const setMemberSections = useCallback(
+    (next: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>> | ((prev: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>) => Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>)) => {
+      memberSectionsRef.current = typeof next === 'function' ? next(memberSectionsRef.current) : next
+      setMemberSectionsState(memberSectionsRef.current)
+    },
+    []
+  )
+  // The open card's members, and the page read last (0: none yet).
+  const [communityMembers, setCommunityMembers] = useState<CommunityMembers | null>(null)
+  const communityMembersRef = useRef<CommunityMembers | null>(null)
+  const communityMembersPage = useRef(0)
+  const updateCommunityMembers = useCallback((next: (prev: CommunityMembers | null) => CommunityMembers | null) => {
+    communityMembersRef.current = next(communityMembersRef.current)
+    setCommunityMembers(communityMembersRef.current)
+  }, [])
   const [invitable, setInvitable] = useState<InvitableCommunitiesMessage | null>(null)
   const invitableWanted = useRef<string | null>(null)
   // the requests being answered, each released when the bridge says it settled
@@ -1801,8 +2129,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Kept as its key, so a scene report for the same place leaves the minimap's state as it was.
   const [donatePlaceKey, setDonatePlaceKey] = useState<string | null>(null)
   const [linkRealm, setLinkRealm] = useState<string | null>(null)
-  /** The realm the engine is in, as it names itself (a world's name in a world); null until it says. */
-  const [realmName, setRealmName] = useState<string | null>(null)
+  /** The world the engine last reported its realm to be; null in any other realm and until it says. */
+  const [realmWorld, setRealmWorld] = useState<string | null>(null)
   /** The realm a travel just ended in, until the engine next reports its realm: the report trails
    *  the travel's answer. */
   const [arrivedRealm, setArrivedRealm] = useState<string | null>(null)
@@ -1816,10 +2144,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [eventsOpen, setEventsOpen] = useState(false)
   const eventsOpenSource = useRef<EventsOpenSource | null>(null)
   const eventsData = useEventsData(driverRef, (event) => track('event_set_as_interested', eventAnalytics(event)))
+  // The open card's events: which pages were read (0: none yet); the rows are in the Events store.
+  const [communityEventsRead, setCommunityEventsRead] = useState<CommunityEventsRead | null>(null)
+  const communityEventsRef = useRef<CommunityEventsRead | null>(null)
+  const communityEventsPage = useRef(0)
+  const updateCommunityEvents = useCallback((next: (prev: CommunityEventsRead | null) => CommunityEventsRead | null) => {
+    communityEventsRef.current = next(communityEventsRef.current)
+    setCommunityEventsRead(communityEventsRef.current)
+  }, [])
+  const communityEventsStore = eventsData.store
+  const communityEvents = useMemo((): CommunityEvents | null => {
+    if (communityEventsRead == null) return null
+    const { read: _read, ...state } = communityEventsRead
+    return { ...state, events: communityEventsOf(communityEventsStore) }
+  }, [communityEventsRead, communityEventsStore])
   const [shopOpen, setShopOpen] = useState(false)
   // a scene's request for the Shop: as received and yet to be decided, then the one the Shop opened for
   const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
-  const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
+  const [shopRequest, setShopRequest] = useState<ShopSectionAsk | null>(null)
+  // an item another HUD surface asked the Shop to open on, while the Shop it opened is up
+  const [shopItem, setShopItem] = useState<{ urn: string; kind: ShopItemKind } | null>(null)
   const lastShopRequest = useRef<number | null>(null)
   const bridgeRequestRef = useRef(0)
   const bridgePendingRef = useRef(new Map<number, (msg: BridgeReply) => void>())
@@ -1876,8 +2220,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return id
   }
   const chatAccountRef = useRef<string | null>(null)
-  // The speed to restore when Time progression is turned back on (the last running speed seen).
-  const skyboxDaySpeed = useRef(SKYBOX_DAY_SPEED)
   // The player dragged the slider of a stopped clock: the menu keeps that hour over the reports.
   const skyboxDragged = useRef(false)
   // When this menu last sent a `/time`.
@@ -1894,7 +2236,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // The profile store asks the engine itself for any address it's shown and doesn't hold.
     setProfileRequester((address, extras, requestId) => driver.send({ kind: 'getUserProfile', address, extras, requestId }))
     setMapTransport((msg) => driver.send(msg))
-    setNativeQuit(() => driver.send({ kind: 'quit' }))
     nearbyPlayers.setTransport((on) => driver.send({ kind: 'watchMapPlayers', on }))
 
     const discardSessionEdits = (): void => {
@@ -1923,6 +2264,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // Older bridges can omit the snapshot. Keep their confirmed edit on success and use the
       // last engine profile on transport failure until the next read arrives.
       const next = committed !== undefined ? committed : (ok ? profileRef.current : confirmedProfile.current)
+      if (ok && submit.nameBefore != null && next != null && submit.nameBefore !== next.name) track('profile_name_changed')
       confirmedProfile.current = next
       profileRef.current = next
       setProfile(next)
@@ -1966,6 +2308,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       switch (msg.kind) {
         case 'event':
           if (msg.name === 'playerReady') {
+            // Entering the world for the first time this sign-in shows the chat with its messages,
+            // whatever closed it before (only its own controls close it from here on).
+            if (!playerReadyRef.current) setChatOpen(true)
             playerReadyRef.current = true
             setPlayerReady(true)
             portableToasts.current = portableStates.current != null
@@ -1998,6 +2343,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'loginCode':
           // Only meaningful while a fresh sign-in is in flight; a stray late code must not
           // resurrect the panel.
+          if (browserVerificationReported.current === false) {
+            browserVerificationReported.current = true
+            trackPreAuth('verification_requested')
+          }
           setAuth((a) => (a == null ? a : { code: msg.code }))
           break
         case 'sceneLoading':
@@ -2225,9 +2574,24 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'friendActionDone':
         case 'friendActionFailed': {
           const ok = msg.kind === 'friendActionDone'
+          const receiver_id = msg.address.toLowerCase()
+          const key = `${msg.op}:${receiver_id}`
+          const trackedAction = trackedFriendActions.current.delete(key)
+          if (trackedAction && ok) {
+            const event = {
+              request: 'friend_request_sent',
+              accept: 'friend_request_accepted',
+              reject: 'friend_request_rejected',
+              cancel: 'friend_request_canceled',
+              delete: 'friendship_deleted',
+              block: 'block_user',
+              unblock: 'unblock_user'
+            }[msg.op]
+            track(event, msg.op === 'block' ? { action_confirmed: true } : undefined)
+          }
           setFriendPending((prev) => {
             const next = new Set(prev)
-            next.delete(`${msg.op}:${msg.address.toLowerCase()}`)
+            next.delete(key)
             return next
           })
           emitFriendEvent({ op: msg.op, address: msg.address, ok })
@@ -2237,10 +2601,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'mutualFriends':
           setMutualFriends((prev) => ({ ...prev, [msg.address.toLowerCase()]: msg.friends }))
           break
+        case 'friendCount': {
+          const key = msg.address.toLowerCase()
+          setFriendCounts((prev) => (prev[key] === msg.total ? prev : { ...prev, [key]: msg.total }))
+          break
+        }
         case 'friendOnline':
           toastFriendOnline(msg.address)
+          if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
           break
         case 'friends':
+          // While social reconnects the lists arrive empty: community members lists keep the last known.
+          if (msg.available) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
           setFriendsData({
             available: msg.available,
             friends: msg.friends,
@@ -2253,12 +2625,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           })
           seedProfiles([...msg.friends, ...msg.received, ...msg.sent])
           break
-        case 'settings':
+        case 'settings': {
+          settingsRef.current = msg.settings
           setSettings(msg.settings)
           applyLanguageSetting(msg.settings)
           break
+        }
         case 'bindings':
-          setBindingsSnapshot(msg.bindings)
+          setBindingsSnapshot(msg.bindings, msg.defaults)
           break
         case 'inputCaptured':
           if (captureRef.current?.id === msg.id) {
@@ -2345,42 +2719,53 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
               driverRef.current?.send({ kind: 'getCommunities' })
               if (communityBrowsePage.current > 0) loadCommunityBrowse(communityBrowseRef.current.search)
             }
-            const open = detailWanted.current
-            if (open != null && joined.includes(open)) {
-              driverRef.current?.send({ kind: 'getCommunity', id: open })
-              driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
-            }
           }
-          // Newest first in the list; toasts, reward popups and gift popups play in arrival order.
+          const deleted = new Set(fresh.filter((n) => COMMUNITY_DELETED_NOTIFICATIONS.has(n.type)).map((n) => n.metadata?.communityId).filter((id): id is string => typeof id === 'string'))
+          deleted.forEach(dropCommunity)
+          // the open card: a request accepted or the ownership handed to the user reads the
+          // community again, and its detail when the card had it (a private community's card has
+          // none until the user is in, and asks for it once the community says they are); a
+          // community deleted closes it
+          const open = openCard.current
+          if (open != null) {
+            const about = (types: ReadonlySet<string>): boolean => fresh.some((n) => types.has(n.type) && n.metadata?.communityId === open)
+            if (about(COMMUNITY_REREAD_NOTIFICATIONS)) {
+              driverRef.current?.send({ kind: 'getCommunity', id: open })
+              if (detailWanted.current === open) {
+                driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
+                driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
+              }
+            }
+            if (about(COMMUNITY_DELETED_NOTIFICATIONS)) setDeletedCommunity(open)
+          }
+          // Newest first in the list; toasts and reward popups play in arrival order. A gift shows its toast only,
+          // which opens its popup.
           const arrived = [...fresh].reverse()
           queueNotificationToasts(arrived)
           // A popup, unlike the toasts, would still render with the HUD hidden (?hud=0). A backlog (the list never
-          // loaded) may hold rewards and gifts from before the session, which open no popup, as on a first load.
-          if (!bootMode().hideHud && !msg.backlog) {
-            queueRewardPopups(arrived)
-            queueGiftPopups(arrived)
-          }
+          // loaded) may hold rewards from before the session, which open no popup, as on a first load.
+          if (!bootMode().hideHud && !msg.backlog) queueRewardPopups(arrived)
           break
         }
         case 'emotes':
           setEmotes(msg.emotes)
           break
         case 'skyTime': {
-          // read before the engine applied what this menu just sent
+          // read before the engine applied what the footer just sent
           if (Date.now() - skyboxSentAt.current < SKYBOX_SETTLE_MS) break
           const { hours, locked, speed, followsClock } = msg.state
           setSkyboxSceneLocked(locked)
           setSkyboxProgressingState(speed !== 0)
-          if (speed !== 0) skyboxDaySpeed.current = speed
-          // The menu shows the time the sky shows, except an hour the player dragged a stopped
+          // The footer shows the time the sky shows, except an hour the player dragged a stopped
           // clock to: the sky is still on its way there.
           const playersClock = followsClock && speed === 0 && !locked
           if (!playersClock) skyboxDragged.current = false
-          if (!skyboxDragged.current) setSkyboxHoursState(hours)
+          // to the minute, as the footer shows it: a report within the same minute renders nothing
+          if (!skyboxDragged.current) setSkyboxHoursState(Math.round(hours * 60) / 60)
           break
         }
         case 'mic':
-          setMic((m) => ({ enabled: msg.enabled, available: msg.available, sceneBlocked: msg.sceneBlocked === true, refusals: msg.refusals ?? m.refusals }))
+          setMic((m) => ({ enabled: msg.enabled, available: msg.available, sceneBlocked: msg.sceneBlocked === true, refusals: msg.refusals ?? m.refusals, keyHeld: msg.keyHeld === true }))
           break
         case 'nearbyMutes':
           applyNearbyMuted(new Set(msg.addresses.map((a) => a.toLowerCase())))
@@ -2398,6 +2783,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'avatarSaveFailed':
           setSaveError(SAVE_FAILED_MESSAGE)
           console.error('[backpack] deploy failed:', msg.message)
+          break
+        case 'avatarSaved':
+          track('avatar_changed', { source: msg.source })
           break
         case 'wearables':
           setEquippedWearables(msg.equipped)
@@ -2432,9 +2820,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           }
           break
         case 'outfits':
+          if (msg.savedWearables != null) track('save_outfit', { wearables_urn: msg.savedWearables })
           setOutfits(msg.metadata)
           setOutfitsLoaded(true)
           setOutfitFailure(null)
+          break
+        case 'outfitEquipped':
+          track('equip_outfit')
           break
         case 'outfitSaveFailed':
           setOutfitFailure({ action: msg.action, slot: msg.slot })
@@ -2502,6 +2894,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           })
           break
         }
+        case 'communityEvents': {
+          const current = communityEventsRef.current
+          if (current == null || current.id !== msg.id) break
+          if (msg.failed === true) {
+            // a later page that fails leaves the pages already shown
+            updateCommunityEvents((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, loading: false, loadingMore: false, failed: communityEventsPage.current === 0 }))
+            break
+          }
+          communityEventsPage.current = msg.page
+          eventsData.holdCommunity(msg.events, msg.page > 1)
+          updateCommunityEvents((prev) =>
+            prev == null || prev.id !== msg.id ? prev : { ...prev, total: msg.total, read: (msg.page > 1 ? prev.read : 0) + msg.events.length, loading: false, loadingMore: false, failed: false }
+          )
+          break
+        }
         case 'communityPostCreated':
           updateCommunityPosts((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, posting: false, posted: prev.posted + (msg.ok ? 1 : 0) }))
           if (!msg.ok) showToast(COMMUNITY_ERROR.createPost, { tone: 'error' })
@@ -2522,14 +2929,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // a failed delete releases that announcement only; the others still being deleted stay so
           if (msg.action === 'deletePost')
             updateCommunityPosts((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, deleting: msg.postId == null ? [] : prev.deleting.filter((p) => p !== msg.postId) }))
-          if (TOASTED_COMMUNITY_ACTIONS.has(msg.action)) showToast(COMMUNITY_ERROR[msg.action], { tone: 'error' })
-          else {
-            setCommunityError({ id: msg.id, message: COMMUNITY_ERROR[msg.action] })
-            // a join or request from a grid card: no card is open to show it, so it is toasted
-            if (msg.id !== openCard.current && (msg.action === 'join' || msg.action === 'requestToJoin' || msg.action === 'cancelJoinRequest')) {
-              showToast(COMMUNITY_ERROR[msg.action], { tone: 'error' })
-            }
-          }
+          if (msg.action !== 'fetch') showToast(COMMUNITY_ERROR[msg.action], { tone: 'error' })
+          // the card releases the buttons that waited on the action, and shows a failed read
+          if (!UNRECORDED_COMMUNITY_ACTIONS.has(msg.action)) setCommunityError({ id: msg.id, message: COMMUNITY_ERROR[msg.action], action: msg.action })
+          break
+        case 'communityNotifications':
+          setCommunityNotifications((prev) => (prev?.id === msg.id ? { id: msg.id, subscribed: msg.subscribed, busy: false } : prev))
           break
         case 'communityRequestSettled':
           answering.current.delete(msg.requestId)
@@ -2540,6 +2945,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           seedProfiles(memberProfiles(msg.requestsReceived.flatMap((g) => g.requests)))
           setCommunityInvites({ ...msg, invites: msg.invites.map(withSavedPicture), requestsSent: msg.requestsSent.map(withSavedPicture) })
           setPendingCount(msg.invites.length + msg.requestsReceived.reduce((n, g) => n + g.total, 0))
+          // the section lists the communities with requests whose read succeeded: every other one shows none,
+          // including one whose read failed, until the next read
+          if (!msg.failed.includes('requestsReceived')) setRequestsReceived(Object.fromEntries(msg.requestsReceived.map((g) => [g.community.id, g.total])))
           break
         case 'communityJoinRequest': {
           // every copy of the community shows the request (or its cancel) at once
@@ -2551,13 +2959,44 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'communityInvitesCount':
           setPendingCount(msg.count)
+          if (msg.received != null) setRequestsReceived(msg.received)
           break
         case 'communityMemberSection':
           // only the card open now
           if (msg.id !== detailWanted.current) break
           seedProfiles(memberProfiles(msg.members))
-          setMemberSections((prev) => ({ ...prev, [msg.section]: msg }))
+          setMemberSections((prev) => {
+            const held = prev[msg.section]
+            // a first page, or the list read again after a change, replaces it; a further page is
+            // added, and one that failed leaves the rows as they are
+            if (msg.page === 1 || msg.whole === true) return { ...prev, [msg.section]: msg }
+            // a page asked for before the list was read again would leave out the rows in between
+            if (held == null || held.failed === true || msg.page !== held.page + 1) return prev
+            if (msg.failed === true) return { ...prev, [msg.section]: { ...held, loadingMore: false } }
+            return { ...prev, [msg.section]: { ...msg, members: withMemberPage(held.members, msg.members) } }
+          })
           break
+        case 'communityMembers': {
+          const current = communityMembersRef.current
+          if (current == null || current.id !== msg.id) break
+          // a page asked for before the list was read again would leave out the rows in between
+          if (msg.whole !== true && msg.page !== 1 && msg.page !== communityMembersPage.current + 1) break
+          // a read that failed leaves the list as it is
+          if (msg.failed === true) {
+            const none = communityMembersPage.current === 0
+            updateCommunityMembers((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, loading: false, loadingMore: false, ...(none ? { failed: true } : {}) }))
+            break
+          }
+          communityMembersPage.current = msg.page
+          // the members' names, faces and name colours, for the rows, the member menu and the passport
+          seedProfiles(memberProfiles(msg.members))
+          updateCommunityMembers((prev) => {
+            if (prev == null || prev.id !== msg.id) return prev
+            const members = msg.page === 1 || msg.whole === true ? msg.members : withMemberPage(prev.members, msg.members)
+            return { id: prev.id, members, total: msg.total, loading: false, loadingMore: false }
+          })
+          break
+        }
         case 'invitableCommunities':
           if (msg.address !== invitableWanted.current) break
           if (msg.failed === true) showToast(INVITABLE_FAILED, { tone: 'error' })
@@ -2584,21 +3023,43 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'communityDeleted':
           setDeletedCommunity(msg.id)
-          if (communityBrowseRef.current.items.some((c) => c.id === msg.id)) {
-            updateCommunityBrowse((prev) => ({ ...prev, items: prev.items.filter((c) => c.id !== msg.id), total: Math.max(0, prev.total - 1) }))
-          }
-          setCommunityCards((prev) => {
-            const { [msg.id]: _gone, ...rest } = prev
-            return rest
-          })
+          dropCommunity(msg.id)
           break
         case 'communityDetail':
           // only the card open now: a re-read for a card already closed must not replace its detail
           if (msg.id !== detailWanted.current) break
-          // the members' names and faces, for the member menu and the passport they open
-          seedProfiles(memberProfiles(msg.members))
           setCommunityDetail(msg)
+          // the photos are those taken at the card's places: read with the first detail, and again
+          // when a later one lists other places (one linked or removed)
+          {
+            const placeIds = msg.places.map((p) => p.id).join(',')
+            if (communityPhotosPlaces.current !== placeIds) {
+              communityPhotosPlaces.current = placeIds
+              startCommunityPhotos(msg.id, placeIds !== '')
+            }
+          }
           break
+        case 'communityPhotos': {
+          const current = communityPhotosRef.current
+          // only the page asked for last, for the card open now
+          if (current == null || current.id !== msg.id || msg.offset !== communityPhotosAsked.current) break
+          communityPhotosAsked.current = -1
+          if (msg.failed === true) {
+            // a further page that failed leaves the ones held; the grid's end offers to read it again
+            updateCommunityPhotos((prev) => (prev == null ? prev : { ...prev, loading: false, loadingMore: false, failed: prev.photos.length === 0, moreFailed: prev.photos.length > 0 }))
+            break
+          }
+          communityPhotosNext.current = msg.offset + COMMUNITY_PHOTOS_PAGE
+          updateCommunityPhotos((prev) => {
+            if (prev == null) return prev
+            // a photo taken since the last page shifts the list: each is kept once
+            const photos = msg.offset === 0 ? msg.photos : [...prev.photos, ...msg.photos.filter((p) => !prev.photos.some((q) => q.id === p.id))]
+            // an empty page ends the list whatever the count says, so the end never asks forever
+            const done = msg.photos.length === 0 || communityPhotosNext.current >= msg.total
+            return { ...prev, photos, total: msg.total, loading: false, loadingMore: false, done, failed: false }
+          })
+          break
+        }
         case 'events':
         case 'eventAttending':
         case 'eventPlaces':
@@ -2702,7 +3163,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
-          setRealmName(msg.realm)
+          {
+            const world = worldOfRealmReport(msg.baseUrl ?? '', msg.realm)
+            setRealmWorld(world)
+            // from the report the minimap reads Genesis City from, so the two cannot disagree
+            setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : world)
+          }
           setArrivedRealm(null)
           break
         case 'homeScene':
@@ -2740,6 +3206,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setLobbyStageReady(true)
           setAvatarLoaded(true)
           break
+        case 'lobbyStagePresets': {
+          const ids = knownStagePresets(msg.ids)
+          if (ids.length === 0) break
+          if (getPref(PREF.lobbyStageOffered) !== JSON.stringify(ids)) setPref(PREF.lobbyStageOffered, JSON.stringify(ids))
+          setLobbyStageOffered((current) => (current.length === ids.length && current.every((id, i) => id === ids[i]) ? current : ids))
+          break
+        }
         case 'signinStageReady':
           setSigninStageReady(true)
           break
@@ -2759,6 +3232,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // sign-in since, even one already submitted, and none of its pick. One from a bridge
           // that echoes no tag counts while a sign-in is submitted.
           if (msg.ask !== undefined ? msg.ask !== signOuts.current : !submittedRef.current) break
+          const login = resolvedLogin.current
+          if (login != null) {
+            resolvedLogin.current = null
+            reportLogin(login, msg.newProfile)
+          }
           // ACCEPT AND PLAY's pick accepted the terms already, and a /hud_login's sign-in stands
           // for them too (lib/hudAutomation.ts): the page is answered, with the pick's name. A
           // first login deploys its profile under the pick's name, so without one a /hud_login
@@ -2775,8 +3253,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             MOCK_HOLD === 'welcome' ? null : (guestPick.current ?? (hudLoginPending.current != null || !msg.newProfile ? {} : null))
           guestPick.current = null
           if (chosen == null || (!msg.terms && !msg.newProfile)) setWelcomePending(false)
-          // native, which launches itself, holds a link's world for the terms (src/lib.rs)
-          if (msg.terms && driver.launch == null && welcomeLink.current != null) heldDest.current = welcomeLink.current
+          // native, which launches itself, holds a link's world for the terms, and for a realm its
+          // rule does not trust (src/lib.rs): either way the link is released by travelling there
+          if ((msg.terms || realmHeld.current) && driver.launch == null && welcomeLink.current != null) heldDest.current = welcomeLink.current
           if (!msg.terms) termsOk.current = true
           if (!msg.terms && !msg.newProfile) {
             releaseLinkRef.current()
@@ -2799,6 +3278,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             break
           }
           screenViewed(msg.newProfile ? 'AVATAR_NAMING' : 'WELCOME')
+          if (msg.newProfile && !onboardingReported.current) {
+            onboardingReported.current = true
+            track('new_account_onboarding_started')
+            track('avatar_selection_screen')
+          }
           setWelcome({ terms: msg.terms, newProfile: msg.newProfile })
           break
         }
@@ -2823,6 +3307,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (fetchedRef.current.has('getProfile')) driverRef.current?.send({ kind: 'getProfile' })
           if (welcomeRef.current?.newProfile) {
             screenViewed('AUTH_DEPLOY_SUCCESS')
+            track('profile_finalized')
             // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby. A
             // link's destination was released above; a /hud_login picks its own from the lobby.
             if (heldDest.current === undefined && welcomeLink.current == null && hudLoginPending.current == null) pickDestinationRef.current(null)
@@ -2834,8 +3319,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setSceneTitle(msg.title)
           setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: msg.realm ?? '' })
           {
-            const here = donatePlaceOf(msg)
-            setLinkRealm(here == null ? null : 'world' in here ? here.world : DEFAULT_REALM)
             // Donate's place changes with the scene, not with each parcel crossed inside it (the bridge reports
             // every parcel), so the host is asked once per scene; a parcel with no scene names none.
             const sceneKey = donateSceneKey(msg)
@@ -2888,10 +3371,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'galleryWrite':
         case 'galleryWearables':
         case 'externalUrlOpened':
+        case 'platformBanChecked':
         case 'satelliteTile':
         case 'place':
         case 'worldAccess':
-        case 'giftingPage': {
+        case 'giftingPage':
+        case 'featureFlags': {
           const resolve = bridgePendingRef.current.get(msg.requestId)
           bridgePendingRef.current.delete(msg.requestId)
           resolve?.(msg)
@@ -2958,6 +3443,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'platformBan':
           setPlatformBan(msg.ban.banned ? msg.ban : null)
+          if (!msg.ban.banned) setBanConfirmed(false)
+          break
+        case 'autoGraphics':
+          setAutoGraphicsNotice({ ...msg.notice, id: ++autoGraphicsSeq.current })
+          break
+        case 'sceneBan':
+          setSceneBan(msg.ban.scope)
           break
         case 'portables': {
           const before = portableStates.current
@@ -3014,7 +3506,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return () => {
       off()
       setMapTransport(null)
-      setNativeQuit(null)
       nearbyPlayers.setTransport(null)
       mapPins.clear()
       driver.dispose()
@@ -3088,6 +3579,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       driverRef.current?.send({ kind: 'getNotifications' })
     }
   }, [playerReady])
+
+  // The host can open commerce in the startup lobby before the usual world-entry profile read.
+  // Use the accepted address when the login supplied it, with the engine's own profile as a fallback.
+  const commerceAccount = acceptedLogin == null ? null : acceptedLogin.address ?? profile?.address ?? null
+  useEffect(() => listenForShellCommerce(commerceAccount), [commerceAccount])
+  useEffect(() => {
+    if (!inShell || acceptedLogin == null || acceptedLogin.address != null || fetchedRef.current.has('getProfile')) return
+    fetchedRef.current.add('getProfile')
+    driverRef.current?.send({ kind: 'getProfile' })
+  }, [acceptedLogin])
 
   // The closed community chats are the account's: read when it is known, written on each change.
   const chatAccount = profile?.address.toLowerCase() ?? null
@@ -3182,7 +3683,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const headedWorld = worldOfRealm(headedTo ?? '')
   const headed = headedTo === DEFAULT_REALM ? 'genesis' : headedWorld != null ? 'world' : null
   const reported = headed == null && travellingTo == null
-  const world = headed === 'world' ? headedWorld : reported ? worldOfRealm(realmName ?? '') : null
+  const world = headed === 'world' ? headedWorld : reported ? realmWorld : null
   const genesis = headed != null ? headed === 'genesis' : reported && isGenesisSatelliteView(satelliteView)
   hereRef.current = { kind: genesis ? 'genesis' : world != null ? 'world' : 'other', realm: world, parcel: mapParcel, heading: travellingTo }
   const goto = useCallback(
@@ -3238,9 +3739,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
 
   const playUiSound = useCallback((sound: UiSound) => {
-    // a held key repeats faster than the input's clip can be heard
-    if (sound === 'chatInput' && !soundDue(soundAtRef.current, sound)) return
-    driverRef.current?.send({ kind: 'playUiSound', sound })
+    const driver = driverRef.current
+    // Messages sent before the bridge scene answers are held and then sent together: a sound from
+    // the sign-in screens would be heard late, all of them at once.
+    if (driver == null || (typeof driver.bridgeReady === 'function' && !driver.bridgeReady())) return
+    if (REPEATING_SOUNDS.has(sound) && !soundDue(soundAtRef.current, sound)) return
+    driver.send({ kind: 'playUiSound', sound })
   }, [])
 
   // Chat send doubles as the slash-command interceptor (parity with bevy-ui-scene's `sendChatMessage`):
@@ -3249,6 +3753,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const sendChat = useCallback(
     (text: string) => {
       const cmd = parseChatCommand(text)
+      // The engine reports normal sends. A slash command handled in the HUD never reaches its chat producer.
+      if (cmd.kind !== 'send' && driverRef.current != null) {
+        const channel = channelRef.current
+        const community_id = communityIdOf(channel)
+        const is_private = channel !== 'Nearby' && community_id == null
+        track('Chat Message Sent', {
+          length: Array.from(text.trim()).length,
+          channel: is_private ? 'private' : 'nearby',
+          is_command: true,
+          is_private,
+          is_mention: text.includes('@'),
+          origin: 'chat',
+          ...(community_id != null && { community_id })
+        })
+      }
       switch (cmd.kind) {
         case 'send':
           if (cmd.text) {
@@ -3289,12 +3808,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [pushSystemMessage, goto, reloadScene, playUiSound]
   )
 
-  // Toggle one exclusive panel (closing chat + all others); optionally run onOpen.
-  // All exclusive (one-at-a-time) panel setters. Toggling one closes chat + the rest.
-  const panelSetters = [setFriendsOpen, setSettingsOpen, setProfileOpen, setNotificationsOpen, setEmotesOpen, setBackpackOpen, setCommunitiesOpen, setMapOpen, setPlacesOpen, setEventsOpen, setShopOpen, setGalleryOpen, setCreateOpen, setSkyboxOpen]
+  // Toggle one exclusive panel (closing all others); optionally run onOpen.
+  // All exclusive (one-at-a-time) panel setters. Toggling one closes the rest. None of them closes
+  // the chat: only its own controls do (the close button, the sidebar icon, the ChatPanel key), and
+  // App hides it while a panel that covers its dock (Friends, a full-screen page) is open.
+  const panelSetters = [setFriendsOpen, setSettingsOpen, setProfileOpen, setNotificationsOpen, setEmotesOpen, setBackpackOpen, setCommunitiesOpen, setMapOpen, setPlacesOpen, setEventsOpen, setShopOpen, setGalleryOpen, setCreateOpen]
   const exclusive = useCallback(
     (setSelf: React.Dispatch<React.SetStateAction<boolean>>, onOpen?: () => void) => {
-      setChatOpen(false)
       panelSetters.forEach((set) => {
         if (set !== setSelf) set(false)
       })
@@ -3307,10 +3827,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   )
-  // Shows one exclusive panel, closing chat + the rest; with none, closes them all. Never a toggle.
+  // Shows one exclusive panel, closing the rest; with none, closes them all. Never a toggle.
   const showOnly = useCallback(
     (setSelf: React.Dispatch<React.SetStateAction<boolean>> | null, onOpen?: () => void) => {
-      setChatOpen(false)
       panelSetters.forEach((set) => {
         if (set !== setSelf) set(false)
       })
@@ -3345,16 +3864,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     ensure('getCommunities')
     loadLobbyEvents()
   }, [ensure, loadLobbyEvents])
+  // Closes every panel and the lobby; the chat stays as it is.
   const closeAllPanels = useCallback(() => {
-    setChatOpen(false)
     setLobbyOpen(false)
     panelSetters.forEach((set) => set(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The chat's own toggle (sidebar icon, ChatPanel key). An open chat hidden behind Friends or a
+  // full-screen page is shown again, not closed: the press closes what hides it and keeps it open.
   const toggleChat = useCallback(() => {
+    const hidden = chatHiddenByPanelRef.current
     panelSetters.forEach((set) => set(false))
-    setChatOpen((o) => !o)
+    setChatOpen((o) => (hidden ? true : !o))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   // Opening chat (any path — sidebar, Enter, a queued mention) clears the unread badge, and the
@@ -3401,8 +3923,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setConversations((prev) => [...prev, { address: key, unread: 0, state: null, online: false }])
     driverRef.current?.send({ kind: 'dmWatch', address: key, on: true })
   }, [])
-  const selectChannel = useCallback((next: string) => {
+  // Selecting from the rail always opens an existing tab. Other entry points may create one.
+  const selectChannel = useCallback((next: string, wasAlreadyOpen = true) => {
     const key = channelKey(next)
+    if (driverRef.current != null) track('chat_conversation_opened', { was_already_open: wasAlreadyOpen })
     setChannel(key)
     if (key === 'Nearby') {
       setNearbyUnread(0)
@@ -3415,16 +3939,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [showCommunity])
   const openCommunity = useCallback((community: CommunityChannel) => {
     const key = communityChannel(community.id)
+    const wasOpen = communityConvosRef.current.some((c) => c.id === community.id) && !closedCommunitiesRef.current.has(community.id)
     setCommunityClosed(community.id, false)
     // right after joining, before the list has been re-read
     setCommunityConvos((prev) => (prev.some((c) => c.id === community.id) ? prev : [communityConversation(community), ...prev]))
     panelSetters.forEach((set) => set(false))
     setChatOpen(true)
-    selectChannel(key)
+    selectChannel(key, wasOpen)
+    focusChatInput()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setCommunityClosed, selectChannel])
   const closeCommunity = useCallback((id: string) => {
     const key = communityChannel(id)
+    if (driverRef.current != null && !closedCommunities.has(id)) track('chat_conversation_closed')
     setCommunityClosed(id, true)
     setCommunityConvos((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0, mention: false, members: null, state: null } : c)))
     setDmLines((prev) => {
@@ -3434,28 +3961,32 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return next
     })
     if (channelRef.current === key) setChannel('Nearby')
-  }, [setCommunityClosed])
-  // The tabs shown, with the online count: not the local user, not anyone they blocked.
+  }, [closedCommunities, setCommunityClosed])
+  // Who a community members list leaves out: anyone blocked either way. (Nearby's list comes from
+  // the engine without them, and without anyone banned from the scene.)
+  const blockedEitherWay = useMemo(() => new Set([...knownBlocks.blocked, ...knownBlocks.blockedBy].map((a) => a.toLowerCase())), [knownBlocks])
+  // The tabs shown, with the online count: not the local user, not anyone blocked either way.
   const communityConversations = useMemo(() => {
-    const blocked = new Set(friendsData.blocked.map((a) => a.toLowerCase()))
     return communityConvos
       .filter((c) => !closedCommunities.has(c.id))
       .map((c) => {
-        const members = c.members?.filter((m) => m.address.toLowerCase() !== chatAccount && !blocked.has(m.address.toLowerCase())) ?? null
+        const members = c.members?.filter((m) => m.address.toLowerCase() !== chatAccount && !blockedEitherWay.has(m.address.toLowerCase())) ?? null
         return { ...c, members, online: members?.length ?? 0 }
       })
-  }, [communityConvos, closedCommunities, chatAccount, friendsData.blocked])
+  }, [communityConvos, closedCommunities, chatAccount, blockedEitherWay])
   const openConversation = useCallback((address: string) => {
     const key = channelKey(address)
     panelSetters.forEach((set) => set(false))
     setChatOpen(true)
+    const wasOpen = openTabsRef.current.has(key)
     ensureConversation(key)
-    selectChannel(key)
+    selectChannel(key, wasOpen)
+    focusChatInput()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const closeConversation = useCallback((address: string) => {
     const key = channelKey(address)
-    openTabsRef.current.delete(key)
+    if (openTabsRef.current.delete(key) && driverRef.current != null) track('chat_conversation_closed')
     setConversations((prev) => prev.filter((c) => c.address !== key))
     setDmLines((prev) => {
       const next = { ...prev }
@@ -3494,8 +4025,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         : (dmLines[channel] ?? []),
     [messages, nearbyReactions, dmLines, channel]
   )
-  const reactInChat = useCallback((messageId: string, emoji: string, remove: boolean) => {
-    driverRef.current?.send({ kind: 'sendChatReaction', channel: channelRef.current, messageId, emoji, remove })
+  const reactInChat = useCallback((messageId: string, emoji: string, remove: boolean, participated?: boolean) => {
+    driverRef.current?.send({ kind: 'sendChatReaction', channel: channelRef.current, messageId, emoji, remove, ...(participated !== undefined && { participated }) })
   }, [])
   const sendReaction = useCallback((emoji: string) => {
     driverRef.current?.send({ kind: 'sendReaction', emoji })
@@ -3515,6 +4046,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     settingsOpen || backpackOpen || communitiesOpen || mapOpen || placesOpen || eventsOpen || shopOpen || galleryOpen || lobbyOpen || createOpen
   // What takes the screen from the chat, for requestFocusChat: the main menu, the emote wheel, and
   // the two modals App renders above everything (permission prompt, fatal error).
+  chatHiddenByPanelRef.current = friendsOpen || (menuPageOpen && !lobbyOpen)
   chatCoveredRef.current =
     menuPageOpen || emotesOpen || permissionQueue.length > 0 || fatalError != null || (EDITOR_BUILD && editorMode !== 'off')
 
@@ -3523,34 +4055,64 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // performs the one layered close (topmost popup, else open panels) for keyboard and
   // gamepad alike. No DOM cancel handling here; see the pre-world fallback further down.
   const anyPanelOpen =
-    menuPageOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen || skyboxOpen
+    menuPageOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen
   // Everything that can sit over the in-world lobby: Cancel closes these before the lobby.
   const anyPanelOpenExceptLobby =
     settingsOpen || backpackOpen || communitiesOpen || mapOpen || placesOpen || eventsOpen || shopOpen || galleryOpen ||
-    friendsOpen || profileOpen || notificationsOpen || emotesOpen || skyboxOpen
+    friendsOpen || profileOpen || notificationsOpen || emotesOpen
   const toggleFriends = useCallback(() => exclusive(setFriendsOpen), [exclusive])
   const closeFriends = useCallback(() => setFriendsOpen(false), [])
+  const friendsVisitReported = useRef(false)
+  useEffect(() => {
+    if (friendsOpen && !friendsVisitReported.current) track('friends_panel_opened')
+    friendsVisitReported.current = friendsOpen
+  }, [friendsOpen])
   const loadSettings = useCallback(() => ensure('getSettings'), [ensure])
   const refreshSettings = useCallback(() => send('getSettings'), [send])
   // Re-read on every open: the engine changes settings itself (the DM privacy slot follows the
   // social service), and settings are local, so there is nothing to spare by caching.
   const toggleSettings = useCallback(() => exclusive(setSettingsOpen, () => send('getSettings')), [exclusive, send])
-  const toggleProfile = useCallback(() => exclusive(setProfileOpen, () => ensure('getProfile')), [exclusive, ensure])
-  const toggleNotifications = useCallback(() => exclusive(setNotificationsOpen, () => send('getNotifications')), [exclusive, send])
-  const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
-  const toggleBackpack = useCallback(
-    () => {
-      if (!playerReadyRef.current) return
-      exclusive(setBackpackOpen, () => {
-        ensure('getWearables')
-        ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
-        ensure('getOutfits') // Backpack's Outfits tab.
-        driverRef.current?.send({ kind: 'getOwnedNames' })
-      })
+  const openSettingsOn = useCallback(
+    (tab: string) => {
+      // Read at call time: a modal popup (permission dialog, password, Connection Lost) must not get Settings opened beneath it.
+      if (hasOpenPopup()) return
+      setSettingsTab(tab)
+      showOnly(setSettingsOpen, () => send('getSettings'))
     },
-    [exclusive, ensure]
+    [showOnly, send]
   )
+  const toggleProfile = useCallback(() => exclusive(setProfileOpen, () => ensure('getProfile')), [exclusive, ensure])
+  // Opening them brings back the UI the HideUi key hid, as a panel shortcut does: a toast clicked
+  // while the HUD is hidden shows the panel it opens. Photo mode and the scene editor draw no
+  // in-world notifications, so they don't open there (see notificationsDrawable below).
+  const toggleNotifications = useCallback(() => {
+    if (!notificationsOpen) {
+      if (!lobbyOpen && (photoModeActiveRef.current || editorMode !== 'off')) return
+      showUiRef.current()
+    }
+    exclusive(setNotificationsOpen, () => send('getNotifications'))
+  }, [exclusive, send, notificationsOpen, lobbyOpen, editorMode])
+  const closeNotifications = useCallback(() => setNotificationsOpen(false), [])
+  const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
+  const loadLook = useCallback(() => ensure('getWearables'), [ensure])
+  const loadBackpack = useCallback(() => {
+    ensure('getWearables')
+    ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
+    ensure('getOutfits') // Backpack's Outfits tab.
+    driverRef.current?.send({ kind: 'getOwnedNames' })
+  }, [ensure])
+  const toggleBackpack = useCallback(() => {
+    if (playerReadyRef.current) exclusive(setBackpackOpen, loadBackpack)
+  }, [exclusive, loadBackpack])
+  const showBackpack = useCallback(() => {
+    if (playerReadyRef.current) showOnly(setBackpackOpen, loadBackpack)
+  }, [showOnly, loadBackpack])
   const toggleCommunities = useCallback(() => exclusive(setCommunitiesOpen, () => ensure('getCommunities')), [exclusive, ensure])
+  const communitiesVisitReported = useRef(false)
+  useEffect(() => {
+    if (communitiesOpen && !communitiesVisitReported.current) track('open_community_browsers')
+    communitiesVisitReported.current = communitiesOpen
+  }, [communitiesOpen])
   const loadCommunityBrowse = useCallback((search: string) => {
     communityBrowseWanted.current = { search, page: 1 }
     communityBrowsePage.current = 0
@@ -3573,7 +4135,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [])
   const toggleMap = useCallback(() => exclusive(setMapOpen, () => send('getMap')), [exclusive, send])
   // Places fetches its own HTTP data (no bridge), so opening needs no engine request.
-  const togglePlaces = useCallback(() => exclusive(setPlacesOpen), [exclusive])
+  const placesOpenSource = useRef<EventsOpenSource | null>(null)
+  const togglePlaces = useCallback((source?: EventsOpenSource) => {
+    placesOpenSource.current = typeof source === 'string' ? source : null
+    exclusive(setPlacesOpen)
+  }, [exclusive])
+  useEffect(() => {
+    const source = placesOpenSource.current
+    placesOpenSource.current = null
+    if (placesOpen && source != null) track('places_section_opened', { source })
+  }, [placesOpen])
   const closePlaces = useCallback(() => setPlacesOpen(false), [])
   const toggleEvents = useCallback(
     (source?: EventsOpenSource) => {
@@ -3598,11 +4169,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const eventCommunities = useMemo(() => communityConvos.map((c) => ({ id: c.id, name: c.name, thumbnail: c.thumbnail })), [communityConvos])
   // The in-world Shop's try-on dresses the current look, so opening it asks for the look the way the
   // Backpack does (where this host runs that Shop).
+  const shopOpenSource = useRef<ShopOpenSource | null>(null)
   const toggleShop = useCallback(
-    () =>
+    (source?: ShopOpenSource) => {
+      shopOpenSource.current = source === 'start_menu' || source === 'lobby' ? source : null
       exclusive(setShopOpen, () => {
         if (IN_WORLD_SHOP && playerReadyRef.current) ensure('getWearables')
-      }),
+      })
+    },
     [exclusive, ensure]
   )
   // Opens the Shop for a scene's request. Never a toggle: a press of the Shop's own button handled
@@ -3614,48 +4188,98 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }),
     [showOnly, ensure]
   )
-  // the section a scene asked for lasts as long as the Shop it opened
+  // Whether the navigation bar's Shop button opens the Shop in place on this page (fixed for the page).
+  const [shopDrawnHere] = useState(shopInWorld)
+  // Opens the Shop on an item another HUD surface picked (a passport card). Never a toggle, as a
+  // scene's request.
+  const openShopItem = useCallback(
+    (urn: string, kind: ShopItemKind) => {
+      setShopItem({ urn, kind })
+      showShop()
+    },
+    [showShop]
+  )
+  // Opens the Shop on a section another HUD surface picked (the Backpack's SHOP, a claim-a-NAME button). Never a
+  // toggle; nothing is answered to the engine, which asked for nothing.
+  const openShopSection = useCallback(
+    (section: ShopSection) => {
+      setShopRequest({ section })
+      showShop()
+    },
+    [showShop]
+  )
+  // Buys an item another HUD surface sells where the player is (the passport's BUY): the host's purchase
+  // confirmation over the HUD, no Shop opening. The host is fixed for the page.
+  const buyShopItem = useCallback((urn: string, input?: 'pointer' | 'keyboard', onBackpack?: () => void, signal?: AbortSignal): Promise<ItemPurchaseOpening> => {
+    const line = inWorldShopLine(urn)
+    const open = hostRef.current.openItemPurchase
+    if (line == null || open == null) return Promise.resolve('unavailable')
+    return new Promise<ItemPurchaseOpening>((resolve) => resolve(open(line, input, onBackpack, signal))).catch((e: unknown) => {
+      console.warn('[shop] the purchase could not open', e)
+      return 'unavailable'
+    })
+  }, [])
+  // the section a scene or a surface asked for, and the item a surface asked for, last as long as the Shop they opened
   useEffect(() => {
-    if (!shopOpen) setShopRequest(null)
+    const source = shopOpenSource.current
+    shopOpenSource.current = null
+    if (!shopOpen) {
+      setShopRequest(null)
+      setShopItem(null)
+    } else if (source != null) trackShop('shop_section_opened', { source })
   }, [shopOpen])
   const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
   const showCreate = useCallback((open: boolean) => showOnly(open ? setCreateOpen : null), [showOnly])
   const runDebugCommand = useCallback((line: string) =>
     driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable')), [])
 
-  const setClock = useCallback((hours: number, speed: number) => {
+  // Stop the clock at an hour, or with none hand the sky back to the day cycle, which ran on meanwhile.
+  const setClock = useCallback((stopAt: number | null) => {
     skyboxSentAt.current = Date.now()
     driverRef.current
-      ?.command?.(`/time ${hours.toFixed(2)} ${speed}`)
+      ?.command?.(stopAt == null ? '/time --day-cycle' : `/time ${stopAt.toFixed(2)} 0`)
       .catch((e: unknown) => console.warn('[hud] /time failed:', e))
   }, [])
-  const toggleSkybox = useCallback(() => exclusive(setSkyboxOpen), [exclusive])
-  const closeSkybox = useCallback(() => setSkyboxOpen(false), [])
+  const toggleSkybox = useCallback(() => setSkyboxOpen((o) => !o), [])
+  // How many footers show the time of day: the engine reports it while one does.
+  const [skyWatchers, setSkyWatchers] = useState(0)
+  const watchSky = useCallback(() => {
+    setSkyWatchers((n) => n + 1)
+    return () => setSkyWatchers((n) => n - 1)
+  }, [])
+  const watchingSky = skyWatchers > 0
   const setSkyboxHours = useCallback(
     (hours: number) => {
       setSkyboxHoursState(hours)
       if (skyboxProgressing) return
       skyboxDragged.current = true
-      setClock(hours, 0)
+      setClock(hours)
     },
     [skyboxProgressing, setClock]
   )
   const setSkyboxProgressing = useCallback(
     (on: boolean) => {
       setSkyboxProgressingState(on)
-      // Off freezes the clock at the hour shown, which follows the engine while the menu is open.
-      setClock(skyboxHours, on ? skyboxDaySpeed.current : 0)
+      // Off freezes the clock at the hour shown, which follows the engine while the footer shows it.
+      // On drops that hour: the engine skips the sky to the day cycle's time, and its reports move
+      // the footer there.
+      if (on) skyboxDragged.current = false
+      setClock(on ? null : skyboxHours)
     },
     [skyboxHours, setClock]
   )
-  // While the menu is open the engine reports the time of day: at once, then once a second.
+  // While a footer shows the time of day the engine reports it: at once, then once a second.
   useEffect(() => {
-    if (!skyboxOpen) return
-    skyboxDragged.current = false
+    if (!watchingSky) return
     driverRef.current?.send({ kind: 'watchSkyTime', on: true })
     return () => driverRef.current?.send({ kind: 'watchSkyTime', on: false })
+  }, [watchingSky])
+  // the slider follows the engine again each time it is shown
+  useEffect(() => {
+    if (skyboxOpen) skyboxDragged.current = false
   }, [skyboxOpen])
   const toggleGallery = useCallback(() => exclusive(setGalleryOpen), [exclusive])
+  const showGallery = useCallback(() => showOnly(setGalleryOpen), [showOnly])
   const setPhotoModeEnabled = useCallback((enable: boolean, source: PhotoModeSource) => {
     driverRef.current?.send({ kind: 'setPhotoMode', enable, source })
   }, [])
@@ -3719,6 +4343,25 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     async (url: string): Promise<boolean> => (await bridgeCall('externalUrlOpened', (requestId) => ({ kind: 'openExternalUrl', requestId, url })))?.ok === true,
     [bridgeCall]
   )
+  const recheckPlatformBan = useCallback(async (): Promise<void> => {
+    const signOut = signOuts.current
+    if (banRecheckPending.current === signOut) return
+    banRecheckPending.current = signOut
+    try {
+      const ban = (await bridgeCall('platformBanChecked', (requestId) => ({ kind: 'checkPlatformBan', requestId })))?.ban
+      // an answer for the account that signed out says nothing about this one
+      if (signOuts.current !== signOut) return
+      if (ban == null) {
+        // no answer: what the engine last said stands
+        setBanConfirmed(platformBanRef.current != null)
+        return
+      }
+      setPlatformBan(ban.banned ? ban : null)
+      setBanConfirmed(ban.banned)
+    } finally {
+      if (banRecheckPending.current === signOut) banRecheckPending.current = null
+    }
+  }, [bridgeCall])
   const fetchSatelliteTile = useCallback(
     async (path: string): Promise<string | null> => {
       const msg = await bridgeCall('satelliteTile', (requestId) => ({ kind: 'getSatelliteTile', requestId, path }))
@@ -3726,6 +4369,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     [bridgeCall]
   )
+  // The tips the feature flags list, asked once the bridge scene can answer. The engine answers once
+  // its flags are read, so the first loading screen may show the built-in tips.
+  const [loadingTips, setLoadingTips] = useState<LoadingTipAudiences | null>(null)
+  useEffect(() => {
+    if (!bridgeAnswered) return
+    let live = true
+    const names = [LOADING_TIPS_FLAG]
+    void bridgeCall('featureFlags', (requestId) => ({ kind: 'getFeatureFlags', requestId, names })).then((msg) => {
+      const tips = flaggedTips(msg?.flags?.find((flag) => flag.name === LOADING_TIPS_FLAG))
+      if (live && tips != null) setLoadingTips(tips)
+    })
+    return () => {
+      live = false
+    }
+  }, [bridgeAnswered, bridgeCall])
   const loadGalleryWearables = useCallback(
     async (urns: string[]): Promise<Wearable[] | null> => {
       const msg = await bridgeCall('galleryWearables', (requestId) => ({ kind: 'getGalleryWearables', requestId, urns }))
@@ -3759,7 +4417,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const toggleLobby = useCallback(() => {
     // a page over the lobby (or anything else) gives way to it; only the lobby alone closes
     const closing = lobbyOpen && !anyPanelOpenExceptLobby
-    setChatOpen(false)
     panelSetters.forEach((set) => set(false))
     setLobbyOpen(!closing)
     if (!closing) {
@@ -3929,6 +4586,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     pendingLogin.current = null
     const type = pendingLoginType.current
     pendingLoginType.current = null
+    const fresh = pendingFreshLogin.current
+    pendingFreshLogin.current = false
     const signOut = signOuts.current
     // A sign-out came while the engine held the sign-in: the HUD is back on its start page, so the
     // answer only ends the wait (`busy`), and a sign-in that landed is signed out again.
@@ -3938,15 +4597,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return true
     }
     Promise.resolve(login?.(driver))
-      .then(() => {
+      .then((address) => {
         if (stale()) {
           if (login != null) driver.logout().catch((e: Error) => console.error('[session] logout failed', e))
           return
         }
         if (type != null) {
+          setAcceptedLogin({ address: address || null })
           lastLoginType.current = type === 'stored' ? storedLoginType(storedRef.current) : type
           if (boot.current.autoLogin == null) setSignedInAs(lastLoginType.current)
           screenViewed('AUTH_SUCCESS', { login_type: lastLoginType.current })
+          if (boot.current.autoLogin !== 'unattended' && hudLoginPending.current == null) {
+            if (fresh) authReturn.current = false
+            const method = lastLoginType.current === 'guest'
+              ? (boot.current.autoLogin === 'guest' ? 'EPHEMERAL_GUEST' : 'GUEST')
+              : type === 'fully_registered' ? 'EMAIL_OTP' : 'ANY'
+            resolveLogin({ cached: type === 'stored' && !fresh, method }, welcomeShown())
+          }
         }
         // the lobby asked for the home before the engine knew the account: ask again for its own
         if (login != null) driver.send({ kind: 'getHomeScene' })
@@ -4224,7 +4891,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // already there — skip the picker and keep the realm (the no-launch pickDestination(null)
       // path). No validation fetch either: the engine booted on this realm, and preview/file
       // realms wouldn't pass the worlds-server about probe anyway.
-      pickDestination(null)
+      // A realm the engine held the world over (realmHeld) it is not in: the welcome answer
+      // travels there once the terms allow (heldDest), and with no welcome page (a --guest
+      // launch, a hidden HUD) nothing else would, so this does.
+      pickDestination(realmHeld.current && !welcomeShown() ? dest : null)
       return
     }
     // An unattended run skips the pre-flight: the run is the engine's, and an unreachable realm fails
@@ -4294,7 +4964,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [applyEquippedOptimistic])
   const retrySave = useCallback(() => {
     setSaveError(null)
-    driverRef.current?.send({ kind: 'commitAvatar' })
+    driverRef.current?.send({ kind: 'commitAvatar', source: backpackSource.current })
   }, [])
   // The bridge swaps its look back straight away, so re-reading the equipped sets picks it up.
   const revertSave = useCallback(() => {
@@ -4309,15 +4979,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // drops its result instead of editing the look after the commit captured it.
   const backpackWasOpen = useRef(false)
   useEffect(() => {
+    if (!backpackWasOpen.current && backpackOpen) {
+      backpackSource.current = lobbyOpen || (lobby && !destinationPicked) ? 'lobby' : 'explore'
+      track('backpack_opened', { source: backpackSource.current })
+    }
     if (backpackWasOpen.current && !backpackOpen) {
       driverRef.current?.send({ kind: 'resetOutfitHistory' })
       // An outfit shown but not equipped is not part of the look that deploys.
       driverRef.current?.send({ kind: 'restoreOutfitPreview' })
-      driverRef.current?.send({ kind: 'commitAvatar' })
+      driverRef.current?.send({ kind: 'commitAvatar', source: backpackSource.current })
       setOutfitHistory(NO_OUTFIT_HISTORY)
     }
     backpackWasOpen.current = backpackOpen
-  }, [backpackOpen])
+  }, [backpackOpen, destinationPicked, lobby, lobbyOpen])
   const setAvatarColor = useCallback((target: AvatarColorTarget, hex: string) => {
     setAvatarColors((prev) => ({ ...prev, [target]: hex }))
     driverRef.current?.send({ kind: 'setAvatarColor', target, color: hexToColor3(hex) })
@@ -4328,8 +5002,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const focusPreview = useCallback((focus: PreviewFocus) => {
     driverRef.current?.send({ kind: 'previewFocus', focus })
   }, [])
-  const stagePreview = useCallback((rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming) => {
-    driverRef.current?.send(framing != null ? { kind: 'previewStage', rect, framing } : { kind: 'previewStage', rect })
+  const stagePreview = useCallback((rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming, theme?: PreviewStageTheme) => {
+    driverRef.current?.send({ kind: 'previewStage', rect, ...(framing != null ? { framing } : {}), ...(theme != null ? { theme } : {}) })
   }, [])
   const nametagPreview = useCallback((nametag: PreviewNametag | null) => {
     driverRef.current?.send({ kind: 'previewNametag', nametag })
@@ -4502,6 +5176,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCommunityError(null)
     driverRef.current?.send({ kind: 'leaveCommunity', id })
   }, [])
+  const loadCommunityNotifications = useCallback((id: string) => {
+    setCommunityNotifications({ id, subscribed: null, busy: false })
+    driverRef.current?.send({ kind: 'getCommunityNotifications', id })
+  }, [])
+  const setCommunityNotificationsFor = useCallback((id: string, subscribed: boolean) => {
+    // shown at once: the answer carries the value that holds, the old one when the switch failed
+    setCommunityNotifications({ id, subscribed, busy: true })
+    driverRef.current?.send({ kind: 'setCommunityNotifications', id, subscribed })
+  }, [])
   const loadCommunityInvites = useCallback(() => {
     driverRef.current?.send({ kind: 'getCommunityInvites' })
   }, [])
@@ -4520,8 +5203,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     openCard.current = id
   }, [])
   const loadMemberSection = useCallback((id: string, section: CommunityMemberSection) => {
-    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section })
+    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section, page: 1 })
   }, [])
+  const loadMoreMemberSection = useCallback((id: string, section: CommunityMemberSection) => {
+    const held = memberSectionsRef.current[section]
+    if (held == null || held.id !== id || held.failed === true || held.loadingMore === true || held.members.length >= held.total) return
+    setMemberSections((prev) => (prev[section] == null ? prev : { ...prev, [section]: { ...prev[section], loadingMore: true } }))
+    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section, page: held.page + 1 })
+  }, [setMemberSections])
+  const loadCommunityMembers = useCallback((id: string) => {
+    communityMembersPage.current = 0
+    updateCommunityMembers(() => ({ id, members: [], total: 0, loading: true, loadingMore: false }))
+    driverRef.current?.send({ kind: 'getCommunityMembers', id, page: 1 })
+  }, [updateCommunityMembers])
+  const loadMoreCommunityMembers = useCallback(() => {
+    const current = communityMembersRef.current
+    if (current == null || current.loading || current.loadingMore) return
+    if (communityMembersPage.current === 0 || current.members.length >= current.total) return
+    updateCommunityMembers((prev) => (prev == null ? prev : { ...prev, loadingMore: true }))
+    driverRef.current?.send({ kind: 'getCommunityMembers', id: current.id, page: communityMembersPage.current + 1 })
+  }, [updateCommunityMembers])
   const loadInvitable = useCallback((address: string) => {
     invitableWanted.current = address
     setInvitable(null)
@@ -4539,6 +5240,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     updateCommunityPosts((prev) => (prev == null ? prev : { ...prev, loadingMore: true }))
     driverRef.current?.send({ kind: 'getCommunityPosts', id: current.id, page: communityPostsPage.current + 1 })
   }, [updateCommunityPosts])
+  const holdCommunityEvents = eventsData.holdCommunity
+  const loadCommunityEvents = useCallback((id: string) => {
+    communityEventsPage.current = 0
+    updateCommunityEvents(() => ({ id, total: 0, read: 0, loading: true, loadingMore: false }))
+    holdCommunityEvents([], false)
+    driverRef.current?.send({ kind: 'getCommunityEvents', id, page: 1 })
+  }, [updateCommunityEvents, holdCommunityEvents])
+  const loadMoreCommunityEvents = useCallback(() => {
+    const current = communityEventsRef.current
+    if (current == null || current.loading || current.loadingMore) return
+    if (communityEventsPage.current === 0 || current.read >= current.total) return
+    updateCommunityEvents((prev) => (prev == null ? prev : { ...prev, loadingMore: true }))
+    driverRef.current?.send({ kind: 'getCommunityEvents', id: current.id, page: communityEventsPage.current + 1 })
+  }, [updateCommunityEvents])
   const createCommunityPost = useCallback((id: string, content: string) => {
     const current = communityPostsRef.current
     if (current == null || current.id !== id || current.posting) return
@@ -4567,8 +5282,24 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (detailWanted.current !== id) setMemberSections({})
     detailWanted.current = id
     setCommunityDetail(null) // clear stale detail while the new one loads
+    // and its photos, which wait for the card's places
+    communityPhotosPlaces.current = null
+    communityPhotosAsked.current = -1
+    updateCommunityPhotos(() => null)
     driverRef.current?.send({ kind: 'getCommunityDetail', id })
-  }, [])
+  }, [setMemberSections, updateCommunityPhotos])
+  const loadMoreCommunityPhotos = useCallback(() => {
+    const current = communityPhotosRef.current
+    if (current == null || current.loading || current.loadingMore || current.done || current.failed) return
+    communityPhotosAsked.current = communityPhotosNext.current
+    updateCommunityPhotos((prev) => (prev == null ? prev : { ...prev, loadingMore: true, moreFailed: false }))
+    driverRef.current?.send({ kind: 'getCommunityPhotos', id: current.id, offset: communityPhotosNext.current, limit: COMMUNITY_PHOTOS_PAGE })
+  }, [updateCommunityPhotos])
+  const retryCommunityPhotos = useCallback(() => {
+    const current = communityPhotosRef.current
+    if (current == null || current.loading) return
+    startCommunityPhotos(current.id, true)
+  }, [startCommunityPhotos])
   const playEmote = useCallback((urn: string) => {
     driverRef.current?.send({ kind: 'triggerEmote', urn })
     setEmotesOpen(false)
@@ -4576,7 +5307,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Assign an owned emote to a wheel slot (urn:'' clears it) on the Backpack's look, reflecting the
   // slot move here straight away (nothing deploys until the Backpack closes).
   const equipEmote = useCallback((slot: number, urn: string) => {
-    driverRef.current?.send({ kind: 'equipEmote', slot, urn })
+    const driver = driverRef.current
+    if (driver == null) return
+    driver.send({ kind: 'equipEmote', slot, urn })
+    const emote = emotes.find((e) => e.urn === urn)
+    if (emote != null && emote.slot !== slot) {
+      track('equipped_emote', {
+        item_id: urn,
+        is_base: !urn.startsWith('urn:') || urn.startsWith('urn:decentraland:off-chain:'),
+        name: emote.name,
+        emote_index: slot,
+        source: 'backpack'
+      })
+    }
     setEmotes((list) =>
       list.map((e) => {
         if (e.urn === urn) return { ...e, slot } // the newly assigned one
@@ -4584,7 +5327,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         return e
       })
     )
-  }, [])
+  }, [emotes])
   const voiceChatAct = useCallback((action: VoiceChatActionWire) => {
     driverRef.current?.send({ kind: 'voiceChatAction', action })
   }, [])
@@ -4626,7 +5369,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   startProfileSaveRef.current = (edit: ProfileEdit, quiet: boolean, address = profileRef.current?.address.toLowerCase() ?? ''): void => {
     const current = profileRef.current
     const requestId = nextRequestId()
-    profileSubmit.current = { address, quiet, requestId }
+    profileSubmit.current = { address, quiet, requestId, nameBefore: edit.name != null ? current?.name : undefined }
     if (!quiet) {
       setProfileSaveError(null)
       setProfileSaving(true)
@@ -4663,7 +5406,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
   const dismissProfileSaveError = useCallback(() => setProfileSaveError(null), [])
   const friendAct = useCallback((op: FriendAction, address: string, message?: string) => {
-    setFriendPending((prev) => new Set(prev).add(`${op}:${address.toLowerCase()}`))
+    const key = `${op}:${address.toLowerCase()}`
+    if (driverRef.current != null) trackedFriendActions.current.add(key)
+    setFriendPending((prev) => new Set(prev).add(key))
     // the social events mobile sends on the click, whatever the outcome
     const receiver_id = address.toLowerCase()
     if (op === 'request') track('Friend Request', { receiver_id })
@@ -4675,8 +5420,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const loadMutualFriends = useCallback((address: string) => {
     driverRef.current?.send({ kind: 'getMutualFriends', address })
   }, [])
+  const loadFriendCount = useCallback((address: string) => {
+    driverRef.current?.send({ kind: 'getFriendCount', address })
+  }, [])
   const settingSet = useCallback((name: string, value: number) => {
-    driverRef.current?.send({ kind: 'setSetting', name, value })
+    const driver = driverRef.current
+    if (driver == null) return
+    driver.send({ kind: 'setSetting', name, value })
+    if (name !== 'Language') return
+    const setting = settingsRef.current.find((s) => s.name === name)
+    if (setting == null || setting.value === value) return
+    const language = setting.namedVariants[value]?.name
+    if (language != null) track('choose_preferred_language', { language_chosen: language })
   }, [])
   const bindingsSet = useCallback((entries: BindingEntry[]) => {
     driverRef.current?.send({ kind: 'setBindings', bindings: entries })
@@ -4698,9 +5453,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     }
   }, [])
 
-  const nav = useCallback((action: NavAction) => {
+  const nav = useCallback((action: NavAction, options?: { preAuth?: true }) => {
     // Opening another panel closes the React panels (single active panel).
     closeAllPanels()
+    if (action === 'support') track('open_support', {}, options)
     driverRef.current?.send({ kind: 'navAction', action })
   }, [closeAllPanels])
 
@@ -4726,8 +5482,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       storedRef.current = null
     }
     pendingLoginType.current = null
+    pendingFreshLogin.current = false
+    resolvedLogin.current = null
+    onboardingReported.current = false
     lastLoginType.current = null
     setSignedInAs(null)
+    setAcceptedLogin(null)
     setHome(null)
     setCanPinHome(false)
     welcomeRef.current = null
@@ -4737,6 +5497,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setSignInEmail(null)
     setStatus('sign-in-or-guest')
     closeAllPanels()
+    // the next sign-in starts with the chat closed until the player is in the world (playerReady)
+    setChatOpen(false)
     setPlayerReady(false)
     setSubmitted(false) // back to the login screen
     submittedRef.current = false
@@ -4792,6 +5554,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCommunityCards({})
     setCommunityInvites(null)
     setPendingCount(null)
+    setRequestsReceived({})
     answering.current.clear()
     setMemberSections({})
     setInvitable(null)
@@ -4801,9 +5564,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     clearCommunitySave()
     clearCommunityPlaceOptions()
     setDeletedCommunity(null)
+    setCommunityNotifications(null)
     savedCommunityPictures.current = {}
     setFriendPending(new Set())
+    trackedFriendActions.current.clear()
     setMutualFriends({})
+    setFriendCounts({})
     setMessages(initialMessages)
     setChannel('Nearby')
     openTabsRef.current.clear()
@@ -4813,12 +5579,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setDmLines({})
     setChatUnread(0)
     setNearbyUnread(0)
+    // the next account's community members lists don't follow this one's blocks
+    setKnownBlocks({ blocked: [], blockedBy: [] })
     setPortables([])
     portableStates.current = null
     portableToasts.current = false
     // clears the ban and the refused travel, and retires the travel id and loader in flight
     setPlatformBan(null)
+    setSceneBan(null)
     setBanRefusedTravel(false)
+    setAutoGraphicsNotice(null)
+    setBanConfirmed(false)
     travelSeq.current++
     setTravellingTo(null)
   }, [closeAllPanels, resetEvents, setUiHidden])
@@ -4835,9 +5606,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // Where the Backpack's avatar shows through, so the lobby under its modal can open the same hole.
   const [avatarPreviewRect, setAvatarPreviewRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
-  const [lobbyStagePresetState, setLobbyStagePresetState] = useState(() => lobbyStagePreset(getPref(PREF.lobbyStagePreset)).id as string)
+  // The player's own choice, kept as stored even while it is not on offer.
+  const [lobbyStageStored, setLobbyStageStored] = useState(() => getPref(PREF.lobbyStagePreset))
+  const lobbyStagePresetState = useMemo(() => chosenStagePreset(lobbyStageStored, lobbyStageOffered), [lobbyStageStored, lobbyStageOffered])
   // Sent with every report of the lobby's region.
-  const lobbyStageOptions = useRef({ preset: lobbyStagePreset(getPref(PREF.lobbyStagePreset)).id as string, idleEmotes: false })
+  const lobbyStageOptions = useRef({ preset: getPref(PREF.lobbyStagePreset) ?? undefined, idleEmotes: false })
   const lastLobbyReport = useRef<{ rect: { x: number; y: number; width: number; height: number } | null; dpr?: number } | null>(null)
   const setEngineViewport = useCallback(
     (
@@ -4884,7 +5657,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       const { preset, idleEmotes } = lobbyStageOptions.current
       driverRef.current?.send({ kind: 'engineViewport', region: 'lobby', rect: last.rect, dpr: last.dpr, stagePreset: preset, idleEmotes })
     }
-    setLobbyStagePresetState(lobbyStageOptions.current.preset)
+    if (options.preset != null) setLobbyStageStored(options.preset)
   }, [])
 
   const setInteractableArea = useCallback((area: InteractableArea) => {
@@ -4895,12 +5668,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // launch runs behind it (the first screen's early launch, above, is the one that runs under an
   // interactive screen). On failure, back to sign-in.
   const submitLogin = useCallback(
-    (loginCall: (driver: LoginDriver) => Promise<unknown>, loginType: LoginType | 'stored' | null): boolean => {
+    (loginCall: (driver: LoginDriver) => Promise<string | void>, loginType: LoginType | 'stored' | null, fresh = false): boolean => {
       const driver = driverRef.current
       if (driver == null || busy || !engineReady) return false
       setError(null)
       pendingLogin.current = loginCall
       pendingLoginType.current = loginType
+      pendingFreshLogin.current = fresh
       setSubmitted(true)
       // at once, not on the next render: a /hud_login in the same task is refused as signed in
       submittedRef.current = true
@@ -5036,6 +5810,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [submitLogin])
   const exploreAsGuest = useCallback(() => {
     clickButton('PLAY_GUEST', 'ACCOUNT_HOME')
+    trackPreAuth('login_requested')
     // before the engine is ready the click is kept, and runs once it is (the effect below)
     if (!engineReady && driverRef.current != null) {
       setQueuedGuest(true)
@@ -5069,7 +5844,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (queuedEmail == null || !engineReady) return
     const id = setTimeout(() => {
       setQueuedEmail(null)
-      submitLogin((d) => d.loginEmail?.(queuedEmail) ?? d.loginWithIdentity(queuedEmail), 'fully_registered')
+      submitLogin(async (d) => {
+        await (d.loginEmail?.(queuedEmail) ?? d.loginWithIdentity(queuedEmail))
+        return rootAddress(queuedEmail)
+      }, 'fully_registered')
     }, EMAIL_SUCCESS_MS)
     return () => clearTimeout(id)
   }, [queuedEmail, engineReady, submitLogin])
@@ -5081,7 +5859,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
   // Reuse the existing login. The driver picks the path its backend supports (console
   // `/login_identity` for the engine, `loginPrevious` over the bridge).
-  const enterStored = useCallback(() => submitLogin((d) => d.jumpIn(), 'stored'), [submitLogin])
+  const enterStored = useCallback(() => submitLogin((d) => d.jumpIn(), 'stored', authReturn.current), [submitLogin])
   // A stored session goes straight to the lobby, once per page: the lobby's profile menu is where
   // to sign out or switch accounts.
   const autoEntered = useRef(false)
@@ -5103,28 +5881,46 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     window.addEventListener('pageshow', shown)
     return () => window.removeEventListener('pageshow', shown)
   }, [])
+  // Where its origin has no sign-in page the shell signs in with the browser wallet instead of
+  // leaving, and loads the page again once signed in. It answers only when that came to nothing,
+  // a wallet that never answered included: the methods are offered again.
+  useEffect(() => {
+    if (!inShell) return
+    return onShellMessage('bevy-shell:auth-login-failed', (m) => {
+      const failure = walletLoginFailure(m.code)
+      leavingForAuth.current = false
+      screenViewed('AUTH_ERROR', { error: `wallet sign-in: ${failure.code}` })
+      showToast(failure.message, { tone: 'error' })
+    })
+  }, [])
 
   // Fresh sign-in (or signing in with a different account). Web: bounce to the same-domain
   // auth site, which writes the identity back to this origin's localStorage and redirects
-  // here. Native (the driver has loginNew): that redirect would resolve against cef:// and
+  // here; on an origin without that site the shell signs in with the browser wallet itself.
+  // Native (the driver has loginNew): that redirect would resolve against cef:// and
   // 404 into the asset server — instead run the engine's remote-wallet flow, which opens the
   // auth site in the user's EXTERNAL browser and streams back a verification code to show.
   // The auth runs now (not deferred like Jump in — it needs the user at the code panel);
   // approval means the engine is already logged in, so the destination pick has no deferred
   // login left to run.
-  const startWithAccount = useCallback((method?: LoginMethod) => {
+  const startWithAccount = useCallback((method?: LoginMethod, options?: { afterEmailVerification?: true }) => {
     if (busy || leavingForAuth.current) return
-    clickButton('SIGN_IN', 'ACCOUNT_HOME')
+    if (options?.afterEmailVerification !== true) {
+      clickButton('SIGN_IN', 'ACCOUNT_HOME')
+      trackPreAuth('login_requested')
+    }
     guestPick.current = null
     const driver = driverRef.current
     if (driver?.loginNew == null) {
       // the navigation is under way: a second click or another choice must not start a second one
       leavingForAuth.current = true
       screenViewed('AUTH_BROWSER_OPEN', { method: method ?? 'sso' })
+      if (!options?.afterEmailVerification) trackPreAuth('verification_requested')
       redirectToAuth(undefined, method)
       return
     }
     const attempt = ++authAttempt.current
+    browserVerificationReported.current = options?.afterEmailVerification === true
     setError(null)
     setBusy(true)
     setAuth({ code: null })
@@ -5132,10 +5928,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       .loginNew()
       .then(() => {
         if (attempt !== authAttempt.current) return // cancelled meanwhile
+        browserVerificationReported.current = null
         setAuth(null)
         setBusy(false)
         pendingLogin.current = null
         setSubmitted(true)
+        setAcceptedLogin({ address: null })
+        resolveLogin({ cached: false, method: 'ANY' }, welcomeShown())
         // at once: the welcome page's answer may come before the next render
         submittedRef.current = true
         welcomeLink.current = urlDestination.current
@@ -5149,17 +5948,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       })
       .catch((e: unknown) => {
         if (attempt !== authAttempt.current) return // cancelled: the rejection is expected
+        browserVerificationReported.current = null
         setAuth(null)
         setBusy(false)
         const msg = e instanceof Error ? e.message : String(e)
         setError(msg !== '' ? msg : 'Sign-in failed')
       })
-  }, [busy])
+  }, [busy, resolveLogin])
 
   // Abort an in-flight fresh sign-in: drop the engine's login task and invalidate the pending
   // loginNew promise (it settles late — as cancelled from the relay or rejected — and is ignored).
   const cancelLogin = useCallback(() => {
     authAttempt.current++
+    browserVerificationReported.current = null
     setAuth(null)
     setBusy(false)
     driverRef.current?.loginCancel().catch(() => {})
@@ -5235,6 +6036,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return () => clearTimeout(t)
   }, [loadingNow])
 
+  // A scene or world ban says why once the world shows, once for as long as it stands: the minimap
+  // that marks it can be hidden, and scenes loading nearby raise the loader again and again.
+  const sceneBanAnnounced = useRef(false)
+  useEffect(() => {
+    if (sceneBan == null) {
+      sceneBanAnnounced.current = false
+      dismissToast(SCENE_BAN_TOAST)
+      return
+    }
+    if (loaderActive || sceneBanAnnounced.current) return
+    sceneBanAnnounced.current = true
+    showToast(SCENE_BAN_NOTICE[sceneBan], { key: SCENE_BAN_TOAST, duration: SCENE_BAN_NOTICE_MS })
+  }, [sceneBan, loaderActive])
+
   const loadingTracker = useRef(createLoadingProgress())
   if (!loaderActive) loadingTracker.current.reset()
   const loadingProgress = loaderActive
@@ -5309,6 +6124,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     if (inShell) postToShell({ type: 'bevy-shell:session', live: sessionLive })
   }, [sessionLive])
+  // It asks too while a bound Ctrl, or Cmd on macOS, is held, when Ctrl+W (Cmd+W) would close the tab:
+  // the shell hears the bound keys and the hold from here, and locks the bound keys in fullscreen
+  // (browserKeyGuard.tsx).
+  useEffect(() => (inShell ? startBrowserKeyGuard() : undefined), [])
+  // The debug panel holds no input, so the engine cannot see it: while it is open, a Cancel in
+  // fullscreen closes it (the Cancel dispatch below) rather than leaving fullscreen.
+  useEffect(() => {
+    const page = window as HudCancelWindow
+    page.__hudTakesCancel = isDebugPanelOpen
+    return () => {
+      delete page.__hudTakesCancel
+    }
+  }, [])
 
   // The screens a phase shows (the loading screen's own are the engine's: LOADING_START / END /
   // TIMEOUT come from `crates/analytics/src/loading.rs`).
@@ -5333,7 +6161,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           : status === 'reuse-login-or-new' && error != null
             ? 'COMEBACK'
             : null
-    if (screen != null && screen !== loginScreen.current) screenViewed(screen)
+    if (screen != null && screen !== loginScreen.current) {
+      screenViewed(screen)
+      if (screen === 'ACCOUNT_HOME') trackPreAuth('entry_screen')
+    }
     loginScreen.current = screen
   }, [phase, status, error])
 
@@ -5391,11 +6222,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         (/(auto|scroll)/.test(s.overflowX) && el.scrollWidth > el.clientWidth)
       )
     }
+    // A control that lies over a scrollable element without being inside it (the chat rail's
+    // scroll arrows) names that element's id in `data-scrolls`, and stands for it.
+    const scrolledBy = (el: Element): Element | null => {
+      const id = el.getAttribute('data-scrolls')
+      const named = id == null ? null : document.getElementById(id)
+      return named != null && scrollable(named) ? named : null
+    }
     // from the composed path: inside a shadow root (the scene editor's UI) e.target is its host
     const findScrollable = (t: EventTarget | undefined): Element | null => {
       let el = t instanceof Element ? t : null
       while (el != null && el !== document.body) {
         if (scrollable(el)) return el
+        const named = scrolledBy(el)
+        if (named != null) return named
         const root = el.parentElement == null ? el.getRootNode() : null
         el = root instanceof ShadowRoot ? root.host : el.parentElement
       }
@@ -5461,6 +6301,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // photo mode reserves all input like a page; the engine reads the camera's keys above that
   const photoModeActive = photoMode?.active ?? false
   const uiFocus = anyPanelOpen || popupOpen || locked || photoModeActive
+  // The App draws the notifications under the in-world lobby's bell, or beside the rail, which shows
+  // only with the HUD up and neither photo mode nor the scene editor on. Panels the rail can't show
+  // close, so none keeps the UI's focus undrawn: leaving the lobby with the HUD hidden, for one.
+  const notificationsDrawable = lobbyOpen || (uiHidden === 'none' && !photoModeActive && editorMode === 'off')
+  useEffect(() => {
+    if (notificationsOpen && !notificationsDrawable) setNotificationsOpen(false)
+  }, [notificationsOpen, notificationsDrawable])
   // a popup opening on top of photo mode ends it
   useEffect(() => {
     if (popupOpen && photoModeActive) setPhotoModeEnabled(false, 'button')
@@ -5588,12 +6435,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return
     }
     if (action === 'HideUi') {
+      // the in-world notifications hide with the rail, so they close with it rather than keep the
+      // UI's focus while nothing is drawn; the lobby shows them under its own bell
+      if (uiHiddenRef.current === 'none' && !lobbyOpen) setNotificationsOpen(false)
       setUiHidden(uiHiddenRef.current === 'none' ? 'explorer' : uiHiddenRef.current === 'explorer' ? 'all' : 'none')
       return
     }
     switch (action) {
       case 'Map': toggleMap(); break
-      case 'Places': togglePlaces(); break
+      case 'Places': togglePlaces('shortcut'); break
       case 'Events': toggleEvents('shortcut'); break
       case 'Communities': toggleCommunities(); break
       case 'Backpack': toggleBackpack(); break
@@ -5649,14 +6499,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       satelliteView,
       sceneTitle,
       restrictions: mic.sceneBlocked ? [NEARBY_VOICE_RESTRICTION] : [],
+      sceneBan,
       donatePlace: donatePlaceKey ? (JSON.parse(donatePlaceKey) as DonatePlace) : null,
       linkRealm,
       setConfig: setMinimapConfig,
       cameraReady: minimapCameraReady,
       reloadScene
     }),
-    [satelliteView, sceneTitle, mic.sceneBlocked, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
+    [satelliteView, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
   )
+  // Where this host has an in-world Shop the HUD may open: not while the scene editor holds the Shop's surface.
+  const editorHoldsShop = EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')
+  const shopActsHere = IN_WORLD_SHOP && !editorHoldsShop
+  // Where a surface's own Shop button opens the Shop in place, as the navigation bar's does: the mock HUD draws the
+  // Shop on a host without one too.
+  const shopShowsHere = shopDrawnHere && !editorHoldsShop
 
   return {
     phase,
@@ -5689,8 +6546,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     loadingAdvances,
     travelError,
     dismissTravelError,
-    platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel },
+    platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel, confirmed: banConfirmed, recheck: recheckPlatformBan },
+    autoGraphics: { notice: autoGraphicsNotice, dismiss: dismissAutoGraphics },
     travellingTo,
+    loadingTips,
     fatalError,
     reload: () => location.reload(),
     dismissFatal: () => {
@@ -5749,9 +6608,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       act: friendAct,
       pending: friendPending,
       mutuals: mutualFriends,
-      loadMutuals: loadMutualFriends
+      loadMutuals: loadMutualFriends,
+      friendCounts,
+      loadFriendCount
     },
-    settings: { list: settings, open: settingsOpen, toggle: toggleSettings, set: settingSet, load: loadSettings, refresh: refreshSettings },
+    settings: { list: settings, open: settingsOpen, toggle: toggleSettings, openOn: openSettingsOn, set: settingSet, load: loadSettings, refresh: refreshSettings },
     bindings: { list: bindings, set: bindingsSet, reset: bindingsReset, capture: captureBinding },
     profile: {
       data: profile,
@@ -5769,7 +6630,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     skybox: {
       open: skyboxOpen,
       toggle: toggleSkybox,
-      close: closeSkybox,
+      watch: watchSky,
       hours: skyboxHours,
       progressing: skyboxProgressing,
       sceneLocked: skyboxSceneLocked,
@@ -5781,23 +6642,24 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       unread: notifications.reduce((n, x) => n + (x.read ? 0 : 1), 0),
       open: notificationsOpen,
       toggle: toggleNotifications,
+      close: closeNotifications,
       markAllRead: markNotificationsRead
     },
     emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },
     queryGifting,
     backpack: {
       list: catalogItems, total: catalogTotal, loading: catalogLoading, failed: catalogFailed, query: queryCatalog, retry: retryCatalog,
-      equipped: equippedWearables, open: backpackOpen, toggle: toggleBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
+      equipped: equippedWearables, loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
-    communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
+    communities: { list: communities, loaded: communitiesLoaded, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, photos: communityPhotos, loadMorePhotos: loadMoreCommunityPhotos, retryPhotos: retryCommunityPhotos, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, events: communityEvents, loadEvents: loadCommunityEvents, loadMoreEvents: loadMoreCommunityEvents, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, openSection: shopActsHere ? openShopSection : undefined, item: shopItem, openItem: shopActsHere ? openShopItem : undefined, show: shopShowsHere ? showShop : undefined, buyItem: shopActsHere && host.openItemPurchase != null ? buyShopItem : undefined },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,
@@ -5809,6 +6671,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     gallery: {
       open: galleryOpen,
       toggle: toggleGallery,
+      show: showGallery,
       fetchPage: fetchGalleryPage,
       metas: galleryMetas,
       loadPhoto: loadGalleryPhoto,
@@ -5834,14 +6697,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     worldPassword: { pending: worldPassword, resolve: resolveWorldPassword },
     portables: { list: portables, stop: stopPortable, restart: restartSmartWearable },
     editor: { mode: editorMode, setMode: setEditorMode },
-    mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, toggle: toggleMic },
+    mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic },
     nearbyMutes: { muted: nearbyMuted, set: setNearbyMute },
     voiceChat: { state: voiceChatState, active: activeVoiceChats, activeLoaded: activeVoiceChatsLoaded, scene: sceneVoiceChat, guest: profile?.isGuest === true, act: voiceChatAct },
     nav,
     openExternalUrl,
     fetchSatelliteTile,
     setEngineViewport,
-    lobbyStage: { preset: lobbyStagePresetState, set: setLobbyStage },
+    lobbyStage: { preset: lobbyStagePresetState, offered: lobbyStageOffered, set: setLobbyStage },
     setInteractableArea,
     logout,
     menuOpen,
@@ -5850,6 +6713,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     login: {
       status,
       account,
+      authenticated,
       signedInAs,
       busy,
       error,

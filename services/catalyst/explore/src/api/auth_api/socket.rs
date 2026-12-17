@@ -18,7 +18,7 @@ use super::{
     HttpOutcomeMessage, RelayJson, claim_outcome, create_request, get_request_v2, naive,
     now_micros, post_request_validation, submit_outcome,
 };
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::shared::cors::{decentraland_cors, is_decentraland_origin};
 
 const SESSIONS: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
@@ -40,9 +40,13 @@ pub const SOCKET_FAMILIES: &[dcl_metrics::Descriptor] = &[SESSIONS.descriptor, E
 
 const PATH: &str = "/auth-api/socket.io/";
 const PUSH_INTERVAL: Duration = Duration::from_millis(500);
+const IDLE_CHECK: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
-pub(crate) struct SocketBindings(DashMap<String, Binding>);
+pub(crate) struct SocketBindings {
+    bindings: DashMap<String, Binding>,
+    bound: std::sync::Arc<tokio::sync::Notify>,
+}
 
 struct Binding {
     socket: SocketRef,
@@ -53,16 +57,21 @@ struct Binding {
 impl SocketBindings {
     pub(crate) fn spawn(&self, state: &AppState, jobs: &Jobs) {
         let state = std::sync::Arc::downgrade(state);
-        jobs.spawn_periodic(
+        jobs.spawn_periodic_with_local_wake(
             "auth-api-socket-push",
-            PeriodicCfg::every(PUSH_INTERVAL),
-            move |_| {
+            PUSH_INTERVAL,
+            self.bound.clone(),
+            move |ctx| {
                 let state = state.clone();
                 async move {
-                    if let Some(state) = state.upgrade() {
-                        state.auth_sockets.push(&state).await?;
+                    if let Some(app) = state.upgrade()
+                        && !app.auth_sockets.bindings.is_empty()
+                    {
+                        app.auth_sockets.push(&app).await?;
+                        return Ok(PUSH_INTERVAL);
                     }
-                    Ok(())
+                    ctx.progress("no socket bindings");
+                    Ok(IDLE_CHECK)
                 }
             },
         );
@@ -70,45 +79,57 @@ impl SocketBindings {
 
     pub(super) async fn push(&self, state: &AppState) -> sqlx::Result<()> {
         let now = now_micros();
-        self.0
+        self.bindings
             .retain(|_, binding| binding.expiration >= now && binding.socket.connected());
-        let ids: Vec<_> = self.0.iter().map(|entry| entry.key().clone()).collect();
+        let ids: Vec<_> = self
+            .bindings
+            .iter()
+            .map(|entry| (entry.key().clone(), !entry.validation_sent))
+            .collect();
         if ids.is_empty() {
             return Ok(());
         }
-        let ready: Vec<(String, i16, bool, String)> = sqlx::query_as(
+        for page in ids.chunks(256) {
+            let (ids, validation): (Vec<_>, Vec<_>) = page
+                .iter()
+                .map(|(id, wanted)| (id.as_str(), *wanted))
+                .unzip();
+            let ready: Vec<(String, i16, bool, String)> = sqlx::query_as(
             "SELECT request_id, code, requires_validation, status
              FROM explore_api.auth_requests
-             WHERE request_id = ANY($1) AND expiration >= $2
-               AND (requires_validation OR status <> 'pending')",
+             JOIN unnest($1::text[], $3::boolean[]) AS bound(id, wants_validation) ON request_id=bound.id
+             WHERE expiration >= $2
+               AND ((requires_validation AND bound.wants_validation) OR status <> 'pending')",
         )
         .bind(&ids)
         .bind(naive(now))
+        .bind(validation)
         .fetch_all(&state.pool)
         .await?;
 
-        for (id, code, needs_validation, status) in ready {
-            if status == "fulfilled" {
-                self.0.remove(&id);
-                continue;
-            }
-            let Some(mut binding) = self.0.get_mut(&id) else {
-                continue;
-            };
-            if needs_validation && !binding.validation_sent {
-                binding.validation_sent = binding
-                    .socket
-                    .emit(
-                        "request-validation-status",
-                        &json!({ "requestId": id, "code": code }),
-                    )
-                    .is_ok();
-            }
-            if status == "signed" {
-                let socket = binding.socket.clone();
-                drop(binding);
-                if let Err(error) = self.deliver_outcome(state, &id, &socket).await {
-                    tracing::warn!(%error, "auth relay socket outcome delivery failed");
+            for (id, code, needs_validation, status) in ready {
+                if status == "fulfilled" {
+                    self.bindings.remove(&id);
+                    continue;
+                }
+                let Some(mut binding) = self.bindings.get_mut(&id) else {
+                    continue;
+                };
+                if needs_validation && !binding.validation_sent {
+                    binding.validation_sent = binding
+                        .socket
+                        .emit(
+                            "request-validation-status",
+                            &json!({ "requestId": id, "code": code }),
+                        )
+                        .is_ok();
+                }
+                if status == "signed" {
+                    let socket = binding.socket.clone();
+                    drop(binding);
+                    if let Err(error) = self.deliver_outcome(state, &id, &socket).await {
+                        tracing::warn!(%error, "auth relay socket outcome delivery failed");
+                    }
                 }
             }
         }
@@ -132,7 +153,7 @@ impl SocketBindings {
         }
 
         // An enqueued outcome must not be sent again on this socket if commit fails.
-        self.0.remove(id);
+        self.bindings.remove(id);
         tx.commit().await
     }
 }
@@ -253,7 +274,7 @@ fn register(socket: SocketRef, state: AppState) {
                     && ack.send(&body).is_ok()
                     && socket.connected()
                 {
-                    state.auth_sockets.0.insert(
+                    state.auth_sockets.bindings.insert(
                         created.request_id,
                         Binding {
                             socket,
@@ -261,6 +282,7 @@ fn register(socket: SocketRef, state: AppState) {
                             validation_sent: false,
                         },
                     );
+                    state.auth_sockets.bound.notify_one();
                 }
             }
         },

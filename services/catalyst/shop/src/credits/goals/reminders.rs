@@ -275,7 +275,15 @@ pub(crate) async fn pass(
         if cancel.is_cancelled() {
             break;
         }
-        match run(state, &gate, kind, now, cancel).await {
+        let result = run(state, &gate, kind, now, cancel).await;
+        if matches!(result, Ok(n) if n > 0) {
+            crate::jobs::notify(
+                &state.credits.pool,
+                crate::shared::notifications::wake::DELIVERY,
+            )
+            .await;
+        }
+        match result {
             Ok(n) if !cancel.is_cancelled() => {
                 tracing::info!(
                     kind = kind.notification_type(),
@@ -306,18 +314,22 @@ pub(crate) async fn pass(
 pub fn spawn(state: &SharedState, jobs: &Jobs) {
     let state = Arc::clone(state);
     let ran: Arc<Ran> = Arc::default();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "credits-reminders",
         PeriodicCfg::every(Duration::from_secs(5 * 60))
             .with_error_backoff(Duration::from_secs(30 * 60)),
         move |ctx| {
             let (state, ran) = (state.clone(), ran.clone());
             async move {
-                if !state.settings.writes_enabled {
-                    return Ok(());
-                }
                 let now = crate::credits::store::now();
                 pass(&state, &ran, now, &ctx.cancel).await?;
+                if ctx.is_cancelled()
+                    && Kind::ALL
+                        .into_iter()
+                        .any(|kind| kind.due(now) && ran.lock().get(&kind) != Some(&now.date()))
+                {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
                 Ok(())
             }
         },

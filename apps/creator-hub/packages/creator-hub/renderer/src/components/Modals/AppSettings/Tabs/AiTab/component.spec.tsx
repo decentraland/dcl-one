@@ -210,6 +210,30 @@ describe('AI settings access for outside agents', () => {
     });
   });
 
+  describe('when the connection is copied', () => {
+    it('should announce the confirmation and keep the name of the button', async () => {
+      const copyToClipboard = vi.spyOn(misc, 'copyToClipboard').mockResolvedValue(undefined);
+      renderSettings(
+        { aiAssistant: true, exposeMcpServer: true },
+        { mcpInfo: { url: 'http://x/mcp', token: 'tok' } },
+      );
+
+      const button = await screen.findByRole('button', {
+        name: 'modal.app_settings.fields.mcp_server.copy',
+      });
+      expect(screen.getByRole('status').textContent).toBe('');
+      fireEvent.click(button);
+
+      await waitFor(() =>
+        expect(screen.getByRole('status').textContent).toBe(
+          'modal.app_settings.fields.mcp_server.copied',
+        ),
+      );
+      expect(copyToClipboard).toHaveBeenCalledWith(expect.stringContaining('Bearer tok'));
+      expect(button.getAttribute('aria-label')).toBe('modal.app_settings.fields.mcp_server.copy');
+    });
+  });
+
   describe('when access is granted after the switch flipped', () => {
     it('should fetch the connection again once main says access changed', async () => {
       vi.spyOn(ai, 'detectProviders').mockResolvedValue([]);

@@ -20,7 +20,7 @@ use crate::items::{save as item_save, schema, upload, video};
 use crate::publication::PublicationPreparation;
 
 /// `GET /v1/drafts/collections`: the signer's draft collections, charged by
-/// the row.
+/// the row; only the standard ones while the registry can't tell.
 pub async fn get_collection_drafts(
     State(state): State<SharedState>,
     Signed(signer): Signed,
@@ -34,7 +34,8 @@ pub async fn get_collection_drafts(
     Ok(Json(ApiData::ok(drafts)))
 }
 
-/// `GET /v1/drafts/items`: the signer's draft items, charged by the row.
+/// `GET /v1/drafts/items`: the signer's draft items, charged by the row;
+/// only the standard ones while the registry can't tell.
 pub async fn get_item_drafts(
     State(state): State<SharedState>,
     Signed(signer): Signed,

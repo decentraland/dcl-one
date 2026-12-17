@@ -7,7 +7,7 @@ import { NotificationToastHost, clearNotificationToasts } from '../../features/n
 import { clearRewardPopups } from '../../features/rewards/RewardPopup'
 import { renderSession, enterAsGuest } from '../harness'
 
-// The popup itself is tested in ./giftReceived.test.tsx; these drive the session that opens it.
+// The toast and the popup are tested in ./giftReceived.test.tsx; these drive the session that shows them.
 const SENDER = '0x1234567890abcdef1234567890abcdef12345678'
 
 const gift = (id: string): AppNotification => ({
@@ -29,15 +29,41 @@ afterEach(() => {
   })
 })
 
-describe('gift popups in the session', () => {
-  it('a polled gift opens the popup; the first load does not', async () => {
+describe('a gift in the session', () => {
+  const toast = (): HTMLElement => screen.getByRole('button', { name: /Gift received/ })
+
+  it('a polled gift shows its toast and opens no popup; the first load shows neither', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     render(<PopupHost />)
+    render(<NotificationToastHost notifications={h.session().notifications} />)
     act(() => h.driver.emit({ kind: 'notifications', notifications: [gift('old')] }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Gift received/ })).toBeNull()
     act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('new')] }))
+    expect(toast().textContent).toContain('sent you something!')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('the toast opens the popup', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    render(<PopupHost />)
+    render(<NotificationToastHost notifications={h.session().notifications} />)
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('a')] }))
+    act(() => toast().click())
     expect(screen.getByRole('dialog').textContent).toContain('ON ITS WAY TO YOUR BACKPACK')
+    close()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('gifts that arrive together show one toast after another and open no popup', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    render(<PopupHost />)
+    render(<NotificationToastHost notifications={h.session().notifications} />)
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('b'), gift('a')] }))
+    expect(screen.getAllByRole('button', { name: /Gift received/ })).toHaveLength(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('a backlog toasts its gift and reward and opens no popup', async () => {
@@ -47,84 +73,44 @@ describe('gift popups in the session', () => {
     render(<NotificationToastHost notifications={h.session().notifications} />)
     const reward: AppNotification = { id: 'r', type: 'reward_in_progress', timestamp: String(Date.now()), read: false, metadata: { tokenName: 'Hat' } }
     act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('old')], backlog: true }))
-    expect(screen.getByRole('button', { name: /Gift received/ })).toBeTruthy()
+    expect(toast()).toBeTruthy()
     act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [reward], backlog: true }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('new')] }))
-    expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 
-  it('gifts from two separate polls open one after another', async () => {
+  it('a reward and a gift from one poll open the reward popup alone; the gift popup opens after it, from the toast', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     render(<PopupHost />)
-    act(() => h.driver.emit({ kind: 'notifications', notifications: [] }))
-    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('a')] }))
-    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('b')] }))
-    expect(screen.getAllByRole('dialog')).toHaveLength(1)
-    close()
-    expect(screen.getAllByRole('dialog')).toHaveLength(1)
-    close()
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
-  it('a reward and a gift from one poll open one after another', async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    render(<PopupHost />)
+    render(<NotificationToastHost notifications={h.session().notifications} />)
     const reward: AppNotification = { id: 'r', type: 'reward_in_progress', timestamp: String(Date.now()), read: false, metadata: { tokenName: 'Hat' } }
     act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('a'), reward] }))
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
     expect(screen.getByRole('dialog', { name: 'New Item Unlocked!' })).toBeTruthy()
     act(() => screen.getByRole('button', { name: 'COLLECT' }).click())
-    expect(screen.getAllByRole('dialog')).toHaveLength(1)
-    expect(screen.getByRole('dialog').textContent).toContain('ON ITS WAY TO YOUR BACKPACK')
-    close()
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('the toast of the gift on screen opens no second popup', async () => {
+  it('logout closes the gift popup the player opened', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     render(<PopupHost />)
     render(<NotificationToastHost notifications={h.session().notifications} />)
     act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('a')] }))
-    act(() => screen.getByRole('button', { name: /Gift received/ }).click())
-    expect(screen.getAllByRole('dialog')).toHaveLength(1)
-    close()
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
-  it('logout closes the gift on screen and drops the ones waiting', async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    render(<PopupHost />)
-    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('a'), gift('b')] }))
+    act(() => toast().click())
     expect(screen.getByRole('dialog')).toBeTruthy()
     await act(async () => h.session().logout())
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
-  it('opens nothing with the HUD hidden', async () => {
+  it('a gift already in the list shows nothing when polled again', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     render(<PopupHost />)
-    const search = location.search
-    history.replaceState(null, '', '?hud=0')
-    try {
-      act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('a')] }))
-      expect(screen.queryByRole('dialog')).toBeNull()
-    } finally {
-      history.replaceState(null, '', search || location.pathname)
-    }
-  })
-
-  it('a gift already in the list opens nothing when polled again', async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    render(<PopupHost />)
+    render(<NotificationToastHost notifications={h.session().notifications} />)
     act(() => h.driver.emit({ kind: 'notifications', notifications: [gift('a')] }))
     act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('a')] }))
+    expect(screen.queryByRole('button', { name: /Gift received/ })).toBeNull()
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

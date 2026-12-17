@@ -60,10 +60,19 @@ export function presetTargets(settings: Setting[], presetIx: number): Array<{ na
   return targets
 }
 
-/** Which preset the current values match exactly, or `PRESET_NAMES.length` (Custom) if none. */
+/**
+ * Which preset the current values match exactly, or `PRESET_NAMES.length` (Custom) if none. Any
+ * disabled setting is left out. One set for this run (a launch flag, the host) shows the run's
+ * value, not the player's, so the match is an approximation while it holds: a player whose only
+ * difference from a preset is in that setting reads as the preset. One disabled by another
+ * setting (Depth of Field under MSAA) has that setting's value in the match instead.
+ */
 export function currentPreset(settings: Setting[]): number {
   for (let ix = 0; ix < PRESET_NAMES.length; ix++) {
-    const match = presetTargets(settings, ix).every((t) => settings.find((s) => s.name === t.name)?.value === t.value)
+    const match = presetTargets(settings, ix).every((t) => {
+      const setting = settings.find((s) => s.name === t.name)
+      return setting?.disabled === true || setting?.value === t.value
+    })
     if (match) return ix
   }
   return PRESET_NAMES.length

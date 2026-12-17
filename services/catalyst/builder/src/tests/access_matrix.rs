@@ -30,7 +30,9 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, FakeOracle, address, committee_index, fresh_pass, request};
+use super::support::{
+    FakeCommittee, FakeOracle, address, fresh_pass, index_without_subgraphs, request,
+};
 use super::upstream_routes::{Route, UPSTREAM};
 use crate::shared::validator_signature::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -60,7 +62,7 @@ enum Caller {
     Validator,
     /// A wallet `BUILDER_ADMIN_ADDRESSES` lists.
     Admin,
-    /// A wallet the collections subgraph no longer lists on the committee.
+    /// A wallet the committee index no longer holds on the committee.
     FormerCommittee,
     /// A minter the copy lists for an on-chain collection.
     Minter,
@@ -663,6 +665,7 @@ enum Op {
     ReadCollection,
     SaveCollection,
     CollectionItems,
+    PreviewAccess,
     ReadItem,
     SaveItem,
     DeleteItem,
@@ -676,6 +679,10 @@ enum Op {
     StorageGet,
     StorageHead,
     StorageExists,
+    GrantedGet,
+    GrantedHead,
+    GrantedStrayGet,
+    GrantedStrayHead,
     Newsletter,
     DraftCollections,
     DraftItems,
@@ -718,11 +725,14 @@ enum Op {
     ForumReply,
     ValidatorClaim,
     ValidatorLease,
+    ValidatorPicture,
     ValidationResult,
     ReviewRetry,
     ReviewAppeal,
     ReviewEvents,
     ReviewComment,
+    ReviewPicture,
+    ReviewPictureHead,
 }
 
 const NOT_PUBLISHED: &str = "The collection is not published.";
@@ -796,6 +806,7 @@ impl Op {
             ("GET", "/v1/collections/{id}") => Op::ReadCollection,
             ("PUT", "/v1/collections/{id}") => Op::SaveCollection,
             ("GET", "/v1/collections/{id}/items") => Op::CollectionItems,
+            ("GET", "/v1/collections/{id}/preview-access") => Op::PreviewAccess,
             ("GET", "/v1/items/{id}") => Op::ReadItem,
             ("PUT", "/v1/items/{id}") => Op::SaveItem,
             ("DELETE", "/v1/items/{id}") => Op::DeleteItem,
@@ -809,6 +820,20 @@ impl Op {
             ("GET", "/v1/storage/contents/{hash}") => Op::StorageGet,
             ("HEAD", "/v1/storage/contents/{hash}") => Op::StorageHead,
             ("GET", "/v1/storage/contents/{hash}/exists") => Op::StorageExists,
+            ("GET", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedGet,
+            ("HEAD", "/v1/storage/preview/{grant}/contents/{hash}") => Op::GrantedHead,
+            (
+                "GET",
+                "/v1/storage/preview/{grant}"
+                | "/v1/storage/preview/{grant}/"
+                | "/v1/storage/preview/{grant}/{*rest}",
+            ) => Op::GrantedStrayGet,
+            (
+                "HEAD",
+                "/v1/storage/preview/{grant}"
+                | "/v1/storage/preview/{grant}/"
+                | "/v1/storage/preview/{grant}/{*rest}",
+            ) => Op::GrantedStrayHead,
             ("POST", "/v1/newsletter") => Op::Newsletter,
             ("GET", "/v1/drafts/collections") => Op::DraftCollections,
             ("GET", "/v1/drafts/items") => Op::DraftItems,
@@ -851,11 +876,14 @@ impl Op {
             ("POST", "/v1/collections/{id}/curation/post") => Op::ForumReply,
             ("POST", "/v1/validator/claims") => Op::ValidatorClaim,
             ("POST", "/v1/validator/claims/{id}/lease") => Op::ValidatorLease,
+            ("POST", "/v1/validator/claims/{id}/pictures") => Op::ValidatorPicture,
             ("POST", "/v1/collections/{id}/validation-result") => Op::ValidationResult,
             ("POST", "/v1/collections/{id}/validations") => Op::ReviewRetry,
             ("POST", "/v1/collections/{id}/curation/appeal") => Op::ReviewAppeal,
             ("GET", "/v1/collections/{id}/events") => Op::ReviewEvents,
             ("POST", "/v1/collections/{id}/comments") => Op::ReviewComment,
+            ("GET", "/v1/collections/{id}/pictures/{hash}") => Op::ReviewPicture,
+            ("HEAD", "/v1/collections/{id}/pictures/{hash}") => Op::ReviewPictureHead,
             _ => return None,
         })
     }
@@ -887,7 +915,7 @@ impl Op {
     fn validator(self) -> bool {
         matches!(
             self,
-            Op::ValidatorClaim | Op::ValidatorLease | Op::ValidationResult
+            Op::ValidatorClaim | Op::ValidatorLease | Op::ValidatorPicture | Op::ValidationResult
         )
     }
 
@@ -895,7 +923,12 @@ impl Op {
     fn review(self) -> bool {
         matches!(
             self,
-            Op::ReviewRetry | Op::ReviewAppeal | Op::ReviewEvents | Op::ReviewComment
+            Op::ReviewRetry
+                | Op::ReviewAppeal
+                | Op::ReviewEvents
+                | Op::ReviewComment
+                | Op::ReviewPicture
+                | Op::ReviewPictureHead
         )
     }
 
@@ -934,6 +967,7 @@ impl Op {
                 | Op::ApprovalData
                 | Op::SaveCollection
                 | Op::CollectionItems
+                | Op::PreviewAccess
                 | Op::ReadItem
                 | Op::SaveItem
                 | Op::DeleteItem
@@ -952,6 +986,8 @@ impl Op {
                 | Op::ReviewAppeal
                 | Op::ReviewEvents
                 | Op::ReviewComment
+                | Op::ReviewPicture
+                | Op::ReviewPictureHead
         )
     }
 
@@ -998,6 +1034,7 @@ impl Op {
                 | Op::ForumReply
                 | Op::ValidatorClaim
                 | Op::ValidatorLease
+                | Op::ValidatorPicture
                 | Op::ValidationResult
                 | Op::ReviewRetry
                 | Op::ReviewAppeal
@@ -1056,6 +1093,11 @@ impl Op {
                 format!("/v1/collections/{}/items", f.collection_id(kind)),
                 Payload::None,
             ),
+            Op::PreviewAccess => (
+                "GET",
+                format!("/v1/collections/{}/preview-access", f.collection_id(kind)),
+                Payload::None,
+            ),
             Op::Lock | Op::OwnerSync | Op::Terms | Op::Publish => {
                 let (route, payload) = match self {
                     Op::Lock => ("lock", Payload::None),
@@ -1091,6 +1133,28 @@ impl Op {
                 "POST",
                 format!("/v1/validator/claims/{}/lease", Uuid::new_v4()),
                 Payload::Json(json!({ "claimId": Uuid::new_v4() })),
+            ),
+            Op::ValidatorPicture => {
+                use base64::Engine;
+                let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+                png.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+                (
+                    "POST",
+                    format!("/v1/validator/claims/{}/pictures", Uuid::new_v4()),
+                    Payload::Json(json!({
+                        "claimId": Uuid::new_v4(), "itemId": Uuid::new_v4(),
+                        "picture": base64::engine::general_purpose::STANDARD.encode(png),
+                    })),
+                )
+            }
+            Op::ReviewPicture | Op::ReviewPictureHead => (
+                if self == Op::ReviewPicture {
+                    "GET"
+                } else {
+                    "HEAD"
+                },
+                format!("/v1/collections/{}/pictures/{cid}", f.collection_id(kind)),
+                Payload::None,
             ),
             Op::ValidationResult => {
                 let collection = f.collection_id(kind);
@@ -1195,6 +1259,26 @@ impl Op {
                 format!("/v1/storage/contents/{cid}/exists"),
                 Payload::None,
             ),
+            Op::GrantedGet => (
+                "GET",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}"),
+                Payload::None,
+            ),
+            Op::GrantedHead => (
+                "HEAD",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}"),
+                Payload::None,
+            ),
+            Op::GrantedStrayGet => (
+                "GET",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}/"),
+                Payload::None,
+            ),
+            Op::GrantedStrayHead => (
+                "HEAD",
+                format!("/v1/storage/preview/v1.e30.AAAA/contents/{cid}/"),
+                Payload::None,
+            ),
             Op::Newsletter => ("POST", "/v1/newsletter".into(), Payload::Json(json!({}))),
             Op::DraftCollections => ("GET", "/v1/drafts/collections".into(), Payload::None),
             Op::DraftItems => ("GET", "/v1/drafts/items".into(), Payload::None),
@@ -1293,7 +1377,9 @@ impl Op {
     fn expect(self, kind: Kind, caller: Caller, f: &Fixture) -> Option<Expect> {
         if self.validator() {
             return match (self, caller) {
-                (Op::ValidatorLease, Validator) => refused(409, "The claim is not current"),
+                (Op::ValidatorLease | Op::ValidatorPicture, Validator) => {
+                    refused(409, "The claim is not current")
+                }
                 (_, Validator) => Some(Expect(204, String::new())),
                 _ => refused(401, "Unauthorized"),
             };
@@ -1305,6 +1391,12 @@ impl Op {
         if self.curation() {
             return self.expect_curation(kind, caller, f);
         }
+        if self == Op::ReviewPictureHead {
+            // A HEAD answer carries no body, so no error to compare.
+            return Op::ReviewPicture
+                .expect_review(kind, caller, f)
+                .map(|Expect(status, _)| Expect(status, String::new()));
+        }
         if self.review() {
             return self.expect_review(kind, caller, f);
         }
@@ -1312,6 +1404,12 @@ impl Op {
         let signed = caller != Anonymous;
         if self == Op::Ping {
             return ok();
+        }
+        if self == Op::GrantedStrayGet {
+            return refused(404, "Not Found");
+        }
+        if self == Op::GrantedStrayHead {
+            return refused(404, "");
         }
         if self.small_read() {
             let minted = matches!(kind, Published | Approved | Transferred);
@@ -1331,6 +1429,8 @@ impl Op {
                     | Op::StorageGet
                     | Op::StorageHead
                     | Op::StorageExists
+                    | Op::GrantedGet
+                    | Op::GrantedHead
                     | Op::Newsletter
             )
         {
@@ -1397,6 +1497,8 @@ impl Op {
                 Op::Committee => ok(),
                 Op::StorageGet => refused(404, "Not Found"),
                 Op::StorageHead | Op::StorageExists => refused(404, ""),
+                Op::GrantedGet => refused(401, "Unauthenticated"),
+                Op::GrantedHead => refused(401, ""),
                 _ => refused(400, "email is required"),
             };
         }
@@ -1416,6 +1518,7 @@ impl Op {
                 _ if !committee => unauthorized(),
                 Missing => refused(404, "Collection not found"),
                 Malformed => invalid_uuid(&collection),
+                _ if !kind.published() => refused(404, "Collection not found"),
                 _ => refused(409, "The collection does not have a forum post yet"),
             };
         }
@@ -1423,7 +1526,7 @@ impl Op {
             Op::ReadCollection => match kind {
                 Missing => not_found(&collection, "collections"),
                 Malformed => invalid_uuid(&collection),
-                _ if kind.published() || owner || committee => ok(),
+                _ if kind.published() || owner => ok(),
                 _ => unauthorized(),
             },
             Op::SaveCollection => match kind {
@@ -1465,6 +1568,9 @@ impl Op {
             Op::OwnerSync | Op::Publish if !owner && !manager && !committee => {
                 unauthorized_user(&caller.address(), "collections", &collection)
             }
+            Op::OwnerSync if !owner && !manager && !kind.published() => {
+                unauthorized_user(&caller.address(), "collections", &collection)
+            }
             Op::DeleteCollection => match kind {
                 ThirdPartySubmitted => refused(
                     409,
@@ -1481,20 +1587,21 @@ impl Op {
             Op::OwnerSync => ok(),
             Op::Publish if kind.third_party() => ok(),
             Op::Publish => refused(409, NOT_PUBLISHED),
-            Op::CollectionItems => match kind {
+            Op::CollectionItems | Op::PreviewAccess => match kind {
                 Missing => not_found(&collection, "collections"),
                 Malformed => refused(
                     400,
                     format!("Invalid collection ID or contract address format: {collection}"),
                 ),
-                _ if kind.published() || owner || manager || committee => ok(),
+                _ if kind.published() || owner || manager => ok(),
                 _ => unauthorized(),
             },
             Op::ReadItem => match kind {
                 Missing => not_found(&item, "items"),
                 Malformed => invalid_uuid(&item),
                 Published | Approved | Transferred | ThirdPartySubmitted => ok(),
-                _ if kind.item_owner(caller) || manager || committee => ok(),
+                _ if kind.item_owner(caller) || manager => ok(),
+                Unminted if committee => ok(),
                 _ => unauthorized(),
             },
             Op::SaveItem => match kind {
@@ -1533,7 +1640,7 @@ impl Op {
     }
 
     /// The review routes' decisions: the collection, then a role on it (for
-    /// the timeline and comments, or the committee); the timeline answers
+    /// the timeline and comments, or the committee once it is published); the timeline answers
     /// anyone else as an absent collection; then the review the kind
     /// carries.
     fn expect_review(self, kind: Kind, caller: Caller, f: &Fixture) -> Option<Expect> {
@@ -1550,11 +1657,13 @@ impl Op {
             _ => {}
         }
         let role = kind.owner(caller) || kind.manager(caller);
-        let committee = caller == Committee;
+        let committee = caller == Committee && kind.published();
         let not_published = "The collection is not published, so it has no review yet";
         match self {
             Op::ReviewEvents if role || committee => ok(),
             Op::ReviewEvents => not_found(&collection, "collections"),
+            Op::ReviewPicture if role || committee => refused(404, "Not Found"),
+            Op::ReviewPicture => not_found(&collection, "collections"),
             Op::ReviewComment if !role && !committee => unauthorized(),
             Op::ReviewComment if !kind.published() => refused(409, not_published),
             Op::ReviewComment if matches!(kind, ReviewPending | ReviewRejected) => ok(),
@@ -1660,6 +1769,7 @@ struct Matrix {
     app: Router,
     state: crate::SharedState,
     forum: crate::curation::forum::fake::FakeForum,
+    oracle: FakeOracle,
     sibling: Uuid,
 }
 
@@ -1694,12 +1804,13 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
     .execute(&pool)
     .await
     .unwrap();
-    committee.set_rarities(Some(&[("common", "10000000000000000000", "100000")]));
+    committee.publish(&pool).await;
     let oracle = FakeOracle::with(&[("common", "4000000000000000000")]);
+    oracle.list(Some(&[("common", "10000000000000000000", "100000")]));
     let forum = crate::curation::forum::fake::FakeForum::default();
     let mut state = super::support::state(
         pool.clone(),
-        Some(committee_index(committee).await),
+        Some(index_without_subgraphs().await),
         crate::Settings {
             writes_enabled: true,
             polygon_rpc_url: if rpc { Some(oracle.url().await) } else { None },
@@ -1716,7 +1827,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
         crate::shared::limits::RateLimiter::new(1_000_000, std::time::Duration::from_secs(60));
     state.limits = crate::limits::Limits::unbounded();
     let shared = Arc::new(state);
-    let app = super::support::mounted(&shared);
+    let app = committee.published(&pool, super::support::mounted(&shared));
     sqlx::query(
         "INSERT INTO builder.virtual_third_parties (id, managers, raw_metadata) VALUES ($1, $2, 'tp:1:Matrix:')",
     )
@@ -1737,6 +1848,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
         app,
         state: shared,
         forum,
+        oracle,
         sibling,
     })
 }
@@ -1858,7 +1970,6 @@ async fn cell(m: &Matrix, condition: &str, c: Cell, committee_up: bool) -> Optio
     let sees_all = (op == Op::ReadItem && kind.item_owner(caller))
         || kind.owner(caller)
         || kind.manager(caller)
-        || (caller == Minter && kind.on_chain())
         || (committee_up && caller == Committee);
     let items: Vec<&Value> = match op {
         Op::ReadItem if status.is_success() => vec![&body["data"]],
@@ -1926,10 +2037,8 @@ async fn cell(m: &Matrix, condition: &str, c: Cell, committee_up: bool) -> Optio
                     .collect()
             })
             .unwrap_or_default();
-        let full = kind.owner(caller)
-            || kind.manager(caller)
-            || (caller == Minter && kind.on_chain())
-            || (committee_up && caller == Committee);
+        let full =
+            kind.owner(caller) || kind.manager(caller) || (committee_up && caller == Committee);
         let expected: Vec<String> = match (full, f.minted) {
             (false, Some(minted)) => vec![minted.to_string()],
             (false, None) if kind == ThirdPartySubmitted => {
@@ -1997,7 +2106,7 @@ async fn matrix_in(condition: Condition) -> Option<Matrix> {
                 .await
                 .unwrap();
         }
-        Condition::RaritiesDown => committee.set_rarities(None),
+        Condition::RaritiesDown => m.oracle.list(None),
         _ => {}
     }
     Some(m)
@@ -2128,6 +2237,7 @@ async fn cannot_tell_cell(
     let mut failures = Vec::new();
     if status.as_u16() != expected
         || (expected == 503
+            && method != "HEAD"
             && body["error"] != "Chain state is not available yet. Try again later.")
     {
         failures.push(format!(
@@ -2143,8 +2253,8 @@ async fn cannot_tell_cell(
 }
 
 /// With the copy stale (`stale`) or without a complete pass, every by-id
-/// decision answers 503, but a stored owner's read of their own draft
-/// (standard, not on chain, or third-party) while the copy is only stale:
+/// decision answers 503, but a stored owner's read of their own draft, its
+/// items and a preview grant for it (standard, not on chain, or third-party) while the copy is only stale:
 /// no chain fact can change that answer. `approvalData` reads no chain fact.
 async fn assert_cannot_tell(stale: bool) {
     let mut cells = Vec::new();
@@ -2166,7 +2276,10 @@ async fn assert_cannot_tell(stale: bool) {
                         continue;
                     };
                     if stale
-                        && op == Op::ReadCollection
+                        && matches!(
+                            op,
+                            Op::ReadCollection | Op::CollectionItems | Op::PreviewAccess
+                        )
                         && caller == Owner
                         && kind.base() != Published
                     {
@@ -2227,28 +2340,11 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
         for &kind in op.kinds() {
             for caller in CALLERS {
                 let decides = match op {
-                    Op::ReadCollection => {
-                        !matches!(kind, Missing | Malformed)
-                            && !kind.published()
-                            && !kind.owner(caller)
-                    }
-                    Op::CollectionItems => {
-                        !matches!(kind, Missing | Malformed)
-                            && !kind.published()
-                            && !kind.owner(caller)
-                            && !kind.manager(caller)
-                    }
+                    // Refused without a committee read before review; after it, the
+                    // committee only widens what any signer reads.
+                    Op::ReadCollection | Op::CollectionItems | Op::PreviewAccess => false,
                     Op::ReadItem => {
-                        !matches!(
-                            kind.base(),
-                            Missing
-                                | Malformed
-                                | Published
-                                | Approved
-                                | Transferred
-                                | ThirdPartySubmitted
-                        ) && !kind.item_owner(caller)
-                            && !kind.manager(caller)
+                        kind == Unminted && !kind.item_owner(caller) && !kind.manager(caller)
                     }
                     Op::OwnerSync | Op::Publish => {
                         !matches!(kind, Missing | Malformed)
@@ -2272,13 +2368,15 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
                     Op::ItemCuration | Op::ItemCurationRequest => {
                         kind.published() && !kind.item_owner(caller) && !kind.manager(caller)
                     }
-                    Op::ReviewEvents => {
-                        !matches!(kind, Malformed | Orphan | Unminted)
+                    Op::ReviewEvents | Op::ReviewPicture | Op::ReviewPictureHead => {
+                        kind.published()
+                            && kind != Unminted
                             && !kind.owner(caller)
                             && !kind.manager(caller)
                     }
                     Op::ReviewComment => {
-                        !matches!(kind, Missing | Malformed | Orphan | Unminted)
+                        kind.published()
+                            && kind != Unminted
                             && !kind.owner(caller)
                             && !kind.manager(caller)
                     }
@@ -2287,7 +2385,9 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
                 let committee_unavailable = committee_unavailable.clone();
                 cells.push(Cell::new(op, kind, caller, "", move |f: &Fixture| {
                     let normal = op.expect(kind, caller, f)?;
-                    if (decides && caller.key().is_some()) || op == Op::Committee {
+                    if op == Op::ReviewPictureHead && decides && caller.key().is_some() {
+                        Some(Expect(committee_unavailable.0, String::new()))
+                    } else if (decides && caller.key().is_some()) || op == Op::Committee {
                         Some(committee_unavailable.clone())
                     } else {
                         Some(normal)
@@ -2422,13 +2522,17 @@ async fn a_committee_read_holds_no_database_connection() {
     let Some(m) = matrix_with(&committee, 1, true).await else {
         return;
     };
-    for op in [Op::ReadCollection, Op::CollectionItems, Op::ReadItem] {
-        let f = fixture(&m.pool, Draft).await;
-        let (method, path, _) = op.request(Draft, &f);
+    for (op, stranger) in [
+        (Op::ReadCollection, StatusCode::OK),
+        (Op::CollectionItems, StatusCode::OK),
+        (Op::ReadItem, StatusCode::FORBIDDEN),
+    ] {
+        let f = fixture(&m.pool, Unminted).await;
+        let (method, path, _) = op.request(Unminted, &f);
         for (caller, expected) in [
             (Owner, StatusCode::OK),
             (Committee, StatusCode::OK),
-            (Stranger, StatusCode::FORBIDDEN),
+            (Stranger, stranger),
         ] {
             let answer = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -2504,11 +2608,11 @@ async fn the_loser_of_a_concurrent_creation_is_refused_as_a_stranger() {
 
 /// What any signer sees of published content never depends on the
 /// committee; a committee member gets the wide view of a published
-/// collection's items and of a minted item only while the collections
-/// subgraph lists it: not once it stops listing it (past the read window),
-/// nor while the subgraph can't tell.
+/// collection's items and of a minted item only while the committee index
+/// holds it: not once it stops holding it (past the read window), nor while
+/// the index can't tell.
 #[tokio::test]
-async fn the_committee_widens_published_content_only_while_the_subgraph_lists_it() {
+async fn the_committee_widens_published_content_only_while_the_index_holds_it() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(m) = matrix(&committee).await else {
         return;
@@ -2553,9 +2657,9 @@ async fn the_committee_widens_published_content_only_while_the_subgraph_lists_it
     check(Committee, true, "listed again").await;
     committee.set(None);
     m.state.committee.outdate();
-    check(Committee, false, "subgraph down").await;
-    check(Owner, true, "subgraph down").await;
-    check(Stranger, false, "subgraph down").await;
+    check(Committee, false, "the index can't tell").await;
+    check(Owner, true, "the index can't tell").await;
+    check(Stranger, false, "the index can't tell").await;
 }
 
 #[tokio::test]
@@ -2871,4 +2975,44 @@ async fn independent_forum_cells_can_post_each_third_party_collection() {
             assert!(failure.is_none(), "{failure:?}");
         }
     }
+}
+
+/// The preview access check answers each caller as the collection's item
+/// listing does, by id and by contract address.
+#[tokio::test]
+async fn preview_access_is_decided_as_the_listing_decides() {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(m) = matrix(&committee).await else {
+        return;
+    };
+    let mut wrong = Vec::new();
+    for kind in KINDS {
+        let f = fixture(&m.pool, kind).await;
+        let mut ids = vec![f.collection_id(kind)];
+        ids.extend(f.contract.clone());
+        for id in &ids {
+            for caller in CALLERS {
+                for mount in MOUNTS {
+                    let listing = format!("{mount}/v1/collections/{id}/items");
+                    let grant = format!("{mount}/v1/collections/{id}/preview-access");
+                    let (listed, listed_body) =
+                        call(&m.app, caller, "GET", &listing, Payload::None).await;
+                    let (granted, body) = call(&m.app, caller, "GET", &grant, Payload::None).await;
+                    let expected = (listed, listed_body["error"].clone());
+                    if (granted, body["error"].clone()) != expected {
+                        wrong.push(format!(
+                            "{kind:?} {grant} as {caller:?}: {granted} {body}, expected {expected:?}"
+                        ));
+                    }
+                    if granted.is_success()
+                        && body["data"]
+                            != json!({ "collectionId": f.collection.unwrap().to_string() })
+                    {
+                        wrong.push(format!("{kind:?} {grant} as {caller:?}: body {body}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

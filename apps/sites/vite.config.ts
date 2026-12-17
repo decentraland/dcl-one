@@ -1,10 +1,12 @@
 import { reactRouter } from "@react-router/dev/vite";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 import { validateAliasObject } from "../../library/web-core/validate/vite.mjs";
+import { NODE_PREFIXES, PLAY_WEB_ENTRIES, sitesApiRoutes } from "./scripts/node-routes.ts";
 
 const src = fileURLToPath(new URL("./src", import.meta.url));
 const catalystApi = fileURLToPath(new URL("../../library/catalyst-api", import.meta.url));
@@ -13,12 +15,17 @@ const shopCore = fileURLToPath(new URL("../../library/shop", import.meta.url));
 const webCore = fileURLToPath(new URL("../../library/web-core", import.meta.url));
 // Decentraland's content hashes, which the creators code computes for the files and entities it publishes.
 const hashing = fileURLToPath(new URL("../../library/hashing/src/index.ts", import.meta.url));
-// Part of every cached item validation's key (data/lib/creators/validation/cache.ts).
-const validatorVersion = (
-  JSON.parse(
-    readFileSync(new URL("./node_modules/@dcl-regenesislabs/wearable-validator/package.json", import.meta.url), "utf8"),
-  ) as { version: string }
-).version;
+// Part of every cached item validation's key (data/lib/creators/validation/cache.ts). A digest of the installed
+// rule book's source: the in-tree package's version does not move when its rules do.
+const validatorVersion = (() => {
+  const root = fileURLToPath(new URL("./node_modules/@dcl-regenesislabs/wearable-validator/src", import.meta.url));
+  const digest = createHash("sha256");
+  for (const file of readdirSync(root, { recursive: true, encoding: "utf8" }).sort()) {
+    const path = join(root, file);
+    if (!file.endsWith(".test.ts") && statSync(path).isFile()) digest.update(file).update(readFileSync(path));
+  }
+  return digest.digest("hex").slice(0, 16);
+})();
 // The Explorer HUD UI /play compiles, and the behaviours /play supplies to it (hostContract.ts there).
 const hud = fileURLToPath(new URL("../../library/ui/apps/hud", import.meta.url));
 const explorerCore = fileURLToPath(new URL("../../library/explorer-core", import.meta.url));
@@ -77,17 +84,6 @@ const platformWebSocket = fileURLToPath(new URL("./src/core/lib/platform-websock
 const CATALYST_PROXY_TARGET =
   process.env.DCL_CATALYST_PROXY_TARGET || process.env.CATALYST_URL || "http://127.0.0.1:5210";
 
-// Sites resource routes that share the /api prefix with the node's explore API,
-// read from the route files (`api.<segment>.*` -> /api/<segment>) the way
-// deploy/nix/sites.nix derives the nginx table, so dev and the host agree.
-export function sitesApiRoutes(routesDir = fileURLToPath(new URL("./src/routes/routes", import.meta.url))): string[] {
-  const segments = new Set<string>();
-  for (const name of readdirSync(routesDir)) {
-    const m = /^api\.([^.$_]+)/.exec(name);
-    if (m && /\.(tsx?|ts)$/.test(name) && !/\.(test|spec)\.tsx?$/.test(name)) segments.add(m[1]);
-  }
-  return [...segments].sort().map((s) => `/api/${s}`);
-}
 const SITES_API_ROUTES = sitesApiRoutes();
 
 function nodeProxy(): Record<string, ProxyOptions> {
@@ -96,67 +92,13 @@ function nodeProxy(): Record<string, ProxyOptions> {
     changeOrigin: true,
     ...extra,
   });
-  return {
-    "/about": to(),
-    "/content/": to(),
-    // A world's /about names its scene files at the node's root /contents/ (as the
-    // single-domain gateway serves them), so a world /play loads reads them there.
-    "/contents/": to(),
-    "/lambdas": to(),
+  const special: Record<string, ProxyOptions> = {
     "/api/": to({
       bypass: (req) =>
         SITES_API_ROUTES.some((p) => req.url?.startsWith(p)) ? req.url : undefined,
     }),
-    "/places/api/": to(),
-    "/events/api/": to(),
-    // The Events page reads the event list here from the browser too (`fetchEvents`).
-    "/events/v1/": to(),
-    "/shop-api": to(),
-    "/marketplace-api": to(),
-    "/social-api": to(),
-    "/notifications/": to(),
-    "/v1/": to(),
-    "/presence": to(),
-    "/world-storage": to(),
-    "/worlds-content-server": to(),
-    "/builder-api": to(),
-    "/camera-reel-service": to(),
-    "/report-user": to(),
-    "/transactions-api": to(),
-    // The tip forward (/play's Donate), signed by the login: the node tells the creator `tip_received`.
-    "/events-notifier/": to(),
-    "/price/": to(),
-    "/_play": to(),
-    "/auth-api": to(),
-    // The NAME banned list (library/shop/names/api.ts) and the image derivatives
-    // (`/media/convert`) the cards request.
-    "/dcl-lists": to(),
-    "/media/": to(),
-    // The operator plane (src/main.rs): credits, the relay and the imposter store.
-    "^/credits(?:[/?]|$)": to(),
     "/rpc": to({ ws: true }),
-    "/bvimposters": to(),
-    // The scene workers' routing map and third-party proxy (scene_proxy.rs).
-    "/_scene": to(),
-    // The web Explorer (/play) reaches the rest of the gateway's prefix table
-    // (services/catalyst/tests/conformance/routes.tsv) from this origin: the realm
-    // provider, comms, asset bundles, feature flags, badges and the social relay.
-    "/realm-provider-ea": to(),
-    "/archipelago-ea-stats": to(),
-    "/asset-bundle-registry": to(),
-    "/ab-cdn": to(),
-    "/assets-cdn": to(),
-    "/config": to(),
-    "/feature-flags": to(),
-    "/events-assets-099ac00": to(),
-    "/opensea": to(),
-    "/comms-gatekeeper": to(),
-    // The Admin Toolkit posts a Cast presentation here, and the slide pictures come back on the same prefix.
-    "/cast-presenter-service": to(),
-    // A world's /about names its room sign-in at this origin's root, which the gateway's `location /` sends to the node.
-    "^/worlds/[^/]+/(?:scenes/[^/]+/)?comms(?:[/?]|$)": to(),
-    // Cast 2.0: the gateway's `^~ /cast/` alias to the gatekeeper, except the stream and watch
-    // pages (/cast/s/, /cast/w/), which are this app's (infra/gateway/gateway.py).
+    "/social-rpc": to({ ws: true }),
     // As the gateway, it forwards the path the browser signed (`x-original-path`): the node takes
     // a signature over it, as the watcher token's signed fetch over `/cast/watcher-token` is.
     "^/cast/(?!s/|w/)": to({
@@ -169,15 +111,8 @@ function nodeProxy(): Record<string, ProxyOptions> {
         });
       },
     }),
-    "/badges": to(),
-    "/profile-images": to(),
-    "/signatures-api": to(),
-    "/social-rpc": to({ ws: true }),
-    "/metamorph-api": to(),
-    "/autotranslate-server": to(),
-    "/world-manifest.json": to(),
-    "/WorldManifest.json": to(),
   };
+  return Object.fromEntries(NODE_PREFIXES.map((key) => [key, special[key] ?? to()]));
 }
 
 // Our verified web Explorer build, imported by tooling/fetch-play.py. Development
@@ -201,7 +136,7 @@ export function playWebDir(root = fileURLToPath(new URL("../..", import.meta.url
   return join(root, ".cache/play/current");
 }
 function servePlayWeb(): Plugin {
-  const served = new Set(["engine", "bridge-scene", "movement-scene", "service_worker.js", "preview_realm.js", "sites-play.json"]);
+  const served = new Set(PLAY_WEB_ENTRIES);
   return {
     name: "serve-play-web",
     apply: "serve",

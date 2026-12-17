@@ -122,6 +122,15 @@ sol! {
         function revokeCredits(bytes32[] creditHashes) external;
         function isRevoked(bytes32 creditHash) external view returns (bool);
     }
+
+    /// dcl-one's `RegisterNameCrossChainExecutor` (src/credits/name_route).
+    interface INameExecutor {
+        function creditsManager() external view returns (address);
+        function executor() external view returns (address);
+        function mana() external view returns (address);
+        function paused() external view returns (bool);
+        function NAME_PRICE() external view returns (uint256);
+    }
 }
 
 pub fn credits_signer_role() -> B256 {
@@ -156,6 +165,26 @@ pub trait IssuanceGate: Send + Sync {
         signer: Address,
         collection_manager: Address,
     ) -> Result<(), String>;
+
+    /// Whether `manager` executes dcl-one's NAME `executor` as a custom
+    /// external call co-signed by `signer`, and the executor serves `manager`
+    /// through `periphery`, unpaused, at the NAME price (src/credits/name_route).
+    async fn check_name_route(
+        &self,
+        _manager: Address,
+        _signer: Address,
+        _executor: Address,
+        _periphery: Address,
+    ) -> Result<(), String> {
+        Err("this gate does not check NAME routes".to_string())
+    }
+
+    /// Whether `account` has code on the credits chain: a contract wallet, or
+    /// an account that delegates to one. `Err` when it cannot be read; a NAME
+    /// route then refuses.
+    async fn account_has_code(&self, _account: Address) -> Result<bool, String> {
+        Err("this gate does not read accounts".to_string())
+    }
 }
 
 /// The gate over a JSON-RPC endpoint of the credits chain.
@@ -164,6 +193,7 @@ pub struct ChainGate {
     chain_id: u64,
     memo: TtlMap<(Address, Address), Result<(), String>>,
     publication_memo: TtlMap<(Address, Address, Address), Result<(), String>>,
+    name_route_memo: TtlMap<(Address, Address, Address, Address), Result<(), String>>,
 }
 
 impl ChainGate {
@@ -173,7 +203,126 @@ impl ChainGate {
             chain_id,
             memo: TtlMap::new(GATE_TTL),
             publication_memo: TtlMap::new(GATE_TTL),
+            name_route_memo: TtlMap::new(GATE_TTL),
         }
+    }
+
+    async fn evaluate_name_route(
+        &self,
+        manager: Address,
+        signer: Address,
+        executor: Address,
+        periphery: Address,
+    ) -> Result<(), String> {
+        let allowed = ICreditsManager::allowedCustomExternalCallsCall {
+            target: executor,
+            selector: EXECUTOR_EXECUTE_SELECTOR.into(),
+        }
+        .abi_encode();
+        if !self
+            .read_bool(
+                manager,
+                allowed,
+                "allowedCustomExternalCalls(NAME executor, execute)",
+            )
+            .await?
+        {
+            return Err(format!(
+                "the manager does not allow execute on the NAME executor {executor:#x} as a custom external call"
+            ));
+        }
+        let role = ICreditsManager::hasRoleCall {
+            role: external_call_signer_role(),
+            account: signer,
+        }
+        .abi_encode();
+        if !self
+            .read_bool(manager, role, "hasRole(EXTERNAL_CALL_SIGNER_ROLE, signer)")
+            .await?
+        {
+            return Err(format!(
+                "the configured external-call signer {signer:#x} does not hold EXTERNAL_CALL_SIGNER_ROLE on the manager"
+            ));
+        }
+        let served = self
+            .read_address(
+                executor,
+                INameExecutor::creditsManagerCall {}.abi_encode(),
+                "the NAME executor's creditsManager()",
+            )
+            .await?;
+        if served != manager {
+            return Err(format!(
+                "the NAME executor serves the manager {served:#x}, not this one"
+            ));
+        }
+        let through = self
+            .read_address(
+                executor,
+                INameExecutor::executorCall {}.abi_encode(),
+                "the NAME executor's executor()",
+            )
+            .await?;
+        if through != periphery {
+            return Err(format!(
+                "the NAME executor forwards to {through:#x}, not the pinned periphery"
+            ));
+        }
+        let mana = self
+            .read_address(
+                executor,
+                INameExecutor::manaCall {}.abi_encode(),
+                "the NAME executor's mana()",
+            )
+            .await?;
+        if mana != crate::credits::name_route::route::POLYGON_TO_ETHEREUM.swap_token {
+            return Err(format!("the NAME executor pulls {mana:#x}, not MANA"));
+        }
+        if self
+            .read_bool(
+                executor,
+                INameExecutor::pausedCall {}.abi_encode(),
+                "the NAME executor's paused()",
+            )
+            .await?
+        {
+            return Err("the NAME executor is paused".to_string());
+        }
+        let price = self
+            .chain
+            .eth_call(executor, &INameExecutor::NAME_PRICECall {}.abi_encode())
+            .await
+            .map_err(|e| {
+                format!(
+                    "the NAME executor's NAME_PRICE() could not be read ({})",
+                    redact(&e.to_string())
+                )
+            })
+            .and_then(|bytes| {
+                U256::abi_decode(&bytes)
+                    .map_err(|_| "the NAME executor's NAME_PRICE() is not a uint256".to_string())
+            })?;
+        if price != crate::credits::name_route::route::NAME_PRICE_WEI {
+            return Err(format!(
+                "the NAME executor's NAME_PRICE() is {price}, not 100 MANA"
+            ));
+        }
+        Ok(())
+    }
+
+    async fn read_address(
+        &self,
+        contract: Address,
+        data: Vec<u8>,
+        what: &str,
+    ) -> Result<Address, String> {
+        let bytes = self
+            .chain
+            .eth_call(contract, &data)
+            .await
+            .map_err(|e| format!("{what} could not be read ({})", redact(&e.to_string())))?;
+        Address::abi_decode(&bytes)
+            .map_err(|_| format!("{what} answered {} bytes, not an address", bytes.len()))
     }
 
     async fn evaluate_publication(
@@ -215,10 +364,15 @@ impl ChainGate {
         Ok(())
     }
 
-    async fn read_bool(&self, manager: Address, data: Vec<u8>, what: &str) -> Result<bool, String> {
+    async fn read_bool(
+        &self,
+        contract: Address,
+        data: Vec<u8>,
+        what: &str,
+    ) -> Result<bool, String> {
         let bytes = self
             .chain
-            .eth_call(manager, &data)
+            .eth_call(contract, &data)
             .await
             .map_err(|e| format!("{what} could not be read ({})", redact(&e.to_string())))?;
         bool::abi_decode(&bytes)
@@ -350,6 +504,33 @@ impl IssuanceGate for ChainGate {
             .await;
         verdict.unwrap_or_else(|_| Err("gate unavailable".to_string()))
     }
+
+    async fn check_name_route(
+        &self,
+        manager: Address,
+        signer: Address,
+        executor: Address,
+        periphery: Address,
+    ) -> Result<(), String> {
+        let verdict: Result<Result<(), String>, ()> = self
+            .name_route_memo
+            .get_or_fetch((manager, signer, executor, periphery), || async {
+                Ok::<_, ()>(
+                    self.evaluate_name_route(manager, signer, executor, periphery)
+                        .await,
+                )
+            })
+            .await;
+        verdict.unwrap_or_else(|_| Err("gate unavailable".to_string()))
+    }
+
+    async fn account_has_code(&self, account: Address) -> Result<bool, String> {
+        self.chain
+            .get_code(account)
+            .await
+            .map(|code| !code.is_empty())
+            .map_err(|e| redact(&e.to_string()))
+    }
 }
 
 /// No endpoint to read the manager from: issuance stays refused.
@@ -366,6 +547,16 @@ impl IssuanceGate for ClosedGate {
         manager: Address,
         signer: Address,
         _collection_manager: Address,
+    ) -> Result<(), String> {
+        self.check(manager, signer).await
+    }
+
+    async fn check_name_route(
+        &self,
+        manager: Address,
+        signer: Address,
+        _executor: Address,
+        _periphery: Address,
     ) -> Result<(), String> {
         self.check(manager, signer).await
     }
@@ -387,6 +578,21 @@ impl IssuanceGate for FixedGate {
         _collection_manager: Address,
     ) -> Result<(), String> {
         self.0.clone()
+    }
+
+    async fn check_name_route(
+        &self,
+        _manager: Address,
+        _signer: Address,
+        _executor: Address,
+        _periphery: Address,
+    ) -> Result<(), String> {
+        self.0.clone()
+    }
+
+    /// Every account is a plain one under the tests' gate.
+    async fn account_has_code(&self, _account: Address) -> Result<bool, String> {
+        self.0.clone().map(|()| false)
     }
 }
 
@@ -494,6 +700,62 @@ pub fn remainder_credits(
 /// The kind of a log left for later: an earlier use of its credit is not
 /// settled yet, and the purchase must be the credit's first use.
 pub const DEFERRED: &str = "deferred";
+
+/// The kind of a credit spent through a NAME route that was not issued for
+/// it: the chain does not bind a route to one credit, so a wallet that sends
+/// `useCredits` itself may pay a route this node co-signed for its NAME
+/// authorization with another credit of its own. The credit's cents are
+/// debited as its purchase or remainder would be, but no item is reported
+/// bought: no feed line, no purchase event, and an alert instead.
+pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
+
+/// The kind of a credit spent on something other than what it was authorized
+/// for. Today only a NAME's credit can be told: its route hands it out signed,
+/// the chain does not bind it to that route, and a use of it with no
+/// `Executed` of the NAME executor registered no NAME. Debited as its purchase
+/// or remainder would be, with no feed line or purchase event, and an alert.
+pub const SPENT_ELSEWHERE: &str = "spent_elsewhere";
+
+/// The NAME executor's execution the CreditUsed log at `(block, log)` of
+/// `tx` was spent in, if any: an indexed `Executed` before it in the same
+/// `useCredits` (after it, the call's closing `CreditsUsed`). With the hash
+/// of the call's data, whether the routes this node issued for that call
+/// (stamped on the execution when it was indexed) name `$5` (the log's salt)
+/// as their authorization, and their NAME.
+const EXECUTION_SQL: &str = "SELECT e.data_hash, $5::text = ANY (e.route_authorizations) AS own, \
+        e.route_name AS name \
+     FROM credits.name_route_executions e \
+     WHERE e.chain_id = $1 AND e.block_number = $2 AND e.manager = $3 AND e.tx_hash = $4 \
+       AND e.log_index < $6 AND $6 < e.credits_used_log_index \
+     ORDER BY e.log_index DESC LIMIT 1";
+
+/// Whether the absence of an `Executed` proves that the credit `salt` was not
+/// spent through its NAME route: the registry pairs an executor with this
+/// manager, so the index asks for its logs, and no route this node issued for
+/// the credit calls another one (an executor the registry listed before, whose
+/// logs the index no longer reads). A purged route leaves it to the registry.
+async fn routes_are_read(
+    conn: &mut sqlx::PgConnection,
+    chain_id: i64,
+    contract: &str,
+    salt: &str,
+) -> Result<bool, ApiError> {
+    let executor = u64::try_from(chain_id)
+        .ok()
+        .zip(Address::from_str(contract).ok())
+        .and_then(|(chain, manager)| super::name_route::registry_executor(chain, manager));
+    let Some(executor) = executor else {
+        return Ok(false);
+    };
+    let another: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM credits.name_routes WHERE authorization_id = $1 AND target IS DISTINCT FROM $2)",
+    )
+    .bind(salt)
+    .bind(format!("{executor:#x}"))
+    .fetch_one(conn)
+    .await?;
+    Ok(!another)
+}
 
 /// One line of a settled credit, as its event reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -673,24 +935,30 @@ impl Credits {
         .bind(&c.salt)
         .fetch_one(&mut *tx)
         .await?;
-        let lines: Vec<GroupLineCharge> = sqlx::query(
-            "SELECT position, charged_cents, trade_id FROM credits.authorization_lines \
+        let line_rows = sqlx::query(
+            "SELECT position, charged_cents, trade_id, sale_kind, registered_name FROM credits.authorization_lines \
              WHERE authorization_id = $1 ORDER BY position",
         )
         .bind(&c.salt)
         .fetch_all(&mut *tx)
-        .await?
-        .iter()
-        .map(|r| GroupLineCharge {
-            position: r.get("position"),
-            charged_cents: r.get("charged_cents"),
-            trade_id: r.get("trade_id"),
-        })
-        .collect();
+        .await?;
+        let lines: Vec<GroupLineCharge> = line_rows
+            .iter()
+            .map(|r| GroupLineCharge {
+                position: r.get("position"),
+                charged_cents: r.get("charged_cents"),
+                trade_id: r.get("trade_id"),
+            })
+            .collect();
+        // The NAME the credit was authorized for, when it is a NAME's.
+        let for_name: Option<Option<String>> = line_rows
+            .iter()
+            .find(|r| r.get::<String, _>("sale_kind") == "primary_name_registration")
+            .map(|r| r.get("registered_name"));
         if c.sender != address {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
-        let (kind, credits) = if settled == 0 {
+        let (paid_as, credits) = if settled == 0 {
             ("purchase", UsdCents::new(usd_cents).credits_ceil())
         } else {
             match remainder_credits(&c.value_wei, oracle_rate.as_deref(), oracle_decimals) {
@@ -702,10 +970,39 @@ impl Credits {
             }
         };
         let amount = credits.to_string();
-        let key = if kind == "purchase" {
+        let key = if paid_as == "purchase" {
             format!("credit-used:{}", c.salt)
         } else {
             format!("credit-used:{}:{}:{}", c.salt, c.block_number, c.log_index)
+        };
+        // Spent through a NAME route issued for another authorization, or by
+        // no route of this node's: debited as `paid_as`, recorded as what it is.
+        let route: Option<(String, bool, Option<String>)> = sqlx::query_as(EXECUTION_SQL)
+            .bind(chain_id)
+            .bind(c.block_number)
+            .bind(contract)
+            .bind(&c.tx_hash)
+            .bind(&c.salt)
+            .bind(c.log_index)
+            .fetch_optional(&mut *tx)
+            .await?;
+        // A NAME's credit used by no route at all paid for something else.
+        let elsewhere = match for_name {
+            Some(name)
+                if route.is_none()
+                    && routes_are_read(&mut tx, chain_id, contract, &c.salt).await? =>
+            {
+                Some(name)
+            }
+            _ => None,
+        };
+        let other_credit = route.filter(|(_, own, _)| !own);
+        let kind = if other_credit.is_some() {
+            NAME_ROUTE_OTHER_CREDIT
+        } else if elsewhere.is_some() {
+            SPENT_ELSEWHERE
+        } else {
+            paid_as
         };
         // Out of the held set before the debit: the wallet's held sum counts
         // `authorized` and `retired` pledges, and this credit's own pledge is
@@ -756,8 +1053,8 @@ impl Credits {
             }
         };
         sqlx::query(
-            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9)",
+            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref, route_name) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9, $10)",
         )
         .bind(chain_id)
         .bind(c.block_number)
@@ -768,8 +1065,45 @@ impl Credits {
         .bind(&c.value_wei)
         .bind(&amount)
         .bind(&key)
+        .bind(other_credit.as_ref().and_then(|(_, _, name)| name.as_deref()))
         .execute(&mut *tx)
         .await?;
+        if let Some((data_hash, _, name)) = &other_credit {
+            tracing::warn!(credit = %c.salt, %address, tx = %c.tx_hash, %data_hash, name = ?name, "credits-settlement: a credit was spent through a NAME route not issued for it; debited, not reported as bought");
+            alerts::record(
+                &mut tx,
+                alerts::NAME_ROUTE_OTHER_CREDIT,
+                &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
+                serde_json::json!({
+                    "salt": c.salt, "address": address, "txHash": c.tx_hash, "dataHash": data_hash,
+                    "name": name, "debitedCredits": amount, "valueWei": c.value_wei,
+                }),
+            )
+            .await?;
+        }
+        if let Some(name) = &elsewhere {
+            // Its route may have been paid first, whatever that use settled
+            // as: the purchase, or a remainder when another use came before.
+            let name_bought: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM credits.usage_settlements \
+                 WHERE authorization_id = $1 AND kind IN ('purchase', 'remainder'))",
+            )
+            .bind(&c.salt)
+            .fetch_one(&mut *tx)
+            .await?;
+            tracing::warn!(credit = %c.salt, %address, tx = %c.tx_hash, name = ?name, "credits-settlement: a NAME's credit was spent on something else; debited, not reported as bought");
+            alerts::record(
+                &mut tx,
+                alerts::SPENT_ELSEWHERE,
+                &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
+                serde_json::json!({
+                    "salt": c.salt, "address": address, "txHash": c.tx_hash,
+                    "name": name, "nameBought": name_bought, "debitedCredits": amount,
+                    "valueWei": c.value_wei,
+                }),
+            )
+            .await?;
+        }
         if let Some(hash) = credit_hash {
             enqueue_revocation(&mut tx, &hash, &c.salt, chain_id, contract, "consumed").await?;
         }
@@ -810,6 +1144,7 @@ impl Credits {
                 })?;
         }
         tx.commit().await?;
+        crate::jobs::notify(&self.pool, alerts::WAKE).await;
         // This pass inserted the log's settlement row (its key), so the log
         // and the pledge's move are counted once, after the commit.
         metrics::settlement(kind, recovered);
@@ -897,7 +1232,8 @@ fn leak(s: String) -> &'static str {
     }
 }
 
-/// Queues `credit_hash` for `revokeCredits`; a hash already queued keeps its row.
+/// Queue the hash once. Consumption supersedes an App Store refund
+/// so reversing that refund cannot withdraw a required revocation.
 pub async fn enqueue_revocation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     credit_hash: &str,
@@ -908,13 +1244,15 @@ pub async fn enqueue_revocation(
 ) -> Result<bool, ApiError> {
     let res = sqlx::query(
         "INSERT INTO credits.revocations (credit_hash, authorization_id, chain_id, contract, reason) VALUES ($1, $2, $3, $4, $5) \
-         ON CONFLICT (credit_hash) DO NOTHING",
+         ON CONFLICT (credit_hash) DO UPDATE SET reason = EXCLUDED.reason \
+         WHERE EXCLUDED.reason = 'consumed' AND starts_with(credits.revocations.reason, $6)",
     )
     .bind(credit_hash)
     .bind(authorization_id)
     .bind(chain_id)
     .bind(contract)
     .bind(reason)
+    .bind(super::iap::revocation_reason(""))
     .execute(&mut **tx)
     .await?;
     Ok(res.rows_affected() == 1)
@@ -1376,9 +1714,9 @@ impl StaleProcessingReport {
     }
 }
 
-/// The `credits-settlement` job: every `interval`, the pack-order abandon
-/// sweep and, with a revoker, the revocation pass; both write local
-/// authority, so neither runs while `OPS_WRITES_ENABLED` is off. Each pass
+/// The `credits-settlement` job runs the revocation pass every `interval`
+/// when a revoker is configured. It writes local authority, so it runs only
+/// while `OPS_WRITES_ENABLED` is on. Each pass
 /// also reports, daily, the processing orders nothing moved
 /// ([`settlement_job_pass`]).
 pub fn spawn_settlement_job(
@@ -1390,7 +1728,7 @@ pub fn spawn_settlement_job(
 ) {
     if !writes_enabled {
         tracing::info!(
-            "OPS_WRITES_ENABLED=false: the credits settlement job (pack-order sweep, revocations) is not running"
+            "OPS_WRITES_ENABLED=false: the credits settlement job (revocations, processing report) is not running"
         );
         return;
     }
@@ -1431,8 +1769,7 @@ pub fn spawn_settlement_job(
 }
 
 /// One pass of the settlement job: [`settlement_pass`], then the daily
-/// report. The report only reads, so a pass that failed (its sweep, or its
-/// revocations) still runs it: an order stuck processing is not silenced by
+/// report. The report only reads, so a pass whose revocations failed still runs it: an order stuck processing is not silenced by
 /// another failure. A pass with the switch off skips it, as it skips every
 /// write: this node does not speak for the ledger yet.
 pub(super) async fn settlement_job_pass(
@@ -1464,16 +1801,6 @@ pub(super) async fn settlement_pass(
         }
         return Ok(false);
     }
-    let abandoned = credits
-        .abandon_stale_pack_orders(super::orders::ABANDON_AFTER)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    if abandoned > 0 {
-        tracing::info!(
-            abandoned,
-            "retired pack orders nobody paid within a session's lifetime"
-        );
-    }
     let revoked = match revoker {
         Some(revoker) => Some(revoker.run_pass(ctx).await),
         None => None,
@@ -1499,6 +1826,128 @@ pub(super) async fn settlement_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the fake chain answers for dcl-one's NAME executor and manager.
+    #[derive(Clone)]
+    struct NameChain {
+        manager: Address,
+        executor: Address,
+        signer: Address,
+        allowed: bool,
+        role: bool,
+        served: Address,
+        through: Address,
+        mana: Address,
+        paused: bool,
+        price: U256,
+    }
+
+    fn name_chain() -> NameChain {
+        let pins = crate::credits::name_route::route::POLYGON_TO_ETHEREUM;
+        let manager = crate::policy_entry::DCL_ONE_POLYGON_MANAGER;
+        NameChain {
+            manager,
+            executor: Address::repeat_byte(0xe1),
+            signer: Address::repeat_byte(0x51),
+            allowed: true,
+            role: true,
+            served: manager,
+            through: pins.periphery,
+            mana: pins.swap_token,
+            paused: false,
+            price: crate::credits::name_route::route::NAME_PRICE_WEI,
+        }
+    }
+
+    /// A JSON-RPC endpoint answering the NAME route's reads from `c`; any
+    /// other call reverts.
+    async fn serve_names(c: NameChain) -> String {
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                let c = c.clone();
+                async move {
+                    let id = req.get("id").cloned().unwrap_or(serde_json::json!(1));
+                    let to: Address = req["params"][0]["to"].as_str().unwrap_or_default().parse().unwrap_or_default();
+                    let data = hex::decode(req["params"][0]["data"].as_str().unwrap_or("0x").trim_start_matches("0x")).unwrap_or_default();
+                    let on = |contract: Address, selector: [u8; 4]| to == contract && data.starts_with(&selector);
+                    let out: Option<Vec<u8>> = if on(c.manager, ICreditsManager::allowedCustomExternalCallsCall::SELECTOR) {
+                        let call = ICreditsManager::allowedCustomExternalCallsCall::abi_decode(&data).unwrap();
+                        Some((c.allowed && call.target == c.executor && call.selector.0 == EXECUTOR_EXECUTE_SELECTOR).abi_encode())
+                    } else if on(c.manager, ICreditsManager::hasRoleCall::SELECTOR) {
+                        let call = ICreditsManager::hasRoleCall::abi_decode(&data).unwrap();
+                        Some((c.role && call.role == external_call_signer_role() && call.account == c.signer).abi_encode())
+                    } else if on(c.executor, INameExecutor::creditsManagerCall::SELECTOR) {
+                        Some(c.served.abi_encode())
+                    } else if on(c.executor, INameExecutor::executorCall::SELECTOR) {
+                        Some(c.through.abi_encode())
+                    } else if on(c.executor, INameExecutor::manaCall::SELECTOR) {
+                        Some(c.mana.abi_encode())
+                    } else if on(c.executor, INameExecutor::pausedCall::SELECTOR) {
+                        Some(c.paused.abi_encode())
+                    } else if on(c.executor, INameExecutor::NAME_PRICECall::SELECTOR) {
+                        Some(c.price.abi_encode())
+                    } else {
+                        None
+                    };
+                    axum::Json(match out {
+                        Some(out) => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": format!("0x{}", hex::encode(out)) }),
+                        None => serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "execution reverted" } }),
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/")
+    }
+
+    async fn name_route_verdict(c: NameChain) -> Result<(), String> {
+        let url = serve_names(c.clone()).await;
+        let chain = Arc::new(ChainComponent::new(
+            crate::http::Outbound::for_tests(),
+            &url,
+            Duration::from_secs(10),
+        ));
+        let periphery = crate::credits::name_route::route::POLYGON_TO_ETHEREUM.periphery;
+        ChainGate::new(chain, 137)
+            .check_name_route(c.manager, c.signer, c.executor, periphery)
+            .await
+    }
+
+    #[tokio::test]
+    async fn the_gate_reads_the_grant_the_role_and_the_executors_wiring_for_a_name_route() {
+        assert_eq!(name_route_verdict(name_chain()).await, Ok(()));
+        type Case = (fn(&mut NameChain), &'static str);
+        let cases: [Case; 7] = [
+            (
+                |c| c.allowed = false,
+                "does not allow execute on the NAME executor",
+            ),
+            (
+                |c| c.role = false,
+                "does not hold EXTERNAL_CALL_SIGNER_ROLE",
+            ),
+            (
+                |c| c.served = Address::repeat_byte(0x77),
+                "serves the manager",
+            ),
+            (
+                |c| c.through = Address::repeat_byte(0x77),
+                "not the pinned periphery",
+            ),
+            (|c| c.mana = Address::repeat_byte(0x77), "not MANA"),
+            (|c| c.paused = true, "is paused"),
+            (|c| c.price = U256::from(1u8), "not 100 MANA"),
+        ];
+        for (change, why) in cases {
+            let mut c = name_chain();
+            change(&mut c);
+            let refused = name_route_verdict(c).await.unwrap_err();
+            assert!(refused.contains(why), "{why}: {refused}");
+        }
+    }
 
     #[tokio::test]
     async fn a_revoker_refuses_a_negative_chain_id() {

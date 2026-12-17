@@ -8,6 +8,10 @@ on:
       - 'infra/dev/**'
       - 'infra/gateway/**'
       - 'infra/packages/**'
+      # the workers' images, which the flake evaluates beside the packages
+      - 'infra/containers/profile-images.nix'
+      - 'infra/containers/wearable-validator.nix'
+      - 'infra/containers/layered.nix'
       - 'tooling/dev*'
       - 'tooling/catalyst-test*'
       - 'tooling/enet-provenance.py'
@@ -27,7 +31,7 @@ on:
       - 'schemas/**'
       - 'Makefile'
       - '.github/workflows/development.yml'
-      - '.github/workflows/bevy-explorer-benchmark.yml'
+      - '.github/workflows/bevy-explorer-benchmark-dispatch.yml'
       # tooling/tests/test_dev_workflow.py reads its label logic
       - '.github/workflows/creator-hub-ci.yml'
       # tooling/tests/test_dev_workflow.py and test_image_cache.py run its sweep script
@@ -76,7 +80,7 @@ jobs:
       - name: Select web unit coverage
         id: web-coverage
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tooling/dev-ci.py
       # These suites read files outside push.paths, so every pull request runs them.
       - name: Run the workflow tests
@@ -108,6 +112,7 @@ jobs:
       FOUNDATION_DEV_STARTUP_TIMEOUT: '120'
       # The cluster holds only scratch databases; see tooling/dev.py DISPOSABLE_POSTGRES_SETTINGS.
       FOUNDATION_DEV_DISPOSABLE_POSTGRES: '1'
+      CATALYST_TEST_BINARY_TIMEOUT: ${{ matrix.os == 'macos-15' && '1800' || '900' }}
     steps:
       - name: Reserve disk space for the Rust test build
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
@@ -184,6 +189,7 @@ jobs:
           version: v0.19.0
           disable_annotations: true
       - name: Run backend tests with PostgreSQL and isolated NATS
+        timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
         env:
           SCCACHE_GHA_ENABLED: 'true'
           SCCACHE_GHA_VERSION: dcl-dev-rust-tests-v1
@@ -246,11 +252,15 @@ jobs:
           mkdir -p .cache/nix-roots
           nix develop .#ci --profile .cache/nix-roots/env --command true
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Put the Nix Rust toolchain on PATH for the cache action
+      - name: Put the Nix Rust toolchain on PATH
         run: |
           toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
           test -x "$toolchain/rustc"
           echo "$toolchain" >> "$GITHUB_PATH"
+      - name: Rustfmt over the workspace
+        # Needs no build, so it runs before the cache restore and a difference fails the job at once.
+        # A pull request that changes only the scene CLI sources skips this job; sdk.yml checks those.
+        run: bash tooling/dev-fmt.sh --check
       - name: Restore the Rust dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
@@ -298,6 +308,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       FOUNDATION_DEV_STARTUP_TIMEOUT: '5400'
       FOUNDATION_PLAY_WAIT_SECONDS: '5400'
+      # PRs with unchanged engine inputs reuse main and have no dedicated build to wait for.
+      FOUNDATION_PLAY_REUSE_WAIT_SECONDS: '900'
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Reserve disk space for the Rust test build
@@ -448,7 +460,7 @@ jobs:
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
       - name: Check configuration and PostgreSQL lifecycle
         timeout-minutes: 20
-        run: nix develop --command python3 -m unittest discover -s tooling/tests -v
+        run: nix develop --command python3 tooling/run-unittest-parallel.py -s tooling/tests -p 'test_*.py' -v
 
   web:
     name: Web tests and contracts (${{ matrix.app }})
@@ -509,8 +521,10 @@ jobs:
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
         run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
+      # Both legs install both apps. Use the shorter Play leg so the two
+      # Sites suites can run concurrently without a third install.
       - name: Run Sites browser tests
-        if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 10
         run: nix develop --command pnpm --dir apps/sites test:browser
       - name: Check the /play web host types
@@ -533,12 +547,12 @@ jobs:
         with:
           path: ${{ env.PNPM_STORE }}
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-  # The one check to mark required on main. It always reports: green when the Changes, Rust, clippy, smoke, tooling
+  # The one check to mark required on main. It reports for active runs: green when the Changes, Rust, clippy, smoke, tooling
   # and web jobs passed or were skipped, red when one failed, was cancelled or is missing.
   gate:
     name: CI gate
     needs: [changes, rust, clippy, smoke, tooling, web]
-    if: ${{ always() }}
+    if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:

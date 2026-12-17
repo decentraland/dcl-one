@@ -46,10 +46,10 @@ describe("Shop pages hydrate what the server rendered", () => {
     </ShopHarness>
   );
 
-  it("/shop/names under reduced motion keeps the static placeholder", async () => {
+  it("/shop/names hydrates with the nametag's placeholder in the NAME field", async () => {
     const page = await hydrate(names(), names(), () => setMatches(true));
     expect(page.errors).toEqual([]);
-    expect(page.container.querySelector("input")?.placeholder).toBe("yourname");
+    expect(page.container.querySelector("input")?.placeholder).toBe("YourName");
     page.unmount();
   });
 
@@ -67,17 +67,17 @@ describe("Shop pages hydrate what the server rendered", () => {
     </ShopHarness>
   );
 
-  it("/shop/rankings on a phone switches to the list after hydrating", async () => {
+  it("/shop/rankings hydrates on a phone, where its columns change", async () => {
     const page = await hydrate(rankings(), rankings(), () => setMatches(true));
     expect(page.errors).toEqual([]);
-    expect(page.container.querySelector(".shop-rk-dropdown--entity")).not.toBeNull();
+    expect(page.container.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe("Wearables");
     page.unmount();
   });
 
   it("/shop/rankings applies a #rankings- deep link after hydrating", async () => {
     const page = await hydrate(rankings(), rankings("/shop/rankings#rankings-creators-week-most_volume"), () => {});
     expect(page.errors).toEqual([]);
-    expect(page.container.querySelector(".shop-rk-tab.is-active")?.textContent).toBe("Creators");
+    expect(page.container.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe("Creators");
     page.unmount();
   });
 

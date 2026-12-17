@@ -4,7 +4,9 @@ use crate::social::{
     self, badges, communities, media, messaging, notifications, profile_images, rpc as social_rpc,
 };
 use crate::{
-    comms, config::Config, content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
+    comms,
+    config::{Config, FleetRequirement},
+    content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
 };
 use anyhow::Context;
 use std::{sync::Arc, time::Duration};
@@ -48,14 +50,29 @@ pub(super) async fn ops_states(
         },
         sources.eip1654.clone(),
     ));
+    let writer = credits.settings.writes_enabled;
+    config.node.check_fleet_requirement(
+        FleetRequirement::CreditsRevocation,
+        writer && credits.revoker.is_some(),
+    )?;
+    config
+        .node
+        .check_usage_mode(credits.settings.usage.is_configured(), writer)?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::CreditsAlerts,
+        writer && credits.settings.alerts_slack_webhook.is_some(),
+    )?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::ShopActivity,
+        writer && config.shop.shop_slack_mode == "live" && credits.settings.activity.is_some(),
+    )?;
     // Before the jobs, so the first settlement is reported too.
     if let Some(analytics) = sources.analytics {
         credits.attach_revenue_events(Arc::new(super::adapters::CreditsRevenueEvents::new(
             analytics,
         )));
     }
-    credits.spawn_jobs(jobs);
-    shop::credits::goals::spawn_job(&credits, jobs);
+    credits.spawn_jobs(jobs).await;
 
     let rpc = ops::rpc::State::new(
         ops::rpc::Settings::parse(
@@ -109,10 +126,18 @@ pub(super) async fn ops_states(
             mem_cache_bytes: Some(config.imposters.bvimposters_mem_cache_bytes),
             upstream_url: imposters_upstream,
             upstream_realm: non_empty(&Some(config.imposters.bvimposters_upstream_realm.clone())),
+            publication_dir: config.imposters.imposters_dir.clone(),
+            bake_dir: config.imposters.imposter_bakes_dir.clone(),
+            realms: config.imposters.bvimposters_realms.0.clone(),
+            // Only a set PUBLIC_URL: the bind address is no name requests use.
+            public_url: non_empty(&config.node.public_url),
+            bake_realm: non_empty(&config.imposters.bvimposters_bake_realm),
             bake: imposters_bake_settings(config),
         })
         .context("BVIMPOSTERS_* configuration")?,
         http_client.clone(),
+        Arc::new(explore::publication::PgLedger::new(pool.clone())),
+        Arc::new(explore::imposters::bake_rows::PgBakeRows::new(pool.clone())),
     )
     .await
     .context("opening the imposter store")?;
@@ -248,7 +273,11 @@ pub(super) async fn worlds_states(
                         .content
                         .max_in_flight_upload_bytes_per_source
                         .unwrap_or(worlds::core::upload_limits::DEFAULT_MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE),
-                },
+                }
+                .for_one_of(
+                    config.node.fleet_api_processes,
+                    worlds::core::deploy::MAX_UPLOAD_SIZE_BYTES as u64,
+                ),
             )
             .and_then(|s| {
                 s.with_global_scenes_urn(config.worlds_content.global_scenes_urn.as_deref())
@@ -477,6 +506,7 @@ pub(super) async fn comms_states(
     presence: Arc<comms::presence::Presence>,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     content_denylist: Arc<content::Denylist>,
+    logins: Option<Arc<dyn comms::interfaces::LoginRecorder>>,
     primary: bool,
     jobs: &Arc<jobs::Jobs>,
 ) -> anyhow::Result<CommsStage> {
@@ -498,7 +528,10 @@ pub(super) async fn comms_states(
         commit_hash: config.node.commit_hash.clone(),
     });
 
-    let social_directory = Arc::new(social::comms_directory::Directory::new(pool.clone()));
+    let social_directory = Arc::new(
+        social::comms_directory::Directory::new(pool.clone())
+            .with_notifications_cdn_url(config.stored_notification_icon_base().into()),
+    );
     let gatekeeper = comms::gatekeeper::CommsState::new(
         pool.clone(),
         http_client.clone(),
@@ -506,7 +539,12 @@ pub(super) async fn comms_states(
         Some(market.index.clone()),
         eip1654,
         policy.clone() as Arc<dyn AccessPolicy>,
-        Arc::new(worlds::rooms::SceneResolver::new(pool.clone())),
+        Arc::new(
+            worlds::rooms::SceneResolver::new(pool.clone()).with_avatar_realm_settings(
+                &worlds::node_realm_name(config),
+                config.worlds_content.worlds_realm_name_strip_ens,
+            ),
+        ),
         presence,
         social_directory,
     )
@@ -542,14 +580,36 @@ pub(super) async fn comms_states(
     let gatekeeper = Arc::new(gatekeeper);
     gatekeeper.spawn_presence_recovery(jobs);
 
-    let archipelago = archipelago::build_state(archipelago_settings, gatekeeper.clone(), jobs)
-        .await
-        .context("wiring archipelago")?;
-    // Social reads the union of Pulse islands and World presence from events and recovery.
+    let archipelago = archipelago::build_state_for_role(
+        archipelago_settings,
+        gatekeeper.clone(),
+        logins,
+        primary,
+        jobs,
+    )
+    .await
+    .context("wiring archipelago")?;
+    // The one population view of this `serve` (`archipelago.statistics.population()`) classifies
+    // Pulse realms against this node's Genesis realm.
+    archipelago
+        .statistics
+        .population()
+        .set_genesis_realm(&worlds::node_realm_name(config));
+    // Social's online status (`archipelago.feed.topology`) and the public World routes
+    // and the Worlds status read that same view.
     gatekeeper
         .presence
-        .attach_topology(archipelago.feed.topology.clone());
-    if primary {
+        .attach_population(archipelago.statistics.population());
+    if primary && config.node.connector_role_leased {
+        // No term is open until this process takes the role's lease.
+        archipelago.restart.close_term();
+        gatekeeper.start_island_feed_leased(
+            jobs,
+            archipelago.clone(),
+            archipelago::CONNECTOR_ROLE_JOB,
+            archipelago.clone(),
+        );
+    } else if primary {
         gatekeeper.start_island_feed(jobs, archipelago.clone());
     }
     archipelago::spawn_jobs(&archipelago, jobs);
@@ -632,41 +692,18 @@ pub(super) fn social_states(
     comms: comms::gatekeeper::SharedState,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     explore: &explore::SharedState,
-    onboarding: Arc<explore::api::onboarding::OnboardingState>,
     analytics: Option<social::analytics::Analytics>,
+    referral: Arc<communities::referral::Referral>,
 ) -> anyhow::Result<social::States> {
     config
         .social
         .validate_provider_bootstrap()
         .map_err(anyhow::Error::msg)?;
     let non_empty = Config::non_empty;
-    let public_url = config
-        .node
-        .public_url
-        .clone()
-        .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
     let content_public_url = content.settings.content_public_url.clone();
-    let profile_images_settings = profile_images::Settings::parse(profile_images::RawSettings {
-        cache_dir: config.social.profile_images_cache_dir.clone(),
-        cache_ttl_seconds: config.social.profile_images_cache_ttl_seconds,
-        cache_max_bytes: config.social.profile_images_cache_max_bytes,
-        origin_url: config.social.profile_images_origin_url.clone(),
-        render_enabled: config.social.profile_images_render_enabled,
-        renderer: config.social.profile_images_renderer.clone(),
-        avatar_render_bin: config.social.profile_images_avatar_render_bin.clone(),
-        godot_bin: config.social.profile_images_godot_bin.clone(),
-        godot_project: config.social.profile_images_godot_project.clone(),
-        rendering_method: config.social.profile_images_rendering_method.clone(),
-        rendering_driver: config.social.profile_images_rendering_driver.clone(),
-        dclenv: config.social.profile_images_dclenv.clone(),
-        godot_headless: config.social.profile_images_godot_headless,
-        godot_display: config.social.profile_images_godot_display.clone(),
-        godot_extra_args: config.social.profile_images_godot_extra_args.clone(),
-        render_timeout_seconds: config.social.profile_images_render_timeout_seconds,
-        render_max_concurrent: config.social.profile_images_render_max_concurrent,
-        render_workdir: config.social.profile_images_render_workdir.clone(),
-        content_public_url: content_public_url.clone(),
-    })
+    let profile_images_settings = profile_images::Settings::parse(
+        crate::settings::profile_images_raw(config, content_public_url.clone()),
+    )
     .context("PROFILE_IMAGES_* configuration")?;
     let faces = communities::profiles::FaceUrls::new(
         market.settings.profile_cdn_base_url.as_deref(),
@@ -674,7 +711,7 @@ pub(super) fn social_states(
         profile_images_settings.derives_faces(),
     );
 
-    let communities = Arc::new(communities::State::new(
+    let communities = Arc::new(communities::State::with_referral(
         pool.clone(),
         storage.clone(),
         communities::Settings {
@@ -693,9 +730,6 @@ pub(super) fn social_states(
             ),
             features: communities::features::Settings {
                 base_url: config.social.social_feature_flags_url.clone(),
-                audience: config.social.social_service_base_url.clone(),
-                interval: Duration::from_millis(config.social.social_feature_flags_refresh_ms),
-                timeout: Duration::from_millis(config.social.social_feature_flags_timeout_ms),
                 overrides: [
                     (
                         communities::features::AI_COMPLIANCE,
@@ -721,13 +755,7 @@ pub(super) fn social_states(
             restricted_names: communities::Settings::restricted_names_from(
                 &config.social.restricted_names,
             ),
-            cdn_url: config
-                .social
-                .communities_cdn_url
-                .clone()
-                .unwrap_or(public_url.clone())
-                .trim_end_matches('/')
-                .to_string(),
+            cdn_url: config.community_thumbnail_base_url(),
             faces: faces.clone(),
             places_ownership_check: config.social.communities_places_ownership_check,
             mirror_interval: Duration::from_secs(
@@ -736,8 +764,8 @@ pub(super) fn social_states(
             referral: referral_settings(config),
         },
         eip1654.clone(),
-        http_client,
         explore.clone(),
+        referral,
     ));
 
     if let Some(analytics) = &analytics {
@@ -748,7 +776,7 @@ pub(super) fn social_states(
         pool.clone(),
         notifications::Settings {
             admin_token: non_empty(&config.social.catalyrst_notifications_admin_token),
-            events_base_url: config.explore.events_site_url.clone(),
+            events_base_url: config.events_site_url(),
             events_asset_base_url: explore.settings.events_asset_base_url.clone(),
             events_public_base: explore.settings.configured_public_base.clone(),
             signing_key: non_empty(&config.social.signing_key),
@@ -763,6 +791,8 @@ pub(super) fn social_states(
                     .as_deref()
                     .is_some_and(|endpoint| !endpoint.trim().is_empty()),
             email: notifications::EmailConfig {
+                notifications_cdn_url: config.notifications_cdn_url(),
+                shop_email_assets_url: config.shop_email_assets_url(),
                 sendgrid_api_key: non_empty(&config.social.sendgrid_api_key),
                 api_url: config.social.sendgrid_api_url.clone(),
                 disposable_list_url: config.social.disposable_email_domains_url.clone(),
@@ -815,11 +845,21 @@ pub(super) fn social_states(
     }
     communities.referral.set_mailer(notifications.email.clone());
 
+    let badge_asset_base = config.badges_asset_base_url();
+    let badge_asset_risks = config.badges_derived_asset_base_risks();
+    if !badge_asset_risks.is_empty() {
+        tracing::warn!(
+            base = %badge_asset_base,
+            reasons = %badge_asset_risks.join("; "),
+            "badge textures link this node's /badges/assets but may not load: \
+             mirror the art with `migrate.py blobs badges` or set BADGES_PUBLIC_ASSET_BASE_URL"
+        );
+    }
     let badges = Arc::new(badges::State::new(
         pool.clone(),
         badges::Settings {
             admin_token: non_empty(&config.social.catalyrst_badges_admin_token),
-            public_asset_base_url: config.social.badges_public_asset_base_url.clone(),
+            public_asset_base_url: badge_asset_base,
             assets_dir: non_empty(&config.social.badges_assets_dir).map(std::path::PathBuf::from),
             commit_hash: config.commit_hash(),
             processor: badges::jobs::ProcessorSettings {
@@ -851,7 +891,6 @@ pub(super) fn social_states(
                 u64::from(config.social.client_events_retention_days.max(1)) * 24 * 3600,
             ),
         },
-        onboarding,
     ));
 
     let media = Arc::new(
@@ -986,8 +1025,63 @@ pub(super) fn social_states(
 }
 
 #[cfg(test)]
-mod event_notice_configuration_tests {
+mod social_configuration_tests {
     use super::*;
+
+    /// `social_states` for `config`, with stub comms and the other areas'
+    /// test settings.
+    fn social_for_tests(
+        config: &Config,
+        pool: &sqlx::PgPool,
+        storage: &Arc<storage::Storage>,
+        http: &http::Outbound,
+    ) -> social::States {
+        let content = Arc::new(content::ContentState::new(
+            pool.clone(),
+            content::Settings::for_tests(),
+            storage.clone(),
+        ));
+        let market = Arc::new(shop::market::MarketplaceState::new(
+            pool.clone(),
+            http.clone(),
+            shop::market::Settings::for_tests(),
+        ));
+        let comms = Arc::new(comms::gatekeeper::CommsState::new(
+            pool.clone(),
+            http.clone(),
+            comms::gatekeeper::Settings::for_tests(),
+            None,
+            None,
+            Arc::new(comms::interfaces::test_support::StubPolicy::default()),
+            Arc::new(comms::interfaces::test_support::StubScenes::default()),
+            Arc::new(comms::presence::Presence::new()),
+            Arc::new(comms::interfaces::test_support::StubDirectory::default()),
+        ));
+        let mut settings = explore::Settings::for_tests();
+        settings.events_base_url = config.explore.events_base_url.clone();
+        settings.configured_public_base = config.node.public_url.clone();
+        settings.events_asset_base_url = "https://node.example.org/events".into();
+        settings.jump_in_site_url = config.jump_in_site_url();
+        let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
+        social_states(
+            config,
+            pool,
+            storage,
+            http,
+            &content,
+            &market,
+            comms,
+            None,
+            &explore,
+            None,
+            Arc::new(communities::referral::Referral::new(
+                pool.clone(),
+                http.clone(),
+                referral_settings(config),
+            )),
+        )
+        .unwrap()
+    }
 
     #[tokio::test]
     async fn event_email_origins_follow_the_public_site_and_keep_images_and_jump_links() {
@@ -1009,39 +1103,7 @@ mod event_notice_configuration_tests {
                 ]);
             }
             let config = Config::parse_env_for_tests(vars).unwrap();
-            let content = Arc::new(content::ContentState::new(
-                pool.clone(),
-                content::Settings::for_tests(),
-                storage.clone(),
-            ));
-            let market = Arc::new(shop::market::MarketplaceState::new(
-                pool.clone(),
-                http.clone(),
-                shop::market::Settings::for_tests(),
-            ));
-            let comms = Arc::new(comms::gatekeeper::CommsState::new(
-                pool.clone(),
-                http.clone(),
-                comms::gatekeeper::Settings::for_tests(),
-                None,
-                None,
-                Arc::new(comms::interfaces::test_support::StubPolicy::default()),
-                Arc::new(comms::interfaces::test_support::StubScenes::default()),
-                Arc::new(comms::presence::Presence::new()),
-                Arc::new(comms::interfaces::test_support::StubDirectory::default()),
-            ));
-            let mut settings = explore::Settings::for_tests();
-            settings.events_base_url = config.explore.events_base_url.clone();
-            settings.configured_public_base = config.node.public_url.clone();
-            settings.events_asset_base_url = "https://node.example.org/events".into();
-            settings.jump_in_site_url = config.explore.jump_in_site_url.clone();
-            let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
-            let onboarding = Arc::new(explore::api::onboarding::OnboardingState::new(pool.clone()));
-            let social = social_states(
-                &config, &pool, &storage, &http, &content, &market, comms, None, &explore,
-                onboarding, None,
-            )
-            .unwrap();
+            let social = social_for_tests(&config, &pool, &storage, &http);
             let settings = &social.notifications.settings;
             assert_eq!(
                 settings.events_base_url,
@@ -1052,7 +1114,7 @@ mod event_notice_configuration_tests {
                 }
             );
             assert_eq!(
-                explore.settings.events_base_url,
+                config.explore.events_base_url,
                 if custom {
                     "https://legacy-events.example.org"
                 } else {
@@ -1074,6 +1136,78 @@ mod event_notice_configuration_tests {
             );
             drop(social);
         }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// A node holding badge art with no explicit base links the catalogue's
+    /// textures from its own `/badges/assets`, which serves them.
+    #[tokio::test]
+    async fn badge_textures_link_the_nodes_own_art_route_when_it_holds_the_art() {
+        use tower::ServiceExt;
+
+        let pool = crate::db::scratch::isolated_pool(4)
+            .await
+            .expect("real PostgreSQL required");
+        let directory =
+            std::env::temp_dir().join(format!("badge-art-route-{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(
+            storage::Storage::from_config(&directory.join("storage"))
+                .await
+                .unwrap(),
+        );
+        let art = directory.join("badge-art");
+        std::fs::create_dir_all(art.join("dclcitizen/2d")).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nart";
+        std::fs::write(art.join("dclcitizen/2d/normal.png"), png).unwrap();
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres://unused@127.0.0.1:1/postgres"),
+            ("PUBLIC_URL", "https://node.example.org/"),
+            ("BADGES_ASSETS_DIR", art.to_str().unwrap()),
+        ])
+        .unwrap();
+        let social = social_for_tests(&config, &pool, &storage, &http::Outbound::for_tests());
+        assert_eq!(
+            social.badges.badges.asset_base_url(),
+            "https://node.example.org/badges/assets"
+        );
+
+        let app = axum::Router::new().nest("/badges", badges::router(social.badges.clone()));
+        let get = |uri: String| {
+            app.clone().oneshot(
+                axum::http::Request::get(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+        };
+        let response = get("/badges/badges/dclcitizen".into()).await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let texture = body["data"]["badge"]["assets"]["2d"]["normal"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            texture,
+            "https://node.example.org/badges/assets/dclcitizen/2d/normal.png"
+        );
+        let response = get(texture
+            .trim_start_matches("https://node.example.org")
+            .into())
+        .await
+        .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .as_ref(),
+            png
+        );
+        drop(social);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

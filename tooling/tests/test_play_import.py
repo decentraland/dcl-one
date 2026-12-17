@@ -530,12 +530,58 @@ class PlayImportTests(unittest.TestCase):
         self.write(crate, 'pub fn layout_sliced() {}\n')
         self.assertNotEqual(key, contract.engine_inputs(self.root))
 
+    def test_the_library_path_crates_are_engine_and_artifact_inputs_in_git_and_in_the_nix_contract(self):
+        # The engine, the web build included, compiles basisu and the satellite map tiles from library/.
+        crates = ['library/vendor/basisu/src/lib.rs', 'library/dcl-satellite-tiles/src/lib.rs']
+        for crate in crates:
+            self.write(crate, 'pub fn tile() {}\n')
+        def git(*args):
+            return subprocess.check_output(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false',
+                                            *args], cwd=self.root, text=True).strip()
+        git('init', '-q')
+        git('config', 'maintenance.auto', 'false')
+        git('config', 'gc.auto', '0')
+        git('add', '.')
+        git('commit', '-qm', 'fixture')
+        engine, artifact = contract.engine_inputs(self.root), contract.inputs(self.root)
+        self.assertEqual(engine, contract.engine_inputs(self.root, git('rev-parse', 'HEAD')))
+        self.assertEqual(artifact, contract.inputs(self.root, git('rev-parse', 'HEAD')))
+        filtered = self.root / 'nix-contract'
+        for name in git('ls-files').splitlines():
+            target = filtered / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.root / name, target)
+        self.assertEqual(engine, contract.engine_inputs(filtered))
+        self.assertEqual(artifact, contract.inputs(filtered))
+        for crate in crates:
+            with self.subTest(crate=crate):
+                self.assertIn(crate, contract.input_files(self.root, engine_only=True))
+                for tree in (self.root, filtered):
+                    (tree / crate).write_text('pub fn tile_changed() {}\n')
+                git('commit', '-qam', f'change {crate}')
+                head = git('rev-parse', 'HEAD')
+                for changed in (contract.engine_inputs(self.root, head), contract.engine_inputs(filtered)):
+                    self.assertNotEqual(engine, changed)
+                for changed in (contract.inputs(self.root, head), contract.inputs(filtered)):
+                    self.assertNotEqual(artifact, changed)
+                for tree in (self.root, filtered):
+                    (tree / crate).write_text('pub fn tile() {}\n')
+                git('commit', '-qam', f'restore {crate}')
+                self.assertEqual(engine, contract.engine_inputs(filtered))
+
     def test_an_in_tree_crate_edit_invalidates_the_artifact(self):
         # bevy_dui and rpc-rust are compiled from tracked bytes. No .git here: the walk Nix's
         # filtered contract takes.
         name = 'rendering/bevy-explorer/vendor/bevy_dui/src/lib.rs'
         key = contract.engine_inputs(self.root)
         self.write(name, name + ' changed\n')
+        self.assertNotEqual(key, contract.engine_inputs(self.root))
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            play.install(self.build)
+
+    def test_commerce_contract_changes_invalidate_the_engine(self):
+        key = contract.engine_inputs(self.root)
+        self.write(contract.COMMERCE_WIRE, '{"events":{}}')
         self.assertNotEqual(key, contract.engine_inputs(self.root))
         with self.assertRaisesRegex(ValueError, 'inputs differ'):
             play.install(self.build)
@@ -655,10 +701,15 @@ class PlayImportTests(unittest.TestCase):
                    json.dumps({'/docs/media/fixture.png': {'bytes': 7}}))
         responses = {f'http://sites:5212/play/{name}': (self.build / name).read_bytes()
                      for name in (*meta['files'], contract.MANIFEST)}
+        error_page = b'<!doctype html><title>Page not found</title>'
+        missing = 'http://api:5210/image-smoke-missing-page'
+        document = {'status': 404, 'headers': {'content-type': 'text/html; charset=utf-8'},
+                    'sha256': contract.digest(error_page)}
         responses.update({
+            'http://sites:5212/errors/404.html': error_page,
             'http://sites:5212/avatar-preview/': (self.build / 'avatar-preview/index.html').read_bytes(),
             f'http://sites:5212/assets/avatar-preview/{module}': (self.build / 'avatar-preview/assets' / module).read_bytes(),
-            'http://api:5210/about': b'{}',
+            'http://api:5210/health': b'{}',
             'http://api:5210/places/api/places?limit=1': b'[]',
             'http://sites:5212/': b'fixture',
             'http://sites:5212/docs/index.md': b'fixture',
@@ -682,6 +733,9 @@ class PlayImportTests(unittest.TestCase):
                                                  'Env': ['CAST_BOT_BIN=/nix/store/fixture-cast-bot/bin/cast-bot']}}])
             elif args[0] == 'run' and '--entrypoint' in args:
                 requested.append(args[args.index('--entrypoint') + 1])
+            elif args[0] == 'exec' and args[2] == 'node' and args[-1] == missing:
+                requested.append(missing)
+                stdout = json.dumps(document)
             elif args[0] == 'exec' and args[2] == 'node':
                 url, mode = args[-2:]
                 requested.append(url)
@@ -709,6 +763,14 @@ class PlayImportTests(unittest.TestCase):
                     patch('sys.stdout', output):
                 smoke.main()
             return output
+        for override, message in [
+            ({'status': 200}, 'retain HTTP 404'),
+            ({'headers': {'content-type': 'text/plain'}}, 'HTML error document'),
+            ({'headers': {'content-type': 'text/html', 'x-accel-redirect': '/elsewhere'}}, 'ordinary HTTP response'),
+            ({'sha256': contract.digest(b'different')}, 'identical error documents'),
+        ]:
+            with self.subTest(override=override), patch.dict(document, override), self.assertRaisesRegex(AssertionError, message):
+                run()
         # The gallery must answer, keep its noindex page and serve its assets and HUD canvas.
         gallery = {url: responses[url] for url in responses if '/ui-gallery/' in url}
         for url, broken, message in (
@@ -741,7 +803,7 @@ class PlayImportTests(unittest.TestCase):
         headers.clear()
         requested.clear()
         output = run()
-        for url in gallery:
+        for url in [*gallery, missing, 'http://sites:5212/errors/404.html']:
             self.assertIn(url, requested)
         self.assertIn('/nix/store/fixture-cast-bot/bin/cast-bot', requested)
         self.assertIn('http://sites:5212/play/bridge/about', requested)
@@ -946,7 +1008,7 @@ class PlayImportTests(unittest.TestCase):
         self.assertEqual([call.kwargs['producer'] for call in download.call_args_list], [SHA, 'd' * 40])
         self.assertEqual(inputs.call_count, 4)  # The tree, the base (read once in fetch) and two producer revisions.
         self.assertEqual([call.args[0][:2] for call in git.call_args_list],
-                         [['git', 'cat-file'], ['git', 'log']] + [['git', 'cat-file']] * 2)
+                         [['git', 'cat-file'], ['git', 'log']] + [['git', 'cat-file'], ['git', 'diff']] * 2)
 
     def test_inputs_at_fingerprints_a_present_commit_and_gives_none_for_a_missing_one(self):
         git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false']
@@ -1635,6 +1697,58 @@ class PlayImportTests(unittest.TestCase):
                 result = error
             return result, [call.args[0]['id'] for call in download.call_args_list]
 
+    def test_stacked_pr_skips_incompatible_main_builds_before_the_download_limit(self):
+        main = [run(id=60 - n, head_sha=f'{n}' * 40, created_at=self.OLDER) for n in range(7)]
+        main[0].update(status='in_progress', conclusion=None)
+        with patch.object(play, 'different_bindings', side_effect=[True] * 6 + [False]):
+            result, downloads = self.non_engine_pr(main, [self.build])
+        self.assertEqual(result, self.build)
+        self.assertEqual(downloads, [54])
+
+    def test_incompatible_history_has_a_separate_fetch_limit(self):
+        main = [run(id=100 - n, head_sha=f'{n:040x}', created_at=self.OLDER) for n in range(51)]
+        with patch.object(play, 'different_bindings', return_value=True) as compare:
+            error, downloads = self.non_engine_pr(main, [])
+        self.assertIn('Stopped after 50 main revisions', str(error))
+        self.assertIn('Rebase on main', str(error))
+        self.assertIn('regenerate the tracked Sites bindings', str(error))
+        self.assertEqual(compare.call_count, 50)
+        self.assertEqual(downloads, [])
+
+    def test_incompatible_history_stops_at_the_read_deadline(self):
+        with patch.object(play, 'different_bindings', side_effect=[True, False]) as compare, \
+                patch.object(play.time, 'monotonic', side_effect=[0, 30]):
+            error, downloads = self.non_engine_pr([run(), run(id=43, head_sha='d' * 40)], [self.build], wait=30)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(compare.call_count, 1)
+        self.assertEqual(downloads, [])
+
+    def test_polling_incompatible_revisions_does_not_exhaust_the_history_limit(self):
+        pending = run(status='in_progress', conclusion=None)
+        recent = [run(id=100 + n, head_sha=f'{n:040x}') for n in range(play.MAX_INCOMPATIBLE)]
+        with patch.object(play, 'poll_runs', return_value=iter([*recent, run()])), \
+                patch.object(play, 'different_bindings', side_effect=lambda sha: sha != SHA), \
+                patch.object(play.time, 'sleep'):
+            result, downloads = self.non_engine_pr([pending], [None, self.build], wait=30)
+        self.assertEqual(result, self.build)
+        self.assertEqual(downloads, [42, 42])
+
+    def test_binding_comparison_only_excludes_a_confirmed_difference(self):
+        for code in (0, 1, 128):
+            with patch.object(play.subprocess, 'run', return_value=subprocess.CompletedProcess([], code)) as git:
+                self.assertEqual(play.different_bindings(SHA), code == 1)
+                self.assertEqual(git.call_args.args[0][-4:], [SHA, 'HEAD', '--', contract.BINDINGS])
+
+    def test_smoke_reuse_wait_is_bounded_and_never_extends_a_shorter_wait(self):
+        pending = run(status='in_progress', conclusion=None)
+        for cap, wait, limit in [('900', 5400, 900), ('900', 30, 30), ('', 30, 30),
+                                 ('invalid', 30, 30), ('-1', 30, 30)]:
+            with self.subTest(cap=cap, wait=wait), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS=cap), \
+                    patch.object(play.time, 'monotonic', side_effect=[0, limit]):
+                error, downloads = self.non_engine_pr([pending], [None], wait=wait)
+            self.assertIn(f'after the {limit} s wait', str(error))
+            self.assertEqual(downloads, [42])
+
     def test_non_engine_pr_stops_after_five_rejected_builds_older_than_its_base(self):
         main = [run(id=60 - n, head_sha=f'{n}' * 40, created_at=self.OLDER) for n in range(6)]
         error, downloads = self.non_engine_pr(main, ValueError('Explorer build inputs differ'))
@@ -1845,6 +1959,7 @@ class PlayImportTests(unittest.TestCase):
                 run(id=60, status='in_progress', conclusion=None), finished]}), \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
+                patch.object(play, 'different_bindings', return_value=False), \
                 patch.object(play, 'inputs_at', return_value='main'), \
                 patch.object(contract, 'inputs', return_value='ours'), \
                 patch.object(play, 'download_run', side_effect=[None, self.build]) as download, \
@@ -1984,6 +2099,11 @@ class HudSharedSourcesTests(unittest.TestCase):
         # A composed stylesheet is an input of the stylesheet that composes it.
         composed = {(edge['from'], edge['to']) for edge in manifest['edges'] if edge['kind'].endswith(':composes')}
         self.assertIn(('library/ui/components/JumpInCTA/JumpInCTA.module.css',
+                       'library/ui/components/CtaButton/CtaButton.module.css'), composed)
+        self.assertIn(('library/ui/components/ButtonDownload/ButtonDownload.module.css',
+                       'library/ui/components/ButtonFrame/ButtonFrame.module.css'), composed)
+        # And so is what that stylesheet composes in turn.
+        self.assertIn(('library/ui/components/CtaButton/CtaButton.module.css',
                        'library/ui/foundations/typography/text-styles.module.css'), composed)
         self.assertFalse(any(p.startswith('library/ui/figma/') for p in paths))
 

@@ -8,6 +8,7 @@ import {
   ShopCardFavorite,
   ShopCardPrice,
   ShopCardSkeleton,
+  ShopDiscountBadge,
   type ShopCardLinkProps
 } from './ShopCard'
 
@@ -124,6 +125,18 @@ describe('ShopCard', () => {
       expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
     })
 
+  })
+
+  describe('when the price is set at the start of its row', () => {
+    it('should mark the row so the price leads it, as the NAMEs card draws it', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" />, priceAlign: 'start' })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toHaveAttribute('data-price-align', 'start')
+    })
+
+    it('should leave the row unmarked by default', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" /> })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toBeNull()
+    })
   })
 
   describe('when the rarity is missing', () => {
@@ -420,6 +433,19 @@ describe('ShopCard', () => {
       })
     })
 
+    describe('and picking it does something of its own', () => {
+      beforeEach(() => {
+        setup({ onSelect, selectLabel: 'Play Golden Armor' })
+      })
+
+      it('should name its control by that, without a pressed state, and report a press', () => {
+        const control = screen.getByRole('button', { name: 'Play Golden Armor' })
+        expect(control).not.toHaveAttribute('aria-pressed')
+        fireEvent.click(control)
+        expect(onSelect).toHaveBeenCalledOnce()
+      })
+    })
+
     describe('and it also has an href', () => {
       beforeEach(() => {
         setup({ href: '/shop/item/0xabc/1', onSelect, selected: true })
@@ -491,6 +517,36 @@ describe('ShopCard', () => {
   })
 })
 
+describe('ShopCard flap size and status price', () => {
+  it('draws the regular flap and an amount price by default', () => {
+    const { container } = setup({ categoryIcon: <svg />, price: '25' })
+    expect(screen.getByRole('article')).not.toHaveAttribute('data-flap')
+    expect(container.querySelector('[data-price-status]')).toBeNull()
+  })
+
+  it('marks the large flap and a status price for its styles', () => {
+    const { container } = setup({ categoryIcon: <svg />, flapSize: 'large', price: 'Not for sale', priceStatus: true })
+    expect(screen.getByRole('article')).toHaveAttribute('data-flap', 'large')
+    expect(container.querySelector('[data-price-status]')).toHaveTextContent('Not for sale')
+  })
+
+  it("sizes the large flap as the design's size=large CategoryFlap, at any width", () => {
+    const flap = blockOf(css, ".card[data-flap='large'] .flap")
+    expect(flap).toContain('width: 74.47px')
+    expect(flap).toContain('height: 74.2px')
+    expect(blockOf(css, ".card[data-flap='large'] .flapIcon")).toContain('width: 26px')
+    // not behind the viewport query the catalogue's large flap waits on
+    expect(mediaOf('min-width: 721px')).not.toContain("data-flap='large'")
+  })
+
+  it('lets a status price take the room the tags leave, never under its longest word, the tags keeping their width', () => {
+    expect(blockOf(css, '.meta[data-price-status] > .tags')).toContain('flex: none')
+    const price = blockOf(css, '.meta[data-price-status] > .price')
+    expect(price).toContain('flex: 1 1 0')
+    expect(price).toContain('min-width: min-content')
+  })
+})
+
 describe('ShopCardPrice', () => {
   describe('when the price is in MANA on Ethereum', () => {
     beforeEach(() => {
@@ -499,6 +555,18 @@ describe('ShopCardPrice', () => {
 
     it('should name the MANA price', () => {
       expect(screen.getByText(/Price:/).parentElement).toHaveTextContent('Price: 69,069 MANA')
+    })
+  })
+
+  describe('when a Credits price asks for the coin', () => {
+    it('should draw the coloured coin in place of the outline mark, and name the price the same', () => {
+      const outline = render(<ShopCardPrice kind="credits" amount="13" />)
+      const outlineMark = outline.container.querySelector('svg')?.getAttribute('viewBox')
+      outline.unmount()
+      const { container } = render(<ShopCardPrice kind="credits" coin amount="13" />)
+      expect(container.querySelector('svg')?.getAttribute('viewBox')).not.toBe(outlineMark)
+      expect(container.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      expect(screen.getByText(/Price:/).parentElement).toHaveTextContent('Price: 13 credits')
     })
   })
 
@@ -525,6 +593,17 @@ describe('ShopCardSkeleton', () => {
     const card = screen.getByTestId('loading-card')
     expect(card).toHaveClass('skeleton', 'skeletonCatalogue')
     expect(card).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it("marks a skeleton for cards with a note, whose stylesheet keeps the note's room, and only that one", () => {
+    render(
+      <>
+        <ShopCardSkeleton variant="catalogue" note data-testid="with-note" />
+        <ShopCardSkeleton variant="catalogue" data-testid="without-note" />
+      </>
+    )
+    expect(screen.getByTestId('with-note')).toHaveAttribute('data-note', 'true')
+    expect(screen.getByTestId('without-note')).not.toHaveAttribute('data-note')
   })
 
   describe('when rendered', () => {
@@ -591,7 +670,7 @@ describe('ShopCard motion', () => {
     it('should slide the actions up from the bottom and back', () => {
       const rest = blockOf(css, '.catalogue .actions')
       expect(rest).toContain('transform: translateY(100%)')
-      expect(rest).toMatch(/opacity 300ms ease-in-out,\s*transform 300ms ease-in-out/)
+      expect(rest).toMatch(/opacity 150ms ease-out,\s*transform 150ms ease-out/)
       const shown = blockOf(
         css,
         '.catalogue.hasActions:hover .actions,\n  .catalogue.hasActions:has(:focus-visible) .actions'
@@ -602,20 +681,14 @@ describe('ShopCard motion', () => {
       ).toContain('opacity: 1')
     })
 
-    it('should lift the card and bring its ring out from behind its edge', () => {
-      expect(blockOf(css, '.catalogue')).toContain('transition: transform 200ms ease-in-out')
-      expect(blockOf(css, '.catalogue:hover,\n  .catalogue:has(:focus-visible)')).toContain(
-        'transform: translateY(-4px)'
-      )
-      // A mouse click's focus (e.g. Cmd-click to a new tab) leaves the card down, as it leaves the ring off.
+    it('should draw the design\'s 4px stroke on the card\'s edge at once, and keep the card in place', () => {
+      const ring = blockOf(css, '.catalogue::after')
+      expect(ring).toContain('inset: -4px')
+      expect(ring).toContain('border-radius: calc(var(--dcl-radius-lg) + 4px)')
+      expect(ring).toContain('transition: none')
+      expect(css).not.toMatch(/\.catalogue:hover[^{]*\{[^}]*transform: translateY\(-/)
+      // A mouse click's focus (e.g. Cmd-click to a new tab) leaves the ring off.
       expect(css).not.toContain(':focus-within')
-      expect(blockOf(css, '.catalogue::after')).toMatch(/inset: 0;[\s\S]*inset 300ms ease-in-out/)
-      expect(
-        blockOf(
-          css,
-          '.catalogue:hover::after,\n  .catalogue:has(:focus-visible)::after,\n  .catalogue.selected::after'
-        )
-      ).toContain('inset: -8px')
     })
   })
 
@@ -630,15 +703,10 @@ describe('ShopCard motion', () => {
       expect(
         blockOf(
           reduced,
-          '.card::after,\n    .catalogue,\n    .catalogue .actions,\n    .catalogue .creator,\n    .catalogue .meta'
+          '.card::after,\n    .catalogue .actions,\n    .catalogue .creator,\n    .catalogue .meta'
         )
       ).toContain('transition: none')
-      expect(
-        blockOf(
-          reduced,
-          '.catalogue:hover,\n    .catalogue:has(:focus-visible),\n    .catalogue .actions'
-        )
-      ).toContain('transform: none')
+      expect(blockOf(reduced, '.catalogue .actions')).toContain('transform: none')
       expect(reduced).toContain('animation: none')
     })
   })
@@ -650,13 +718,9 @@ describe('ShopCard motion', () => {
       touch = mediaOf('hover: none')
     })
 
-    it('should neither lift nor ring a tapped card unless it is focused or selected', () => {
-      expect(blockOf(touch, '.catalogue:hover:not(:has(:focus-visible))')).toContain(
-        'transform: none'
-      )
+    it('should not ring a tapped card unless it is focused or selected', () => {
       const ring = blockOf(touch, '.catalogue:hover:not(.selected, :has(:focus-visible))::after')
       expect(ring).toContain('opacity: 0')
-      expect(ring).toContain('inset: 0')
     })
 
     it('should keep the actions shown and unmoved', () => {
@@ -696,13 +760,230 @@ describe('ShopCard motion', () => {
 })
 
 describe('ShopCardFavorite', () => {
-  it('shows the saved state and count and invokes the supplied action', () => {
+  it('shows the saved state and count on the favorite counter and hands the press to the supplied action', () => {
     const onClick = vi.fn()
-    render(<ShopCardFavorite saved label="Remove from favorites" count={1234} onClick={onClick} />)
+    render(
+      <ShopCardFavorite saved label="Remove from favorites, 1234 saved" count={1234} onClick={onClick} testId="card-fav" />
+    )
 
-    const favorite = screen.getByRole('button', { name: 'Remove from favorites', pressed: true })
-    expect(within(favorite).getByText('1,234')).toBeVisible()
-    fireEvent.click(favorite)
+    const heart = screen.getByRole('button', { name: 'Remove from favorites, 1234 saved', pressed: true })
+    // FavoriteCounter light/sm: the count beside the heart, named by the heart's label and hidden from the tree.
+    const pill = heart.parentElement!
+    expect(pill).toHaveAttribute('data-theme', 'light')
+    expect(pill).toHaveAttribute('data-size', 'sm')
+    expect(within(pill).getByTestId('card-fav-count')).toHaveTextContent('1,234')
+    expect(within(pill).getByTestId('card-fav-count')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('card-fav')).toContainElement(pill)
+    // Saved, it stays shown without the card's hover.
+    expect(screen.getByTestId('card-fav')).toHaveAttribute('data-on')
+    fireEvent.click(heart)
     expect(onClick).toHaveBeenCalledTimes(1)
+    expect(onClick.mock.calls[0]![0]).toHaveProperty('type', 'click')
+  })
+
+  it('draws the heart alone, unsaved and marked so, before a count is known', () => {
+    render(<ShopCardFavorite saved={false} label="Add to favorites" onClick={() => {}} testId="card-fav" />)
+    const heart = screen.getByRole('button', { name: 'Add to favorites', pressed: false })
+    expect(heart.parentElement).toHaveAttribute('data-alone')
+    expect(screen.getByTestId('card-fav')).not.toHaveAttribute('data-on')
+  })
+})
+
+describe('ShopDiscountBadge', () => {
+  describe('when rendered at its large size in a place of its own', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-25%" size="lg" className="beside-rarity" />)
+    })
+
+    it('should show the flame and the cut, the flame out of the accessible text', () => {
+      const badge = screen.getByText('-25%').parentElement
+      expect(badge).toHaveTextContent('🔥-25%')
+      expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
+    })
+
+    it('should take the size and the caller\'s class', () => {
+      const badge = screen.getByText('-25%').parentElement
+      expect(badge).toHaveAttribute('data-size', 'lg')
+      expect(badge).toHaveClass('beside-rarity')
+    })
+  })
+
+  describe('when given a test id', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-10%" testId="sale" />)
+    })
+
+    it('should put it on the badge, which defaults to the small size', () => {
+      expect(screen.getByTestId('sale')).toHaveTextContent('🔥-10%')
+      expect(screen.getByTestId('sale')).toHaveAttribute('data-size', 'sm')
+    })
+  })
+})
+
+describe('ShopCard note', () => {
+  it("draws a suggestion's note under the creator, marking the card for its hover room", () => {
+    setup({ note: 'Because you own one' })
+    expect(screen.getByTestId('card-note')).toHaveTextContent('Because you own one')
+    expect(screen.getByRole('article')).toHaveAttribute('data-note')
+  })
+
+  it('draws no note, and no mark, when there is none', () => {
+    setup()
+    expect(screen.queryByTestId('card-note')).toBeNull()
+    expect(screen.getByRole('article')).not.toHaveAttribute('data-note')
+  })
+})
+
+describe('ShopCard ribbon', () => {
+  it('lays its words over the thumbnail, in the card\'s own text', () => {
+    render(<ShopCard {...item} ribbon="On sale" data-testid="card" />)
+    const ribbon = screen.getByText('On sale')
+    expect(screen.getByTestId('card-media')).toContainElement(ribbon)
+    expect(ribbon.parentElement).toHaveClass('ribbon')
+    expect(screen.getByRole('article')).toHaveTextContent('On sale')
+  })
+
+  it('draws none without one', () => {
+    const { container } = render(<ShopCard {...item} />)
+    expect(container.querySelector('.ribbon')).toBeNull()
+  })
+
+  it('turns the flap to the bottom right, on a fill white reads on', () => {
+    const ribbon = blockOf(css, '.ribbon')
+    expect(ribbon).toContain('right: 0')
+    expect(ribbon).toContain('bottom: 0')
+    expect(blockOf(css, '.ribbon > .flapShape')).toContain('transform: rotate(180deg)')
+    // Primary Dark 2 (#d80029): white is 5.3:1 on it; on the ruby it would be 3.6:1.
+    expect(blockOf(css, '.ribbon .flapSolid')).toContain('fill: var(--dcl-primary-primary-dark-2)')
+    expect(blockOf(css, '.ribbon')).toContain('color: var(--dcl-neutrals-white)')
+  })
+})
+
+describe('ShopCard tile variant', () => {
+  describe('when it has a price and actions', () => {
+    beforeEach(() => {
+      render(
+        <ShopCard
+          {...item}
+          variant="tile"
+          price={<ShopCardPrice kind="credits" amount="13" />}
+          actions={<button type="button">Buy</button>}
+        />
+      )
+    })
+
+    it('should mark the card as a tile with actions', () => {
+      expect(screen.getByRole('article')).toHaveClass('tile', 'hasActions')
+    })
+
+    it('should show the price in the card, in the rarity tag\'s column', () => {
+      expect(screen.getByText('epic').closest('.meta')).toHaveTextContent('Price: 13 credits')
+    })
+
+    it('should draw the rarity as the shared semi-transparent tag', () => {
+      const tag = screen.getByText('epic').parentElement
+      expect(tag).toHaveAttribute('data-appearance', 'semi-transparent')
+      expect(tag).toHaveAttribute('data-rarity', 'epic')
+    })
+
+    it('should keep the actions reachable by keyboard while they are hidden', () => {
+      expect(screen.getByRole('button', { name: 'Buy' })).not.toHaveAttribute('tabindex')
+      expect(blockOf(css, '.actions')).not.toMatch(/display: none|visibility: hidden/)
+    })
+  })
+
+  describe('when it has no actions', () => {
+    it('should draw none, and keep its price', () => {
+      const { container } = render(
+        <ShopCard {...item} variant="tile" price={<ShopCardPrice kind="credits" amount="13" />} />
+      )
+      expect(screen.getByRole('article')).toHaveClass('tile')
+      expect(screen.getByRole('article')).not.toHaveClass('hasActions')
+      expect(container.querySelector('.actions')).toBeNull()
+      expect(screen.getByRole('article')).toHaveTextContent('Price: 13 credits')
+    })
+
+    it('should not ring under the pointer, only on keyboard focus or selection', () => {
+      expect(
+        blockOf(css, '.tile:not(.hasActions):hover:not(.selected, :has(:focus-visible))::after')
+      ).toContain('opacity: 0')
+    })
+  })
+
+  it('should draw a rarity the foundations do not colour as the base tag, named as given', () => {
+    render(<ShopCard {...item} variant="tile" rarity="Promo" />)
+    expect(screen.getByText('Promo').parentElement).toHaveAttribute('data-rarity', 'base')
+  })
+
+  it('should keep the rarity\'s description on the tag', () => {
+    render(<ShopCard {...item} variant="tile" rarityDescription="1,000 of them" />)
+    expect(screen.getByTitle('1,000 of them')).toHaveTextContent('epic')
+  })
+
+  it('should be the design\'s 104px info, the tag over the price', () => {
+    const info = blockOf(css, '.tile .info')
+    expect(info).toContain('min-height: 104px')
+    expect(info).toContain('padding: var(--dcl-space-12)')
+    const meta = blockOf(css, '.tile .meta')
+    expect(meta).toContain('flex-direction: column')
+    expect(meta).toContain('align-items: flex-start')
+    expect(meta).toContain('gap: var(--dcl-space-4)')
+    expect(blockOf(css, '.tile .price')).toContain('font-size: var(--dcl-font-size-body-sm-strong)')
+  })
+
+  it('should swap the tag and the price for 32px actions inside the card, without moving it', () => {
+    const actions = blockOf(css, '.tile .actions')
+    expect(actions).toContain('height: 32px')
+    expect(actions).toContain('bottom: var(--dcl-space-12)')
+    expect(css).not.toMatch(/\.tile[^{]*\{[^}]*transform:/)
+    expect(css).not.toContain('.panel')
+  })
+
+  it('should give the first action the spare width and leave the rest their own', () => {
+    expect(blockOf(css, '.tile .actions > *')).toContain('flex: none')
+    expect(blockOf(css, '.tile .actions > :first-child')).toContain('flex: 1')
+  })
+
+  it('should draw the design\'s 56.6px category flap with its 20px glyph 5px from the corner', () => {
+    const flap = blockOf(css, '.tile .flap')
+    expect(flap).toContain('width: 56.6px')
+    expect(flap).toContain('height: 56.4px')
+    expect(flap).toContain('padding: 5px 0 0 5px')
+    const glyph = blockOf(css, '.tile .flapIcon')
+    expect(glyph).toContain('width: 20px')
+    expect(glyph).toContain('height: 20px')
+  })
+
+  describe.each([
+    ['common', '#5cc7c7', '#b8ffff'],
+    ['uncommon', '#f66e4a', '#ffc3a3'],
+    ['exotic', '#8bc510', '#dbf0ad'],
+    ['unique', '#f69809', '#fff280'],
+    ['epic', 'var(--dcl-rarities-epic)', 'var(--dcl-rarities-epic-light)']
+  ])('when a tile is %s', (rarity, fill, light) => {
+    it('should tint its corner, glow and rim with the colours its rarity tag draws', () => {
+      render(<ShopCard {...item} variant="tile" rarity={rarity} />)
+      const card = screen.getByRole('article')
+      const tag = screen.getByText(rarity).parentElement as HTMLElement
+      expect(card.style.getPropertyValue('--shop-card-rarity')).toBe(fill)
+      expect(card.style.getPropertyValue('--shop-card-rarity-light')).toBe(light)
+      expect(tag.style.getPropertyValue('--rarity-fill')).toBe(fill)
+      expect(tag.style.getPropertyValue('--rarity-light')).toBe(light)
+    })
+  })
+
+  it('should leave the other variants on the foundations\' rarity tokens', () => {
+    render(<ShopCard {...item} rarity="common" />)
+    expect(screen.getByRole('article').style.getPropertyValue('--shop-card-rarity')).toBe('')
+  })
+
+  it('should draw the base tile on its lilac ground, with the Silver flap and no colours set on the card', () => {
+    render(<ShopCard {...item} variant="tile" rarity={undefined} />)
+    expect(screen.getByRole('article').style.getPropertyValue('--shop-card-rarity')).toBe('')
+    expect(blockOf(css, ".tile[data-rarity='base']")).toContain('--shop-card-rarity: var(--dcl-neutrals-silver)')
+    const ground = blockOf(css, ".tile[data-rarity='base'] > .thumb")
+    expect(ground).toContain('radial-gradient(62% 62% at 29% 30%, color-mix(in srgb, var(--dcl-neutrals-snow) 90%, transparent) 0%, transparent 100%)')
+    expect(ground).toContain('radial-gradient(60% 60% at 76% 76%, color-mix(in srgb, var(--dcl-neutrals-gray) 90%, transparent) 0%, transparent 100%)')
+    expect(ground).toContain('#b48cd7')
   })
 })

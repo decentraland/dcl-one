@@ -11,6 +11,7 @@ import {
 import IconButton from '/@/atoms/IconButton';
 import Spinner from '/@/atoms/Spinner';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { isClientNotInstalledError } from '/shared/types/client';
 import { isProjectError } from '/shared/types/projects';
@@ -158,6 +159,7 @@ export function EditorPage() {
     supportsMultiInstance,
     supportsMcp,
     supportsUiDesigner,
+    supportsBevyRenderer,
     isPreviewRunning,
     startBevyRealm,
     killBevyRealm,
@@ -225,7 +227,12 @@ export function EditorPage() {
   // When the Bevy renderer is selected the engine loads from a headless
   // sdk-commands realm, and the inspector shares its data-layer WS. We start it
   // for the project and hold the URLs to thread into the iframe config below.
-  const useBevy = settings.renderer === RENDERER.BEVY;
+  // A scene whose SDK predates the Bevy editor opens in Babylon; the setting stays Bevy, so it
+  // switches once the scene's dependencies are updated. Until the scene's SDK version is read,
+  // the editor waits rather than mounting one renderer and then reloading into the other.
+  const wantsBevy = settings.renderer === RENDERER.BEVY;
+  const useBevy = wantsBevy && supportsBevyRenderer === true;
+  const rendererPending = wantsBevy && supportsBevyRenderer === null;
   const [bevyRealm, setBevyRealm] = useState<{ url: string; wsUrl: string } | null>(null);
   // Main stopped restarting the realm after it kept crashing; the error screen offers Retry.
   const [realmGaveUp, setRealmGaveUp] = useState(false);
@@ -280,6 +287,7 @@ export function EditorPage() {
           snackbarActions.pushSnackbar(
             createGenericNotification('warning', t('editor.realm_server_unavailable'), {
               requestId: `realm-server-unavailable:${path}`,
+              scene: path,
             }),
           ),
         );
@@ -292,7 +300,10 @@ export function EditorPage() {
               : t('editor.realm_restarted');
         dispatch(
           snackbarActions.pushSnackbar(
-            createGenericNotification('warning', message, { requestId: realmRestartId(path) }),
+            createGenericNotification('warning', message, {
+              requestId: realmRestartId(path),
+              scene: path,
+            }),
           ),
         );
         if (cause !== 'server') setBevyRealm(null);
@@ -392,15 +403,36 @@ export function EditorPage() {
     setIframeReloadKey(key => key + 1);
   }, []);
 
-  // Switching the renderer setting rebuilds the iframe URL, reloading it in place — cover the
-  // black frame with the loader the same way a manual reload does (Bevy→desktop, #1652).
-  const prevRendererRef = useRef(settings.renderer);
+  // Switching the renderer (the setting, or a scene's update making Bevy available) rebuilds the
+  // iframe URL, reloading it in place — cover the black frame with the loader the same way a
+  // manual reload does (Bevy→desktop, #1652).
+  const prevUseBevyRef = useRef(useBevy);
   useEffect(() => {
-    if (prevRendererRef.current === settings.renderer) return;
-    prevRendererRef.current = settings.renderer;
+    if (prevUseBevyRef.current === useBevy) return;
+    prevUseBevyRef.current = useBevy;
+    if (rendererPending) return;
     setIsReloadingInspector(true);
     setReloadTimedOut(false);
-  }, [settings.renderer]);
+  }, [useBevy, rendererPending]);
+
+  // Say why a scene opened in Babylon while the setting asks for Bevy. It stays until closed,
+  // since its timer stops while the editor frame has focus, and goes when the scene does.
+  const openedPath = project?.path;
+  useEffect(() => {
+    if (!openedPath || !wantsBevy || supportsBevyRenderer !== false) return;
+    const id = `bevy-unsupported-sdk:${openedPath}`;
+    dispatch(
+      snackbarActions.pushSnackbar(
+        createCustomNotification(
+          { type: 'bevy-unsupported-sdk', path: openedPath },
+          { requestId: id, duration: 0 },
+        ),
+      ),
+    );
+    return () => {
+      dispatch(snackbarActions.removeSnackbar(id));
+    };
+  }, [openedPath, wantsBevy, supportsBevyRenderer, dispatch]);
 
   // Clear the reload cover once the (re)loaded inspector reports its scene RPC ready. The
   // nonce starts at 0 and first bumps to 1 on the initial load, which the guard ignores.
@@ -568,7 +600,8 @@ export function EditorPage() {
     };
   }, [projectPath, useBevy, killBevyRealm]);
 
-  const isReady = !!project && inspectorPort > 0 && (!useBevy || bevyRealm !== null);
+  const isReady =
+    !!project && inspectorPort > 0 && !rendererPending && (!useBevy || bevyRealm !== null);
 
   // A load timeout backstop: even if the realm "starts", a broken scene can leave
   // the editor never becoming ready. After a grace period on the loader, offer the
@@ -687,7 +720,9 @@ export function EditorPage() {
     } catch (error: unknown) {
       dispatch(
         snackbarActions.pushSnackbar(
-          createGenericNotification('error', t('snackbar.generic.mobile_qr_failed')),
+          createGenericNotification('error', t('snackbar.generic.mobile_qr_failed'), {
+            scene: project.path,
+          }),
         ),
       );
     }
@@ -896,6 +931,7 @@ export function EditorPage() {
               <div className="title">{project.title}</div>
               <SaveStatus status={saveStatus} />
               <Tooltip
+                {...LIGHT_REGULAR_TOOLTIP}
                 label={t('editor.header.actions.refresh')}
                 side="bottom"
                 portal
@@ -924,6 +960,7 @@ export function EditorPage() {
               )}
               {aiChatEnabled && (
                 <Tooltip
+                  {...LIGHT_REGULAR_TOOLTIP}
                   label={aiOpen ? t('editor.ai.close') : t('editor.ai.open')}
                   side="bottom"
                   portal
@@ -938,6 +975,7 @@ export function EditorPage() {
                 </Tooltip>
               )}
               <Tooltip
+                {...LIGHT_REGULAR_TOOLTIP}
                 label={t('editor.header.actions.optimize')}
                 side="bottom"
                 portal
@@ -952,6 +990,7 @@ export function EditorPage() {
                 </Button>
               </Tooltip>
               <Tooltip
+                {...LIGHT_REGULAR_TOOLTIP}
                 label={t('editor.header.actions.code')}
                 side="bottom"
                 portal

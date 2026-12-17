@@ -48,7 +48,7 @@ export const PERIOD_LABEL: Record<PeriodOption, string> = {
 
 /** Upstream's `RENTAL_MIN_PRICE`: a day of LAND costs at least one MANA. */
 export const RENTAL_MIN_PRICE_MANA = 1;
-const DAY_MS = 86_400_000;
+export const DAY_MS = 86_400_000;
 
 export function maxPriceOfPeriods(rental: { periods: readonly RentalListingPeriod[] }): string {
   return rental.periods.reduce((max, p) => (BigInt(max) >= BigInt(p.pricePerDay) ? max : p.pricePerDay), "0");
@@ -101,6 +101,15 @@ export function canBeClaimed(userAddress: string, rental: RentalListing, asset: 
 /** Transfers, sales and bids are locked while rented or while the LAND waits to be claimed back. */
 export function isLandLocked(userAddress: string, rental: RentalListing, asset: RentalAsset, now: number = Date.now()): boolean {
   return rental.status === "executed" || canBeClaimed(userAddress, rental, asset, now);
+}
+
+/** The Rentals contract holds the LAND: rented now, or back from a rental and not claimed yet. */
+export function isHeldByRentals(asset: Pick<RentalAsset, "chainId" | "owner">): boolean {
+  try {
+    return same(landNetwork(asset.chainId).rentals, asset.owner);
+  } catch {
+    return false;
+  }
 }
 
 /** The owner of a LAND in a rental is its lessor while the Rentals contract holds it. */

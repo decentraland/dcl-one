@@ -464,12 +464,12 @@ async fn a_listing_charges_its_rows(
         };
         let registry = match committee {
             true => {
-                super::support::committee_index(&super::support::FakeCommittee::with(&[
-                    &super::support::address(OWNER_KEY),
-                ]))
-                .await
+                let fake =
+                    super::support::FakeCommittee::with(&[&super::support::address(OWNER_KEY)]);
+                fake.publish(&pool).await;
+                super::support::index_without_subgraphs().await
             }
-            false => super::support::registry_only_index().await,
+            false => super::support::index_without_subgraphs().await,
         };
         let (app, state) = node_over(pool, |state| {
             state.market = Some(registry);
@@ -482,6 +482,16 @@ async fn a_listing_charges_its_rows(
         })
         .await;
         let collection = seeded(&state, 60).await;
+        if committee {
+            sqlx::query(
+                "UPDATE builder.items SET blockchain_item_id = '0' \
+                 WHERE id = (SELECT id FROM builder.items WHERE collection_id = $1 LIMIT 1)",
+            )
+            .bind(collection)
+            .execute(state.items.pool())
+            .await
+            .unwrap();
+        }
         if item_curations {
             sqlx::query(
                 "INSERT INTO builder.item_curations (id, item_id, status, content_hash) \
@@ -771,17 +781,20 @@ async fn every_item_answers_the_committee_member_at_most_its_cap() {
     };
     let member = super::support::address(OWNER_KEY);
     sqlx::query(
-        "INSERT INTO builder.items (id, name, eth_address, type) \
-         SELECT gen_random_uuid(), 'Item ' || g, $1, 'wearable' \
-         FROM generate_series(1, $2) g",
+        "WITH made AS (INSERT INTO builder.collections (id, name, eth_address) \
+           VALUES (gen_random_uuid(), 'Published', $1) RETURNING id) \
+         INSERT INTO builder.items (id, collection_id, name, eth_address, type, blockchain_item_id) \
+         SELECT gen_random_uuid(), made.id, 'Item ' || g, $1, 'wearable', g \
+         FROM made, generate_series(1, $2) g",
     )
     .bind(&member)
     .bind(crate::items::listing::EVERY_ITEM_CAP as i32 + 1)
     .execute(&pool)
     .await
     .unwrap();
-    let registry =
-        super::support::committee_index(&super::support::FakeCommittee::with(&[&member])).await;
+    let fake = super::support::FakeCommittee::with(&[&member]);
+    fake.publish(&pool).await;
+    let registry = super::support::index_without_subgraphs().await;
     let app = app_over(pool, |state| {
         state.market = Some(registry);
         state.limits = crate::limits::Limits::unbounded();
@@ -820,7 +833,7 @@ async fn a_wallets_drafts_answer_at_most_their_cap_and_cost_it_by_the_row() {
     .await
     .unwrap();
     let reads = crate::limits::WALLET_READS;
-    let registry = super::support::registry_only_index().await;
+    let registry = super::support::index_without_subgraphs().await;
     let app = app_over(pool, |state| {
         state.market = Some(registry);
         state.limits = crate::limits::Limits::unbounded();
@@ -1228,6 +1241,10 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         ("limits::NODE_FILES", count(l::NODE_FILES)),
         ("limits::UNPUBLISHED_KEPT", span(l::UNPUBLISHED_KEPT)),
         (
+            "preview_grant::GRANT_TTL",
+            span(crate::preview_grant::GRANT_TTL.to_std().unwrap()),
+        ),
+        (
             "review::MAX_EVENTS",
             count(crate::review::MAX_EVENTS as u64),
         ),
@@ -1390,6 +1407,10 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         ),
         ("kept::READ_WINDOW", span(crate::kept::READ_WINDOW)),
         (
+            "third_parties::LISTING_WAIT",
+            span(crate::third_parties::LISTING_WAIT),
+        ),
+        (
             "committee::MAX_MEMBERS",
             count(crate::committee::MAX_MEMBERS as u64),
         ),
@@ -1407,6 +1428,13 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         (
             "collections::publish_third_party::MAX_ITEMS",
             count(publish_third_party::MAX_ITEMS as u64),
+        ),
+        ("terms::SEND_TIMEOUT", span(crate::terms::SEND_TIMEOUT)),
+        (
+            "terms::CLAIM_SECONDS",
+            span(std::time::Duration::from_secs(
+                crate::terms::CLAIM_SECONDS.try_into().unwrap(),
+            )),
         ),
         ("terms::MAX_HASHES", count(crate::terms::MAX_HASHES as u64)),
         (
@@ -1466,6 +1494,30 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
             "handlers::validator::VERDICT_BODY",
             binary(hv::VERDICT_BODY as u64),
         ),
+        (
+            "handlers::validator::PICTURE_BODY",
+            binary(hv::PICTURE_BODY as u64),
+        ),
+        (
+            "validator::pictures::MAX_BYTES",
+            binary(crate::validator::pictures::MAX_BYTES as u64),
+        ),
+        (
+            "validator::pictures::MAX_SIDE",
+            count(u64::from(crate::validator::pictures::MAX_SIDE)),
+        ),
+        (
+            "validator::pictures::PER_ITEM",
+            count(crate::validator::pictures::PER_ITEM as u64),
+        ),
+        (
+            "validator::pictures::PER_CLAIM",
+            count(crate::validator::pictures::PER_CLAIM as u64),
+        ),
+        (
+            "validator::pictures::CLAIM_BYTES",
+            binary(crate::validator::pictures::CLAIM_BYTES as u64),
+        ),
         ("handlers::third_parties::ID_MAX", count(htp::ID_MAX as u64)),
         ("items::video::BODY_LIMIT", bytes(video::BODY_LIMIT as u64)),
         ("items::video::FRAMING_BYTES", binary(video::FRAMING_BYTES)),
@@ -1493,8 +1545,9 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "collections::deployment::KEPT_CONTRACTS",
         "kept::FAILURE_TTL",
         "kept::FETCH_TIMEOUT",
+        "committee::SERVER_SLACK",
         "onchain::MAX_REVIEW_ROWS",
-        "onchain::CURATION_CHUNK",
+        "onchain::FIRST_UNSETTLED_LOGGED",
         "rarities::RARITIES_TTL",
         "rarities::MAX_RARITIES",
         "rarities::NAME_MAX",
@@ -1519,8 +1572,6 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "review::MAX_TEXT",
         "review::DEFAULT_EVENTS",
         "review::MAX_PAGE",
-        "onchain::MAX_SKIP",
-        "onchain::PAGE_SIZE",
         "validator::RETRY_BACKOFF",
         "publication::MAX_ITEMS",
         "publication_fee::WEI_PER_USD_CENT",
@@ -1535,6 +1586,14 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "validator::claims::LONG_TEXT",
         "validator::claims::MAX_FINDINGS",
         "validator::claims::LOGGED_ERROR",
+        "preview_grant::MAX_TOKEN",
+        "preview_grant::MAX_EXPIRATION",
+        "preview_grant::MAX_LOGIN_PAYLOAD",
+        "preview_grant::CLOCK_SKEW",
+        "preview_grant::COMPACT",
+        "preview_grant::FULL",
+        "preview_grant::CHECKSUMMED",
+        "preview_grant::HEADER",
     ];
     let mut wrong = numeric_constants(std::path::Path::new(concat!(
         env!("DCL_ONE_ROOT"),

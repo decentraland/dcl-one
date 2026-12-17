@@ -121,6 +121,49 @@ describe('code.open', () => {
     });
   });
 
+  describe('when a folder is given with the file', () => {
+    const file = '/projects/scene/package.json';
+    const folder = '/projects/scene';
+    const argsFor = async (name: string) => {
+      editors = [{ name, path: EDITOR_PATH, isDefault: true }];
+      spawnSpy.mockClear();
+      await open(file, folder);
+      return spawnSpy.mock.calls[0][1];
+    };
+
+    it('should pass the folder before the file to editors that open the file in its window', async () => {
+      for (const name of [
+        'Visual Studio Code',
+        'Visual Studio Code - Insiders',
+        'VSCodium',
+        'Cursor',
+        'Sublime Text',
+        'Code',
+      ]) {
+        expect(await argsFor(name), name).toEqual([folder, file]);
+      }
+    });
+
+    it('should pass only the file to editors that would misread a folder', async () => {
+      for (const name of ['Notepad++', 'Eclipse']) {
+        expect(await argsFor(name), name).toEqual([file]);
+      }
+    });
+
+    it('should reveal the file, not the folder, when the editor fails', async () => {
+      spawnSpy.mockImplementationOnce(launch(new Error('spawn ENOENT')));
+      await open(file, folder);
+      expect(showItemInFolderSpy).toHaveBeenCalledExactlyOnceWith(file);
+    });
+  });
+
+  describe('when no folder is given', () => {
+    it('should pass only the path', async () => {
+      await open('/projects/scene');
+      expect(spawnSpy.mock.calls[0][1]).toEqual(['/projects/scene']);
+    });
+  });
+
   describe('when the editor launches successfully', () => {
     it('should not wait for the editor to exit or keep its output', async () => {
       await open('/projects/scene/main.ts');

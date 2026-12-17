@@ -1,5 +1,6 @@
 import { engine } from '@dcl/sdk/ecs';
 import { getPlayer } from '@dcl/sdk/players';
+import { isFrozenSceneStatus } from '@dcl/inspector-bevy-protocol';
 
 import { setActivityReporting, setActivitySceneFrozen, setupActivityReporting } from './activity';
 import { bus } from './bus';
@@ -25,9 +26,11 @@ import {
 } from './gizmo';
 import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
+import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
+import { cleanErrorMessage, isDevWarning, sceneError } from './scene-errors';
 
 /**
  * Super-user editor agent for the inspector's Bevy renderer.
@@ -74,6 +77,7 @@ function applySceneOrigin(): void {
   if (!next.changed) return;
   redrawSpawnAreas();
   redrawBrokenAssets();
+  redrawAvatarHitboxes();
 }
 
 /** The inspected scene's UI: hidden while stopped, shown from Play on (a Pause
@@ -160,11 +164,15 @@ export function main(): void {
     }
     // Draw the scene's spawn areas (translucent boxes; #1374).
     if (msg.kind === 'set-spawn-areas') {
-      setSpawnAreas(msg.areas);
+      setSpawnAreas(msg.areas, msg.shown);
       return;
     }
     if (msg.kind === 'set-broken-assets') {
       setBrokenAssets(msg.assets);
+      return;
+    }
+    if (msg.kind === 'set-avatar-hitboxes') {
+      setAvatarHitboxes(msg.hitboxes);
       return;
     }
     // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
@@ -174,8 +182,8 @@ export function main(): void {
       return;
     }
     // Stop/reset: restart the inspected scene to its initial state (toolbar Stop).
-    if (msg.kind === 'reset-scene') {
-      void resetScene();
+    if (msg.kind === 'reset-scene' || msg.kind === 'reload-scene') {
+      void resetScene(msg.kind, msg.id, msg.paused === true);
       return;
     }
     // Fly-camera keys held on the host, which swallows them on the engine window
@@ -238,41 +246,18 @@ async function reportSceneErrors(): Promise<void> {
   } catch {
     return; // no pinned scene yet / command failed — nothing to report
   }
-  // Each entry is `[<ts>] <Level>: <message>`. SceneError = a scene-side throw the
-  // SDK caught and console.error'd (prefixed "ERROR "); SystemError = an engine-level
-  // failure. Report either — both mean the scene is broken.
+  // Each entry is `<seq> [<ts>] [scene] <severity> <message>` after a header line; a
+  // scene-side throw the SDK caught and console.error'd (prefixed "ERROR ") and an
+  // engine-level failure are both `error`, and both mean the scene is broken.
   for (const line of reply.split('\n')) {
-    const match = line.match(/^\[[\d.]+\]\s+(SceneError|SystemError):\s*(.*)$/);
-    if (!match) continue;
-    if (reportedErrors.has(line)) continue;
-    reportedErrors.add(line);
-    // Skip benign DEV WARNINGS: React (and react-ecs) log warnings via console.error,
-    // so they arrive as SceneError entries (e.g. "ERROR Warning: Each child in a list
-    // should have a unique key prop"). These aren't fatal — the scene keeps running —
-    // so they must NOT trigger the "runtime error, can't run" toast + stop the scene.
-    // A real error never carries the framework's "Warning:" tag.
-    const stripped = match[2].replace(/^ERROR\s+/, '').trim();
-    if (/^Warning:/i.test(stripped)) continue;
-    bus.postToPage({ kind: 'scene-error', message: cleanErrorMessage(match[2]) });
+    const error = sceneError(line);
+    if (!error) continue;
+    if (reportedErrors.has(error.key)) continue;
+    reportedErrors.add(error.key);
+    // A framework development warning is not fatal: the scene keeps running.
+    if (isDevWarning(error.message)) continue;
+    bus.postToPage({ kind: 'scene-error', message: cleanErrorMessage(error.message) });
   }
-}
-
-/** Turn a raw log message into a short, single-line summary for the toast, or '' if
- * the engine gave us nothing usable (the host then shows a generic detail). */
-function cleanErrorMessage(raw: string): string {
-  // `console.error(...)` prefixes every entry with "ERROR " (the engine's console
-  // shim) — drop it. The value may inline a stack as escaped or real `\n`; keep the
-  // first line only, and cap the length.
-  const withoutPrefix = raw.replace(/^ERROR\s+/, '');
-  let firstLine = withoutPrefix.split('\\n')[0].split('\n')[0].trim();
-  // The web engine serializes objects with JSON.stringify, so a thrown Error (no
-  // enumerable keys) collapses to "{}" — useless as a message. Treat contentless
-  // blobs as empty so the host falls back to a generic detail.
-  if (/^(\{\s*\}|\[\s*\]|null|""|'')$/.test(firstLine)) return '';
-  // JSON.stringify also wraps a plain string arg in quotes — unwrap for readability.
-  const quoted = firstLine.match(/^"(.*)"$/);
-  if (quoted) firstLine = quoted[1];
-  return firstLine.length > 200 ? `${firstLine.slice(0, 197)}...` : firstLine;
 }
 
 /** Install the throttled scene-error poll. */
@@ -432,20 +417,28 @@ async function pinSkyboxTime(): Promise<void> {
  * we must re-freeze to land paused (the editor default). Re-pin + re-freeze here,
  * with retries since the new scene entity takes a beat to resolve after reload.
  */
-async function resetScene(): Promise<void> {
+async function resetScene(
+  kind: 'reset-scene' | 'reload-scene',
+  id: number | undefined,
+  paused: boolean,
+): Promise<void> {
   const api = getBevyApi();
-  if (!api || !pinnedSceneHash) return;
+  if (!api || !pinnedSceneHash) {
+    bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: false });
+    return;
+  }
   const hash = pinnedSceneHash;
   // The reload starts a fresh scene instance with a fresh log — drop the reported
   // signatures so a re-thrown error surfaces again (#1448).
   reportedErrors.clear();
   // Stop lands stopped: hide the UI before the reload, so the fresh instance's UI
   // root is created hidden instead of showing until the re-pin below.
-  await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), 'stop'));
+  await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), paused ? 'pause' : 'stop'));
   try {
     await api.consoleCommand('reload', [hash]);
   } catch (e) {
     console.error('[bevy-agent] reset (reload) failed:', e);
+    bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: false });
     return;
   }
   // Return the player to the scene's spawn point (#1423). On a reload the ground/
@@ -453,7 +446,7 @@ async function resetScene(): Promise<void> {
   // up stuck inside terrain — from which "play as player" is unusable. Teleport it
   // back to the default spawn (world coords) so Stop always lands the player at a
   // valid start. Best-effort: no spawn known / command fails → just skip.
-  await teleportPlayerToSpawn();
+  if (kind === 'reset-scene') await teleportPlayerToSpawn();
   // Re-pin the reloaded scene (its ActiveInspectionScene Entity was invalidated by
   // the reload), retrying until the new instance resolves. With the engine's editor
   // auto-freeze (#1015) the reloaded instance freezes itself the same way the initial
@@ -483,7 +476,7 @@ async function resetScene(): Promise<void> {
           await waitForEngineAutoFreeze();
           await sceneUi.reassert();
         }
-        bus.postToPage({ kind: 'reset-complete', ok: true });
+        bus.postToPage({ kind: 'reset-complete', ok: true, id, reloaded: true });
         return;
       }
     } catch (e) {
@@ -493,14 +486,7 @@ async function resetScene(): Promise<void> {
   // Gave up re-pinning — still signal completion (ok:false) so the host doesn't
   // block Play forever. Play may not work until the next reset, but a stuck
   // disabled button is worse.
-  bus.postToPage({ kind: 'reset-complete', ok: false });
-}
-
-// `/scene_stats` reports `status: blocked({"frozen", "gltfs loading"})` — one set of
-// reasons — while frozen, and `status: running` otherwise (same reading as bevy-editor).
-function isFrozenStatus(stats: string): boolean {
-  const blocked = /status:\s*blocked\(([^)]*)\)/i.exec(stats);
-  return blocked !== null && /"frozen"/i.test(blocked[1]);
+  bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: true });
 }
 
 const AUTO_FREEZE_POLL_MS = 250;
@@ -518,7 +504,7 @@ async function waitForEngineAutoFreeze(): Promise<void> {
     try {
       const stats = await api.consoleCommand('scene_stats', []);
       if (/unknown command/i.test(stats)) return;
-      if (isFrozenStatus(stats)) return;
+      if (isFrozenSceneStatus(stats)) return;
     } catch (e) {
       // The scene may still be resolving right after the re-pin — keep polling.
       console.log('[bevy-agent] scene_stats failed while waiting for auto-freeze:', e);

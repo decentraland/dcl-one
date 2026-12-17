@@ -17,13 +17,16 @@
 //! `handlers::validator`, each call signed with the secret). A verdict
 //! settles its request and is logged; only with the review flow on does it
 //! act on the collection's curation ([`crate::review`]).
+//! The validator stores the pictures it renders of a claim's items
+//! ([`pictures`]) and its verdict names them.
 //! The `builder-validation-requests` job ([`sweep`]) abandons a request
 //! after its third lapsed lease, expires one left unsettled for
 //! [`UNSETTLED_FOR`], each with a notice to the curators, deletes settled
-//! requests after [`KEPT_FOR`] and the seen signatures whose window has
-//! passed.
+//! requests after [`KEPT_FOR`], with their pictures, and the seen signatures
+//! whose window has passed.
 
 pub mod claims;
+pub mod pictures;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -119,23 +122,7 @@ pub(crate) async fn features_on(
     if state.settings.validator_secret.is_none() {
         return Ok(false);
     }
-    let document: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT document FROM explore_api.feature_flags WHERE app = $1")
-            .bind(APP)
-            .fetch_optional(&mut *conn)
-            .await?;
-    let overrides: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT name, value FROM explore_api.feature_flags_local WHERE app = $1 ORDER BY name",
-    )
-    .bind(APP)
-    .fetch_all(&mut *conn)
-    .await?;
-    let sourced = document.is_some();
-    let document = feature_flags::apply_local_overrides(
-        document.unwrap_or_else(|| serde_json::json!({ "flags": {}, "variants": {} })),
-        &overrides,
-    );
-    let snapshot = feature_flags::Snapshot::from_document(document, sourced);
+    let snapshot = feature_flags::stored(conn, APP).await?;
     Ok(features
         .iter()
         .all(|feature| snapshot.enabled(APP, feature)))
@@ -667,11 +654,18 @@ pub async fn sweep(state: &State) -> anyhow::Result<()> {
         now - UNSETTLED_FOR,
     )
     .await?;
-    let deleted = sqlx::query("DELETE FROM builder.validation_requests WHERE settled_at <= $1")
-        .bind(now - KEPT_FOR)
-        .execute(pool)
-        .await?
-        .rows_affected();
+    // Retention runs after the verdict transitions. Bound the rows locked per pass
+    // when a worker resumes after a long outage.
+    let deleted = sqlx::query(
+        "DELETE FROM builder.validation_requests WHERE id IN (
+            SELECT id FROM builder.validation_requests WHERE settled_at <= $1
+            ORDER BY settled_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+         )",
+    )
+    .bind(now - KEPT_FOR)
+    .execute(pool)
+    .await?
+    .rows_affected();
     sqlx::query("DELETE FROM builder.validator_seen_signatures WHERE expires_at < $1")
         .bind(now)
         .execute(pool)

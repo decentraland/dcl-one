@@ -54,7 +54,7 @@ use super::trade_events::{self, AssetMeta};
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::collections::ITEM_HOLD_MAX_SECS;
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, format_mana, insert_notifications};
+use crate::shared::notifications::{NewNotification, format_mana, queue_notifications};
 
 pub const KIND: &str = "bid_received";
 const PRODUCER: &str = notice_cursor::BID_RECEIVED;
@@ -344,9 +344,13 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
                 notice(settings, r, asset)
             })
             .collect();
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        emitted += added;
         notice_cursor::advance(&mut txn, PRODUCER, None, done_block, done_log).await?;
         txn.commit().await?;
+        if pending {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         // A page short of full read everything up to the bound.
         let drained = held.is_none() && rows.len() < crate::market::casts::page(PAGE_SIZE);
         notice_cursor::report_lag(
@@ -366,9 +370,13 @@ pub fn spawn(settings: Settings, sales_index_enabled: bool, pool: PgPool, jobs: 
         sales_index_enabled,
         "bid_received producer up: reads the published Polygon sales and nft indexes"
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "bid-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::SALES)
+            .with_wake(crate::shared::notifications::wake::NFT)
+            .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {

@@ -36,11 +36,10 @@ under, and the network of the collection and item URNs the builder answers
 and stores. Startup refuses any other `ETH_NETWORK`.
 
 A collection save's contract address is computed from the `initialize` data
-the client sends, its base URI included. `/create` names the base URI its
-environment configures (`ERC721_COLLECTION_BASE_URI`) on a Decentraland host,
-and elsewhere `/collections/standard/erc721/` under the address the node
-publishes as its lambdas in `/about` (`lambdas.publicUrl`), which the node's
-content server answers. It saves a collection again before each publication,
+the client sends, its base URI included. `/create` names
+`/collections/standard/erc721/` under the address the node publishes as its
+lambdas in `/about` (`lambdas.publicUrl`), which the node's content server
+answers. It saves a collection again before each publication,
 so the address matches what it deploys; while an earlier publication holds the
 collection's lock, it refuses a publication whose base URI would deploy
 elsewhere.
@@ -64,31 +63,20 @@ address, which `/create` then takes for its base: a `LAMBDAS_URL` outside
 
 Every chain source the builder reads must serve that chain:
 
-- `BUILDER_POLYGON_RPC_URL`: the receipt check, the deployment check and the
+- `RPC_ENDPOINT_POLYGON`: the receipt check, the deployment check and the
   rarities read ask its `eth_chainId` and answer 503 when it names another
   chain.
-- The Polygon collections subgraph and, on Amoy, the third-party registry
-  subgraph: the node can't check which chain a subgraph indexes, so the
-  rarities, the curation committee and Amoy's third-party registry follow
-  whatever chain those subgraphs index.
-- On Polygon the third-party registry is the node's own registry index,
-  which is bound to chain 137.
+- The curation committee is the node's own committee index, read at the
+  published block of the cursor bound to the builder's chain.
+- The curation queue is the node's own Polygon catalogue and the curations
+  of its collections index, read at that index's published fold on the
+  builder's chain.
+- The third-party registry is the node's own registry index, read at the
+  published block of the cursor bound to the builder's chain.
 
-The builder reads those two subgraphs from Decentraland's subgraph worker
-for its chain unless a setting names another. On Polygon it reads the
-collections subgraph only:
-
-| Subgraph | Setting that overrides it | Mainnet (Polygon) | Sepolia (Amoy) |
-| --- | --- | --- | --- |
-| Collections (rarities, committee) | `MATIC_COLLECTIONS_SUBGRAPH_URL` | `https://subgraph.decentraland.org/collections-matic-mainnet` | `https://subgraph.decentraland.org/collections-matic-amoy` |
-| Third-party registry (providers, slot cheque receipts) | `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` | not read: the registry index answers | `https://subgraph.decentraland.org/tpr-matic-amoy` |
-
-A setting set to a URL wins; a setting set empty reads no subgraph, which
-is how the `island` and `journey` postures keep the builder off
-Decentraland's hosts. `NODE_POSTURE=mirror` sets both settings to the
-mainnet subgraphs, so a mirror on `sepolia` must set them to Amoy's. The
-shop's collections mirror reads `MATIC_COLLECTIONS_SUBGRAPH_URL` only and
-gets no default.
+The builder reads no subgraph. `MATIC_COLLECTIONS_SUBGRAPH_URL` is the
+shop's, which fills the Polygon catalogue the builder reads by SQL; no
+builder read uses it or `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`.
 
 Never change `ETH_NETWORK` on a database that holds builder rows. Saved
 collections keep the contract address computed for the old chain's factory,
@@ -97,37 +85,62 @@ and published items keep their URNs.
 ## Chain state and the committee
 
 The builder derives a collection's published and approved state and its
-roles from the shop's Polygon collections copy on the same node, and reads
-the curation committee from the Polygon collections subgraph.
+roles from the shop's Polygon collections copy on the same node, reads the
+curation committee from the shop's committee index on that node, and lists
+the curation queue from that copy and the collections index's curations.
 
 - `MARKETPLACE_MIRRORS_ENABLED` with `MATIC_COLLECTIONS_SUBGRAPH_URL`: the
   collections mirror. Until its first complete pass, listings and bodies
-  answer 503; once a pass is more than 30 minutes old, saves, deletes and a
-  publish answer 503.
-- The collections subgraph (see "Network"), read for the committee: the
-  accounts it marks `isCommitteeMember`, in pages of 1,000. A write's decision takes a
-  read that started after the decision began; a read-only decision also
-  takes one that started up to 5 seconds before it. While the subgraph is
-  set empty, unreadable, or answers a malformed account or more than 1,000
-  members, every decision that needs the committee answers 503. The builder
-  doesn't need the shop's committee index
-  (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`).
-- `BUILDER_POLYGON_RPC_URL`: an `https` JSON-RPC of the builder's Polygon
-  chain on a public host, with the `finalized` block tag. It verifies publication receipts, reads the
-  rarities' prices and checks a collection's contract before a save that
-  changes its address, a delete and a publish. Unset, the publication and
-  rarities routes answer 503, and so does every route whose contract check
-  can no longer tell.
-- The third-party registry. On Polygon it's the shop's registry index:
+  answer 503; once a pass is more than 30 minutes old, saves, deletes, a
+  publish and the reads that decide access by chain state answer 503, except
+  a read by id of a draft the copy can't change, and of its items, by its
+  owner or its third-party provider's manager.
+- The shop's committee index on the same node
+  (`MARKETPLACE_COMMITTEE_INDEX_ENABLED` on unless turned off, and off under
+  the `island` and `journey` postures, with a Polygon
+  JSON-RPC for its walk, caught up and publishing), read for the committee: the wallets its
+  newest `MemberSet` logs set, at the published block of the cursor bound to
+  the builder's chain. A read-only decision takes a read that started up to
+  5 seconds before it; a write decides again inside its own transaction,
+  reading the index there. While the index is off, catching up, quarantined,
+  diverged, walking another chain, its publication older than 30 minutes, or
+  it holds more than 1,000 members, every decision that needs the committee
+  answers 503, never an empty committee.
+- The shop's collections index serving the Polygon catalogue
+  (`MARKETPLACE_COLLECTIONS_INDEX_OWNS` names `matic`, caught up and
+  publishing), read for `GET /v1/collections/curation`'s queue: the
+  catalogue's completed, unapproved Polygon collections, newest first and
+  at most 1,000 of them, each with the newest curation the index settled at
+  its published fold. The queue is a listing, so a publication of any age
+  serves it; what answers its committee with `collections: null`, never an
+  empty queue, is the collections mirror serving that catalogue instead, an
+  index that cannot describe it for the builder's chain (no cursor, another
+  chain, quarantined, recovering from a divergence, its history not walked
+  whole, no published fold, or a catalogue not standing at it), and a read
+  that fails. A collection whose curations the index has not settled yet is
+  listed without one.
+- The queue follows whichever source serves that catalogue, so a node that
+  has not handed `matic` to the collections index, or has bounded its walk
+  with a replay start or stop block, lists no queue and answers its
+  committee alone. Handing the index `matic` on the node's own Polygon
+  chain is what gives such a node its queue.
+- `RPC_ENDPOINT_POLYGON`: the node's Polygon JSON-RPC, which the shop also
+  uses; unset, it defaults to Decentraland's public RPC for `ETH_NETWORK`
+  under the `mirror` posture or none. The builder uses it only when it is
+  `https` to a public host with the `finalized` block tag. It verifies
+  publication receipts, reads the rarities' prices and checks a
+  collection's contract before a save that changes its address, a delete
+  and a publish. Unset, or not `https` to a public host, the publication
+  and rarities routes answer 503, and so does every route whose contract
+  check can no longer tell; the node logs a warning and still starts.
+- The third-party registry: the shop's registry index on every chain,
   `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` on, with a Polygon
   JSON-RPC for its walk, caught up and publishing. While the index is off,
-  catching up, quarantined, diverged, or its publication is older than 30
-  minutes, every request about a third party answers 503. On Amoy it's the
-  registry subgraph (see "Network"): set empty or unreadable, every request
-  about a third party answers 503.
-- The content sync's item history coverage: a new third-party item URN is
-  taken only where the content history is covered or this node is its own
-  content authority; elsewhere the URN check answers 503.
+  catching up, quarantined, diverged, bound to another chain than the
+  builder's, or its publication is older than 30 minutes, every request
+  about a third party answers 503, and a wallet's own listings answer their
+  standard rows alone, with `third_parties_unavailable: true` on its
+  collections and curations.
 
 ## Ingress
 
@@ -142,6 +155,8 @@ the curation committee from the Polygon collections subgraph.
   `CORS_ORIGIN` is the Decentraland front-ends and `http://localhost:<port>`.
   The gateway adds no `Access-Control-Allow-Origin` of its own under
   `/builder-api/`.
+  The preview access and granted file routes keep these origins: if `/play` is served from an
+  origin other than the builder's and `CORS_ORIGIN` is set, list it there.
 - The node's clock is synchronized: a signature is accepted at most 60
   seconds old or ahead.
 
@@ -150,14 +165,30 @@ the curation committee from the Polygon collections subgraph.
 - `CREATE_WRITES_ENABLED=true` opens the writes; off, each answers 503, and
   the builder's jobs (the terms forward to the warehouse and the
   validation-request sweep) change no row and call no outside service.
-- `STORAGE_ROOT_FOLDER/item-files` holds item files and videos, apart from
+- `STORAGE_ROOT_FOLDER/item-files` (or `STORAGE_ITEM_FILES_DIR`, [storage](storage.md)) holds item files and videos, and the validator's pictures of a review, apart from
   the content tree, so no content or worlds route serves them. The next
   section bounds what each wallet, source address and the whole node may
   store and send there.
-- The `builder` flags document, which Explore's flags mirror stores, turns
+- The `builder` document from `feature-flags-publish` turns
   the automated review on (`builder-auto-curation`) and the review flow
   (`builder-auto-curation-review-flow`); both also need
-  `WEARABLE_VALIDATOR_CALLBACK_SECRET`.
+  `WEARABLE_VALIDATOR_CALLBACK_SECRET`. The job that claims the requests is
+  `services/wearable-validator`, which holds the same secret
+  ([deployment](../../wearable-validator/docs/deployment.md)).
+- A preview grant lets a client read a collection's unpublished files
+  without signing each request
+  ([ADR](../../../docs/adr/2026-12-08-builder-preview-read-grants.md)). The
+  player's identity signs it: a token of at most 576 characters carrying the
+  login delegation and a grant of one collection signed by its ephemeral key,
+  for at most 10 minutes, which the node verifies with no secret or stored
+  state. `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}` serves that
+  collection's files by the signer's role on it, and a published item's to
+  any signer. A
+  signed `GET /v1/collections/{id}/preview-access` answers
+  `{"ok":true,"data":{"collectionId"}}` when such a grant would open files;
+  it grants nothing. A grant issued more than 60 seconds ahead of the node's
+  clock is invalid. The grant sits in the URL, so a reverse proxy's access log
+  holds it until it expires.
 
 ## Uploads, drafts and request budgets
 
@@ -258,6 +289,7 @@ step, or a bound of the review, validator or outside-service areas).
 | The node's unpublished upload bytes, `BUILDER_UNPUBLISHED_MAX_BYTES` unset | 1,000,000,000,000 bytes | `limits::NODE_BYTES` |
 | The node's unpublished upload files, `BUILDER_UNPUBLISHED_MAX_FILES` unset | 10,000,000 | `limits::NODE_FILES` |
 | How long a count of the unpublished uploads is kept | 1 minute | `limits::UNPUBLISHED_KEPT` |
+| The longest life a preview grant may claim | 10 minutes | `preview_grant::GRANT_TTL` |
 | Bytes an upload source sends a day | 20 GiB | `limits::SOURCE_UPLOAD_MIB` |
 | Files an upload source sends a day | 100,000 | `limits::SOURCE_UPLOAD_FILES` |
 | Files a wallet uploads a day | 50,000 | `limits::WALLET_UPLOAD_FILES` |
@@ -310,13 +342,16 @@ step, or a bound of the review, validator or outside-service areas).
 | Rows the committee's collection listing or the public search answers | 1,000 | `collections::listing::COMMITTEE_CAP` |
 | Rows an address's collection listing answers | 5,000 | `collections::listing::ADDRESS_CAP` |
 | How long before a read-only decision a third-party registry or committee read may have started and still answer it (a write's decision takes only a read that started after it began) | 5 seconds | `kept::READ_WINDOW` |
-| Committee members a read of the collections subgraph accepts; past it, committee decisions answer 503 | 1,000 | `committee::MAX_MEMBERS` |
+| How long a listing waits for the third-party registry before it answers without what the registry decides | 2 seconds | `third_parties::LISTING_WAIT` |
+| Committee members a read of the committee index accepts; past it, committee decisions answer 503 | 1,000 | `committee::MAX_MEMBERS` |
 | Characters of a collection search's `q` | 256 | `collections::listing::Q_MAX` |
 | Assignees a collection listing filters by | 20 | `collections::listing::MAX_ASSIGNEES` |
 | Tags a collection listing filters by | 5 | `collections::listing::MAX_TAGS` |
 | Characters of one of those tags | 64 | `collections::listing::TAG_MAX` |
 | Rows a curation list answers | 20,000 | `curation::rows::MAX_ROWS` |
 | Items one third-party publication names | 20,000 | `collections::publish_third_party::MAX_ITEMS` |
+| Timeout for one warehouse terms delivery | 30 seconds | `terms::SEND_TIMEOUT` |
+| Reservation for one warehouse terms delivery | 1 minute | `terms::CLAIM_SECONDS` |
 | Hashes a terms acceptance names | 40,000 | `terms::MAX_HASHES` |
 | Characters of one of those hashes | 64 | `terms::MAX_HASH_LEN` |
 | Tags of a new item's save (an item the node holds may grow to it, or keep more) | 20 | `items::save::MAX_TAGS` |
@@ -339,6 +374,12 @@ step, or a bound of the review, validator or outside-service areas).
 | Characters of a subscription's `source` | 100 | `handlers::newsletter::MAX_SOURCE` |
 | Body of a validator claim or lease | 4 KiB | `handlers::validator::SMALL_BODY` |
 | Body of a validator verdict | 5 MiB | `handlers::validator::VERDICT_BODY` |
+| Body of a validator picture upload | 3 MiB | `handlers::validator::PICTURE_BODY` |
+| Bytes of one validator picture | 2 MiB | `validator::pictures::MAX_BYTES` |
+| Pixels of a validator picture's longest side | 2,048 | `validator::pictures::MAX_SIDE` |
+| Pictures one claim keeps of one item | 8 | `validator::pictures::PER_ITEM` |
+| Pictures one claim keeps | 400 | `validator::pictures::PER_CLAIM` |
+| Bytes one claim's pictures hold together | 128 MiB | `validator::pictures::CLAIM_BYTES` |
 | Characters of a third-party id in a path | 512 | `handlers::third_parties::ID_MAX` |
 | Body of a video upload | 251,048,576 bytes | `items::video::BODY_LIMIT` |
 | Bytes a video upload's form may hold besides the video's | 64 KiB | `items::video::FRAMING_BYTES` |
@@ -385,11 +426,16 @@ published by the node is refused. A collection under its owner's lock is
 not: a first transaction may have reverted, and its owner retries. The fee is the
 sum of the items' rarity prices in USD, rounded up to a cent, and a request
 naming another amount answers 409. The credit holds the fee's MANA at the
-node's rate plus `CREDITS_ORACLE_BUFFER_BPS`, lasts `CREDITS_TTL_SECONDS`, and
-counts against the wallet's balance and its bound of 10 live credits like a
-purchase credit. The relay accepts a `useCredits` whose call is
-`createCollection` only for the sender's live authorization of exactly that
-call and credit.
+node's rate plus `CREDITS_ORACLE_BUFFER_BPS`, lasts
+`CREDITS_PUBLICATION_TTL_SECONDS` (default 1800, 30 to 3600; purchase credits
+keep `CREDITS_TTL_SECONDS`), and counts against the wallet's balance and its
+bound of 10 live credits like a purchase credit. The co-signed call may expire
+no later than its credit: the co-signature cannot be revoked and does not cover
+the credit, so past the credit's life it could only pair with another one. The
+app signs its call for 15 minutes, so a retry less than 15 minutes after the
+first attempt reuses its pledge (see [ADR](../../../docs/adr/2026-12-07-publication-credit-window.md)).
+The relay accepts a `useCredits` whose call is `createCollection` only for the
+sender's live authorization of exactly that call and credit.
 
 A node needs these to serve it, beside what a purchase with credits needs
 (`CREDITS_ONCHAIN_AUTHORIZE_ENABLED`, `CREDITS_SIGNER_KEY_FILE`,
@@ -400,7 +446,8 @@ A node needs these to serve it, beside what a purchase with credits needs
 | The external-call signer's key | `CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE`, a file holding a 32-byte secp256k1 key; the plain variable is refused | 503 naming the setting |
 | `EXTERNAL_CALL_SIGNER_ROLE` for that key's address | On the node's CreditsManager, granted by its admin: `grantRole(keccak256("EXTERNAL_CALL_SIGNER_ROLE"), <signer address>)` | 503 naming the missing role |
 | `createCollection` allowed as a custom external call | On the node's CreditsManager, by its admin: `allowCustomExternalCall(<CollectionManager>, 0x35a629c2, true)` | 503 naming the missing allowance |
-| The rarities and the collections copy | `BUILDER_POLYGON_RPC_URL` and the Polygon collections subgraph, as the builder's own routes need them | 503 |
+| A publication credit life at least the app's 15-minute call window | `CREDITS_PUBLICATION_TTL_SECONDS` of 900 or more (default 1800) | 503 naming the setting |
+| The rarities and the collections copy | `RPC_ENDPOINT_POLYGON` and the Polygon catalogue, as the builder's own routes need them | 503 |
 
 The CollectionManager is `0x9d32aac179153a991e832550d9f96441ea27763a` on
 Polygon and `0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849` on Amoy. The node

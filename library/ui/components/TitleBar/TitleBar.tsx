@@ -29,10 +29,10 @@ type SharedProps = Omit<
   /** Accessible name of the sections group, or of their navigation landmark when any section is a route. */
   sectionsLabel?: string
   /** Invalid entries (missing or repeated IDs, empty labels, unsafe destinations) throw; validate remote
-   * configuration at the app boundary. */
-  sections: readonly TitleBarSection[]
-  /** The current view or destination, not an independent on/off toggle. */
-  activeId: string
+   * configuration at the app boundary. Omitted or empty, the bar draws no sections group (the Explorer's Events). */
+  sections?: readonly TitleBarSection[]
+  /** The current view or destination, not an independent on/off toggle. Required with sections. */
+  activeId?: string
   /** Controlled view-selection callback, also called on plain route clicks before app routing. Required when any
    * section is a view button (no href), and rendering throws without it; optional for route-only sections. */
   onSelect?: (id: string) => void
@@ -80,7 +80,7 @@ export function TitleBar({
   headingLevel = 2,
   label,
   sectionsLabel,
-  sections,
+  sections = [],
   activeId,
   onSelect,
   LinkComponent,
@@ -122,6 +122,7 @@ export function TitleBar({
     >
       <div className={styles.primary} data-region="primary">
         <Heading className={styles.title}>{heading}</Heading>
+        {sections.length > 0 && (
         <Sections
           className={styles.sections}
           role={routed ? undefined : 'group'}
@@ -173,10 +174,12 @@ export function TitleBar({
             )
           })}
         </Sections>
+        )}
       </div>
       {variant !== 'settings' ? (
         <div className={styles.controls} data-region="controls">
-          {controlOrder[variant].map((field) => (
+          {/* a control left empty (a host that offers no create, say) draws no slot */}
+          {controlOrder[variant].filter((field) => hasRenderableContent(fields[field])).map((field) => (
             <div key={field} className={styles.slot} data-control={field}>
               {fields[field]}
               {field === 'filters' &&

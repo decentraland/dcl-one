@@ -7,7 +7,7 @@
 // (ring, stroke, open, network, …), all typed. Token vars (--gold, --font-sans)
 // come from tokens.css.
 
-import { useId } from 'react'
+import { GeneralVerified } from '@dcl/one-ui'
 
 interface GlyphProps {
   size?: number
@@ -28,15 +28,6 @@ export function Coin({
       <circle cx="12" cy="12" r={ring ? 10 : 11} fill="var(--gold)" stroke="#e0a429" strokeWidth="1.5" />
       {ring && <circle cx="12" cy="12" r="6.5" fill="none" stroke="#e0a429" strokeWidth="1.2" opacity=".6" />}
       <text x="12" y="12" textAnchor="middle" dominantBaseline="central" fontFamily="var(--font-sans, system-ui, sans-serif)" fontSize={ring ? 9 : 10} fontWeight="800" fill="#8a5a00">M</text>
-    </svg>
-  )
-}
-
-export function PersonIcon({ size = 11, className }: GlyphProps): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 12 12" width={size} height={size} aria-hidden="true" className={className}>
-      <circle cx="6" cy="3.6" r="2.2" fill="currentColor" />
-      <path d="M1.6 10.5c0-2.4 2-3.8 4.4-3.8s4.4 1.4 4.4 3.8z" fill="currentColor" />
     </svg>
   )
 }
@@ -280,14 +271,6 @@ export function Trash({ size = 18, className }: GlyphProps): React.JSX.Element {
   )
 }
 
-export function Pencil({ size = 18, className }: GlyphProps): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true" className={className}>
-      <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" />
-    </svg>
-  )
-}
-
 export function Gear({ size = 18, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true" className={className}>
@@ -423,18 +406,6 @@ export function BlockedUser({ size = 72, className }: GlyphProps): React.JSX.Ele
   )
 }
 
-/** Block a user: a person with a no-entry sign (menu rows, 20px). */
-export function BlockUserIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
-      <circle cx="10" cy="8" r="3.4" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M4 19c0-3.2 2.7-5 6-5 1 0 2 .2 2.8.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-      <circle cx="17.5" cy="16.5" r="4.2" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M14.7 13.7l5.6 5.6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-    </svg>
-  )
-}
-
 /** Promote to moderator: a shield with an arrow up (community member menu, 20px). */
 export function PromoteModeratorIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
@@ -481,15 +452,6 @@ export function BanIcon({ size = 20, className }: GlyphProps): React.JSX.Element
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
       <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.8" />
       <path d="M6 6l12 12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-    </svg>
-  )
-}
-
-/** Report a user: a flag (menu rows, 20px). */
-export function ReportFlag({ size = 20, className }: GlyphProps): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
-      <path d="M5 21V4h11l-1.5 4L16 12H5" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -551,7 +513,7 @@ export function SocialIcon({
   )
 }
 
-export { StarWalletIcon } from '../../../components/StarWalletIcon/StarWalletIcon'
+export { StarWalletIcon } from '@dcl/one-ui'
 
 // --- DclLogomark (ported from DclLogomark.jsx) ---
 
@@ -611,24 +573,10 @@ export function ManaMark({
   )
 }
 
-/** Claimed-name check: a ruby→purple rosette with a white tick. */
+/** Claimed-name check: the design system's verified mark (general/verified-color), a ruby→purple rosette with a
+ *  white tick, about three quarters of its box. */
 export function VerifiedBadge({ size = 14, className }: GlyphProps): React.JSX.Element {
-  const id = useId()
-  return (
-    <svg className={className} width={size} height={size} viewBox="0 0 16 16" aria-label="verified" style={{ flex: 'none' }}>
-      <defs>
-        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#ff2d55" />
-          <stop offset="1" stopColor="#c640cd" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M8 1l1.7 1.2 2.1-.2 1 1.8 1.9.9-.5 2 .9 1.9-1.6 1.4.1 2.1-2 .6-1.1 1.8-2-.7-2 .7-1.1-1.8-2-.6.1-2.1L1.6 8.6l.9-1.9-.5-2 1.9-.9 1-1.8 2.1.2z"
-        fill={`url(#${id})`}
-      />
-      <path d="M5.5 8l1.7 1.7L10.8 6" stroke="#fff" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
+  return <GeneralVerified size={size} className={className} aria-label="verified" role="img" style={{ flex: 'none' }} />
 }
 
 // Marks: the signs Inter's bundled ranges lack (↺ ● ⋮ ✕ ✓ ▾ ▴ ▸), which a browser would otherwise

@@ -17,7 +17,7 @@ use serde_json::{Value as Json, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::store::{NewNotification, insert_notifications, ms_to_naive, naive_to_ms};
+use super::store::{NewNotification, insert_notifications_without_wake, ms_to_naive, naive_to_ms};
 use crate::badges::jobs::{IdSource, Keyed, Pass, ProcessorSettings, read_ids};
 use crate::chain_index::graph::Network;
 use crate::identity::Address;
@@ -666,7 +666,7 @@ async fn complete_wear(
             })
             .cloned()
             .collect();
-        insert_notifications(&mut *tx, &filtered).await?
+        insert_notifications_without_wake(&mut *tx, &filtered).await?
     } else {
         0
     };
@@ -811,9 +811,12 @@ pub(super) async fn creator_profile_name(
 
 pub fn spawn(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "friend-first-wear",
         crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(POLL_SECS))
+            .with_batched_wakes()
+            .with_wake(crate::shared::notifications::wake::PROFILE)
+            .with_wake(crate::shared::notifications::wake::CATALOGUE)
             .with_jitter(std::time::Duration::from_secs(10))
             .with_error_backoff(std::time::Duration::from_secs(900)),
         move |ctx| {
@@ -1586,7 +1589,7 @@ mod pg_tests {
         let (emitted, online, silent) = (fresh_address(), fresh_address(), fresh_address());
         let now_ms = chrono::Utc::now().timestamp_millis();
         let emit_at = ms_to_naive(now_ms - 30 * 60 * 1000).unwrap();
-        insert_notifications(
+        insert_notifications_without_wake(
             &pool,
             &[
                 NewNotification {

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
-use common::rpc::{RpcEventSender, RpcStreamSender};
+use common::rpc::{PeerMessage, RpcEventSender, RpcStreamSender};
 use dcl_types::{scene_message_fits, CommsMessageType};
 
 use crate::{scene_crdt::filter_scene_crdt, SceneRoomModeration};
@@ -36,7 +36,7 @@ pub(crate) struct SceneStringBus {
 #[derive(Component)]
 pub(crate) struct SceneBinaryBus {
     pub(crate) hash: String,
-    pub(crate) sender: RpcStreamSender<(String, Vec<u8>)>,
+    pub(crate) sender: RpcStreamSender<PeerMessage>,
 }
 
 /// Sends the message `message` builds to the first queue in `queues` (scene root, scene hash,

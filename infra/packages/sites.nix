@@ -1,7 +1,7 @@
-{ lib, stdenv, runCommand, linkFarm, fetchPnpmDeps, pnpmConfigHook, pnpm, nodejs_26, nodejs-slim_26, nodejs-slim_24, makeWrapper, playWeb, shopSettlement ? null }:
+{ lib, stdenv, runCommand, linkFarm, fetchPnpmDeps, pnpmConfigHook, pnpm-fleet, pnpm_12, nodejs_26, nodejs-slim_26, nodejs-slim_24, makeWrapper, playWeb, shopSettlement ? null }:
 let
   nodejs = nodejs_26;
-  pnpm' = pnpm.override { nodejs-slim = nodejs-slim_26; };
+  pnpm' = pnpm-fleet.override { pnpm_12 = pnpm_12.override { nodejs-slim = nodejs-slim_26; }; };
   # Keep every output together in the binary cache. Restoring only slim's runtime
   # forces a partial Node rebuild whose libv8 output check still references out.
   toolchain = linkFarm "foundation-sites-toolchain" (lib.concatMap (package:
@@ -12,18 +12,22 @@ let
   ) [ nodejs nodejs-slim_26 ]);
   root = ../..;
   # Built here rather than passed in, so wiring it changes no Explorer input (infra/packages/default.nix).
-  uiGallery = import ./ui-gallery.nix { inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm nodejs-slim_24; };
+  uiGallery = import ./ui-gallery.nix { inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm-fleet pnpm_12 nodejs-slim_24; };
   sites = root + /apps/sites;
   version = (builtins.fromJSON (builtins.readFile (sites + /package.json))).version;
+  # The rule book is a directory dependency; installing it reads its manifest, not its source.
   depsSrc = lib.fileset.toSource {
-    root = sites;
-    fileset = lib.fileset.unions (map (p: sites + p) [ /package.json /pnpm-lock.yaml /pnpm-workspace.yaml ]);
+    inherit root;
+    fileset = lib.fileset.unions (map (p: sites + p) [ /package.json /pnpm-lock.yaml /pnpm-workspace.yaml ]
+      ++ [ (root + /library/wearable-validator/package.json) ]);
   };
+  depsSourceRoot = "${depsSrc.name}/apps/sites";
   pnpmDepsArgs = {
     pnpm = pnpm';
     src = depsSrc;
+    sourceRoot = depsSourceRoot;
     fetcherVersion = 4;
-    hash = "sha256-LzCAkObKRhTnlfi00g1ojBq88mtyOxK2KShxRBRS9iI=";
+    hash = "sha256-VlxmfB29gWU9NZffzOWBoZz+Q3WG0V2ulyrVJYO9g6Y=";
   };
   pnpmDepsKey = builtins.substring 0 12
     (builtins.hashString "sha256" (fetchPnpmDeps (pnpmDepsArgs // { pname = "foundation-sites"; })).drvPath);
@@ -32,6 +36,7 @@ let
     pname = "foundation-sites-runtime-deps";
     inherit version pnpmDeps;
     src = depsSrc;
+    sourceRoot = depsSourceRoot;
     nativeBuildInputs = [ nodejs-slim_26 pnpmConfigHook pnpm' ];
     pnpmInstallFlags = [ "--prod" ];
     dontBuild = true;
@@ -62,6 +67,7 @@ let
       # The /play web host Sites compiles; its bare imports resolve to Sites' packages (../node_modules below).
       (root + /apps/bevy-explorer/src/play)
       (root + /library/catalyst-api) (root + /library/shop) (root + /library/hashing/src) (root + /library/web-core)
+      (root + /library/wearable-validator/package.json) (root + /library/wearable-validator/src)
       (root + /library/ui/index.ts)
       (root + /library/ui/css-modules.d.ts)
       (root + /library/ui/content.helpers.ts)

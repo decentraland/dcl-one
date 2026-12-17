@@ -1,27 +1,44 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLocation, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Hex } from "viem";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
-import { estateRegistryAbi } from "@shop/land/estate";
+// Whether the node sells MANA by card: off unless a test says so, so Buy MANA leads to the wallets by default.
+const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
+const readEstateAsShown = vi.hoisted(() => vi.fn());
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
+vi.mock("../market/components/useTxWatch", async (original) => ({ ...(await original<object>()), lookAtReceipt: vi.fn(async () => "waiting") }));
+vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAt: vi.fn(async () => "waiting"), lookAtApproval: vi.fn(async () => "waiting"), lookAtClearing: vi.fn(async () => "waiting") }));
+vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
+// The card dialog itself is tested in its own file; here only what the notice opens it with matters.
+vi.mock("../mana/BuyManaModal", () => ({
+  default: ({ network, onViewBalance }: { network?: string; onViewBalance?: () => void }) => (
+    <div role="dialog" aria-label="Buy MANA" data-network={network}>
+      {onViewBalance ? <button onClick={onViewBalance}>View balance</button> : null}
+    </div>
+  ),
+}));
+
+import { erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
 import { estateResult, nameResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, saleOrder, TENANT } from "./fixtures";
 import LandsPage from "./LandsPage";
 import ManageAsset from "./ManageAsset";
 import RentalTxModal from "./RentalTxModal";
 import RentPage from "./RentPage";
+import { lookAtReceipt, type TxEnd } from "../market/components/useTxWatch";
+import { lookAt, lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { rentalsAbi } from "./rentals";
-import { fakeWallet, stubClient, type Answer } from "./testkit";
+import { fakeWallet, rentableReads, stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
 import { MapNotReadyError } from "./tiles";
 import { erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
 
 const MANA = 10n ** 18n;
-const timing = { poll: { retries: 2, delayMs: 0 }, wait: { pollMs: 0, timeoutMs: 50 } };
+const timing = { poll: { retries: 2, delayMs: 0 }, wait: { pollMs: 0, timeoutMs: 50 }, watchMs: 5 };
 const tiles = async () => ({ tiles: sampleTiles(), lastModified: null });
 const nfts = (results: unknown[], status = 200): Answer => ({ status, body: status === 200 ? { data: results, total: results.length } : { error: "Service Unavailable", message: "nft-indexer is catching up", source: "nft-indexer" } });
 
@@ -29,9 +46,13 @@ function readerOf(wallet: ReturnType<typeof fakeWallet>) {
   return { chainId: 1, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> };
 }
 
+/** No Credits anywhere: LAND is paid in MANA only. The MANA notice's "credit or debit card" is a payment card, not the currency. */
 function noCredits() {
-  expect(document.body.textContent ?? "").not.toMatch(/credit/i);
+  expect((document.body.textContent ?? "").replaceAll(/credit or debit card/gi, "")).not.toMatch(/credit/i);
 }
+
+/** The notice that tells a session without a web3 wallet what LAND needs (the MANA notice is a note too). */
+const walletNote = () => screen.queryAllByRole("note").find((n) => /web3 wallet/.test(n.textContent ?? "")) ?? null;
 
 /** jsdom has no canvas: gives the LAND map a 2D context and returns the count of parcels its last paint marked as on sale or for rent. */
 function recordMapMarks() {
@@ -59,6 +80,7 @@ async function enabledButton(name: string) {
 }
 
 afterEach(() => {
+  resetUnconfirmedAllowancesForTests();
   vi.restoreAllMocks();
 });
 
@@ -93,7 +115,7 @@ describe("/shop/lands", () => {
     await screen.findByText("No LAND matches these filters");
     const browse = nftReads(client)[0]!;
     expect([browse.get("isLand"), browse.get("isOnSale"), browse.get("isOnRent"), browse.get("sortBy")]).toEqual(["true", null, null, "newest"]);
-    expect(screen.getByRole("radio", { name: "All land" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "All" })).toBeChecked();
   });
 
   it("clears the LAND search field and restores the committed search on history navigation", async () => {
@@ -137,7 +159,7 @@ describe("/shop/lands", () => {
     renderLands("web3", "/shop/lands?section=estates", { "GET /shop-api/v1/nfts": nfts([]) });
     const input = screen.getByRole("searchbox", { name: "Search LAND" });
     await user.type(input, "unfinished");
-    await user.click(screen.getByRole("button", { name: "Parcels" }));
+    await user.click(screen.getByRole("checkbox", { name: "Parcels" }));
     expect(input).toHaveValue("unfinished");
     await user.click(await screen.findByRole("button", { name: "Clear filters" }));
     expect(input).toHaveValue("");
@@ -147,7 +169,7 @@ describe("/shop/lands", () => {
     const client = renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
     const browse = () => nftReads(client).filter((q) => !q.has("owner"));
     await screen.findByText("No LAND matches these filters");
-    fireEvent.click(screen.getByRole("radio", { name: "Available to rent" }));
+    fireEvent.click(screen.getByRole("radio", { name: "For Rent" }));
     await waitFor(() => expect(browse().length).toBe(2));
     const q = browse()[1]!;
     expect([q.get("isOnRent"), q.get("sortBy"), q.get("isOnSale")]).toEqual(["true", "rental_listing_date", null]);
@@ -159,22 +181,365 @@ describe("/shop/lands", () => {
     const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
     expect(nftReads(client)[0]!.get("minEstateSize")).toBe("1");
-    fireEvent.click(screen.getByRole("button", { name: "Parcels" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Parcels" }));
     await waitFor(() => expect(nftReads(client).length).toBe(2));
     expect(nftReads(client)[1]!.get("minEstateSize")).toBeNull();
   });
 
-  it("draws the price histogram and range slider from /v1/prices, in MANA", async () => {
-    const client = renderLands("web3", "/shop/lands", {
-      "GET /shop-api/v1/nfts": nfts([]),
-      "GET /shop-api/v1/prices": { body: { data: { [(2500n * MANA).toString()]: 12, [(40_000n * MANA).toString()]: 1 } } },
-    });
-    expect(await screen.findByRole("img", { name: "Price distribution" })).toBeInTheDocument();
-    expect(screen.getByRole("slider", { name: "Min price" })).toBeInTheDocument();
-    expect(screen.getByRole("slider", { name: "Max price" })).toBeInTheDocument();
-    const prices = client.requests.map((r) => new URL(r.url)).find((u) => u.pathname === "/shop-api/v1/prices")!;
-    expect(prices.searchParams.get("category")).toBe("land");
+  it("filters by price in MANA: a typed bound on Enter, over a 0 to 4,000,000 MANA slider", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    expect(screen.getByRole("slider", { name: "Minimum price" })).toHaveAttribute("aria-valuetext", "0 MANA");
+    expect(screen.getByRole("slider", { name: "Maximum price" })).toHaveAttribute("aria-valuetext", "4,000,000 MANA");
+    const min = screen.getByRole("textbox", { name: "Min price in MANA" });
+    fireEvent.change(min, { target: { value: "2500" } });
+    fireEvent.keyDown(min, { key: "Enter" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("2500"));
     noCredits();
+  });
+
+  it.each([
+    ["from 0", "/shop/lands", "1"],
+    ["from 100 MANA", "/shop/lands?minPrice=100", "120"],
+  ])("moves the minimum price one step %s with the keyboard and asks the index for it", async (_from, path, expected) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" }) as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: String(Number(slider.value) + 1) } });
+    fireEvent.keyUp(slider, { key: "ArrowRight" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe(expected));
+  });
+
+  it("keeps a typed maximum price when the minimum handle moves, and a link's lone plaza maximum when its handle moves", async () => {
+    const client = renderLands("web3", "/shop/lands?maxPrice=5000000&maxDistanceToPlaza=5", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const low = screen.getByRole("slider", { name: "Minimum price" }) as HTMLInputElement;
+    fireEvent.change(low, { target: { value: String(Number(low.value) + 3) } });
+    fireEvent.pointerUp(low);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("3"));
+    expect(nftReads(client).at(-1)!.get("maxPrice")).toBe("5000000");
+    const far = screen.getByRole("slider", { name: "Maximum distance from a plaza" });
+    fireEvent.change(far, { target: { value: "7" } });
+    fireEvent.pointerUp(far);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("maxDistanceToPlaza")).toBe("7"));
+    expect(nftReads(client).at(-1)!.get("minDistanceToPlaza")).toBeNull();
+  });
+
+  it.each([
+    ["the minimum onto a typed 2,400 maximum", "/shop/lands?maxPrice=2400", "Minimum price", "Maximum price", ["2400", "2400"]],
+    ["the maximum onto a typed 2,600 minimum", "/shop/lands?minPrice=2600", "Maximum price", "Minimum price", ["2600", "2600"]],
+    ["the minimum onto an 18-decimal maximum", "/shop/lands?maxPrice=2400.999999999999999999", "Minimum price", "Maximum price", ["2400.999999999999999999", "2400.999999999999999999"]],
+    ["the maximum onto a long decimal minimum", "/shop/lands?minPrice=2600.0000000000001", "Maximum price", "Minimum price", ["2600.0000000000001", "2600.0000000000001"]],
+  ])("sends the other bound's exact amount when dragging %s, never an empty range", async (_case, path, moved, still, expected) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const handle = screen.getByRole("slider", { name: moved }) as HTMLInputElement;
+    const other = screen.getByRole("slider", { name: still }) as HTMLInputElement;
+    const reads = nftReads(client).length;
+    fireEvent.change(handle, { target: { value: other.value } });
+    fireEvent.pointerUp(handle);
+    await waitFor(() => expect(nftReads(client).length).toBeGreaterThan(reads));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("maxPrice")]).toEqual(expected);
+  });
+
+  it.each([
+    ["a negative amount on Enter", "/shop/lands", "-1", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), ""],
+    ["a negative amount on leaving the field", "/shop/lands", "-1", (el: HTMLElement) => fireEvent.blur(el), ""],
+    ["a malformed amount on leaving the field", "/shop/lands", "1.2.3", (el: HTMLElement) => fireEvent.blur(el), ""],
+    ["a malformed amount on Enter", "/shop/lands", "1e", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), ""],
+  ])("refuses %s and shows the committed minimum again", async (_case, path, typed, leave, committed) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const reads = nftReads(client).length;
+    const min = screen.getByRole("textbox", { name: "Min price in MANA" });
+    fireEvent.change(min, { target: { value: typed } });
+    leave(min);
+    await waitFor(() => expect(min).toHaveValue(committed));
+    expect(nftReads(client)).toHaveLength(reads);
+  });
+
+  it("drops the price bounds on Not for Sale, so picking On Sale again does not bring them back unseen", async () => {
+    const client = renderLands("web3", "/shop/lands?minPrice=100&maxPrice=900", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("isOnSale")).toBe("false"));
+    fireEvent.click(screen.getByRole("radio", { name: "On Sale" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("isOnSale")).toBe("true"));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("maxPrice")]).toEqual([null, null]);
+    expect(screen.queryByRole("button", { name: /Remove .*MANA filter/ })).toBeNull();
+  });
+
+  it("removes one rental period chip and keeps the others", async () => {
+    const client = renderLands("web3", "/shop/lands?onlyOnRent=true&rentalDays=7&rentalDays=30", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    fireEvent.click(screen.getByRole("button", { name: "Remove 30 days filter" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.getAll("rentalDays")).toEqual(["7"]));
+    expect(nftReads(client).at(-1)!.get("isOnRent")).toBe("true");
+  });
+
+  it("keeps a slider release and a filter changed right after it", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "1" } });
+    fireEvent.pointerUp(slider);
+    fireEvent.click(screen.getByRole("switch", { name: "Adjacent to road" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("adjacentToRoad")).toBe("true"));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("adjacentToRoad")]).toEqual(["1", "true"]);
+  });
+
+  it("lets a minimum typed after a slider release win over it", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "1" } });
+    fireEvent.pointerUp(slider);
+    const min = screen.getByRole("textbox", { name: "Min price in MANA" });
+    fireEvent.change(min, { target: { value: "50" } });
+    fireEvent.keyDown(min, { key: "Enter" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("50"));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBe("50");
+  });
+
+  it.each([
+    ["price", "/shop/lands", "Minimum price", ["1", "3"], "minPrice", "3"],
+    ["plaza", "/shop/lands?minDistanceToPlaza=1&maxDistanceToPlaza=10", "Maximum distance from a plaza", ["8", "6"], "maxDistanceToPlaza", "6"],
+  ])("sends the latest release when a %s handle moves again", async (_kind, path, name, [first, second], param, expected) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name });
+    fireEvent.change(slider, { target: { value: first } });
+    fireEvent.pointerUp(slider);
+    fireEvent.change(slider, { target: { value: second } });
+    await new Promise((resolve) => setTimeout(resolve, 520));
+    fireEvent.pointerUp(slider);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get(param)).toBe(expected));
+  });
+
+  it.each([
+    ["Clear all", () => fireEvent.click(screen.getByRole("button", { name: "Clear all" }))],
+    ["its chip", () => fireEvent.click(screen.getByRole("button", { name: "Remove From 3 MANA filter" }))],
+  ])("keeps a price removed with %s right after a slider release removed", async (_how, removeIt) => {
+    const client = renderLands("web3", "/shop/lands?minPrice=1", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.pointerUp(slider);
+    removeIt();
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBeNull();
+  });
+
+  it("keeps a run of slider releases in one history entry, and Back leaves it for good", async () => {
+    function QueryAndBack() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      return (
+        <>
+          <output aria-label="Current query">{search}</output>
+          <button onClick={() => navigate(-1)}>Back</button>
+        </>
+      );
+    }
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([]) });
+    render(
+      <ShopHarness session="web3" path="/shop/lands?minPrice=1" route="/shop/lands">
+        <LandsPage client={client} loadTiles={tiles} />
+        <QueryAndBack />
+      </ShopHarness>,
+    );
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    for (const step of ["2", "3", "4"]) {
+      fireEvent.change(slider, { target: { value: step } });
+      fireEvent.keyUp(slider, { key: "ArrowRight" });
+    }
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=4");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1"));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1");
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBe("1");
+  });
+
+  it("starts a new slider run after Back, even on an entry with the same query", async () => {
+    function QueryAndBack() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      return (
+        <>
+          <output aria-label="Current query">{search}</output>
+          <button onClick={() => navigate(-1)}>Back</button>
+        </>
+      );
+    }
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([]) });
+    render(
+      <ShopHarness session="web3" path="/shop/lands?minPrice=1" route="/shop/lands">
+        <LandsPage client={client} loadTiles={tiles} />
+        <QueryAndBack />
+      </ShopHarness>,
+    );
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    const release = (value: string) => {
+      fireEvent.change(slider, { target: { value } });
+      fireEvent.pointerUp(slider);
+    };
+    release("2");
+    release("1");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1"));
+    release("3");
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=3");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1"));
+  });
+
+  it("starts a new slider run after Forward onto the run's own entry", async () => {
+    function QueryBackForward() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      return (
+        <>
+          <output aria-label="Current query">{search}</output>
+          <button onClick={() => navigate(-1)}>Back</button>
+          <button onClick={() => navigate(1)}>Forward</button>
+        </>
+      );
+    }
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([]) });
+    render(
+      <ShopHarness session="web3" path="/shop/lands?minPrice=1" route="/shop/lands">
+        <LandsPage client={client} loadTiles={tiles} />
+        <QueryBackForward />
+      </ShopHarness>,
+    );
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    const release = (value: string) => {
+      fireEvent.change(slider, { target: { value } });
+      fireEvent.pointerUp(slider);
+    };
+    release("2");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1"));
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=2"));
+    release("3");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=2"));
+  });
+
+  it("checks a typed maximum against a minimum just set by the slider, and clears that minimum when below it", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.pointerUp(slider);
+    const max = screen.getByRole("textbox", { name: "Max price in MANA" });
+    fireEvent.change(max, { target: { value: "2" } });
+    fireEvent.keyDown(max, { key: "Enter" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("maxPrice")).toBe("2"));
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBeNull();
+  });
+
+  it.each([
+    ["a minimum over the maximum, typed first on the way to a higher range", "/shop/lands?minPrice=100&maxPrice=200", "Min price in MANA", "500", ["500", null]],
+    ["a maximum under the minimum", "/shop/lands?minPrice=100&maxPrice=200", "Max price in MANA", "50", [null, "50"]],
+    ["a minimum a hair over an 18-decimal maximum", "/shop/lands?maxPrice=2400.999999999999999999", "Min price in MANA", "2401", ["2401", null]],
+  ])("sends %s and clears the other bound, so the range never inverts", async (_case, path, field, typed, [minPrice, maxPrice]) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const input = screen.getByRole("textbox", { name: field });
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get(field.startsWith("Min") ? "minPrice" : "maxPrice")).toBe(typed));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("maxPrice")]).toEqual([minPrice, maxPrice]);
+  });
+
+  it("keeps the price and plaza sliders in separate history entries", async () => {
+    function QueryAndBack() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      return (
+        <>
+          <output aria-label="Current query">{search}</output>
+          <button onClick={() => navigate(-1)}>Back</button>
+        </>
+      );
+    }
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([]) });
+    render(
+      <ShopHarness session="web3" path="/shop/lands?minDistanceToPlaza=1&maxDistanceToPlaza=10" route="/shop/lands">
+        <LandsPage client={client} loadTiles={tiles} />
+        <QueryAndBack />
+      </ShopHarness>,
+    );
+    await screen.findByText("No LAND matches these filters");
+    const price = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(price, { target: { value: "3" } });
+    fireEvent.pointerUp(price);
+    const plaza = screen.getByRole("slider", { name: "Maximum distance from a plaza" });
+    fireEvent.change(plaza, { target: { value: "5" } });
+    fireEvent.pointerUp(plaza);
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("maxDistanceToPlaza=5");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("maxDistanceToPlaza=10"));
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=3");
+  });
+
+  it("keeps a maximum being typed when the slider commits the minimum", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const max = screen.getByRole("textbox", { name: "Max price in MANA" });
+    fireEvent.change(max, { target: { value: "20" } });
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.pointerUp(slider);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("3"));
+    await new Promise((resolve) => setTimeout(resolve, 520));
+    expect(max).toHaveValue("20");
+    fireEvent.keyDown(max, { key: "Enter" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("maxPrice")).toBe("20"));
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBe("3");
+  });
+
+  it("clears only the chips' filters on Clear all, keeping the search, the sort and the owner scope", async () => {
+    const client = renderLands("web3", "/shop/lands?search=plaza&owned=true&section=estates&sortBy=name", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const reads = nftReads(client).length;
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => expect(nftReads(client).length).toBeGreaterThan(reads));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("search"), q.get("sortBy"), q.get("isLand"), q.get("category")]).toEqual(["plaza", "name", "true", null]);
+    expect(q.get("owner")).not.toBeNull();
+  });
+
+  it("offers Not for Sale, which asks the index for LAND with no open order and has no price filter", async () => {
+    const client = renderLands("web3", "/shop/lands?minPrice=100", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("isOnSale")).toBe("false"));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("sortBy")]).toEqual([null, "newest"]);
+    expect(screen.queryByRole("slider", { name: "Minimum price" })).toBeNull();
+  });
+
+  it("filters for LAND near a plaza with a 1 to 10 parcel distance slider", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    fireEvent.click(screen.getByRole("switch", { name: "Near a plaza" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("maxDistanceToPlaza")).toBe("10"));
+    expect(nftReads(client).at(-1)!.get("minDistanceToPlaza")).toBe("1");
+    expect(screen.getByRole("slider", { name: "Maximum distance from a plaza" })).toHaveAttribute("aria-valuetext", "10 parcels");
   });
 
   it("loads the next page as the grid scrolls instead of paging, with skeletons below", async () => {
@@ -196,7 +561,7 @@ describe("/shop/lands", () => {
     });
     await waitFor(() => expect(screen.getAllByTestId("land-card").length).toBe(24));
     expect(screen.queryByRole("navigation", { name: "Pages" })).toBeNull();
-    expect(document.querySelectorAll(".shop-lb-skeleton").length).toBe(4);
+    expect(screen.getAllByTestId("land-skeleton").length).toBe(4);
     await waitFor(() => expect(observed).toBeTypeOf("function"));
     act(() => observed!([{ isIntersecting: true }]));
     await waitFor(() => expect(screen.getAllByTestId("land-card").length).toBe(48));
@@ -278,6 +643,45 @@ describe("/shop/lands", () => {
     }
   });
 
+  it("keeps the focus on the view switch through its arrows, and leaves it alone when the view changes otherwise", async () => {
+    const user = userEvent.setup();
+    let navigate!: ReturnType<typeof useNavigate>;
+    const Probe = () => ((navigate = useNavigate()), null);
+    render(
+      <ShopHarness session="web3" path="/shop/lands" route="/shop/lands">
+        <button>Elsewhere</button>
+        <Probe />
+        <LandsPage client={stubClient({ "GET /shop-api/v1/nfts": nfts([]) })} loadTiles={() => new Promise(() => {})} />
+      </ShopHarness>,
+    );
+    const shown = async (name: string) => {
+      await waitFor(() => expect(screen.getByRole("radio", { name })).toBeChecked());
+      expect(within(screen.getByRole("radiogroup", { name: "View" })).getAllByRole("radio").filter((r) => r.tabIndex === 0)).toEqual([screen.getByRole("radio", { name })]);
+      return screen.getByRole("radio", { name });
+    };
+    // The page opens without taking the focus.
+    const grid = await shown("Grid");
+    expect(document.body).toHaveFocus();
+    act(() => grid.focus());
+    await user.keyboard("{ArrowRight}");
+    expect(await shown("Map")).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(await shown("Grid")).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(await shown("Map")).toHaveFocus();
+
+    // Back changes the view with nothing focused, and then with the focus elsewhere: the switch doesn't take it.
+    act(() => (document.activeElement as HTMLElement).blur());
+    act(() => void navigate(-1));
+    await shown("Grid");
+    expect(document.body).toHaveFocus();
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    act(() => void navigate(1));
+    await shown("Map");
+    expect(elsewhere).toHaveFocus();
+  });
+
   it("shows the atlas image while the map waits for its tiles", async () => {
     renderLands("web3", "/shop/lands?isMap=true", {}, () => new Promise(() => {}));
     const map = await screen.findByRole("region", { name: /LAND map: drag/ });
@@ -297,14 +701,45 @@ describe("/shop/lands", () => {
 
   it("tells a session without a web3 wallet what LAND needs, without mentioning credits", async () => {
     renderLands("web2", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
-    expect(await screen.findByRole("note")).toHaveTextContent("LAND, estates and rentals are sold in MANA. Buying or renting LAND needs a web3 wallet holding MANA on Ethereum, and some ETH there to pay the network fee.");
+    await waitFor(() => expect(walletNote()).not.toBeNull());
+    expect(walletNote()).toHaveTextContent("LAND, estates and rentals are sold in MANA. Buying or renting LAND needs a web3 wallet holding MANA on Ethereum, and some ETH there to pay the network fee.");
     noCredits();
+  });
+
+  it.each([
+    ["the list", "/shop/lands?isMap=false"],
+    ["the map", "/shop/lands?isMap=true"],
+  ])("tells every visitor on %s that LAND is bought with MANA and leads Buy MANA to the account's wallets", async (_view, path) => {
+    renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+    const lead = await screen.findByText("LAND purchases require MANA.");
+    expect(lead.closest("p")).toHaveTextContent("LAND purchases require MANA. Don't have any? You can buy MANA with a credit or debit card.");
+    fireEvent.click(screen.getByRole("button", { name: "Buy MANA" }));
+    expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
+  });
+
+  it("opens the card dialog on Ethereum MANA from Buy MANA while the node sells MANA by card, leads its View balance to the wallets, and leads a signed-out visitor there", async () => {
+    byCard.value = "on";
+    try {
+      renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+      fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
+      expect(await screen.findByRole("dialog", { name: "Buy MANA" })).toHaveAttribute("data-network", "ethereum");
+      expect(screen.queryByTestId("elsewhere")).toBeNull();
+      // View balance leaves the LAND page for the account's wallets, where the balance shows.
+      fireEvent.click(screen.getByRole("button", { name: "View balance" }));
+      expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
+      cleanup();
+      renderLands("signedOut", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+      fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
+      expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
+    } finally {
+      byCard.value = "off";
+    }
   });
 
   it("shows no wallet notice to a web3 session", async () => {
     renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
-    expect(screen.queryByRole("note")).toBeNull();
+    expect(walletNote()).toBeNull();
   });
 });
 
@@ -321,6 +756,119 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     );
     return client;
   };
+
+  it("lists every rental of the LAND, newest first, a page at a time by offset", async () => {
+    const reads: URLSearchParams[] = [];
+    const rentals = Array.from({ length: 14 }, (_, i) => rentalListing({ id: `rental-${i}`, status: "executed", tenant: TENANT }));
+    renderManage(
+      "web3",
+      parcelResult(),
+      {
+        "GET /shop-api/v1/rentals-listings": (_req, url) => {
+          reads.push(url.searchParams);
+          const offset = Number(url.searchParams.get("offset") ?? 0);
+          return { body: { ok: true, data: { results: rentals.slice(offset, offset + 12), total: rentals.length } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    const history = await screen.findByRole("region", { name: "Latest rentals" });
+    expect(within(history).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(3));
+    const last = reads[reads.length - 1]!;
+    expect(last.get("history")).toBe("true");
+    expect(last.get("sortDirection")).toBe("desc");
+    expect(last.get("offset")).toBe("12");
+    expect(last.get("page")).toBeNull();
+  });
+
+  it("names the LAND's owner by their profile", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([{ avatars: [{ ethAddress: OWNER, userId: OWNER, name: "Olga", hasClaimedName: true, avatar: {} }] }]))));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    renderManage("web3", parcelResult(), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    const details = await screen.findByRole("region", { name: "Item details" });
+    expect(await within(details).findByText("Olga")).toHaveAttribute("title", OWNER);
+  });
+
+  it("goes back to the last page of rentals when a later page comes back empty", async () => {
+    let firstPageReads = 0;
+    const rentals = Array.from({ length: 13 }, (_, i) => rentalListing({ id: `rental-${i}`, status: "executed", tenant: TENANT }));
+    renderManage(
+      "web3",
+      parcelResult(),
+      {
+        "GET /shop-api/v1/rentals-listings": (_req, url) => {
+          if (url.searchParams.get("offset") !== "0") return { body: { ok: true, data: { results: [], total: 12 } } };
+          firstPageReads += 1;
+          return { body: { ok: true, data: { results: rentals.slice(0, 12), total: firstPageReads === 1 ? 13 : 12 } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    const history = await screen.findByRole("region", { name: "Latest rentals" });
+    expect(within(history).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
+    await waitFor(() => expect(firstPageReads).toBe(2));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(13));
+  });
+
+  it("goes back a page, with its pager, when a page the total still covers comes back empty", async () => {
+    const reads: string[] = [];
+    const rentals = Array.from({ length: 25 }, (_, i) => rentalListing({ id: `rental-${i}`, status: "executed", tenant: TENANT }));
+    renderManage(
+      "web3",
+      parcelResult(),
+      {
+        "GET /shop-api/v1/rentals-listings": (_req, url) => {
+          const offset = url.searchParams.get("offset") ?? "0";
+          reads.push(offset);
+          // the count says 25 throughout, yet the second page answers with no rows for a moment
+          return { body: { ok: true, data: { results: offset === "12" ? [] : rentals.slice(Number(offset), Number(offset) + 12), total: rentals.length } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    const history = await screen.findByRole("region", { name: "Latest rentals" });
+    expect(within(history).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
+    await waitFor(() => expect(reads.filter((offset) => offset === "0")).toHaveLength(2));
+    const back = await screen.findByRole("region", { name: "Latest rentals" });
+    await waitFor(() => expect(within(back).getAllByRole("row")).toHaveLength(13));
+    expect(within(back).getByRole("button", { name: "Next page" })).toBeInTheDocument();
+  });
+
+  it("steps back one page from an empty last page, and stops on the page before it once its rows answer", async () => {
+    const reads: string[] = [];
+    const rentals = Array.from({ length: 25 }, (_, i) => rentalListing({ id: `rental-${i}`, status: "executed", tenant: TENANT }));
+    renderManage(
+      "web3",
+      parcelResult(),
+      {
+        "GET /shop-api/v1/rentals-listings": (_req, url) => {
+          const offset = url.searchParams.get("offset") ?? "0";
+          reads.push(offset);
+          // pages 1 and 2 hold 12 each; the third, which the total of 25 still covers, answers empty
+          return { body: { ok: true, data: { results: offset === "24" ? [] : rentals.slice(Number(offset), Number(offset) + 12), total: rentals.length } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    let history = await screen.findByRole("region", { name: "Latest rentals" });
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
+    history = await screen.findByRole("region", { name: "Latest rentals" });
+    await waitFor(() => expect(reads).toEqual(["0", "12"]));
+    fireEvent.click(within(await screen.findByRole("region", { name: "Latest rentals" })).getByRole("button", { name: "Next page" }));
+    await waitFor(() => expect(reads).toEqual(["0", "12", "24", "12"]));
+    history = await screen.findByRole("region", { name: "Latest rentals" });
+    expect(within(history).getAllByRole("row")).toHaveLength(13);
+    expect(within(history).getByRole("button", { name: "Previous page" })).toBeEnabled();
+    // and it stays there: no second step back to the first page
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(reads).toEqual(["0", "12", "24", "12"]);
+  });
 
   it("shows the owner's sell and rent boxes, the Builder boundary and the highlights", async () => {
     const result = parcelResult({ order: saleOrder((4000n * MANA).toString()) });
@@ -448,15 +996,38 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const dialog = await screen.findByRole("dialog", { name: "List for Rent" });
     await within(dialog).findByLabelText(/Price per day/);
     expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
-    fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: "25" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "30 days" }));
+    // A price with a comma stays as it was typed and lists nothing: it never becomes 15, or 1.0005.
+    for (const typed of ["1,5", "1.000,50"]) {
+      fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: typed } });
+      expect(within(dialog).getByLabelText(/Price per day/)).toHaveValue(typed);
+      expect(within(dialog).getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    }
+    // Pasted as a person does, so a limit on the field's length would cut it: neither one may lose its end.
+    const user = userEvent.setup();
+    const paste = async (text: string) => {
+      const field = within(dialog).getByLabelText(/Price per day/);
+      await user.clear(field);
+      await user.click(field);
+      await user.paste(text);
+      expect(field).toHaveValue(text);
+    };
+    await paste("1.000000000000000000,50");
+    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    await paste(`1${"0".repeat(58)}`);
+    expect(within(dialog).getByText("This amount is too large.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    await paste("12.123456789123456789");
+    expect(within(dialog).queryByText(/with a point for decimals/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "List for rent" }));
     const confirmation = await screen.findByRole("dialog", { name: "Confirm Listing" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
     const post = client.requests.find((r) => r.method === "POST")!;
-    expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: (25n * MANA).toString() }]);
+    expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: "12123456789123456789" }]);
     expect(wallet.signed).toHaveLength(1);
+    expect(JSON.stringify(wallet.signed[0])).toContain('"pricePerDay":["12123456789123456789"]');
   });
 
   it("asks for the Rentals operator approval before the listing form", async () => {
@@ -513,6 +1084,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       reads: [
         { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
         { abi: erc20Abi, name: "allowance", answer: () => 0n },
+        ...rentableReads(rentalListing()),
       ],
       writes: [rentalsAbi],
     });
@@ -534,10 +1106,30 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     renderRent("web3", renting(), { wallet });
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
     fireEvent.click(await enabledButton("Rent"));
-    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "13" } });
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    for (const other of ["13", "14.000000000000000001", "14,0", "0x0e"]) {
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: other } });
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    }
+    expect(screen.getByLabelText("Price (MANA)")).toHaveValue("0x0e");
+    expect(screen.getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
+    for (const same of ["14.", "14"]) {
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: same } });
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    }
+  });
+
+  it("shows a listing whose total no contract can take, and doesn't offer to rent it", async () => {
+    // A balance no price it can name is over: what holds the button is the total, not the MANA.
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 2n ** 256n - 1n }] });
+    const result = renting();
+    const periods = [{ minDays: 7, maxDays: 7, pricePerDay: MANA.toString() }, { minDays: 30, maxDays: 30, pricePerDay: (10n ** 76n).toString() }];
+    renderRent("web3", { ...result, rental: { ...result.rental!, periods } }, { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    await enabledButton("Rent");
+    fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
+    expect(screen.getByRole("button", { name: "Rent" })).toBeDisabled();
+    expect(screen.getByText("This LAND can't be rented: its price is too large.")).toBeInTheDocument();
+    expect(screen.queryByText(/Try again in a moment/)).toBeNull();
   });
 
   it("says a web3 wallet does not hold enough MANA", async () => {
@@ -601,15 +1193,19 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     expect(screen.getByRole("button", { name: "Rent" })).toBeDisabled();
   });
 
-  it("binds an estate rental to the registry fingerprint", async () => {
+  it.each([
+    ["rents an Estate with the fingerprint of the parcels it shows", true],
+    ["says that an Estate's parcels changed, and asks the wallet for nothing", false],
+  ])("%s", async (_what, asShown) => {
     const fp = `0x${"cd".repeat(32)}`;
+    readEstateAsShown.mockReset().mockResolvedValue({ fingerprint: fp, asShown });
     const wallet = fakeWallet({
       account: TENANT,
       chainId: 1,
       reads: [
         { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
         { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA },
-        { abi: estateRegistryAbi, name: "getFingerprintV2", answer: () => fp },
+        ...rentableReads(rentalListing({ contractAddress: NET.estate, tokenId: "4213" })),
       ],
       writes: [rentalsAbi],
     });
@@ -619,12 +1215,18 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     fireEvent.click(await enabledButton("Rent"));
     fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    if (!asShown) {
+      expect(await screen.findByText(/This Estate's parcels changed, so it isn't the one this page shows/)).toBeInTheDocument();
+      expect(wallet.sent).toEqual([]);
+      return;
+    }
     await screen.findByRole("heading", { name: "LAND rented" });
     expect((wallet.sent[0]!.args as unknown[])[4]).toBe(fp);
+    expect(readEstateAsShown).toHaveBeenCalledWith(expect.anything(), NET.estate, "4213", [{ x: 10, y: 10 }, { x: 11, y: 10 }, { x: 10, y: 11 }]);
   });
 
   it("shows a declined wallet request as an answer, with a way back", async () => {
-    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA }], writes: [rentalsAbi] });
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA }, ...rentableReads(rentalListing())], writes: [rentalsAbi] });
     wallet.reject.add("eth_sendTransaction");
     renderRent("web3", renting(), { wallet });
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
@@ -633,5 +1235,216 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["its owner didn't let the Rentals contract move it", renting(), { every: false }, "The Rentals contract can't take this LAND from its owner, so it can't be rented right now."],
+    ["it is an Estate with no parcels", estateResult({ parcels: [], rental: rentalListing({ contractAddress: NET.estate, tokenId: "4213" }) }), {}, "This Estate has no parcels, so there is no land to rent."],
+  ])("offers no period and no payment when %s", async (_why, result, held, says) => {
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, ...rentableReads(result.rental!, held)] });
+    renderRent("web3", result, { wallet });
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Pay with MANA" })).toBeNull();
+  });
+
+  describe("while something it sent is still confirming, keeps checking and moves on by itself", () => {
+    /** Presses Confirm with a wallet whose transactions after the `mined` ones wait for a receipt. */
+    const confirm = async (allowance: bigint, mined: number) => {
+      const wallet = fakeWallet({
+        account: TENANT,
+        chainId: 1,
+        reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, { abi: erc20Abi, name: "allowance", answer: () => allowance }, ...rentableReads(rentalListing())],
+        writes: [rentalsAbi],
+      });
+      const request = wallet.request.bind(wallet);
+      wallet.request = async (args) => {
+        const answer = await request(args);
+        if (args.method === "eth_sendTransaction" && wallet.sent.length > mined) wallet.receipts.delete(answer as string);
+        return answer;
+      };
+      renderRent("web3", renting(), { wallet });
+      fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+      fireEvent.click(await enabledButton("Rent"));
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
+      fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+      return wallet;
+    };
+    const looks = (look: TxEnd) => {
+      let looked = 0;
+      const answer = async () => (looked++ === 0 ? "waiting" : look);
+      vi.mocked(lookAtReceipt).mockImplementation(answer);
+      vi.mocked(lookAtApproval).mockImplementation(answer);
+      vi.mocked(lookAtClearing).mockImplementation(answer);
+      vi.mocked(lookAt).mockImplementation(answer);
+    };
+
+    it("a rental that confirms is a LAND rented", async () => {
+      looks("confirmed");
+      const wallet = await confirm(100n * MANA, 0);
+      expect(await screen.findByText(/Your rental was sent, and the network hasn't confirmed it yet/)).toBeInTheDocument();
+      expect(screen.getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
+    });
+
+    it.each([
+      ["a rental", 100n * MANA],
+      ["an approval", 0n],
+    ])("holds the period while %s confirms: another one would send a second rental behind it", async (_what, allowance) => {
+      vi.mocked(lookAt).mockResolvedValue("waiting");
+      vi.mocked(lookAtApproval).mockResolvedValue("waiting");
+      await confirm(allowance, 0);
+      await screen.findByRole("progressbar", { name: "Checking with the network" });
+      for (const period of screen.getAllByRole("radio")) expect(period).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
+    });
+
+    it("an approval that confirms goes back to the rental, which is the tenant's to confirm again", async () => {
+      looks("confirmed");
+      const wallet = await confirm(0n, 0);
+      expect(await screen.findByText(/so nothing was rented yet/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", `https://etherscan.io/tx/0x${"1".padStart(64, "0")}`);
+      expect(await screen.findByText("Your MANA approval confirmed. Press Rent to finish your rental.")).toBeInTheDocument();
+      expect(await enabledButton("Rent")).toBeInTheDocument();
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+      // By what it allows too, as the wallet may have sent it again under another hash.
+      expect(lookAtApproval).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals, 14n * MANA);
+    });
+
+    it("a clearing that confirms goes back to the rental too, and says that the approval is still to come", async () => {
+      looks("confirmed");
+      vi.mocked(lookAtApproval).mockClear();
+      const wallet = await confirm(3n, 0);
+      expect(await screen.findByText(/^Your earlier MANA authorization was cleared\. Press Rent/)).toBeInTheDocument();
+      expect(await enabledButton("Rent")).toBeInTheDocument();
+      expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
+      expect(lookAtClearing).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals);
+      expect(lookAtApproval).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a rental", 100n * MANA, "Your rental was cancelled or replaced in your wallet. Nothing was rented."],
+      ["an approval", 0n, "Your MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one."],
+    ])("%s cancelled in the wallet ends, says that nothing was rented and can be tried again", async (_what, allowance, says) => {
+      looks("dropped");
+      await confirm(allowance, 0);
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await enabledButton("Rent")).toBeInTheDocument();
+    });
+
+    it("says to reload if it was cancelled, when nobody told its nonce", async () => {
+      vi.mocked(lookAt).mockResolvedValue("waiting");
+      await confirm(100n * MANA, 0);
+      expect(await screen.findByText(/it goes on either way\. If you cancelled it in your wallet, reload the page to try again\.$/)).toBeInTheDocument();
+    });
+
+    it("a rental that reverts says so", async () => {
+      looks("reverted");
+      await confirm(100n * MANA, 0);
+      expect(await screen.findByText(/The network reverted the transaction/)).toBeInTheDocument();
+    });
+  });
+
+  it("says that the MANA authorization stays when the owner takes the permission back while it confirms", async () => {
+    let every = true;
+    const wallet = fakeWallet({
+      account: TENANT,
+      chainId: 1,
+      reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, { abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(rentalListing(), { every: () => every })],
+      writes: [rentalsAbi],
+    });
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      if (args.method === "eth_sendTransaction") every = false;
+      return request(args);
+    };
+    renderRent("web3", renting(), { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    fireEvent.click(await enabledButton("Rent"));
+    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(screen.queryAllByRole("radio")).toEqual([]));
+    expect(screen.getByText(/The rental wasn't sent, and your MANA authorization stays\./)).toBeInTheDocument();
+    expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+  });
+
+  it("doesn't hold a new listing to what the one before it answered", async () => {
+    let listed = "rental-1";
+    let silent = false;
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, ...rentableReads(rentalListing(), { every: false })] });
+    const request = wallet.request.bind(wallet);
+    // The new listing's permission is still being read.
+    wallet.request = (args) => (silent && args.method === "eth_call" ? new Promise(() => {}) : request(args));
+    renderRent("web3", renting(), { wallet, extra: { "GET /shop-api/v1/nfts": () => nfts([parcelResult({ rental: rentalListing({ id: listed }) })]) as never } });
+    await screen.findByText(/The Rentals contract can't take this LAND/);
+    listed = "rental-2";
+    silent = true;
+    await act(async () => wallet.emit("accountsChanged", ["0x00000000000000000000000000000000000000cc"]));
+    expect(await screen.findByRole("radio", { name: "7 days" })).toBeInTheDocument();
+  });
+
+  it("goes back to the periods after a rental that couldn't go as the page showed it", async () => {
+    readEstateAsShown.mockReset().mockResolvedValue({ fingerprint: `0x${"cd".repeat(32)}`, asShown: false });
+    const estate = rentalListing({ contractAddress: NET.estate, tokenId: "4213" });
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, ...rentableReads(estate)], writes: [rentalsAbi] });
+    renderRent("web3", estateResult({ rental: estate }), { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    fireEvent.click(await enabledButton("Rent"));
+    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back to the periods" }));
+    expect(await enabledButton("Rent")).toBeInTheDocument();
+    expect(screen.queryByText(/This Estate's parcels changed/)).toBeNull();
+  });
+
+  it("offers the LAND no more once a rental finds that its owner took the permission back", async () => {
+    let every = true;
+    const wallet = fakeWallet({
+      account: TENANT,
+      chainId: 1,
+      reads: [
+        { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
+        { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA },
+        ...rentableReads(rentalListing(), { every: () => every }),
+      ],
+      writes: [rentalsAbi],
+    });
+    renderRent("web3", renting(), { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    fireEvent.click(await enabledButton("Rent"));
+    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
+    every = false;
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(screen.queryAllByRole("radio")).toEqual([]));
+    expect(screen.getByText(/The Rentals contract can't take this LAND from its owner/)).toBeInTheDocument();
+    expect(wallet.sent).toEqual([]);
+  });
+
+  it("opens again when the permission can't be read after the wallet changed, whatever the read before it said", async () => {
+    let down = false;
+    const every = () => {
+      if (down) throw new Error("the node is down");
+      return false;
+    };
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, ...rentableReads(rentalListing(), { every })] });
+    renderRent("web3", renting(), { wallet });
+    await screen.findByText(/The Rentals contract can't take this LAND/);
+    down = true;
+    await act(async () => wallet.emit("accountsChanged", ["0x00000000000000000000000000000000000000cc"]));
+    expect(await screen.findByRole("radio", { name: "7 days" })).toBeInTheDocument();
+  });
+
+  it("stays open when the permission can't be read: renting reads it again", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }], writes: [rentalsAbi] });
+    renderRent("web3", renting(), { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    fireEvent.click(await enabledButton("Rent"));
+    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(wallet.sent).toEqual([]);
   });
 });

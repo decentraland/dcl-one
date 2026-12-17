@@ -11,7 +11,7 @@ use bevy::{
     ecs::{
         query::Has,
         schedule::{ExecutorKind, ScheduleLabel},
-        system::SystemParam,
+        system::{ScheduleSystem, SystemParam},
     },
     math::{FloatOrd, Vec3A, Vec3Swizzles},
     platform::collections::{HashMap, HashSet},
@@ -28,7 +28,7 @@ use common::{
     sets::{SceneLoopSets, SceneSets},
     structs::{
         AppConfig, AppError, CurrentRealm, DebugInfo, EditorMode, NoRenderApp, PhotoMode,
-        PreviewMode, PrimaryCamera, PrimaryUser, SessionGraphics, TimeOfDay,
+        PreviewMode, PrimaryCamera, PrimaryUser, TimeOfDay,
     },
     util::{dcl_assert, TryPushChildrenEx},
 };
@@ -101,6 +101,7 @@ pub mod scene_lod;
 pub mod scene_partition;
 pub mod scene_spawn_slice;
 mod scene_traffic;
+mod sdk6_adapter;
 mod stage;
 #[cfg(test)]
 pub mod test;
@@ -119,7 +120,7 @@ pub struct SceneUpdates {
     pub eligible_jobs: usize,
     pub loop_end_time: Instant,
     /// The frame length `run_scene_loop` last targeted (vsync refresh rate or the fps target,
-    /// with the session override); None when the target is uncapped (fps 0).
+    /// a run's override included); None when the target is uncapped (fps 0).
     pub frame_target: Option<Duration>,
     pub(crate) scene_queue: VecDeque<QueuedScene>,
     /// Engine frames since startup (one per `update_scene_priority` run).
@@ -195,6 +196,13 @@ pub struct CrdtSnapshotEvent {
 pub struct EntityAllocatedEvent {
     pub scene_entity: Entity,
     pub results: Vec<Result<dcl_component::SceneEntityId, dcl_types::AllocError>>,
+}
+
+/// Carries the response to a [`RendererResponse::Profile`] request.
+#[derive(Event)]
+pub struct SceneProfileEvent {
+    pub scene_entity: Entity,
+    pub profile: Result<dcl_types::SceneProfile, String>,
 }
 
 // event which can be sent from anywhere to trigger replacing the current scene with the one specified
@@ -301,7 +309,7 @@ pub struct SceneLoopTiming {
     /// Scenes still eligible for a tick when the loop ended.
     pub eligible_scene_jobs_left_count: u32,
     /// The monitor's refresh rate in whole hertz, rounded up past it (60 Hz gives 61), when winit
-    /// reports one (native only). See [`SessionGraphics::paced_fps`].
+    /// reports one (native only). See [`AppConfig::paced_fps`].
     pub refresh_hz: Option<usize>,
 }
 
@@ -316,6 +324,21 @@ impl Default for SceneLoopSchedule {
         Self {
             schedule: Schedule::new(SceneLoopLabel),
         }
+    }
+}
+
+impl SceneLoopSchedule {
+    /// Adds systems to every pass of the scene loop; give each one a `SceneLoopSets` set.
+    ///
+    /// Call it while building a plugin, after `SceneRunnerPlugin` has inserted this resource.
+    /// `run_scene_loop` takes the schedule out for the frame and puts it back afterwards, so
+    /// systems added while the loop runs are lost.
+    pub fn add_systems<M>(
+        &mut self,
+        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+    ) -> &mut Self {
+        self.schedule.add_systems(systems);
+        self
     }
 }
 
@@ -424,7 +447,7 @@ impl Plugin for SceneRunnerPlugin {
         app.init_resource::<HudFocus>();
         // shared by pointer results, trigger areas and the avatar crate — owned here so
         // trigger areas keep working when the pointer-result systems are skipped
-        app.init_resource::<update_scene::pointer_results::AvatarColliders>();
+        app.add_plugins(update_scene::pointer_results::AvatarColliderSetsPlugin);
         app.init_resource::<update_scene::pointer_results::PointerRay>();
         // Default false; the app entry overrides it from the --editor arg / boot param.
         app.init_resource::<EditorMode>();
@@ -453,6 +476,7 @@ impl Plugin for SceneRunnerPlugin {
         app.add_event::<AppError>();
         app.add_event::<CrdtSnapshotEvent>();
         app.add_event::<EntityAllocatedEvent>();
+        app.add_event::<SceneProfileEvent>();
 
         app.configure_sets(
             Update,
@@ -560,14 +584,12 @@ fn run_scene_loop(world: &mut World) {
         .ok()
         .and_then(|window_ent| winit_windows.and_then(|ww| ww.get_window(window_ent)))
         .and_then(|window| window.current_monitor())
-        .and_then(|monitor| monitor.refresh_rate_millihertz());
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        // a Wayland output can report 0 for "not known"
+        .filter(|rr| *rr > 0);
     // TODO this should use video mode if we add fullscreen video modes
     let refresh_hz = refresh_rate.map(|rr| ((rr as f64 + 999.0) / 1000.0).ceil() as usize);
-    let fps = SessionGraphics::paced_fps(
-        world.get_resource::<SessionGraphics>(),
-        world.resource::<AppConfig>(),
-        refresh_hz,
-    ) as f64;
+    let fps = world.resource::<AppConfig>().paced_fps(refresh_hz) as f64;
     let scene_threads = world.resource::<AppConfig>().scene_threads;
     let mut loop_schedule = world.resource_mut::<SceneLoopSchedule>();
     let mut schedule = std::mem::take(&mut loop_schedule.schedule);
@@ -2240,6 +2262,10 @@ mod dispatch_dt_tests {
     }
 }
 
+/// Advance this scene by a fixed interval per dispatch during offline capture.
+#[derive(Component)]
+pub struct FixedCaptureClock;
+
 fn send_scene_updates(
     mut scenes: Query<(
         Entity,
@@ -2248,6 +2274,7 @@ fn send_scene_updates(
         Has<SuperUserScene>,
         Option<&mut scene_traffic::SceneTraffic>,
         Option<&SceneMessagesDelivered>,
+        Has<FixedCaptureClock>,
     )>,
     mut updates: ResMut<SceneUpdates>,
     time: Res<Time>,
@@ -2320,7 +2347,7 @@ fn send_scene_updates(
             .0
             .iter()
             .map(|(hash, (addr, _))| {
-                realm_info.room = Some(common::util::redact_access_token(addr));
+                realm_info.room = Some(common::scrub::credentials(addr).into_owned());
                 realm_info.is_connected_scene_room = Some(true);
                 // the realm this scene is in, which an orchestrated engine is told per scene —
                 // it is in none itself, so its own name is no answer for any of them
@@ -2344,7 +2371,7 @@ fn send_scene_updates(
         .pop_front()
         .is_some_and(|queued| queued.due_on_backlog);
 
-    let (_, mut context, scene_transform, is_super, traffic, delivered) =
+    let (_, mut context, scene_transform, is_super, traffic, delivered, capture) =
         scenes.get_mut(ent).unwrap();
 
     // only live scenes are queued, so this only fails if the scene broke this frame
@@ -2490,7 +2517,11 @@ fn send_scene_updates(
     // add engine info, only for the scene actually being sent
     buf.clear();
     DclWriter::new(buf).write(&PbEngineInfo {
-        frame_number: engine_info.frame.0,
+        frame_number: if capture {
+            context.tick_number
+        } else {
+            engine_info.frame.0
+        },
         total_runtime: context.total_runtime as f32,
         tick_number: context.tick_number,
         scene_hidden: engine_info.scene_hidden(),
@@ -2513,7 +2544,12 @@ fn send_scene_updates(
     };
 
     let now = time.elapsed_secs_f64();
-    let dt = dispatch_dt(context.tick_number, context.last_sent, now);
+    let dt = if capture && context.tick_number > SCENE_FIRST_DISPATCH_TICK {
+        // The guest clock advances independently of asset I/O.
+        1.0 / 30.0
+    } else {
+        dispatch_dt(context.tick_number, context.last_sent, now)
+    };
 
     let crdt = context.crdt_store.take_updates();
     if let Some(mut traffic) = traffic {
@@ -2552,6 +2588,7 @@ fn receive_scene_updates(
     mut toaster: Toaster,
     mut snapshot_events: EventWriter<CrdtSnapshotEvent>,
     mut entity_allocated_events: EventWriter<EntityAllocatedEvent>,
+    mut profile_events: EventWriter<SceneProfileEvent>,
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
 ) {
     loop {
@@ -2569,6 +2606,13 @@ fn receive_scene_updates(
                     entity_allocated_events.write(EntityAllocatedEvent {
                         scene_entity: scene_id.0,
                         results,
+                    });
+                    None
+                }
+                SceneResponse::Profile(profile) => {
+                    profile_events.write(SceneProfileEvent {
+                        scene_entity: scene_id.0,
+                        profile,
                     });
                     None
                 }
@@ -2594,7 +2638,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::CompareSnapshot(compare) => {
                     debug!("[{scene_id:?}] requested snapshot");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,
@@ -2702,7 +2750,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::ImmediateRpcCall(call) => {
                     debug!("[{scene_id:?}] immediate rpc: {call:?}");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,

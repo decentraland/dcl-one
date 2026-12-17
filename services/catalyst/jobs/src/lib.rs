@@ -13,9 +13,16 @@
 //! a Postgres session advisory lock named after it ([`Leases`]), stands by
 //! polling for the lock while another process holds it, and is cancelled and
 //! sent back to standby when the lease connection is lost. A process built
-//! with [`Jobs::with_fleet_jobs`] false stands every fleet-wide job down (an
-//! API replica); one built with [`Jobs::new`] and no leases (tests, a node
-//! that never runs a second process) runs them unconditionally.
+//! with [`Jobs::with_fleet_jobs`] false stands fleet-wide jobs down unless
+//! [`Jobs::with_standby_jobs`] explicitly enables their leases or the
+//! operation allows every configured replica to contend. With leases
+//! disabled, fleet-enabled processes run their shared jobs without a
+//! fence. Database-only work explicitly open to every configured replica
+//! runs on each of them, including API-only processes.
+//!
+//! Separate notification and expiry dispatchers run handlers registered with
+//! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
+//! rules as an independent periodic job.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
 //! cancellation point. Every lease statement and the keeper's wait for the
@@ -32,8 +39,13 @@
 //! call, a blob) cannot be made atomic with the check and keep their own
 //! guard (a durable claim on the row, a compare against a value read).
 
+mod dispatch;
+pub mod file_maintenance;
 mod instrumentation;
+pub mod shared_cache;
+mod wake;
 pub use instrumentation::FAMILIES;
+pub use wake::notify;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -52,7 +64,7 @@ pub enum JobState {
     Running,
     /// A fleet-wide job waiting for its lease: another process holds it.
     Standby,
-    /// A fleet-wide job in a process that runs no fleet jobs.
+    /// A fleet-wide job this process is ineligible to run.
     StoodDown,
     Finished,
     Failed,
@@ -73,6 +85,12 @@ pub struct JobReport {
 
 #[derive(Default)]
 struct Trace {
+    // A healthy standby poll clears a lease error independently of pass errors.
+    lease_error: Option<String>,
+    // An operation keeps its history across ownership changes. The parent
+    // only reports pass errors from the current lease.
+    awaiting_first_pass: bool,
+    progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,
     state: Option<JobState>,
@@ -236,6 +254,15 @@ impl LeaseControl {
     }
 }
 
+/// [`Fence::check`] when there is a fence; `None` (no leases, or a caller
+/// outside a leased job) checks nothing.
+pub async fn check_fence(fence: Option<&Fence>, tx: &mut PgConnection) -> Result<(), FenceError> {
+    match fence {
+        Some(fence) => fence.check(tx).await,
+        None => Ok(()),
+    }
+}
+
 impl JobContext {
     /// The lease this body runs under, when the job is leased and this
     /// process has leases.
@@ -249,10 +276,7 @@ impl JobContext {
     /// statement of a transaction that writes. Without leases (tests, a node
     /// that never runs a second process) there is nothing to check.
     pub async fn check_fence(&self, tx: &mut PgConnection) -> Result<(), FenceError> {
-        match self.fence() {
-            Some(fence) => fence.check(tx).await,
-            None => Ok(()),
-        }
+        check_fence(self.fence(), tx).await
     }
 
     pub fn lease(&self) -> Option<&LeaseControl> {
@@ -261,7 +285,9 @@ impl JobContext {
 
     /// One line of where the job is; replaces the previous one.
     pub fn progress(&self, msg: impl Into<String>) {
-        self.trace.lock().progress = Some(msg.into());
+        let mut trace = self.trace.lock();
+        trace.progress_version = trace.progress_version.wrapping_add(1);
+        trace.progress = Some(msg.into());
     }
 
     /// The most recent error the job survived (a stream reconnect, a failed cycle).
@@ -310,8 +336,15 @@ pub struct Jobs {
     leases: Option<Arc<Leases>>,
     /// The lease names this process spawned jobs under.
     leased: Mutex<Vec<String>>,
+    nested_parents: Mutex<HashMap<String, String>>,
     fleet_jobs: bool,
+    standby_jobs: &'static [&'static str],
     first_pass_now: bool,
+    wakes: wake::Wakes,
+    caches: Mutex<shared_cache::Caches>,
+    deliveries: Mutex<dispatch::Deliveries>,
+    files: Mutex<dispatch::FileOperations>,
+    expiries: Mutex<dispatch::Expiries>,
 }
 
 impl Default for Jobs {
@@ -327,9 +360,16 @@ impl Jobs {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: None,
             fleet_jobs: true,
+            standby_jobs: &[],
             first_pass_now: false,
+            wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
+            deliveries: Mutex::default(),
+            files: Mutex::default(),
+            expiries: Mutex::default(),
         }
     }
 
@@ -337,15 +377,23 @@ impl Jobs {
     /// `pool`'s database. Spawns the lease keeper as the job `job-leases`,
     /// so it must be called on the runtime.
     pub fn with_leases(pool: PgPool, settings: LeaseSettings) -> Self {
-        let leases = Arc::new(Leases::new(pool, settings));
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
         let jobs = Self {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: Some(leases.clone()),
             fleet_jobs: true,
+            standby_jobs: &[],
             first_pass_now: false,
-        };
+            wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
+            deliveries: Mutex::default(),
+            files: Mutex::default(),
+            expiries: Mutex::default(),
+        }
+        .with_wake_pool(pool);
         let keepalive = leases.settings.keepalive;
         jobs.spawn("job-leases", move |ctx| async move {
             loop {
@@ -359,10 +407,17 @@ impl Jobs {
         jobs
     }
 
-    /// `false`: every fleet-wide job stands down in this process (an API
-    /// replica). Per-process jobs are unaffected.
+    /// Disable general fleet work on an API replica. Explicit standby leases
+    /// and per-process jobs have their own eligibility.
     pub fn with_fleet_jobs(mut self, enabled: bool) -> Self {
         self.fleet_jobs = enabled;
+        self
+    }
+
+    /// A fleet-disabled replica can compete for these named jobs when using
+    /// real leases. The single-process, unleased fallback never applies here.
+    pub fn with_standby_jobs(mut self, names: &'static [&'static str]) -> Self {
+        self.standby_jobs = names;
         self
     }
 
@@ -401,6 +456,22 @@ impl Jobs {
 
     pub fn leases(&self) -> Option<&Arc<Leases>> {
         self.leases.as_ref()
+    }
+
+    /// Include a lease taken inside a job in startup collision checks without
+    /// registering another task. Only replicas eligible for the parent use it.
+    pub fn register_nested_lease(&self, parent: &str, name: &str) {
+        if self.leases.is_some() && self.eligible_for_lease(parent) {
+            self.leased.lock().push(name.to_owned());
+            self.nested_parents
+                .lock()
+                .insert(name.to_owned(), parent.to_owned());
+        }
+    }
+
+    /// The owning job of a lease acquired for one operation inside that job.
+    pub fn nested_lease_parent(&self, name: &str) -> Option<String> {
+        self.nested_parents.lock().get(name).cloned()
     }
 
     /// Fails when two leased jobs spawned so far have one lock key: they
@@ -534,17 +605,21 @@ impl Jobs {
         self.spawn_leased_boxed(name.into(), boxed_body(body))
     }
 
+    fn eligible_for_lease(&self, name: &str) -> bool {
+        self.fleet_jobs || (self.leases.is_some() && self.standby_jobs.contains(&name))
+    }
+
     fn spawn_leased_boxed(&self, name: String, mut body: JobBody) -> CancellationToken {
         let lease_name = name.clone();
         let leases = self.leases.clone();
-        let fleet_jobs = self.fleet_jobs;
-        if fleet_jobs && leases.is_some() {
+        let eligible = self.eligible_for_lease(&name);
+        if eligible && leases.is_some() {
             self.leased.lock().push(name.clone());
         }
         self.spawn_with_token(name, self.root.child_token(), true, move |ctx| async move {
-            if !fleet_jobs {
+            if !eligible {
                 ctx.set_state(Some(JobState::StoodDown));
-                ctx.progress("stood down: this process runs no fleet jobs");
+                ctx.progress("stood down: this process does not run this fleet job");
                 ctx.cancel.cancelled().await;
                 return Ok(());
             }
@@ -637,19 +712,70 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_periodic_boxed(name.into(), cfg, boxed_body(task))
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_boxed(name.into(), cfg, task, None)
+    }
+
+    /// Run a local pass with an adaptive delay. A permit posted during the
+    /// pass or the idle wait ends that wait once `interval` has elapsed since
+    /// the pass finished. Both waits stay outside the measured pass and
+    /// failures retain the active retry interval.
+    pub fn spawn_periodic_with_local_wake<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        interval: Duration,
+        wake: Arc<tokio::sync::Notify>,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        let name = name.into();
+        let mut cfg = PeriodicCfg::every(interval);
+        cfg.wake_min_gap = interval;
+        let task = Arc::new(tokio::sync::Mutex::new(boxed_body(task)));
+        self.spawn(name.clone(), move |ctx| {
+            run_periodic(ctx, name, cfg, task, None, Some(wake))
+        })
+    }
+
+    /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
+    pub fn spawn_periodic_at<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        start: tokio::time::Instant,
+        interval: Duration,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let mut ticks = tokio::time::interval_at(start, interval);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        self.spawn_periodic_boxed(
+            name.into(),
+            PeriodicCfg::every(interval),
+            fixed_periodic_body(interval, task),
+            Some(ticks),
+        )
     }
 
     fn spawn_periodic_boxed(
         &self,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
+        ticks: Option<tokio::time::Interval>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
+        let wake = self.subscribe(&cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
-        self.spawn(name, move |ctx| run_periodic(ctx, log_name, cfg, task))
+        self.spawn(name, move |ctx| {
+            run_periodic(ctx, log_name, cfg, task, ticks, wake)
+        })
     }
 
     /// [`Jobs::spawn_periodic`] under `parent` (see [`Jobs::spawn_scoped`]).
@@ -664,7 +790,8 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_periodic_scoped_boxed(parent, name.into(), cfg, boxed_body(task))
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_scoped_boxed(parent, name.into(), cfg, task)
     }
 
     fn spawn_periodic_scoped_boxed(
@@ -672,13 +799,14 @@ impl Jobs {
         parent: &JobContext,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
+        let wake = self.subscribe(&cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
         self.spawn_with_token(name, parent.cancel.child_token(), false, move |ctx| {
-            run_periodic(ctx, log_name, cfg, task)
+            run_periodic(ctx, log_name, cfg, task, None, wake)
         })
     }
 
@@ -695,6 +823,22 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_leased_boxed(name.into(), cfg, task)
+    }
+
+    /// A leased periodic job whose successful pass returns the delay before its next pass.
+    /// Startup, failed passes and lease handoff follow the same policy as a fixed schedule.
+    pub fn spawn_periodic_leased_with_delay<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        cfg: PeriodicCfg,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
         self.spawn_periodic_leased_boxed(name.into(), cfg, boxed_body(task))
     }
 
@@ -702,14 +846,28 @@ impl Jobs {
         &self,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
+        let wake = if self.eligible_for_lease(&name) {
+            self.subscribe(&cfg)
+        } else {
+            None
+        };
         self.spawn_leased_boxed(
             name,
-            boxed_body(move |ctx| run_periodic(ctx, log_name.clone(), cfg.clone(), task.clone())),
+            boxed_body(move |ctx| {
+                run_periodic(
+                    ctx,
+                    log_name.clone(),
+                    cfg.clone(),
+                    task.clone(),
+                    None,
+                    wake.clone(),
+                )
+            }),
         )
     }
 
@@ -769,23 +927,53 @@ impl Jobs {
     }
 }
 
-type JobFuture = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
-type JobBody = Box<dyn FnMut(JobContext) -> JobFuture + Send>;
+type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
+type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
+
+/// Record an independently timed operation inside another job without
+/// replacing the parent job's progress or error report.
+pub async fn measure_pass<T, E>(
+    name: &'static str,
+    pass: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let metrics = instrumentation::PeriodicJob::new(name);
+    let observation = metrics.begin();
+    let started = tokio::time::Instant::now();
+    let result = pass.await;
+    observation.finish(
+        if result.is_ok() { "success" } else { "error" },
+        started.elapsed(),
+    );
+    result
+}
 
 /// Erases a job body so the job machinery is compiled once, not per caller.
-fn boxed_body<F, Fut>(mut body: F) -> JobBody
+fn boxed_body<F, Fut, T>(mut body: F) -> JobBody<T>
+where
+    F: FnMut(JobContext) -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+{
+    Box::new(move |ctx| Box::pin(body(ctx)))
+}
+
+fn fixed_periodic_body<F, Fut>(interval: Duration, mut task: F) -> JobBody<Duration>
 where
     F: FnMut(JobContext) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    Box::new(move |ctx| Box::pin(body(ctx)))
+    boxed_body(move |ctx| {
+        let pass = task(ctx);
+        async move { pass.await.map(|()| interval) }
+    })
 }
 
 async fn run_periodic(
     ctx: JobContext,
     log_name: String,
     cfg: PeriodicCfg,
-    task: Arc<tokio::sync::Mutex<JobBody>>,
+    task: Arc<tokio::sync::Mutex<JobBody<Duration>>>,
+    mut ticks: Option<tokio::time::Interval>,
+    wake: Option<Arc<tokio::sync::Notify>>,
 ) -> anyhow::Result<()> {
     let metrics = instrumentation::PeriodicJob::new(&log_name);
     let first_delay = cfg.first_delay(&log_name);
@@ -794,7 +982,7 @@ async fn run_periodic(
         first_pass_in_ms = millis(first_delay),
         "periodic job armed"
     );
-    if !sleep_or_cancel(&ctx.cancel, first_delay).await {
+    if ticks.is_none() && !sleep_or_cancel(&ctx.cancel, first_delay).await {
         return Ok(());
     }
     tracing::info!(
@@ -805,8 +993,17 @@ async fn run_periodic(
     let mut pass: u64 = 0;
     let mut failures: u32 = 0;
     loop {
+        if let Some(ticks) = ticks.as_mut() {
+            tokio::select! { biased; _ = ctx.cancel.cancelled() => return Ok(()), _ = ticks.tick() => {} }
+        }
+        // This pass covers all hints received through its start, including
+        // those received in standby, during startup jitter or during backoff.
+        if let Some(signal) = &wake {
+            let _ = signal.notified().now_or_never();
+        }
         pass += 1;
         let started = tokio::time::Instant::now();
+        let version = ctx.trace.lock().progress_version;
         let observation = metrics.begin();
         let outcome = catch_panic(async {
             let fut = (task.lock().await)(ctx.clone());
@@ -817,18 +1014,25 @@ async fn run_periodic(
         let elapsed_ms = millis(elapsed);
         observation.finish(
             match &outcome {
-                Ok(Ok(())) => "success",
+                Ok(Ok(_)) => "success",
                 Ok(Err(_)) => "error",
                 Err(_) => "panic",
             },
             elapsed,
         );
         let wait = match outcome {
-            Ok(Ok(())) => {
+            Ok(Ok(next_delay)) => {
                 failures = 0;
                 tracing::debug!(job = %log_name, pass, elapsed_ms, "pass ok");
-                ctx.progress(format!("pass {pass} ok in {elapsed_ms} ms"));
-                cfg.interval
+                let mut trace = ctx.trace.lock();
+                let detail = (trace.progress_version != version)
+                    .then(|| trace.progress.take())
+                    .flatten();
+                trace.progress = Some(match detail {
+                    Some(detail) => format!("pass {pass} ok in {elapsed_ms} ms: {detail}"),
+                    None => format!("pass {pass} ok in {elapsed_ms} ms"),
+                });
+                next_delay
             }
             Ok(Err(err)) => {
                 failures += 1;
@@ -851,7 +1055,8 @@ async fn run_periodic(
             }
         };
         ctx.pass_done();
-        if !sleep_or_cancel(&ctx.cancel, wait).await {
+        let signal = wake.as_deref().filter(|_| failures == 0);
+        if ticks.is_none() && !wake::wait(&ctx.cancel, wait, signal, cfg.wake_min_gap).await {
             return Ok(());
         }
     }
@@ -1786,6 +1991,8 @@ pub struct PeriodicCfg {
     /// After a failed pass wait `interval`, then double per consecutive
     /// failure up to this cap; `None` keeps the plain interval.
     pub error_backoff_max: Option<Duration>,
+    wake_topics: Vec<&'static str>,
+    wake_min_gap: Duration,
 }
 
 impl PeriodicCfg {
@@ -1795,7 +2002,26 @@ impl PeriodicCfg {
             jitter: Duration::ZERO,
             run_on_start: true,
             error_backoff_max: None,
+            wake_topics: Vec::new(),
+            wake_min_gap: Duration::from_secs(1),
         }
+    }
+
+    /// After a successful pass, also run when a producer signals this topic.
+    /// Chain to subscribe to several topics. Bursts coalesce and the normal
+    /// startup, recovery timer and failure backoff remain in force.
+    pub fn with_wake(mut self, topic: &'static str) -> Self {
+        if !self.wake_topics.contains(&topic) {
+            self.wake_topics.push(topic);
+        }
+        self
+    }
+
+    /// Batch high-rate source changes. Limit early passes to four per
+    /// recovery interval. Low-volume queues keep the one-second default.
+    pub fn with_batched_wakes(mut self) -> Self {
+        self.wake_min_gap = (self.interval / 4).max(Duration::from_secs(1));
+        self
     }
 
     pub fn with_jitter(mut self, jitter: Duration) -> Self {
@@ -1923,6 +2149,21 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+    #[tokio::test]
+    async fn nested_lease_uses_parent_eligibility_for_the_startup_check() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool, LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["parent"]);
+        jobs.register_nested_lease("other", "skipped");
+        jobs.register_nested_lease("parent", "nested");
+        assert_eq!(*jobs.leased.lock(), ["nested"]);
+        jobs.verify_lease_names().await.unwrap();
+        jobs.shutdown(Duration::from_secs(5)).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn jobs_report_progress_and_stop_under_one_deadline() {
         let jobs = Jobs::new();
@@ -2033,6 +2274,61 @@ mod tests {
             stamps.push(rx.recv().await.expect("the loop must keep firing"));
         }
         stamps.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn aligned_periodic_jobs_rejoin_the_schedule_after_a_slow_pass() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let start = tokio::time::Instant::now();
+        let interval = Duration::from_secs(5);
+        for (name, delay) in [("slow", Duration::from_secs(7)), ("fast", Duration::ZERO)] {
+            let tx = tx.clone();
+            let mut first = true;
+            jobs.spawn_periodic_at(name, start, interval, move |_| {
+                let tx = tx.clone();
+                let slow = std::mem::take(&mut first);
+                async move {
+                    tx.send((name, start.elapsed())).unwrap();
+                    if slow {
+                        tokio::time::sleep(delay).await;
+                    }
+                    Ok(())
+                }
+            });
+        }
+        let mut aligned = Vec::new();
+        for _ in 0..6 {
+            let (name, elapsed) = rx.recv().await.unwrap();
+            if elapsed == 2 * interval {
+                aligned.push(name);
+            }
+        }
+        aligned.sort_unstable();
+        assert_eq!(aligned, ["fast", "slow"]);
+        jobs.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_wake_keeps_idle_time_outside_completed_passes() {
+        let jobs = Jobs::new();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let idle = Duration::from_secs(60);
+        let active = Duration::from_millis(500);
+        let (tx, mut rx) = unbounded_channel();
+        jobs.spawn_periodic_with_local_wake("socket", active, wake.clone(), move |_| {
+            tx.send(tokio::time::Instant::now()).unwrap();
+            std::future::ready(Ok(idle))
+        });
+        let first = rx.recv().await.unwrap();
+        assert_eq!(jobs.report()[0].passes, 1);
+        let second = rx.recv().await.unwrap();
+        assert_eq!(second - first, idle);
+        wake.notify_one();
+        let third = rx.recv().await.unwrap();
+        assert_eq!(third - second, active);
+        assert_eq!(jobs.report()[0].passes, 3);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -2167,6 +2463,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn leased_sweep_uses_its_success_delay_and_the_configured_error_delay() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let mut passes = 0;
+        jobs.spawn_periodic_leased_with_delay(
+            "sweep",
+            PeriodicCfg::every(Duration::from_secs(5)),
+            move |_ctx| {
+                passes += 1;
+                tx.send(tokio::time::Instant::now()).unwrap();
+                let result = match passes {
+                    1 => Ok(Duration::from_secs(30)),
+                    2 => Ok(Duration::from_secs(1)),
+                    _ => Err(anyhow::anyhow!("database unavailable")),
+                };
+                std::future::ready(result)
+            },
+        );
+        assert_eq!(gaps(&mut rx, 4).await, [30, 1, 5].map(Duration::from_secs));
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn periodic_failures_back_off_doubling_to_the_cap_and_reset_on_success() {
         let jobs = Jobs::new();
         let (tx, mut rx) = unbounded_channel();
@@ -2268,7 +2587,17 @@ mod lease_tests {
         LeaseSettings {
             namespace: format!("test-{namespace}-{}", uuid::Uuid::new_v4().simple()),
             poll: Duration::from_millis(100),
-            keepalive: Duration::from_millis(100),
+            keepalive: Duration::from_secs(3),
+        }
+    }
+
+    /// These tests do not wait for the keeper or a SQL timeout. Allow a cold
+    /// connection time to open on a loaded runner, while bounding a stalled
+    /// lease statement to 30 seconds.
+    fn unhurried(namespace: &str) -> LeaseSettings {
+        LeaseSettings {
+            keepalive: Duration::from_secs(30),
+            ..settings(namespace)
         }
     }
 
@@ -2322,16 +2651,8 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        // The keeper waits one keepalive before its first check, so with a
-        // keepalive far beyond the 10 s `wait_until` bound it never checks
-        // during this test, and no lease statement or connect can time out
-        // under CI load. The lease-loss path is covered by the keeper tests
-        // below.
-        const KEEPALIVE_BEYOND_THE_WAITS: Duration = Duration::from_secs(300);
-        let settings = LeaseSettings {
-            keepalive: KEEPALIVE_BEYOND_THE_WAITS,
-            ..settings("failover")
-        };
+        // The lease-loss path is covered by the keeper tests below.
+        let settings = unhurried("failover");
         let a = Jobs::with_leases(pool.clone(), settings.clone());
         let b = Jobs::with_leases(pool.clone(), settings.clone());
         let (runs_a, runs_b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -2368,6 +2689,50 @@ mod lease_tests {
         assert_eq!(b.leases().unwrap().held(), vec!["tick".to_string()]);
         let aborted = b.shutdown(Duration::from_secs(5)).await;
         assert!(aborted.is_empty(), "{aborted:?}");
+    }
+
+    #[tokio::test]
+    async fn only_the_lease_owner_responds_to_wakes_and_takeover_checks_for_missed_work() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let settings = unhurried("wake");
+        let owner = Jobs::with_leases(pool.clone(), settings.clone());
+        let standby = Jobs::with_leases(pool.clone(), settings);
+        let cfg = PeriodicCfg::every(Duration::from_secs(600)).with_wake("test_committed");
+        // Complete LISTEN and its initial catch-up before measuring passes.
+        for jobs in [&owner, &standby] {
+            let ready = jobs.subscribe(&cfg).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), ready.notified())
+                .await
+                .expect("listener registration");
+        }
+        let published = Arc::new(AtomicUsize::new(1));
+        let start = |jobs: &Jobs| {
+            let seen = Arc::new(AtomicUsize::new(0));
+            let saved = seen.clone();
+            let published = published.clone();
+            jobs.spawn_periodic_leased("consumer", cfg.clone(), move |_| {
+                saved.store(published.load(Ordering::SeqCst), Ordering::SeqCst);
+                std::future::ready(Ok(()))
+            });
+            seen
+        };
+        let a = start(&owner);
+        wait_until("initial pass", || a.load(Ordering::SeqCst) == 1).await;
+        let b = start(&standby);
+        wait_until("standby", || {
+            state_of(&standby, "consumer") == Some(JobState::Standby)
+        })
+        .await;
+        published.store(2, Ordering::SeqCst);
+        notify(&pool, "test_committed").await;
+        wait_until("owner woke", || a.load(Ordering::SeqCst) == 2).await;
+        assert_eq!(b.load(Ordering::SeqCst), 0);
+        published.store(3, Ordering::SeqCst);
+        assert!(owner.shutdown(Duration::from_secs(5)).await.is_empty());
+        wait_until("catch-up after handoff", || b.load(Ordering::SeqCst) == 3).await;
+        assert!(standby.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]
@@ -2428,7 +2793,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("visible")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("visible")));
         let guard = leases
             .try_acquire("sync")
             .await
@@ -2457,7 +2822,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("dberror")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("dberror")));
         let guard = leases
             .try_acquire("name")
             .await
@@ -2492,7 +2857,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("fatal")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("fatal")));
         let guard = leases
             .try_acquire("name")
             .await
@@ -2607,14 +2972,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        // Every lease statement here (each session's connect included) runs
-        // under the keepalive bound, and nothing here waits on it: on a
-        // loaded runner the 100 ms one timed the second session's connect
-        // out. A bound beyond any CI stall keeps the test on the guard.
-        let settings = LeaseSettings {
-            keepalive: Duration::from_secs(30),
-            ..settings("overlap")
-        };
+        let settings = unhurried("overlap");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let (first, second) = tokio::join!(leases.try_acquire("name"), leases.try_acquire("name"));
         let guards: Vec<LeaseGuard> = [first.unwrap(), second.unwrap()]
@@ -2643,7 +3001,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("released")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("released")));
         let a = leases
             .try_acquire("name")
             .await
@@ -2744,7 +3102,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("retry");
+        let settings = unhurried("retry");
         let jobs = Jobs::with_leases(pool.clone(), settings.clone());
         let runs = Arc::new(AtomicUsize::new(0));
         jobs.spawn_leased("flaky", {
@@ -2784,7 +3142,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("panic");
+        let settings = unhurried("panic");
         let jobs = Jobs::with_leases(pool.clone(), settings.clone());
         let runs = Arc::new(AtomicUsize::new(0));
         let starts = Arc::new(Mutex::new(Vec::new()));
@@ -2834,7 +3192,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let jobs = Jobs::with_leases(pool.clone(), settings("panic-sync"));
+        let jobs = Jobs::with_leases(pool.clone(), unhurried("panic-sync"));
         let runs = Arc::new(AtomicUsize::new(0));
         jobs.spawn_leased("panicky-sync", {
             let runs = runs.clone();
@@ -2917,8 +3275,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let jobs = Jobs::with_leases(pool.clone(), settings("busy-idle"));
-        let leases = jobs.leases().unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("busy-idle")));
         leases
             .try_acquire("x")
             .await
@@ -2928,17 +3285,22 @@ mod lease_tests {
             .await;
         let pid = leases.backend_pid().await.expect("connected");
 
-        // The keeper times out on the session several times, with no lease to lose.
+        // The keeper times out on the session several times, with no lease to
+        // lose. Only its wait for the session runs on the paused clock.
         let busy = leases.conn.lock().await;
-        tokio::time::sleep(leases.settings.keepalive * 5).await;
+        tokio::time::pause();
+        for _ in 0..5 {
+            let before = tokio::time::Instant::now();
+            leases.keepalive_once().await;
+            assert!(before.elapsed() >= leases.settings.keepalive);
+        }
+        tokio::time::resume();
         drop(busy);
 
         let held = leases.try_acquire("y").await.unwrap().expect("free lease");
         assert_eq!(leases.backend_pid().await, Some(pid), "the session is kept");
         assert!(!held.lost().is_cancelled());
         held.release().await;
-        let aborted = jobs.shutdown(Duration::from_secs(5)).await;
-        assert!(aborted.is_empty(), "{aborted:?}");
     }
 
     #[tokio::test]
@@ -2946,11 +3308,13 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("busy-race");
+        let settings = unhurried("busy-race");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let held = leases.try_acquire("a").await.unwrap().expect("free lease");
 
-        // A call holds the session past the keepalive.
+        // A call holds the session past the keepalive. Only the keeper's wait
+        // for the session runs on the paused clock: the hook resumes it before
+        // any statement, which the server bounds in real time.
         let (free_tx, free_rx) = tokio::sync::oneshot::channel::<()>();
         let (busy_tx, busy_rx) = tokio::sync::oneshot::channel::<()>();
         let holder = tokio::spawn({
@@ -2967,12 +3331,14 @@ mod lease_tests {
         *leases.between_lose_and_mark.lock() = Some(Box::pin({
             let leases = leases.clone();
             async move {
+                tokio::time::resume();
                 free_tx.send(()).unwrap();
                 holder.await.unwrap();
                 let x = leases.try_acquire("x").await.unwrap().expect("free lease");
                 let _ = x_tx.send(x);
             }
         }));
+        tokio::time::pause();
         leases.keepalive_once().await;
         assert!(held.lost().is_cancelled());
         let x = x_rx.await.unwrap();
@@ -3064,11 +3430,20 @@ mod lease_tests {
             .connect_with(options.host("127.0.0.1").port(port))
             .await
             .unwrap();
-        let leases = Arc::new(Leases::new(relayed, settings("silent")));
+        let settings = unhurried("silent");
+        let leases = Arc::new(Leases::new(relayed, settings.clone()));
         let held = leases.try_acquire("a").await.unwrap().expect("free lease");
 
+        // Silent, the relay never answers: the statement ends only at the
+        // client's bound, which the paused clock reaches without waiting it out.
         frozen.store(true, Ordering::SeqCst);
-        let polled = tokio::time::timeout(Duration::from_secs(5), leases.try_acquire("b")).await;
+        tokio::time::pause();
+        let polled = tokio::time::timeout(
+            settings.keepalive + Duration::from_secs(1),
+            leases.try_acquire("b"),
+        )
+        .await;
+        tokio::time::resume();
         assert!(
             matches!(polled, Ok(Err(_))),
             "the lock statement must fail within the keepalive"
@@ -3132,7 +3507,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("missing");
+        let settings = unhurried("missing");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let a = leases.try_acquire("a").await.unwrap().expect("free lease");
         let b = leases.try_acquire("b").await.unwrap().expect("free lease");
@@ -3178,7 +3553,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("moved")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("moved")));
         let held = leases.try_acquire("a").await.unwrap().expect("free lease");
         for holding in leases.held.lock().values_mut() {
             holding.backend_pid += 1;
@@ -3209,7 +3584,7 @@ mod lease_tests {
             return;
         };
         let (first, second) = colliding_names(&pool).await;
-        let settings = settings("collision");
+        let settings = unhurried("collision");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let held = leases.try_acquire(&first).await.unwrap().expect("free");
         for _ in 0..2 {
@@ -3383,7 +3758,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(8).await else {
             return;
         };
-        let settings = settings("fenced");
+        let settings = unhurried("fenced");
         let old = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let stale = old.try_acquire("job").await.unwrap().expect("free");
         let mut tx = pool.begin().await.unwrap();
@@ -3540,7 +3915,7 @@ mod lease_tests {
                 }
             }
         };
-        let leased = Jobs::with_leases(pool.clone(), settings("body"));
+        let leased = Jobs::with_leases(pool.clone(), unhurried("body"));
         leased.spawn_leased("job", body(pool.clone(), tx.clone()));
         assert_eq!(rx.recv().await, Some((Some(1), true)));
         leased.shutdown(Duration::from_secs(5)).await;
@@ -3551,12 +3926,132 @@ mod lease_tests {
         unleased.shutdown(Duration::from_secs(5)).await;
     }
 
+    /// Two instances over one database, each with its own registry and lease
+    /// session. The first loses its lease session in the middle of a pass
+    /// (after its read, before its write) and has not noticed; the second
+    /// takes the lease and commits. The first pass's write is then refused,
+    /// so what stands is the second instance's.
+    #[tokio::test]
+    async fn a_pass_whose_lease_session_died_mid_pass_writes_nothing_after_the_takeover() {
+        let Some(pool) = catalyst_db::scratch::pool(8).await else {
+            return;
+        };
+        // Beyond the test, so the first instance's keeper never notices.
+        let settings = LeaseSettings {
+            keepalive: Duration::from_secs(300),
+            ..settings("takeover")
+        };
+        let table = format!("ops.lease_takeover_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TABLE {table} (writer text NOT NULL, writes integer NOT NULL)"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} VALUES ('nobody', 0)"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        #[derive(Debug, PartialEq)]
+        enum Step {
+            Read,
+            Committed,
+            Refused,
+        }
+        // One pass: read, wait for `gate`, then write and check the fence.
+        let pass = |writer: &'static str,
+                    gate: Arc<tokio::sync::Notify>,
+                    steps: tokio::sync::mpsc::UnboundedSender<Step>| {
+            let (pool, table) = (pool.clone(), table.clone());
+            move |ctx: JobContext| {
+                let (pool, table, gate, steps) =
+                    (pool.clone(), table.clone(), gate.clone(), steps.clone());
+                async move {
+                    let _read: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT writes FROM {table}"
+                    )))
+                    .fetch_one(&pool)
+                    .await?;
+                    let _ = steps.send(Step::Read);
+                    gate.notified().await;
+                    let mut tx = pool.begin().await?;
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "UPDATE {table} SET writer = $1, writes = writes + 1"
+                    )))
+                    .bind(writer)
+                    .execute(&mut *tx)
+                    .await?;
+                    match ctx.check_fence(&mut tx).await {
+                        Ok(()) => {
+                            tx.commit().await?;
+                            let _ = steps.send(Step::Committed);
+                        }
+                        Err(refused) => {
+                            assert!(refused.is_fenced(), "{refused}");
+                            let _ = steps.send(Step::Refused);
+                        }
+                    }
+                    ctx.cancel.cancelled().await;
+                    Ok(())
+                }
+            }
+        };
+
+        let first = Jobs::with_leases(pool.clone(), settings.clone());
+        let (first_gate, (first_tx, mut first_steps)) = (
+            Arc::new(tokio::sync::Notify::new()),
+            tokio::sync::mpsc::unbounded_channel(),
+        );
+        first.spawn_leased("pass", pass("first", first_gate.clone(), first_tx));
+        assert_eq!(first_steps.recv().await, Some(Step::Read));
+
+        end_session_silently(&pool, first.leases().unwrap()).await;
+
+        let second = Jobs::with_leases(pool.clone(), settings.clone());
+        let (second_gate, (second_tx, mut second_steps)) = (
+            Arc::new(tokio::sync::Notify::new()),
+            tokio::sync::mpsc::unbounded_channel(),
+        );
+        second_gate.notify_one();
+        second.spawn_leased("pass", pass("second", second_gate, second_tx));
+        assert_eq!(second_steps.recv().await, Some(Step::Read));
+        assert_eq!(second_steps.recv().await, Some(Step::Committed));
+
+        first_gate.notify_one();
+        assert_eq!(first_steps.recv().await, Some(Step::Refused));
+        let stands: (String, i32) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT writer, writes FROM {table}"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stands, ("second".to_string(), 1));
+        let generation: i64 = sqlx::query_scalar(
+            "SELECT generation FROM ops.job_lease_fence WHERE namespace = $1 AND name = 'pass'",
+        )
+        .bind(&settings.namespace)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(generation, 2, "one claim per instance");
+
+        first.shutdown(Duration::from_secs(5)).await;
+        second.shutdown(Duration::from_secs(5)).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn unfenced_leases_claim_nothing_and_their_fence_accepts_nothing() {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("unfenced");
+        let settings = unhurried("unfenced");
         let leases = Arc::new(Leases::unfenced(pool.clone(), settings.clone()));
         let held = leases.try_acquire("job").await.unwrap().expect("free");
         assert_eq!(held.fence().generation(), 0);

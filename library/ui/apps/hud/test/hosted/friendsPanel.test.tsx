@@ -6,7 +6,7 @@ import { FriendsPanel } from '../../features/friends/FriendsPanel'
 import { useEngineSession, type EngineSession } from '../../features/session/useEngineSession'
 import { enterAsGuest, FakeDriver, renderSettled, type Harness } from '../harness'
 
-// the bar draws the Shop panel where the host runs the in-world Shop
+// the bar's Shop opens the in-world Shop page where the host runs it, not a panel beside the bar
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), IN_WORLD_SHOP: true }))
 // the Map button shows the minimap, which reads the map's layers and the place under the player
 vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
@@ -46,7 +46,6 @@ const friendsPanel = (): HTMLElement | null => screen.queryByRole('tablist', { n
 const RAIL_PANELS: [string, string][] = [
   ['Me', 'Me'],
   ['Discover', 'Discover'],
-  ['Shop', 'Shop'],
   ['System', 'System'],
   ['Volume', 'Volume'],
   ['Camera', 'Camera'],
@@ -89,7 +88,7 @@ describe('friends panel beside the bar', () => {
   it.each([
     ['Notifications', 'notifications'],
     ['Emotes', 'emotes'],
-    ['Skybox', 'skybox'],
+    ['Backpack', 'backpack'],
     ['Chat', 'chat']
   ] as const)('%s, pressed with the Friends panel open, closes it and opens its own panel', async (button, slice) => {
     const h = await barWithFriends()
@@ -100,14 +99,14 @@ describe('friends panel beside the bar', () => {
     expect(h.session()[slice].open).toBe(true)
   })
 
-  it('Chat, pressed while the scene left the chat open behind the Friends panel, closes both', async () => {
+  it('Chat, pressed while the chat is open behind the Friends panel, closes the panel and shows the chat', async () => {
     const h = await barWithFriends()
-    await press('Friends')
     h.driver.emit({ kind: 'chatVisibility', open: true })
+    await press('Friends')
     expect(h.session().chat.open).toBe(true)
     expect(h.session().friends.open).toBe(true)
     await press('Chat')
-    expect(h.session().chat.open).toBe(false)
+    expect(h.session().chat.open).toBe(true)
     expect(h.session().friends.open).toBe(false)
   })
 

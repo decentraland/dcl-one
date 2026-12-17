@@ -6,10 +6,15 @@
 import type { AuthIdentity } from "@web-core/auth/identity";
 import type { ShellShopWallet } from "@play/shell/shop/purchase";
 import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
+import { registerBoundSender, registerBoundSigner, typedDataSnapshot, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
+import { isEthereumChain, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
+import { boundKind, checkSigningIntent, type BidIntent } from "@shop/market/lib/signingIntent";
 
+import { landChainId } from "../shop/land-chain";
 import { magicSigningKeyFor } from "./magic-session";
 import { signInKindFor, type SignInKind } from "./signin-kind";
 import { getThirdwebSession, type ThirdwebSession } from "./thirdweb/session";
+import type { ManagedTypedDataCheck } from "./managed-typed-data";
 import { signTypedData } from "./typed-data";
 import { hasWallet, walletProvider, WalletError, type Eip1193Provider } from "./wallet";
 
@@ -65,14 +70,62 @@ export function browserProvider(): Eip1193Provider | null {
 
 type TypedData = Parameters<typeof signTypedData>[0];
 
+/** Sends one step of a confirmed Ethereum purchase for `account` (`features/shop/market/ethereum/sender.ts`). */
+export type EthereumSend = (account: string, tx: SendRequest, intent: ConfirmedIntent<EthereumPurchaseIntent>, step: SendStep, live: () => boolean) => Promise<string>;
+
+// Unless the host hands it a sender, the in-app wallet sends nothing: only the web Shop's host does
+// (routes/shop/host.tsx), so the in-world Shop, /play and the creators' pages never send a purchase on Ethereum.
+const noSend: EthereumSend = async () => {
+  throw new WalletError("The in-app wallet does not send purchases on Ethereum here.", 4200);
+};
+
+/** Signs `account`'s confirmed offer on a token on Ethereum (`features/shop/market/ethereum/offerSigner.ts`). */
+export type EthereumOfferSign = (account: string, typedData: unknown, intent: BidIntent) => Promise<string>;
+
+const noOffer: EthereumOfferSign = async () => {
+  throw new WalletError("The in-app wallet does not sign offers on Ethereum here.", 4200);
+};
+
+// One check for the page, so the collections it confirms are remembered across the providers it hands out. It loads on
+// the first signature: the contract tables it reads stay out of the pages that never sign.
+let pageCheck: Promise<ManagedTypedDataCheck> | null = null;
+const managedCheck: ManagedTypedDataCheck = async (typedData) => {
+  pageCheck ??= import("./managed-typed-data").then(
+    (module) => module.managedTypedDataCheck(),
+    (error: unknown) => {
+      pageCheck = null;
+      throw error;
+    },
+  );
+  return (await pageCheck)(typedData);
+};
+
 /**
  * The managed (in-app) wallet as the Shop's signing seam: it names its account and signs EIP-712 data
  * through the in-app signer, which is all the relayed rails (credits, approvals) ask of it. It holds
  * no gas and sends nothing itself, so every other request is refused; reads go over the Shop's RPC.
+ * Nothing asks the account before it signs, so `check` decides what it signs: Decentraland's contracts
+ * on Polygon (`managed-typed-data.ts`). A trade or an NFT transfer moves the account's assets on terms
+ * only its screen knows, so it is signed only through the screen's confirmed intent
+ * (`@shop/market/lib/intentProvider`), never on a plain request. Likewise it sends nothing on a plain request: a
+ * purchase on Ethereum paid from the account's own ETH and MANA is sent only through the screen's confirmed intent, by
+ * `send`, a step at a time, which the host hands it (none: it sends nothing). And an offer on a token there is signed only
+ * by `signOffer`, with a check of its own: `check` takes nothing on Ethereum, so nothing else is ever signed there.
  */
-export function managedShopProvider(account: string, sign: (typedData: TypedData, from: string) => Promise<string> = signTypedData): Eip1193Provider {
+export function managedShopProvider(
+  account: string,
+  sign: (typedData: TypedData, from: string) => Promise<string> = signTypedData,
+  check: ManagedTypedDataCheck = managedCheck,
+  send: EthereumSend = noSend,
+  signOffer: EthereumOfferSign = noOffer,
+): Eip1193Provider {
   const self = account.toLowerCase();
-  return {
+  const signChecked = async (from: unknown, typed: unknown): Promise<string> => {
+    if (typeof from !== "string" || from.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
+    await check(typed);
+    return sign(typed as TypedData, self);
+  };
+  const provider: Eip1193Provider = {
     async request({ method, params }) {
       switch (method) {
         case "eth_accounts":
@@ -80,14 +133,42 @@ export function managedShopProvider(account: string, sign: (typedData: TypedData
           return [self];
         case "eth_signTypedData_v4": {
           const [from, data] = (params ?? []) as [string, unknown];
-          if (typeof from !== "string" || from.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
-          return sign((typeof data === "string" ? JSON.parse(data) : data) as TypedData, self);
+          // One private copy, checked and then signed: a caller still holding the object can't change it in between.
+          const typed = typedDataSnapshot(data);
+          if (typed === null || typeof typed !== "object") throw new WalletError("The in-app wallet signs only EIP-712 typed data.", 4100);
+          if (boundKind(typed) !== null) throw new WalletError("The in-app wallet signs this only for what you confirmed.", 4100);
+          return signChecked(from, typed);
         }
         default:
           throw new WalletError(`The in-app wallet does not support ${method}.`, 4200);
       }
     },
   };
+  registerBoundSigner(provider, async (from, typed, intent) => {
+    // Checked again here, by the signer: the intent is the screen's, the typed data the builder's.
+    checkSigningIntent(intent, typed);
+    if (intent.account.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
+    if (intent.kind === "bid" && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent);
+    return signChecked(from, typed);
+  });
+  registerBoundSender(
+    provider,
+    async (tx, intent, step, live) => {
+      if (intent.account.toLowerCase() !== self || tx.from.toLowerCase() !== self) throw new WalletError("The in-app wallet sends only for its own account.", 4100);
+      return send(self, tx, intent, step, live);
+    },
+    () => landChainId() as EthereumChainId,
+  );
+  return provider;
+}
+
+/**
+ * Whether a managed (in-app) signer can sign for `account` on this page: its thirdweb session, or a recorded Magic
+ * sign-in whose signing key is here. The web Shop's host and the in-world Shop's wallet both read it.
+ */
+export function managedSignerFor(account: string): boolean {
+  if (inAppSessionFor(account)) return true;
+  return signInKindFor(account) === "managed" && !!magicSigningKeyFor(account);
 }
 
 /**
@@ -96,8 +177,8 @@ export function managedShopProvider(account: string, sign: (typedData: TypedData
  */
 export function playShopWallet(): ShellShopWallet {
   const kind = (account: string): WalletKind | null => {
-    if (inAppSessionFor(account)) return "managed";
-    if (signInKindFor(account) === "managed") return magicSigningKeyFor(account) ? "managed" : null;
+    if (managedSignerFor(account)) return "managed";
+    if (signInKindFor(account) === "managed") return null;
     return hasWallet() ? "web3" : null;
   };
   return {

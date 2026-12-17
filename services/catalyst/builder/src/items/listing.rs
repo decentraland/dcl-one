@@ -1,6 +1,7 @@
 //! The item reads as builder-server answers them: one item by id, the items
 //! of a collection (`getCollectionItems`), an address's items
-//! (`getAddressItems`) and every item (`getItems`, the committee's).
+//! (`getAddressItems`) and every item of a collection submitted for review
+//! (`getItems`, the committee's).
 //!
 //! A listing resolves the page's ids first, ordered by creation and id, with
 //! the total of what matched (counted also for a page past the last), and
@@ -89,17 +90,18 @@ pub(crate) async fn item(
     reached: Reached,
     full: bool,
 ) -> Result<FullItemOut, ApiError> {
-    let mut conn = store.pool.acquire().await?;
-    let view = chain_state::for_read(&mut conn, &store.clock, store.network.chain_id).await?;
+    let (mut tx, view) =
+        chain_state::read_catalogue(&store.pool, &store.clock, store.network.chain_id).await?;
     let row = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM {} WHERE i.id = $1",
         by_id_columns(),
         from(&view)
     )))
     .bind(id)
-    .fetch_optional(&mut *conn)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("Item not found"))?;
+    tx.commit().await?;
     row.withheld(&store.denylist)
         .out(&store.network, reached, full)
 }
@@ -126,10 +128,7 @@ pub(crate) async fn bodies(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut tx = store.pool.begin().await?;
-    sqlx::query("SET TRANSACTION READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::chain_index::catalogue::read_snapshot(&store.pool).await?;
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     let out = bodies_in(&mut tx, store, ids, reached, full, listing).await?;
     tx.commit().await?;
@@ -398,8 +397,8 @@ impl ItemsComponent {
         Ok(answer(&page, total, results))
     }
 
-    /// `GET /v1/items`: every item, at most [`EVERY_ITEM_CAP`], standard ones
-    /// first.
+    /// `GET /v1/items`: every item of a published collection, at most
+    /// [`EVERY_ITEM_CAP`], standard ones first.
     pub async fn every_item(
         &self,
         _committee: &OnCommittee,
@@ -410,11 +409,16 @@ impl ItemsComponent {
             offset: 0,
             page: None,
         };
+        let (chain_join, published) = chain_state::published_by_any_pass();
         let scope = |sql: &mut QueryBuilder<Postgres>| {
             sql.push(
                 "SELECT i.id, i.created_at, (c.third_party_id IS NOT NULL AND i.urn_suffix IS NOT NULL) AS tp \
-                 FROM builder.items i LEFT JOIN builder.collections c ON c.id = i.collection_id",
-            );
+                 FROM (SELECT c.* FROM builder.collections c ",
+            )
+            .push(chain_join)
+            .push(" WHERE ")
+            .push(published)
+            .push(" OFFSET 0) c JOIN builder.items i ON i.collection_id = c.id");
         };
         let (results, _) = listed(self, scope, &page, true, Some(listing)).await?;
         Ok(results)
