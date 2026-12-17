@@ -5,17 +5,19 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
-import { describe, expect, it, vi, type MockInstance } from "vitest";
+import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
-import { APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { APPROVAL_CONFIRMED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
+import { lookAtReceipt } from "../../market/components/useTxWatch";
+import { lookAtApproval, lookAtSale } from "../../market/purchase/lookAtPurchase";
 import LandTradeBuy from "./LandTradeBuy";
 import { ReviewEndedError } from "@shop/model/review";
 
@@ -24,6 +26,10 @@ vi.mock("../../market/purchase/executeOrder", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../market/purchase/executeOrder")>()),
   buyTradeWithMana: vi.fn(async () => `0x${"e".repeat(64)}`),
 }));
+
+/** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
+vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtSale: vi.fn(), lookAtApproval: vi.fn() }));
+vi.mock("../../market/components/useTxWatch", async (original) => ({ ...(await original<typeof import("../../market/components/useTxWatch")>()), lookAtReceipt: vi.fn() }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
@@ -62,7 +68,7 @@ async function buy(land?: typeof LAND) {
   render(
     <DemoShell demo={demo} path="/shop/lands">
       <QueryProbe />
-      <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => trade} land={land} onPending={onPending} />
+      <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => trade} land={land} onPending={onPending} watchMs={5} />
     </DemoShell>,
   );
   act(() => {
@@ -97,6 +103,55 @@ const saleStillConfirming = async (opts: { onSubmitted?: (hash: string) => void 
 };
 
 describe("LandTradeBuy", () => {
+  beforeEach(() => {
+    vi.mocked(buyTradeWithMana).mockClear();
+    for (const look of [lookAtSale, lookAtApproval, lookAtReceipt]) vi.mocked(look).mockReset().mockResolvedValue("waiting");
+  });
+
+  describe("while it is still confirming, keeps checking and moves on by itself", () => {
+    const APPROVAL = `0x${"a".repeat(64)}`;
+    const approvalStillConfirming = async () => {
+      throw new TxPendingError(APPROVAL, "The MANA approval");
+    };
+
+    it("a sale that confirms is a purchase completed", async () => {
+      vi.mocked(lookAtSale).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      await buy(LAND);
+      expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(screen.queryByTestId("order-pending")).toBeNull();
+      expect(vi.mocked(lookAtSale).mock.calls[0]!.slice(1)).toEqual([SALE, LAND, expect.stringMatching(new RegExp(BOOK.buyer, "i"))]);
+      // It was sent once: checking asks nothing of the wallet.
+      expect(buyTradeWithMana).toHaveBeenCalledOnce();
+    });
+
+    it("a sale that reverts says that nothing was bought", async () => {
+      vi.mocked(lookAtSale).mockResolvedValue("reverted");
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      await buy(LAND);
+      expect(await screen.findByText(/The purchase failed on-chain/)).toBeInTheDocument();
+    });
+
+    it("an approval that confirms goes back to the review, where Buy is the buyer's to press again", async () => {
+      vi.mocked(lookAtReceipt).mockResolvedValue("confirmed");
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(approvalStillConfirming);
+      await buy(LAND);
+      expect(await screen.findByTestId("order-buy")).toBeEnabled();
+      expect(screen.getAllByText(APPROVAL_CONFIRMED).length).toBeGreaterThan(0);
+      expect(buyTradeWithMana).toHaveBeenCalledOnce();
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      expect(buyTradeWithMana).toHaveBeenCalledTimes(2);
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    });
+
+    it("an approval that reverts says so, and that nothing was bought", async () => {
+      vi.mocked(lookAtReceipt).mockResolvedValue("reverted");
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(approvalStillConfirming);
+      await buy(LAND);
+      expect(await screen.findByText(APPROVAL_REVERTED)).toBeInTheDocument();
+    });
+  });
   it("Buy is offered only once the loaded trade is the one the dialog shows, never on an earlier order's", async () => {
     const demo = createDemo({ session: "web3" });
     const trade2 = { ...trade, id: "trade-2" } as unknown as Trade;
@@ -186,7 +241,7 @@ describe("LandTradeBuy", () => {
     expect(tx.getAttribute("href")).toBe(`https://polygonscan.com/tx/0x${"a".repeat(64)}`);
     // Too long to share a phone's row with Close: the two stack there (CheckoutDialog.browser.test.ts measures it).
     expect(tx.parentElement).toHaveAttribute("data-stack");
-    expect(screen.queryByText(/The purchase was sent/)).toBeNull();
+    expect(screen.queryByText(/Your purchase was sent/)).toBeNull();
     // No second Buy while the approval confirms: it would send a second approval.
     expect(screen.queryByTestId("order-buy")).toBeNull();
     expect(invalidated(stale)).toEqual(all(stale, false));

@@ -48,6 +48,14 @@ describe("useTxWatch", () => {
     expect(look).not.toHaveBeenCalled();
   });
 
+  it("looks no more once its screen closed", async () => {
+    const { look, unmount } = watch(["waiting"]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    unmount();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(look).toHaveBeenCalledOnce();
+  });
+
   it("drops an answer that comes after its screen closed", async () => {
     let answer!: (look: TxLook) => void;
     const { onEnd, unmount } = watch([new Promise<TxLook>((resolve) => (answer = resolve))]);

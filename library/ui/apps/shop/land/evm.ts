@@ -181,6 +181,10 @@ export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "app
  */
 const unconfirmedApprovals = new Map<string, string>();
 
+export function resetUnconfirmedAllowancesForTests(): void {
+  unconfirmedApprovals.clear();
+}
+
 /** Whether a transaction has a receipt, good or bad. A read that fails says no. */
 async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolean> {
   const receipt = (await provider.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null)) as Receipt;

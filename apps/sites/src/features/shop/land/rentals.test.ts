@@ -2,7 +2,7 @@
 import "../test-setup";
 import { hashTypedData, recoverTypedDataAddress, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { CHAIN } from "@shop/model/chain";
@@ -10,7 +10,7 @@ import { U256_MAX } from "@shop/model/decimal";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { LAND_NETWORKS } from "@shop/land/contracts";
-import { ensureAllowance, erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
+import { ensureAllowance, erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
 import {
   canBeClaimed,
   canCreateANewRental,
@@ -38,6 +38,9 @@ import { txOutcome } from "./txText";
 
 const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
+
+// What a test left confirming is no other test's.
+afterEach(resetUnconfirmedAllowancesForTests);
 
 const MAINNET = LAND_NETWORKS[CHAIN.ETHEREUM]!;
 const LESSOR = "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a";
@@ -453,6 +456,18 @@ describe("ensureAllowance with a set but short allowance", () => {
     const { wallet, done } = ask(CHAIN.POLYGON);
     await done();
     expect(approved(wallet)).toEqual([14n]);
+  });
+
+  it("asks for no second approval while the one it sent may still mine, and for one again once it ended", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [erc20Abi], autoMine: false });
+    const again = () => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2) });
+    const first = `0x${"1".padStart(64, "0")}`;
+    await expect(again()).rejects.toMatchObject({ name: "TxPendingError", txHash: first });
+    await expect(again()).rejects.toMatchObject({ name: "TxPendingError", txHash: first });
+    expect(wallet.sent).toHaveLength(1);
+    wallet.receipts.set(first, 0);
+    await expect(again()).rejects.toMatchObject({ name: "TxPendingError", txHash: `0x${"2".padStart(64, "0")}` });
+    expect(wallet.sent).toHaveLength(2);
   });
 
   it("tells a new one still confirming by its own hash, and not as a cleared allowance", async () => {
