@@ -12,6 +12,7 @@ import { setShopClient } from "@shop/api/document-client";
 import { COLLECTION_V2_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
 import { nftRow } from "../fixtures";
+import { RpcError } from "../lib/rpc";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../testing";
 import { TransferDialog } from "./TransferDialog";
 
@@ -50,7 +51,9 @@ async function confirm(fee = "Your wallet pays the network fee on Ethereum.") {
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   const review = await screen.findByTestId("shop-transfer-confirm");
   expect(review).toHaveTextContent(fee);
-  fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+  const transfer = within(review).getByRole("button", { name: "Transfer" });
+  await waitFor(() => expect(transfer).toBeEnabled());
+  fireEvent.click(transfer);
 }
 
 describe("TransferDialog", () => {
@@ -73,7 +76,7 @@ describe("TransferDialog", () => {
     expect(done).toHaveTextContent(/pepin\.dcl\.eth is on its way to 0xc3c3…c3c3/i);
     expect(within(done).getByRole("link", { name: /View transaction/ })).toHaveAttribute("href", expect.stringContaining(HASH));
     const call = decodeFunctionData({ abi: ERC721_ABI, data: wallet.sent[0]!.data as Hex });
-    expect([wallet.sent[0]!.to.toLowerCase(), call.functionName, String(call.args![1]).toLowerCase(), call.args![2]]).toEqual([BOOK.registrar.contract.toLowerCase(), "transferFrom", TO, 66n]);
+    expect([wallet.sent[0]!.to.toLowerCase(), call.functionName, String(call.args![1]).toLowerCase(), call.args![2]]).toEqual([BOOK.registrar.contract.toLowerCase(), "safeTransferFrom", TO, 66n]);
   });
 
   it("should never offer to send again a transfer that is still confirming", async () => {
@@ -213,7 +216,9 @@ describe("TransferDialog", () => {
       expect(screen.queryByTestId("shop-transfer-pays")).toBeNull();
       relay(() => Promise.reject(new TypeError("Failed to fetch")));
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Transfer" }));
+      const transfer = await screen.findByRole("button", { name: "Transfer" });
+      await waitFor(() => expect(transfer).toBeEnabled());
+      fireEvent.click(transfer);
       expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("Check whether it's still in My items before you try again.");
       expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(0);
@@ -252,6 +257,81 @@ describe("TransferDialog", () => {
       expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of Neon Jacket went out.");
       expect(screen.queryByRole("button", { name: /try again|transfer|fee/i })).toBeNull();
       expect(wallet.sent).toHaveLength(0);
+    });
+  });
+
+  describe("what is at the address", () => {
+    const at = (code: Hex, refuses = false): Parameters<typeof fakeChain>[0] => ({
+      code: { [TO]: code },
+      contracts: {
+        [BOOK.registrar.contract]: {
+          abi: ERC721_ABI,
+          answer: (fn) => {
+            if (refuses && fn === "safeTransferFrom") throw new RpcError("execution reverted", 3);
+            return undefined;
+          },
+        },
+      },
+    });
+    const review = async (value = TO) => {
+      fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value } });
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      return screen.findByTestId("shop-transfer-confirm");
+    };
+    const transfer = () => screen.getByRole("button", { name: "Transfer" });
+
+    it("should say nothing of an account, and let it go on", async () => {
+      await ready({ network: at("0x") });
+      await review();
+      await waitFor(() => expect(transfer()).toBeEnabled());
+      expect(screen.queryByTestId("shop-transfer-contract")).toBeNull();
+      expect(screen.queryByTestId("shop-transfer-refuses")).toBeNull();
+    });
+
+    it("should say that it is a contract before it can be confirmed, and let it go on", async () => {
+      const { wallet } = await ready({ network: at("0x6001") });
+      await review();
+      // Not before what is there is known.
+      expect(transfer()).toBeDisabled();
+      expect(await screen.findByTestId("shop-transfer-contract")).toHaveTextContent("This address is a smart contract. Only send it if you know who controls it.");
+      await waitFor(() => expect(transfer()).toBeEnabled());
+      fireEvent.click(transfer());
+      await screen.findByTestId("shop-transfer-done");
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should not let it be confirmed for one that can't receive it, and ask again for another address", async () => {
+      const { wallet } = await ready({ network: at("0x6001", true) });
+      await review();
+      expect(await screen.findByTestId("shop-transfer-refuses")).toHaveTextContent("This address can't receive pepin.dcl.eth. Go back and enter another one.");
+      expect(screen.queryByTestId("shop-transfer-contract")).toBeNull();
+      expect(transfer()).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(await screen.findByPlaceholderText("0x...")).toHaveValue(TO);
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("should say that nothing was sent when it turns out that it can't receive it only once confirmed", async () => {
+      let refuses = false;
+      const network = at("0x6001");
+      network.contracts![BOOK.registrar.contract]!.answer = (fn) => {
+        if (refuses && fn === "safeTransferFrom") throw new RpcError("execution reverted", 3);
+        return undefined;
+      };
+      const { wallet } = await ready({ network });
+      await review();
+      await waitFor(() => expect(transfer()).toBeEnabled());
+      refuses = true;
+      fireEvent.click(transfer());
+      expect(await screen.findByRole("alert")).toHaveTextContent("That address can't receive pepin.dcl.eth. Nothing was sent.");
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("should ask to check an address whose capitals don't add up", async () => {
+      await ready();
+      fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: "0x5aAeb6053F3E84C9b9A09f33669435E7Ef1BeAed" } });
+      expect(screen.getByText("Check this address: one of its characters looks mistyped.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     });
   });
 

@@ -127,7 +127,7 @@ describe("an in-app wallet bound to a confirmed operation", () => {
     await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(PRICE + 1n))).rejects.toBeInstanceOf(IntentRefusedError);
     await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(PRICE, ATTACKER))).rejects.toMatchObject({ code: 4100 });
     await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(), FRIEND)).rejects.toBeInstanceOf(IntentRefusedError);
-    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN.POLYGON, contract: COLLECTION, tokenId: 42n, to: FRIEND };
+    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN.POLYGON, contract: COLLECTION, tokenId: 42n, to: FRIEND, call: "safeTransferFrom" };
     await expect(sign(intentProvider(inner, confirmIntent(transfer), () => true), bidTyped())).rejects.toBeInstanceOf(IntentRefusedError);
     await expect(sign(intentProvider(inner, bid as never, () => true), bidTyped())).rejects.toBeInstanceOf(IntentRefusedError);
     // A copy of a confirmed intent is not confirmed.
