@@ -514,11 +514,13 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
       const entry = previewCache.get(path);
       if (entry?.child === process) entry.url = bevyUrl;
       if (opts.useDclDevPlay) {
-        // A browser that doesn't open leaves the preview serving, as in sdk-commands: failing
+        // A page that doesn't open leaves the preview serving, as in sdk-commands: failing
         // here would reinstall the scene's dependencies and start it again.
-        await shell
-          .openExternal(bevyWebPage(bevyUrl, opts))
-          .catch(error => log.warn('[CLI] Could not open dcl.dev/play:', error));
+        try {
+          await shell.openExternal(bevyWebPage(bevyUrl, opts));
+        } catch (error) {
+          log.warn('[CLI] Could not open dcl.dev/play:', error);
+        }
       }
       return path;
     }

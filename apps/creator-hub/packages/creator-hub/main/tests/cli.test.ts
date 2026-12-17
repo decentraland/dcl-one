@@ -653,6 +653,19 @@ describe('cli preview start', () => {
       expect(fake.child.alive()).toBe(true);
     });
 
+    it('should keep the preview running when the printed URL cannot be read', async () => {
+      const promise = start(path, {
+        ...BASE_OPTS,
+        client: PREVIEW_CLIENT.BEVY_WEB,
+        useDclDevPlay: true,
+      });
+      fake.print('Available on:\n    https://localhost:99999/bevy-web/?preview=true\n');
+      await promise;
+
+      expect(mocks.install).not.toHaveBeenCalled();
+      expect(fake.child.alive()).toBe(true);
+    });
+
     it('should follow the setting on a repeat Preview press without restarting', async () => {
       await startBevyWeb(path, fake);
       const opts = { ...BASE_OPTS, client: PREVIEW_CLIENT.BEVY_WEB };
