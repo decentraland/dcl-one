@@ -117,8 +117,8 @@ describe("AcceptOfferDialog", () => {
   });
 
   it.each<[string, Error, string]>([
-    ["the owner declines", Object.assign(new Error("User rejected the request."), { code: 4001 }), "You cancelled the request in your wallet. Neon Jacket is still yours."],
-    ["there is no POL for the fee", Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }), "You don't have enough POL for the network fee. Neon Jacket is still yours."],
+    ["the owner declines", Object.assign(new Error("User rejected the request."), { code: 4001 }), "The offer wasn't accepted. You cancelled the request in your wallet."],
+    ["there is no POL for the fee", Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }), "The offer wasn't accepted. You don't have enough POL for the network fee."],
   ])("should offer another try when %s", async (_when, error, says) => {
     const { wallet, onAccepted } = await review();
     wallet.failNext("eth_sendTransaction", error);
@@ -142,6 +142,14 @@ describe("AcceptOfferDialog", () => {
     signInAs(wallet.address);
     expect(screen.getByTestId("shop-accept-unknown")).toBeInTheDocument();
     expect(buttons()).toEqual(["Close", "Close"]);
+    expect(onAccepted).not.toHaveBeenCalled();
+  });
+
+  it("should say where to check when the network rejects it: the item may have moved from another tab", async () => {
+    setChain({ reverted: all });
+    const { onAccepted } = await review();
+    await accept();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Check that Neon Jacket is still in your items before you try again.");
     expect(onAccepted).not.toHaveBeenCalled();
   });
 
@@ -242,7 +250,7 @@ describe("CancelOfferDialog", () => {
     relay = refused;
     const { wallet } = await review({ managed: true });
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Your offer is still open.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your offer wasn't cancelled.");
     expect(screen.queryByRole("button", { name: /fee/ })).toBeNull();
     expect(wallet.sent).toHaveLength(0);
   });

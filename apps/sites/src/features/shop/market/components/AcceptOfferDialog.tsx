@@ -47,24 +47,20 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", step };
   // These say what happened to the offer in their own words, and that nothing was sent.
   if (error instanceof OfferMismatchError || error instanceof OfferClosedError) return { kind: "error", retry: false, message: error.message };
-  const still = (
-    <>
-      <TokenNameText token={token} /> is still yours.
-    </>
-  );
-  const failed = (why: string): Phase => ({
-    kind: "error",
-    retry: true,
-    message: (
-      <>
-        {why} {still}
-      </>
-    ),
-  });
+  const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message });
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "The Marketplace's permission with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);
-  if (isTxReverted(error)) return failed(step === "accept" ? "The network rejected it: the offer may have been cancelled, or its MANA spent." : "The network rejected the Marketplace's permission.");
+  if (isTxReverted(error))
+    return failed(
+      step === "approve" ? (
+        "The network rejected the Marketplace's permission."
+      ) : (
+        <>
+          The network rejected it: the offer may have been cancelled, or its MANA spent. Check that <TokenNameText token={token} /> is still in your items before you try again.
+        </>
+      ),
+    );
   return failed(friendlyError(error, "We couldn't check this offer, so nothing was sent. Try again in a moment."));
 }
 
@@ -158,6 +154,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
     } catch (error) {
       // The list is read again, so going back shows the offer as it is now.
       if (error instanceof OfferMismatchError || error instanceof OfferClosedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
+      if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       setPhase(acceptFailure(error, step, bid, token));
     }
   }

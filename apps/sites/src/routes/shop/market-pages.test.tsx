@@ -1626,7 +1626,7 @@ describe("Accept a bid", () => {
 
     asked.length = 0;
     const linked = visit("?bid=b100");
-    expect(await screen.findByRole("button", { name: "Accept 1 MANA" })).toBeInTheDocument();
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
     expect(asked).toEqual(["100@0", "100@100"]);
     linked.unmount();
 
@@ -1640,7 +1640,7 @@ describe("Accept a bid", () => {
     const before = asked.length;
     down = false;
     fireEvent.click(retry);
-    expect(await screen.findByRole("button", { name: "Accept 1 MANA" })).toBeInTheDocument();
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
     expect(asked.slice(before)).toEqual(["100@100"]);
   });
 

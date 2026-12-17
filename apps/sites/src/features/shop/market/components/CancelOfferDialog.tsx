@@ -41,7 +41,7 @@ function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
   if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof OfferMismatchError || error instanceof OfferClosedError) return { kind: "error", retry: false, message: error.message };
-  const failed = (why: string): Phase => ({ kind: "error", retry: true, message: `${why} Your offer is still open.` });
+  const failed = (message: string): Phase => ({ kind: "error", retry: true, message });
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "Cancelling with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);

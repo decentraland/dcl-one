@@ -510,7 +510,8 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
     } catch (e) {
       if (declined(e)) throw e;
       if (mode === "gasless-only") throw new GaslessCancelFailedError(e);
-      if (!(e instanceof MetaTransactionError)) throw e;
+      // Any answer but the relay's word that it sent nothing may have sent it: the wallet is never asked for a second one.
+      if (!(e instanceof MetaTransactionError && e.notSent)) throw e;
     }
   }
   await requireChain(provider, trade.chainId);
