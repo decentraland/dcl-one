@@ -61,7 +61,10 @@ type Phase =
   | { kind: "error"; message: ReactNode; retry: boolean }
   | { kind: "done"; txHash: string };
 
-/** `posted`: the relay was handed the cancellation. Only its word that it sent nothing, or a revert, opens the paid one. */
+/**
+ * How a cancellation that threw ended. `posted`: the relay was handed it, so what it says decides before any reading of the
+ * error's words: only that it sent nothing, or a revert, opens the paid one.
+ */
 function cancelFailure(thrown: unknown, posted: boolean, token: TokenRecord): Phase {
   const error = thrown instanceof GaslessCancelFailedError ? thrown.original : thrown;
   const stillOnSale = (
@@ -70,9 +73,10 @@ function cancelFailure(thrown: unknown, posted: boolean, token: TokenRecord): Ph
     </>
   );
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
+  if (posted) return relayRefused(error) || isTxReverted(error) ? { kind: "pays" } : { kind: "unknown" };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
-  if (thrown instanceof GaslessCancelFailedError) return posted && !relayRefused(error) && !isTxReverted(error) ? { kind: "unknown" } : { kind: "pays" };
+  if (thrown instanceof GaslessCancelFailedError) return { kind: "pays" };
   if (isTxReverted(error)) return { kind: "error", retry: true, message: <>The network rejected it, so {stillOnSale}</> };
   if (error instanceof ListingGoneError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: <>You don&apos;t have enough {gasTokenSymbol(token.chainId)} for the network fee. {stillOnSale}</> };

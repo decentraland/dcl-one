@@ -13,7 +13,7 @@ import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { marketplaceSession, relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -32,6 +32,7 @@ import {
   useLeaveHold,
 } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { MetaTransactionError } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
@@ -71,6 +72,8 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
     };
   if (txHash) return { kind: "pending", txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  // The relay's own refusal, before any reading of its words: the owner did sign.
+  if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
   if (declined(error)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was sent." };
   if (noFundsForFee(error)) return { kind: "error", message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee. Nothing was sent.` };
   return { kind: "error", message: friendlyError(error, "Nothing was sent. Try again in a moment.") };

@@ -189,6 +189,7 @@ describe("Remove from sale", () => {
 
   it.each<[string, () => Response | Promise<Response>]>([
     ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a refusal that reads as the owner's", () => new Response(JSON.stringify({ ok: false, message: "User rejected the request.", error: "relay_unknown" }), { status: 503 })],
     ["a refusal that doesn't say that nothing was sent", () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_unknown" }), { status: 503 })],
   ])("after %s from the relay it can't tell whether the cancellation went out: nothing more to press than Close", async (_what, answer) => {
     const wallet = fakeWallet();

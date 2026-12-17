@@ -585,6 +585,20 @@ describe("Transfer", () => {
     expect(decodeFunctionData({ abi: ERC721_ABI, data: inner }).functionName).toBe("transferFrom");
   });
 
+  it("a web2 owner whose transfer the relay refuses is told so, never that they cancelled it, whatever it says", async () => {
+    const wallet = fakeWallet();
+    chain();
+    mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([owned(wallet.address)])] });
+    const review = await address(BOOK.reseller);
+    const before = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      init?.method === "POST" && String(url).includes("/transactions") ? new Response(JSON.stringify({ ok: false, message: "User rejected the request.", error: "relay_disabled", not_sent: true }), { status: 503 }) : before(url, init)) as typeof fetch;
+    onTestFinished(() => void (globalThis.fetch = before));
+    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    expect(await within(screen.getByTestId("shop-transfer")).findByRole("alert")).toHaveTextContent("A transfer with no network fee isn't available right now. Nothing was sent.");
+    expect(wallet.sent).toHaveLength(0);
+  });
+
   it("a web2 owner of a NAME (on Ethereum, which needs gas) is told it needs a web3 wallet, with no form", async () => {
     const wallet = fakeWallet();
     const name = nftRow({ tokenId: "105312", name: "nacho", category: "ens", owner: wallet.address });
