@@ -440,7 +440,7 @@ pub fn compose(
 /// The grid: every LAND row as a tile, the roads and plazas no row holds,
 /// the estate joins, then the trades (see the module docs). Pure, so the
 /// rules are tested without a database. `now_ms` decides expiry.
-pub(super) fn compose_grid(
+pub(in crate::api) fn compose_grid(
     land_registry: &str,
     estate_registry: &str,
     land: &LandSnapshot,
@@ -466,17 +466,19 @@ pub(super) fn compose_grid(
     for (id, row) in &land.estates {
         let (name, description) = if row.has_document {
             (row.name.as_ref(), row.description.as_ref())
-        } else if let Some(d) = data
-            .get(&key(estate_registry, id))
-            .filter(|d| d.updated_block <= folded_block)
-        {
+        } else if let Some(d) = data.get(&key(estate_registry, id)) {
+            // Shop only retains the latest document. Do not cache a missing
+            // name while LAND is catching up to that document's block.
+            if d.updated_block > folded_block {
+                continue;
+            }
             (d.name.as_ref(), d.estate_description.as_ref())
         } else {
-            continue;
+            (None, None)
         };
-        if let Some(name) = non_empty(name) {
-            documents.names.insert(id.clone(), name);
-        }
+        documents
+            .names
+            .insert(id.clone(), name.cloned().unwrap_or_default());
         if let Some(description) = non_empty(description) {
             documents.descriptions.insert(id.clone(), description);
         }
@@ -509,7 +511,7 @@ pub(super) fn compose_grid(
         let parcel_data = data.get(&land_key(&row.token_id)).copied();
         let estate_data = estate.and_then(|(id, _)| data.get(&estate_key(id)).copied());
         let name = estate
-            .and_then(|(id, _)| documents.names.get(id).cloned())
+            .and_then(|(id, _)| non_empty(documents.names.get(id)))
             .or_else(|| parcel_data.and_then(|d| non_empty(d.name.as_ref())));
         let parcel_order = orders.get(&land_key(&row.token_id)).copied();
         let estate_order = estate.and_then(|(id, _)| orders.get(&estate_key(id)).copied());
@@ -745,6 +747,8 @@ pub struct EstateDocuments {
         default,
         skip_serializing_if = "BTreeMap::is_empty"
     )]
+    // Missing means unresolved (a legacy grid or a future Shop document).
+    // An empty string is a resolved, unnamed estate, including explicit clears.
     pub names: BTreeMap<String, String>,
     #[serde(
         rename = "estateDescriptions",
@@ -1553,7 +1557,8 @@ mod tests {
         row.name = None;
         row.description = Some(String::new());
         let (_, docs) = build(&land, 42);
-        assert_eq!(docs, EstateDocuments::default());
+        assert_eq!(docs.names["7"], "");
+        assert!(docs.descriptions.is_empty());
 
         land.estates.get_mut("7").unwrap().has_document = false;
         let (tiles, docs) = build(&land, 41);

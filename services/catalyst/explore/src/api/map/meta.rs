@@ -349,7 +349,8 @@ fn uncacheable(mut resp: Response) -> Response {
 /// Owned parcels first, then every parcel carrying the estate id (the
 /// `map.png` estate selection's rule). A tile may carry a parcel's name,
 /// so only the estate document supplies the estate's name.
-pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMetadata> {
+/// As for a parcel, the boolean tells callers whether the answer can be cached.
+pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<(NftMetadata, bool)> {
     let coords: Vec<(i32, i32)> = grid
         .estates_owned
         .get(id)
@@ -360,19 +361,23 @@ pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMet
     if coords.is_empty() {
         return None;
     }
-    let name = grid
-        .estate_documents
-        .names
-        .get(id)
-        .cloned()
-        .unwrap_or_default();
+    let name = grid.estate_documents.names.get(id);
     let description = grid
         .estate_documents
         .descriptions
         .get(id)
         .cloned()
         .unwrap_or_default();
-    Some(estate_document(state, id, name, description, &coords))
+    Some((
+        estate_document(
+            state,
+            id,
+            name.cloned().unwrap_or_default(),
+            description,
+            &coords,
+        ),
+        name.is_some(),
+    ))
 }
 
 /// An estate the LAND index proves minted and empty (the atlas's
@@ -452,8 +457,12 @@ async fn estate_response(
     grid: &Grid,
     id: &str,
 ) -> Response {
-    if let Some(nft) = estate_nft(state, grid, id) {
-        return validated(headers, last, || ok_nft(nft));
+    if let Some((nft, resolved)) = estate_nft(state, grid, id) {
+        return if resolved {
+            validated(headers, last, || ok_nft(nft))
+        } else {
+            uncacheable(ok_nft(nft))
+        };
     }
     let dissolved = match state.land_authz.get() {
         Some(land) => land.dissolved_estate(id).await,
@@ -1286,6 +1295,7 @@ mod tests {
 
         // Old grids carry descriptions but cannot distinguish parcel names from estate names.
         let mut legacy = empty_json;
+        assert!(legacy.get("estateNames").is_none());
         legacy["estateDescriptions"] = json!({"500":"Original description"});
         let loaded = Grid::from_json(
             &serde_json::to_vec(&legacy).unwrap(),
@@ -1299,6 +1309,11 @@ mod tests {
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body["name"], "");
             assert_eq!(body["description"], "Original description");
+        }
+        for resp in estate_and_token_responses(&state, "500", &revalidating()).await {
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(!resp.headers().contains_key(header::LAST_MODIFIED));
         }
         state.map.set(grid_with_estate("500"));
         for (status, body) in estate_and_token(&state, "500").await {

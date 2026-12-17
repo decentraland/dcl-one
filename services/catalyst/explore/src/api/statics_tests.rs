@@ -1451,6 +1451,52 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
     db.teardown().await;
 }
 
+/// A legacy grid must not seed the 30-day cache with a temporary empty name.
+#[tokio::test]
+async fn opensea_waits_for_estate_names_before_caching() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let path = format!(
+        "/opensea/api/v2/chain/ethereum/contract/{}/nfts/42",
+        node.settings.estate_contract_address
+    );
+    let mut grid = json!({"ok": true, "data": {"5,5": {
+        "id": "5,5", "x": 5, "y": 5, "type": "owned", "top": false, "left": false,
+        "topLeft": false, "updatedAt": 1, "estateId": "42", "name": "Parcel label"
+    }}, "estateDescriptions": {"42": "Town square"}});
+    for (revision, expected, stored) in [(1, "", 0_i64), (2, "Estate Town", 1)] {
+        if revision == 2 {
+            grid["estateNames"] = json!({"42": expected});
+        }
+        node.map.set(
+            map::Grid::from_json(&serde_json::to_vec(&grid).unwrap(), revision, now(), None)
+                .unwrap(),
+        );
+        let (status, headers, body) = call(&app, &path, &[]).await;
+        if revision == 1 {
+            assert_eq!(headers["cache-control"], "no-store");
+        }
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["nft"]["name"], expected);
+        assert_eq!(v["nft"]["description"], "Town square");
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM explore.opensea_nft WHERE token_id = '42'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(count, stored);
+    }
+    assert_eq!(stub.hits("/rpc"), 0);
+    db.teardown().await;
+}
+
 /// A LAND whose data document cannot be read (the nft index not published)
 /// is answered from the tile's name but never stored: the next request
 /// resolves again, and a stored answer, even stale, is preferred to it.

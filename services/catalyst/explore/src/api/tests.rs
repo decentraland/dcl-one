@@ -4359,13 +4359,14 @@ async fn a_continued_map_land_read_is_a_whole_read() {
                     }
                     _ => {
                         sqlx::query(
-                            "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
-                             VALUES ($1, 0, $2, $3, $4)",
+                            "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+                             VALUES ($1, 0, $2, $3, $4, $5)",
                         )
                         .bind(block)
                         .bind(&estate)
                         .bind(estate_id)
                         .bind(format!("Estate {estate_id} at {block}"))
+                        .bind(format!("Description at {block}"))
                         .execute(&db.pool)
                         .await
                         .unwrap();
@@ -4434,13 +4435,14 @@ async fn a_continued_map_land_read_is_a_whole_read() {
             "step {step}: the continued rows are the whole read's"
         );
         for now_ms in [NOW_MS, NOW_MS + 120_000] {
+            let body = |rows: &map::build::LandSnapshot| {
+                let (tiles, docs) =
+                    map::build::compose_grid(&land, &estate, rows, &market, now_ms, published);
+                map::build::canonical_body_with_estates(&tiles, &docs)
+            };
             assert_eq!(
-                map::build::canonical_body(&map::build::compose(
-                    &land, &estate, &next, &market, now_ms
-                )),
-                map::build::canonical_body(&map::build::compose(
-                    &land, &estate, &whole, &market, now_ms
-                )),
+                body(&next),
+                body(&whole),
                 "step {step} at {now_ms}: the same grid"
             );
         }
@@ -4704,7 +4706,9 @@ async fn map_pass_uses_shop_for_an_estate_missing_its_land_history() {
         .unwrap();
     publish_land(&db.pool, &settings).await;
 
-    let node = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    let mut config = Settings::for_tests(Sources::defaults());
+    config.map_min_publish_interval = Duration::ZERO;
+    let node = node_with_db(config, db.pool.clone()).await;
     node.state.attach_land_authz(land_authz_on(&db.pool));
     let market = map::LandMarketSnapshot {
         data: vec![map::build::LandData {
@@ -4733,6 +4737,23 @@ async fn map_pass_uses_shop_for_an_estate_missing_its_land_history() {
     assert_eq!(tiles["data"]["11,13"]["name"], "Seven");
     assert!(tiles.get("estateNames").is_none());
     assert!(tiles.get("estateDescriptions").is_none());
+
+    // A published clear is a document, even when both fields are NULL.
+    sqlx::query("INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) VALUES (101, 0, $1, 7, NULL, NULL)")
+        .bind(&settings.estate_registry)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&node.state, &ctx).await.unwrap();
+    let (status, cleared) = call_json(&app, "GET", "/api/v2/estates/7", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["name"], "");
+    assert_eq!(cleared["description"], "");
     db.teardown().await;
 }
 
