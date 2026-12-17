@@ -20,7 +20,7 @@ export interface ToastAction {
 }
 
 export interface ToastOptions {
-  /** Leading visual, e.g. an Avatar. */
+  /** Leading visual: a 24px icon, or an Avatar. */
   icon?: ReactNode
   tone?: 'default' | 'error'
   /** ms before it goes away (default 5000); null keeps it until it is dismissed or replaced. */

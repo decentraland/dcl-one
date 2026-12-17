@@ -1,6 +1,6 @@
 .host {
   position: fixed;
-  top: calc(16px * var(--ui-scale));
+  top: calc(10px * var(--ui-scale));
   left: 50%;
   z-index: var(--z-popup);
   display: flex;
@@ -15,13 +15,13 @@
 .slot {
   display: contents;
 }
-/* A notice at a place of its own: its centre, in canvas px from the screen's top middle. The host starts 16px
+/* A notice at a place of its own: its centre, in canvas px from the screen's top middle. The host starts 10px
    down and is scaled from its top middle, so the place is counted from there. `--toast-shift` (set by the host)
    is half the notice's height up, or the room the notices already on its row take. */
 .placed {
   display: block;
   position: absolute;
-  top: calc(var(--toast-y) - 16px + var(--toast-shift, 0px));
+  top: calc(var(--toast-y) - 10px + var(--toast-shift, 0px));
   left: calc(50% + var(--toast-dx, 0px));
   width: max-content;
   transform: translateX(-50%);

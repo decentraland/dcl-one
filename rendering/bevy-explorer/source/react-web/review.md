@@ -870,6 +870,21 @@ A reward's two notifications, on every host. Expectations:
 - Tests: `library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx`, `notifications.toast.test.tsx`,
   `rewardPopup*.test.tsx`. `?mock=1` delivers one of each a few seconds after the notifications are first read.
 
+## Toasts
+
+- **A new notification's toast** (`features/notifications/NotificationToast.tsx`) is the shared floating
+  `EventEntry` for every type but a gift, which keeps its pill: 380 wide at the top right, the picture with the
+  type's badge on its corner (`notificationEntryBadge`: the community mark, the live mark for a voice stream, an
+  event's own badge), or the type's icon alone at 50px when the notification carries no picture (an event keeps
+  the entry's calendar), then the title, the body, the age ("Now" under a minute) and a close button. One shows
+  at a time, 5 s each. The row opens where the notification leads, the close button drops it and shows the
+  next, and both are reached by Tab.
+- **A notice** (`showToast`, `design/Toast.tsx`) is the shared `Toast` with `appearance="hud"`: 10 units from the
+  top, centred, 48 high, semibold, with an optional leading 24px icon (`ToastOptions.icon`). "Invite to Community
+  Sent" leads with the check mark; the other notices pass none.
+- Tests: `library/ui/apps/hud/test/hosted/notifications.toast.test.tsx`, `test/toastHost.test.tsx`,
+  `library/ui/components/EventEntry/EventEntry.test.tsx`, `library/ui/components/Toast/Toast.test.tsx`.
+
 ## Gallery (camera reel)
 
 The Gallery page and the passport's Photos tab (`library/ui/apps/hud/features/gallery`, bridge `domains/gallery.ts`).

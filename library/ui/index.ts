@@ -297,7 +297,12 @@ export type {
 } from './components/FriendCTA/FriendCTA'
 
 export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
-export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export {
+  EventEntry,
+  eventEntryBadge,
+  notificationEntryBadge
+} from './components/EventEntry/EventEntry'
+export { notificationIcon } from './components/EventEntry/notificationIcon'
 export { ItemThumb } from './components/ItemThumb/ItemThumb'
 export type { ItemThumbProps } from './components/ItemThumb/ItemThumb'
 export { ResultsAssetEntry } from './components/ResultsAssetEntry/ResultsAssetEntry'

@@ -34,8 +34,9 @@ export type ToastProps = Omit<HTMLAttributes<HTMLDivElement>, 'role' | 'children
   /** A leading visual, such as a profile picture. It replaces the variant's mark. */
   icon?: ReactNode
   /**
-   * Not in Figma. `hud` is the Explorer HUD's notice: a borderless dark card with 14px text and no mark, where
-   * `error` adds a ruby outline and only a toast with an action or a close button takes the pointer.
+   * `hud` is the Explorer HUD's notice: Figma's neutral toast, 48px high with semibold 14px
+   * text and no mark of its own (the host passes `icon`), where `error` has a ruby border and only a toast with
+   * an action or a close button takes the pointer.
    */
   appearance?: 'default' | 'hud'
 }

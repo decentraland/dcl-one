@@ -1,7 +1,8 @@
 // Top-level session orchestration: login → entering (scene loading) → world.
 // Owns the driver and exposes the login flow + scene-loading state + phase.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { GeneralCheck } from '@dcl/one-ui'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
@@ -3001,7 +3002,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setInvitable(msg)
           break
         case 'communityInviteSent':
-          showToast(msg.ok ? INVITE_SENT : INVITE_FAILED, msg.ok ? {} : { tone: 'error' })
+          showToast(msg.ok ? INVITE_SENT : INVITE_FAILED, msg.ok ? { icon: createElement(GeneralCheck, { size: 24, 'aria-hidden': true }) } : { tone: 'error' })
           break
         case 'communityPlaceOptions':
           if (placeOptionsWanted.current !== (msg.communityId ?? '')) break

@@ -5,7 +5,8 @@ import {
   NotificationsEventOneHour,
   NotificationsEventStarted
 } from '../../foundations/icons/notifications'
-import { GeneralCalendar } from '../../foundations/icons/general'
+import { GeneralCalendar, GeneralLive } from '../../foundations/icons/general'
+import { notificationIcon } from './notificationIcon'
 import { CloseButton } from '../CloseButton/CloseButton'
 import styles from './EventEntry.module.css'
 
@@ -27,6 +28,23 @@ export function eventEntryBadge(type: string | undefined) {
   return <Icon size={22} />
 }
 
+/**
+ * The type badge of any notification, for a host that draws every type as an entry (the Explorer toast): an event's
+ * badge from `eventEntryBadge`, the stream mark for a community voice stream, and the type icon otherwise.
+ */
+export function notificationEntryBadge(type: string | undefined) {
+  const eventBadge = eventEntryBadge(type)
+  if (eventBadge) return eventBadge
+  if (type === 'community_voice_chat_started')
+    return (
+      <span className={styles.streamBadge}>
+        <GeneralLive size={14} />
+      </span>
+    )
+  const Icon = notificationIcon(type)
+  return <Icon size={22} />
+}
+
 type ActionContent = { className: string | undefined; children: ReactNode }
 type RenderLink = (content: ActionContent) => ReactNode
 
@@ -36,6 +54,10 @@ type EntryContent = {
   description?: string | undefined
   time: string
   image?: string | undefined
+  /** `contain` shows the whole image inside the thumbnail, for a type's default picture. Defaults to `cover`. */
+  imageFit?: 'cover' | 'contain'
+  /** A picture of the host's own that fills the 50px slot, such as a type icon, in place of the thumbnail and badge. */
+  media?: ReactNode
   className?: string
 }
 
@@ -46,12 +68,13 @@ export type EventEntryProps = EntryContent &
     | { variant: 'floating'; onOpen: () => void; onDismiss: () => void; openLabel: string }
   )
 
-function Thumbnail({ image }: { image?: string | undefined }) {
+function Thumbnail({ image, fit }: { image?: string | undefined; fit?: 'cover' | 'contain' | undefined }) {
   const [failed, setFailed] = useState(false)
   return image && !failed ? (
     <img
       src={image}
       alt=""
+      data-fit={fit === 'contain' ? 'contain' : undefined}
       loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
@@ -61,18 +84,22 @@ function Thumbnail({ image }: { image?: string | undefined }) {
   )
 }
 
-/** Presents event notifications while the host owns links, read state and dismissal. */
+/** Presents notifications while the host owns links, read state and dismissal. */
 export function EventEntry(props: EventEntryProps) {
-  const { badge, title, description, time, image, className } = props
+  const { badge, title, description, time, image, imageFit, media, className } = props
   const variant = props.variant ?? 'explorer'
   const unread = props.variant !== 'floating' && props.unread
   const body = (
     <>
       <span className={styles.media} aria-hidden="true">
-        <span className={styles.thumbnail}>
-          <Thumbnail key={image} image={image} />
-        </span>
-        {badge && <span className={styles.badge}>{badge}</span>}
+        {media ?? (
+          <>
+            <span className={styles.thumbnail}>
+              <Thumbnail key={image} image={image} fit={imageFit} />
+            </span>
+            {badge && <span className={styles.badge}>{badge}</span>}
+          </>
+        )}
       </span>
       <span className={styles.copy}>
         <strong className={styles.title}>{title}</strong>

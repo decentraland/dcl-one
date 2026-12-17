@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import { pending } from '@explorer-core/lib/analytics'
 import {
@@ -71,12 +72,23 @@ describe('new-notification toasts', () => {
     }
   })
 
-  it('a Credits toast, which carries no picture, draws the type icon', () => {
+  it('a toast with no picture draws its type icon alone, and one with a picture the type badge on it', () => {
     host()
-    act(() => queueNotificationToasts([notif('grant', { type: 'credits_on_demand_granted' }), notif('sold')]))
-    expect(screen.getByRole('button', { name: /Title grant/ }).querySelector('svg')).toHaveAttribute('width', '40')
+    act(() =>
+      queueNotificationToasts([
+        notif('grant', { type: 'credits_on_demand_granted' }),
+        notif('sold', { metadata: { title: 'Title sold', image: 'https://example.com/item.png' } })
+      ])
+    )
+    const grant = screen.getByRole('button', { name: /Title grant/ })
+    expect(grant.querySelectorAll('svg')).toHaveLength(1)
+    expect(grant.querySelector('svg')).toHaveAttribute('width', '50')
+    expect(grant.querySelector('img')).toBeNull()
     act(() => vi.advanceTimersByTime(TOAST_MS))
-    expect(screen.getByRole('button', { name: /Title sold/ }).querySelector('svg')).toBeNull()
+    const sold = screen.getByRole('button', { name: /Title sold/ })
+    expect(sold.querySelector('img')).toHaveAttribute('src', 'https://example.com/item.png')
+    expect(sold.querySelectorAll('svg')).toHaveLength(1)
+    expect(sold.querySelector('svg')).toHaveAttribute('width', '22')
   })
 
   it('shows one toast at a time, in the order queued, each for TOAST_MS', () => {
@@ -227,20 +239,47 @@ describe('a stream-started toast', () => {
     const chat = { ...s.chat, openCommunity: vi.fn() }
     render(<NotificationToastHost notifications={s.notifications} voiceChat={voiceChat} chat={chat} />)
     act(() => queueNotificationToasts([notif('v', { type: 'community_voice_chat_started', metadata: { communityId: 'c5', communityName: 'Toxic Events', thumbnailUrl: 'https://example.com/t.png' } })]))
-    act(() => screen.getByRole('button').click())
+    const toast = screen.getByRole('button', { name: 'Community Voice Stream Started. The Toxic Events is streaming! Click here to join the stream.' })
+    // the stream mark on the community's picture
+    expect(toast.querySelector('img')).toHaveAttribute('src', 'https://example.com/t.png')
+    expect(toast.querySelector('svg')).toHaveAttribute('width', '14')
+    act(() => toast.click())
     expect(voiceChat.act).toHaveBeenCalledWith({ op: 'joinCommunityCall', communityId: 'c5' })
     expect(chat.openCommunity).toHaveBeenCalledWith({ id: 'c5', name: 'Toxic Events', thumbnail: 'https://example.com/t.png', role: 'member' })
     expect(s.notifications.toggle).not.toHaveBeenCalled()
   })
 })
 
-describe('event notification toasts', () => {
+describe('every notification toast is the floating entry', () => {
   const event = (id: string) => notif(id, { type: 'events_started', metadata: { title: `Event ${id}`, description: 'The community event has started.' } })
+  const invite = notif('i', { type: 'community_invite_received', metadata: { communityId: 'c5', communityName: 'Toxic Events', thumbnailUrl: 'https://example.com/t.png' } })
 
-  it('draws an event as the floating EventEntry', () => {
+  it.each([
+    ['an event', event('a'), 'Event a'],
+    ['a community invite', invite, 'Community Invite Received!'],
+    ['a friend request', notif('f', { type: 'social_service_friendship_request', metadata: { sender: { address: '0xa', name: 'Sharknado' } } }), 'Sharknado'],
+    ['a sale', notif('s'), 'Title s']
+  ])('draws %s as the floating EventEntry, with its age and a close button', (_kind, n, title) => {
+    host()
+    act(() => queueNotificationToasts([n]))
+    const entry = screen.getByText(title).closest('[data-event-entry]')
+    expect(entry).toHaveAttribute('data-event-entry', 'floating')
+    expect(entry).toHaveTextContent('Now')
+    expect(screen.getAllByRole('button')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Dismiss notification' })).toBeInTheDocument()
+  })
+
+  it('reads an invite as the design words it', () => {
+    host()
+    act(() => queueNotificationToasts([invite]))
+    expect(screen.getByRole('button', { name: 'Community Invite Received!. You’ve been invited to join Toxic Events.' })).toBeInTheDocument()
+  })
+
+  it('an event with no picture keeps the calendar and its badge', () => {
     host()
     act(() => queueNotificationToasts([event('a')]))
-    expect(screen.getByText('Event a').closest('[data-event-entry]')).toHaveAttribute('data-event-entry', 'floating')
+    const svgs = screen.getByRole('button', { name: /^Event a/ }).querySelectorAll('svg')
+    expect([...svgs].map((svg) => svg.getAttribute('width'))).toEqual(['24', '22'])
   })
 
   it('opens the notifications panel from the toast and shows the next one', () => {
@@ -251,13 +290,31 @@ describe('event notification toasts', () => {
     expect(screen.getByText('Event b')).toBeTruthy()
   })
 
-  it('dismisses the toast without opening the panel and shows the next one', () => {
+  it('opens and dismisses by keyboard', async () => {
+    vi.useRealTimers()
+    const user = userEvent.setup()
     const n = host()
-    act(() => queueNotificationToasts([event('a'), event('b')]))
+    act(() => queueNotificationToasts([notif('a'), notif('b'), notif('c')]))
+    await user.tab()
+    expect(screen.getByRole('button', { name: /^Title a/ })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Dismiss notification' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
+    expect(screen.getByText('Title b')).toBeTruthy()
+    await user.tab()
+    expect(screen.getByRole('button', { name: /^Title b/ })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(vi.mocked(n.toggle)).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Title c')).toBeTruthy()
+  })
+
+  it.each([['an event', event('a'), 'Event a'], ['any other type', notif('a'), 'Title a']])('dismisses %s without opening the panel and shows the next one', (_kind, first, title) => {
+    const n = host()
+    act(() => queueNotificationToasts([first, event('b')]))
     act(() => screen.getByRole('button', { name: 'Dismiss notification' }).click())
     expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
-    expect(screen.queryByText('Event a')).toBeNull()
+    expect(screen.queryByText(title)).toBeNull()
     expect(screen.getByText('Event b')).toBeTruthy()
   })
 })
-

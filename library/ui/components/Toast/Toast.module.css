@@ -65,28 +65,28 @@
     overflow-wrap: anywhere;
   }
 
-
-
-  /* Not in Figma: the Explorer HUD's notice (`appearance="hud"`). It takes the pointer only when it holds an
-     action or a close button. Its 10px gap and padding and its 480px width have no token; its font stack, its
-     600 weight for bold text and its 140ms are the HUD's --font-family, --fw-semibold and --dur-fast, written
+  /* The Explorer HUD's notice (`appearance="hud"`): Figma `toast` tone=neutral, 48px high with
+     12 by 16px padding, a 12px gap, a Transparencies/White 10 border and the floating shadow; an optional 24px
+     leading icon. It takes the pointer only when it holds an action or a close button. Its 480px width has no
+     token; its font stack, its 18px line and its 140ms are the HUD's --font-family, line and --dur-fast, written
      as values. */
   .toast[data-appearance='hud'] {
     display: flex;
-    gap: 10px;
+    gap: var(--dcl-space-12);
     max-width: 480px;
-    min-height: auto;
-    padding: 10px var(--dcl-space-16);
-    border: 0;
-    box-shadow: none;
+    min-height: 48px;
+    padding: var(--dcl-space-12) var(--dcl-space-16);
+    border-color: var(--dcl-transparencies-white-10);
+    box-shadow: 0 4px 16px color-mix(in srgb, var(--dcl-neutrals-black) 50%, transparent);
     font-family: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
     font-size: var(--dcl-font-size-body-sm);
+    font-weight: 600;
     line-height: 18px;
     pointer-events: none;
   }
 
   .toast[data-appearance='hud'][data-variant='error'] {
-    border: 1px solid var(--dcl-brand-ruby);
+    border-color: var(--dcl-brand-ruby);
   }
 
   .toast[data-appearance='hud'][data-rich] {
@@ -100,8 +100,9 @@
     overflow-wrap: normal;
   }
 
+  /* The message is semibold, so a name in it is one step heavier. */
   .toast[data-appearance='hud'] .message b {
-    font-weight: 600;
+    font-weight: 700;
   }
 
   @media (prefers-reduced-motion: no-preference) {

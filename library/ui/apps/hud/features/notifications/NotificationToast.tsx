@@ -1,12 +1,14 @@
 // New-notification toast: the notifications the bridge's poll reports, shown one at a time for
 // TOAST_MS each in arrival order, like unity-explorer's NewNotificationController. Imperative like
 // design/Toast: queueNotificationToasts() from the session, <NotificationToastHost/> mounted once.
+// Every type is the shared floating EventEntry: its picture with the type's badge on the corner, or the
+// type's icon alone when it carries no picture (an event keeps the entry's calendar), and a close button.
 // Clicking a toast opens where it leads (a friend request, a passport) or the notifications panel.
 // A gift's toast takes its turn in the same queue and is drawn as the gift pill, at the top centre.
 // A friend request, an accepted one, a badge, a completed Credits goal and a gift each show with a
 // sound of their own; the other toasts are silent.
 
-import { EventEntry, NotificationsReward, eventEntryBadge } from '@dcl/one-ui'
+import { EventEntry, eventEntryBadge, notificationEntryBadge, notificationIcon } from '@dcl/one-ui'
 import { useEffect, useSyncExternalStore } from 'react'
 import type { AppNotification, UiSound } from '@explorer-core/engine/protocol'
 import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
@@ -14,7 +16,7 @@ import { useOptionalSession } from '../session/SessionContext'
 import type { OpenExternalUrl } from '../gallery/reelActions'
 import { giftOf } from '../gifting/GiftReceivedPopup'
 import { GiftToast } from '../gifting/GiftToast'
-import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, isCredits, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
+import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationToast.module.css'
 
 export const TOAST_MS = 5000
@@ -100,25 +102,6 @@ export function NotificationToastHost({
     else if (!notifications.open) notifications.toggle()
   }
   const label = body != null ? `${title}. ${body}` : title
-  const eventBadge = eventEntryBadge(n.type)
-  if (eventBadge) {
-    return (
-      <div className={styles.host} aria-live="polite">
-        <EventEntry
-          key={n.id}
-          variant="floating"
-          badge={eventBadge}
-          title={title}
-          description={body}
-          image={image}
-          time={ago(n.timestamp)}
-          openLabel={label}
-          onOpen={open}
-          onDismiss={showNext}
-        />
-      </div>
-    )
-  }
   const gift = giftOf(n)
   if (gift != null) {
     return (
@@ -127,25 +110,25 @@ export function NotificationToastHost({
       </div>
     )
   }
+  // with no picture, the type's icon is the whole picture; an event keeps the entry's own calendar
+  const TypeIcon = image == null && eventEntryBadge(n.type) == null ? notificationIcon(n.type) : null
+  const age = ago(n.timestamp)
   return (
     <div className={styles.host} aria-live="polite">
-      <button
+      <EventEntry
         key={n.id}
-        type="button"
-        className={styles.toast}
-        aria-label={label}
-        onClick={open}
-      >
-        {!image && isCredits(n) ? (
-          <NotificationsReward className={styles.typeIcon} size={40} aria-hidden="true" />
-        ) : (
-          <span className={styles.thumb}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
-        )}
-        <span className={styles.info}>
-          <span className={styles.title}>{title}</span>
-          {body && <span className={styles.body}>{body}</span>}
-        </span>
-      </button>
+        variant="floating"
+        badge={notificationEntryBadge(n.type)}
+        media={TypeIcon != null ? <TypeIcon size={50} /> : undefined}
+        title={title}
+        description={body}
+        image={image}
+        imageFit={fitImage ? 'contain' : 'cover'}
+        time={age === 'now' ? 'Now' : age}
+        openLabel={label}
+        onOpen={open}
+        onDismiss={showNext}
+      />
     </div>
   )
 }

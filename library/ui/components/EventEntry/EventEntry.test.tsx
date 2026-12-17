@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { EventEntry, eventEntryBadge } from './EventEntry'
+import { EventEntry, eventEntryBadge, notificationEntryBadge } from './EventEntry'
 
 const content = {
   title: 'The Art Bazaar is live!',
@@ -32,7 +32,45 @@ describe('eventEntryBadge', () => {
   )
 })
 
+describe('notificationEntryBadge', () => {
+  it('should give an event the badge eventEntryBadge gives it', () => {
+    const { container: own } = render(<>{notificationEntryBadge('events_starts_soon')}</>)
+    const { container: event } = render(<>{eventEntryBadge('events_starts_soon')}</>)
+    expect(own.querySelector('path')!.getAttribute('d')).toBe(event.querySelector('path')!.getAttribute('d'))
+  })
+
+  it('should give a community voice stream the live mark on its own disc', () => {
+    const { container } = render(<>{notificationEntryBadge('community_voice_chat_started')}</>)
+    expect(container.querySelector('span > svg')).toHaveAttribute('width', '14')
+  })
+
+  it.each(['community_invite_received', 'social_service_friendship_request', 'item_sold', 'toString', undefined])(
+    'should give the %s type a 22px type icon',
+    (type) => {
+      const { container } = render(<>{notificationEntryBadge(type)}</>)
+      expect(container.firstElementChild!.tagName).toBe('svg')
+      expect(container.firstElementChild).toHaveAttribute('width', '22')
+    }
+  )
+})
+
 describe('EventEntry', () => {
+  it('should draw the host’s own picture in place of the thumbnail and the badge', () => {
+    const { container } = render(
+      <EventEntry {...content} unread={false} image="https://example.com/a.png" badge={<i data-badge />} media={<svg data-own />} />
+    )
+    expect(container.querySelector('[data-own]')).not.toBeNull()
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('[data-badge]')).toBeNull()
+  })
+
+  it('should mark an image that is shown whole', () => {
+    const { container, rerender } = render(<EventEntry {...content} unread={false} image="https://example.com/a.png" imageFit="contain" />)
+    expect(container.querySelector('img')).toHaveAttribute('data-fit', 'contain')
+    rerender(<EventEntry {...content} unread={false} image="https://example.com/a.png" />)
+    expect(container.querySelector('img')).not.toHaveAttribute('data-fit')
+  })
+
   describe('when no variant is given', () => {
     it('should draw the Explorer row', () => {
       const { container } = render(<EventEntry {...content} unread={false} />)

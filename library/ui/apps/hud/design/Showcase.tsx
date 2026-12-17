@@ -6,7 +6,7 @@
 // features import them: that test watches the entry. Sections use local data only: no network,
 // wallet or engine call.
 
-import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharCounter, CodeInput, CountBadge, DateField, DclLogo, EmptyState, EquippedItemCard, FieldLabel, GeneralColorPalette, GeneralExternalLink, KeyCap, MaskIcon, MenuDivider, MenuList, MenuPanel, MenuRow, MenusCommunity, MenusDelete, MenusNotifications, MenusTranslate, Panel, ShopCard, ShopCardPrice, Slider, Spinner, SubmitField, Switch } from '@dcl/one-ui'
+import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharCounter, CodeInput, CountBadge, DateField, DclLogo, EmptyState, EquippedItemCard, FieldLabel, GeneralCheck, GeneralColorPalette, GeneralExternalLink, KeyCap, MaskIcon, MenuDivider, MenuList, MenuPanel, MenuRow, MenusCommunity, MenusDelete, MenusNotifications, MenusTranslate, Panel, ShopCard, ShopCardPrice, Slider, Spinner, SubmitField, Switch } from '@dcl/one-ui'
 import { useId, useState, useSyncExternalStore } from 'react'
 import { getHudScale, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import {
@@ -706,6 +706,9 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <Button appearance="hud" variant="secondary" size="sm" onClick={() => showToast('User Mojito has been successfully blocked.')}>
           Plain
+        </Button>
+        <Button appearance="hud" variant="secondary" size="sm" onClick={() => showToast('Invite to Community Sent', { icon: <GeneralCheck size={24} aria-hidden="true" /> })}>
+          With an icon
         </Button>
         <Button appearance="hud" variant="secondary" size="sm" onClick={() => showToast('Something went wrong.', { tone: 'error' })}>
           Error

@@ -105,7 +105,7 @@ describe('NotificationsPanel rendering', () => {
     expect(screen.getByText('New Community Announcement')).toBeInTheDocument()
     expect(screen.getByText('A new announcement was posted in Toxic Events.')).toBeInTheDocument()
     expect(screen.getByText('You have Credits waiting to be claimed.')).toBeInTheDocument()
-    expect(screen.getByText("You've been invited to join SheFi.")).toBeInTheDocument()
+    expect(screen.getByText('You’ve been invited to join SheFi.')).toBeInTheDocument()
   })
 
   it('draws the type icon for a Credits notification, which carries no picture, and the plain frame for another type', () => {

@@ -92,9 +92,9 @@ describe('when an event entry renders', () => {
     expect((await metrics('explorer-read')).unread).toBeNull()
   })
 
-  it('should float the toast 380px wide with 16px corners and its shadow', async () => {
+  it('should float the toast 380px wide with 12px corners and its shadow', async () => {
     const m = await metrics('floating')
-    expect([m.root.width, m.root.radius]).toEqual([380, '16px'])
+    expect([m.root.width, m.root.radius]).toEqual([380, '12px'])
     expect(m.root.shadow).toMatch(
       /^(rgba\(0, 0, 0, 0\.5\)|color\(srgb 0 0 0 \/ 0\.5\)) 0px 4px 16px 0px$/
     )

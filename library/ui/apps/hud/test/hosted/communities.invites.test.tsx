@@ -343,7 +343,8 @@ describe('the session’s invites and requests', () => {
     // the full read sets the counter too
     expect(h.session().communities.pendingCount).toBe(0)
     act(() => h.driver.emit({ kind: 'communityInviteSent', id: 'c8', address: '0xa', ok: true }))
-    expect(await screen.findByText(INVITE_SENT)).toBeInTheDocument()
+    // the sent notice leads with the check mark
+    expect((await screen.findByText(INVITE_SENT)).closest('[data-appearance="hud"]')!.firstElementChild!.tagName).toBe('svg')
   })
 
   it('keeps each managed community’s requests received, from the counter and from the section', async () => {

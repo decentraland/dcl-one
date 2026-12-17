@@ -12,6 +12,8 @@ import {
   CurrencyTips,
   EventEntry,
   eventEntryBadge,
+  notificationEntryBadge,
+  notificationIcon,
   FriendEntry,
   ItemLabel,
   ItemThumb,
@@ -595,8 +597,7 @@ export const feedbackEntries: GalleryEntry[] = [
     name: 'EventEntry',
     group: 'Feedback',
     components: ['EventEntry'],
-    summary:
-      'An event notification with Web panel, Explorer panel and floating Explorer appearances.',
+    summary: 'A notification with Web panel, Explorer panel and floating Explorer appearances.',
     examples: [
       {
         id: 'web',
@@ -641,6 +642,41 @@ export const feedbackEntries: GalleryEntry[] = [
             onDismiss={() => undefined}
           />
         )
+      },
+      {
+        id: 'floating-stream',
+        title: 'Floating Explorer notification of another type, with its badge',
+        render: () => (
+          <EventEntry
+            variant="floating"
+            title="Community Voice Stream Started"
+            description="The Builders is streaming! Click here to join the stream."
+            time="Now"
+            badge={notificationEntryBadge('community_voice_chat_started')}
+            openLabel="Community Voice Stream Started. The Builders is streaming! Click here to join the stream."
+            onOpen={() => undefined}
+            onDismiss={() => undefined}
+          />
+        )
+      },
+      {
+        id: 'floating-icon',
+        title: 'Floating Explorer notification with no picture: the type icon alone',
+        render: () => {
+          const TypeIcon = notificationIcon('tip_received')
+          return (
+            <EventEntry
+              variant="floating"
+              title="New Tip received!"
+              description="Mojito sent you a 5 MANA tip for one of your scenes!"
+              time="Now"
+              media={<TypeIcon size={50} />}
+              openLabel="New Tip received!. Mojito sent you a 5 MANA tip for one of your scenes!"
+              onOpen={() => undefined}
+              onDismiss={() => undefined}
+            />
+          )
+        }
       }
     ]
   },
