@@ -64,7 +64,6 @@ once_cell = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 
 [dev-dependencies]
-media-player = { workspace = true, features = ["test-support"] }
 test_logging = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 js-sys = { workspace = true }

@@ -45,12 +45,3 @@ fn player_output<T: AVPlayer>(image: Option<Handle<Image>>) -> MediaPlayerOutput
         None => MediaPlayerOutput::AudioOnly,
     }
 }
-
-/// Sinks whose player a test drives through the returned probe.
-#[cfg(test)]
-pub(crate) fn probe_sinks<T: AVPlayer>(
-    image: Option<Handle<Image>>,
-) -> (AVSinks<T>, media_player::MediaPlayerProbe) {
-    let (player, probe) = media_player::MediaPlayerProbe::player(player_output::<T>(image));
-    (AVSinks::new(player), probe)
-}

@@ -369,36 +369,6 @@ impl MediaPlayer {
     }
 }
 
-/// A player with no backend, and the backend's ends to drive it from a test.
-#[cfg(feature = "test-support")]
-pub struct MediaPlayerProbe {
-    pub commands: mpsc::UnboundedReceiver<AVCommand>,
-    pub state: watch::Sender<VideoState>,
-    frames: mpsc::Sender<VideoData>,
-}
-
-#[cfg(feature = "test-support")]
-impl MediaPlayerProbe {
-    /// A player whose backend is the returned probe.
-    pub fn player(output: MediaPlayerOutput) -> (MediaPlayer, MediaPlayerProbe) {
-        let (mut player, frame_sender, state_sender) =
-            MediaPlayer::unopened(output.into_image(), ImageResize::SceneSource);
-        let (command_sender, commands) = mpsc::unbounded_channel();
-        player.commands = Some(command_sender);
-        let probe = MediaPlayerProbe {
-            commands,
-            state: state_sender,
-            frames: frame_sender,
-        };
-        (player, probe)
-    }
-
-    /// Reports the video's size, frame rate and length; `false` when the queue is full.
-    pub fn report_video_info(&self, info: VideoInfo) -> bool {
-        self.frames.try_send(VideoData::Info(info)).is_ok()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +397,18 @@ mod tests {
             assert_eq!(player.send(command), Ok(()));
         }
         assert_eq!(*player.state().borrow(), VideoState::VsLoading);
+    }
+
+    #[test]
+    fn dropping_a_player_closes_its_backend() {
+        let mut player = placeholder();
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        player.commands = Some(sender);
+        drop(player);
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]

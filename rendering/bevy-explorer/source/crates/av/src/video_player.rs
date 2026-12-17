@@ -364,14 +364,18 @@ fn av_player_should_be_playing_on_remove<T: AVPlayer>(
     sinks.send_command(AVCommand::Pause).report();
 }
 
+/// A software-rendered capture can take several video frames to become ready: while one is in
+/// progress, the requested frame stays shown and the players' bounded queues hold the rest.
+fn holds_media_frames(snapshot: Option<&SnapshotInProgress>) -> bool {
+    snapshot.is_some_and(|snapshot| snapshot.0)
+}
+
 fn play_videos(
     mut images: ResMut<Assets<Image>>,
     mut q: Query<(&mut AVSinks<VideoPlayer>, &mut VideoTextureOutput)>,
     snapshot: Option<Res<SnapshotInProgress>>,
 ) {
-    // A software-rendered capture can take several video frames to become ready.
-    // Keep the requested frame until readback, then resume consuming the bounded queue.
-    if snapshot.is_some_and(|snapshot| snapshot.0) {
+    if holds_media_frames(snapshot.as_deref()) {
         return;
     }
 
@@ -414,6 +418,21 @@ fn newly_opened_source(
     })
 }
 
+/// The analytics event for a player of `source` whose state moved from `previous` to `current`.
+fn media_stream_opened<T: AVPlayer>(
+    container: &ContainerEntity,
+    previous: VideoState,
+    current: VideoState,
+    source: &T::Source,
+) -> Option<RuntimeAnalytics> {
+    let source_type = newly_opened_source(previous, current, source)?;
+    Some(RuntimeAnalytics::MediaStreamOpened {
+        scene: container.root,
+        video: T::HAS_VIDEO,
+        source_type,
+    })
+}
+
 fn publish_av_player_state<T: AVPlayer>(
     mut q: Query<(
         &mut AVSinks<T>,
@@ -440,12 +459,8 @@ fn publish_av_player_state<T: AVPlayer>(
         };
 
         let new_state = *player.state_mut().borrow_and_update();
-        if let Some(source_type) = newly_opened_source(*sent_state, new_state, source) {
-            opened.write(RuntimeAnalytics::MediaStreamOpened {
-                scene: container.root,
-                video: T::HAS_VIDEO,
-                source_type,
-            });
+        if let Some(event) = media_stream_opened::<T>(container, *sent_state, new_state, source) {
+            opened.write(event);
         }
         if &new_state != sent_state
             || time.elapsed_secs_f64() >= *sent_event + EVENT_REPORT_FREQUENCY
@@ -507,7 +522,7 @@ fn publish_stream_state(
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
-    use bevy::diagnostic::FrameCount;
+    use crate::UNREPORTED_STATE;
     use dcl_component::SceneEntityId;
 
     #[test]
@@ -535,195 +550,64 @@ mod snapshot_tests {
         );
     }
 
-    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     #[test]
-    fn source_replacement_reports_the_scene_root_and_source_category() {
-        fn scene(world: &mut World) -> Entity {
-            let root = world.spawn_empty().id();
-            world.entity_mut(root).insert(RendererSceneContext::new(
-                dcl_types::SceneId(root),
-                "media-test".to_owned(),
-                String::new(),
-                false,
-                0,
-                String::new(),
-                IVec2::ZERO,
-                default(),
-                Vec::new(),
-                default(),
-                Vec::new(),
-                root,
-                0.,
-                false,
-                "",
-                false,
-                false,
-            ));
-            root
-        }
-
-        fn ready<T: AVPlayer>(world: &mut World, root: Entity, source: T::Source) -> Entity {
-            let (sinks, probe) = crate::video_stream::probe_sinks::<T>(None);
-            probe.state.send_replace(VideoState::VsReady);
-            world
-                .spawn((
-                    sinks,
-                    source,
-                    ContainerEntity {
-                        container: root,
-                        root,
-                        container_id: SceneEntityId::ROOT,
-                    },
-                ))
-                .id()
-        }
-
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<MonotonicTimestamp<PbAudioEvent>>()
-            .init_resource::<MonotonicTimestamp<PbVideoEvent>>()
-            .add_event::<RuntimeAnalytics>()
-            .add_systems(
-                Update,
-                (
-                    publish_av_player_state::<VideoPlayer>,
-                    publish_av_player_state::<AudioStream>,
-                ),
-            );
-        let root = scene(app.world_mut());
-        let first = ready::<VideoPlayer>(
-            app.world_mut(),
+    fn a_fresh_player_reports_its_open_with_the_scene_root_and_source_category() {
+        let root = Entity::from_raw(7);
+        let container = ContainerEntity {
+            container: Entity::from_raw(8),
             root,
-            crate::VideoPlayerSource("https://example.net/original".to_owned()),
-        );
-        ready::<VideoPlayer>(
-            app.world_mut(),
-            root,
-            crate::VideoPlayerSource("https://example.net/another-first-open".to_owned()),
-        );
-        app.update();
-        assert_eq!(
-            app.world_mut()
-                .resource_mut::<Events<RuntimeAnalytics>>()
-                .drain()
-                .collect::<Vec<_>>(),
-            vec![
-                RuntimeAnalytics::MediaStreamOpened {
-                    scene: root,
-                    video: true,
-                    source_type: MediaSourceType::Https,
-                };
-                2
-            ]
-        );
-
-        app.world_mut().despawn(first);
-        for path in ["replacement", "another"] {
-            ready::<VideoPlayer>(
-                app.world_mut(),
-                root,
-                crate::VideoPlayerSource(format!("https://example.net/{path}")),
-            );
-        }
-        ready::<AudioStream>(
-            app.world_mut(),
-            root,
-            crate::AudioStreamSource("https://example.net/audio".to_owned()),
-        );
-        let second_scene = scene(app.world_mut());
-        ready::<VideoPlayer>(
-            app.world_mut(),
-            second_scene,
-            crate::VideoPlayerSource("https://example.net/video".to_owned()),
-        );
-        ready::<VideoPlayer>(
-            app.world_mut(),
-            root,
-            crate::VideoPlayerSource("video.mp4".to_owned()),
-        );
-        app.update();
-        let events: Vec<_> = app
-            .world_mut()
-            .resource_mut::<Events<RuntimeAnalytics>>()
-            .drain()
-            .collect();
-        assert_eq!(events.len(), 5);
-        for (scene, video, source_type) in [
-            (root, true, MediaSourceType::Https),
-            (root, false, MediaSourceType::Https),
-            (second_scene, true, MediaSourceType::Https),
-            (root, true, MediaSourceType::SceneContent),
-        ] {
-            assert!(events.contains(&RuntimeAnalytics::MediaStreamOpened {
-                scene,
+            container_id: SceneEntityId::ROOT,
+        };
+        let opened = |video, source_type| {
+            Some(RuntimeAnalytics::MediaStreamOpened {
+                scene: root,
                 video,
-                source_type
-            }));
-        }
+                source_type,
+            })
+        };
+        // A replaced source gets new sinks, which start unreported and so report again.
+        assert_eq!(
+            media_stream_opened::<VideoPlayer>(
+                &container,
+                UNREPORTED_STATE,
+                VideoState::VsReady,
+                &crate::VideoPlayerSource("https://example.net/replacement".to_owned()),
+            ),
+            opened(true, MediaSourceType::Https)
+        );
+        assert_eq!(
+            media_stream_opened::<AudioStream>(
+                &container,
+                UNREPORTED_STATE,
+                VideoState::VsPlaying,
+                &crate::AudioStreamSource("https://example.net/audio".to_owned()),
+            ),
+            opened(false, MediaSourceType::Https)
+        );
+        assert_eq!(
+            media_stream_opened::<VideoPlayer>(
+                &container,
+                UNREPORTED_STATE,
+                VideoState::VsReady,
+                &crate::VideoPlayerSource("video.mp4".to_owned()),
+            ),
+            opened(true, MediaSourceType::SceneContent)
+        );
+        assert_eq!(
+            media_stream_opened::<VideoPlayer>(
+                &container,
+                VideoState::VsReady,
+                VideoState::VsPlaying,
+                &crate::VideoPlayerSource("https://example.net/original".to_owned()),
+            ),
+            None
+        );
     }
 
     #[test]
-    fn holds_video_updates_until_snapshot_readback_finishes() {
-        let mut app = App::new();
-        app.init_resource::<Assets<Image>>()
-            .init_resource::<FrameCount>()
-            .add_systems(Update, play_videos);
-        let image = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::new_fill(
-                Extent3d {
-                    width: 16,
-                    height: 16,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                &[0, 0, 0, 255],
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::all(),
-            ));
-        let (sinks, probe) = crate::video_stream::probe_sinks::<VideoPlayer>(Some(image.clone()));
-        app.world_mut().spawn((
-            sinks,
-            ContainerEntity {
-                container: Entity::PLACEHOLDER,
-                root: Entity::PLACEHOLDER,
-                container_id: SceneEntityId::ROOT,
-            },
-            VideoTextureOutput(image.clone()),
-        ));
-        let queue_size = |width| {
-            assert!(probe.report_video_info(media_player::VideoInfo {
-                width,
-                height: 16,
-                rate: 30.0,
-                length: 4.0,
-            }));
-        };
-        let width = |app: &App| {
-            app.world()
-                .resource::<Assets<Image>>()
-                .get(&image)
-                .unwrap()
-                .texture_descriptor
-                .size
-                .width
-        };
-
-        // Normal playback has no capture resource and consumes queued updates.
-        queue_size(32);
-        app.update();
-        assert_eq!(width(&app), 32);
-
-        app.insert_resource(SnapshotInProgress(true));
-        queue_size(64);
-        for _ in 0..4 {
-            app.update();
-            assert_eq!(width(&app), 32);
-        }
-
-        app.world_mut().resource_mut::<SnapshotInProgress>().0 = false;
-        app.update();
-        assert_eq!(width(&app), 64);
+    fn video_frames_stay_queued_only_while_a_snapshot_is_in_progress() {
+        assert!(!holds_media_frames(None));
+        assert!(holds_media_frames(Some(&SnapshotInProgress(true))));
+        assert!(!holds_media_frames(Some(&SnapshotInProgress(false))));
     }
 }

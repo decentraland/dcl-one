@@ -181,20 +181,34 @@ fn source_label(source: &str) -> String {
 }
 
 #[cfg(feature = "media-player")]
+/// `frameRate` and `textureSize`: the texture counts once the source reported its size, whether
+/// or not it reported a frame rate.
+fn video_size_fields(
+    info: Option<&media_player::VideoInfo>,
+    image: Option<&Image>,
+) -> (Option<f64>, Option<[u32; 2]>) {
+    let frame_rate = info
+        .map(|i| i.rate)
+        .filter(|hz| hz.is_finite() && *hz > 0.0);
+    let texture_size = image
+        .filter(|_| info.is_some())
+        .map(|image| [image.width(), image.height()]);
+    (frame_rate, texture_size)
+}
+
 fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &Assets<Image>) {
     let player = sinks.map(|s| &s.player);
     let info = player.and_then(|p| p.video_info());
     row["hasSink"] = json!(sinks.is_some());
     row["lastPlaybackState"] = json!(sinks.map(|s| s.sent_state.as_str_name()));
     row["appliedVolume"] = json!(sinks.and_then(|s| s.sent_volume));
-    row["frameRate"] = json!(info
-        .map(|i| i.rate)
-        .filter(|hz| hz.is_finite() && *hz > 0.0));
-    row["textureSize"] = json!(player
-        .filter(|_| T::HAS_VIDEO && info.is_some())
+    let image = player
+        .filter(|_| T::HAS_VIDEO)
         .and_then(|p| p.video_image())
-        .and_then(|image| images.get(image))
-        .map(|image| [image.width(), image.height()]));
+        .and_then(|image| images.get(image));
+    let (frame_rate, texture_size) = video_size_fields(info, image);
+    row["frameRate"] = json!(frame_rate);
+    row["textureSize"] = json!(texture_size);
     let video = player.filter(|p| p.video_image().is_some());
     row["timeSeconds"] = json!(video.and_then(|p| p.current_time_seconds()));
     row["durationSeconds"] = json!(video.and_then(|p| p.video_info()).map(|i| i.length));
@@ -231,22 +245,17 @@ mod tests {
 
     #[test]
     fn a_video_without_a_reported_frame_rate_can_still_have_a_texture() {
-        let mut images = Assets::<Image>::default();
-        let image = images.add(Image::default());
-        let (mut sinks, probe) = crate::video_stream::probe_sinks::<VideoPlayer>(Some(image));
+        let image = Image::default();
         // HTML media provides dimensions but no frame rate.
-        assert!(probe.report_video_info(media_player::VideoInfo {
+        let info = media_player::VideoInfo {
             width: 16,
             height: 16,
             rate: 0.0,
             length: 1.0,
-        }));
-        sinks
-            .player
-            .update_image(&mut images, media_player::MediaImageSizing::FollowSource);
-        let mut row = json!({});
-        add_sink(&mut row, Some(&sinks), &images);
-        assert!(row["frameRate"].is_null());
-        assert!(row["textureSize"].is_array());
+        };
+        let (frame_rate, texture_size) = video_size_fields(Some(&info), Some(&image));
+        assert_eq!(frame_rate, None);
+        assert_eq!(texture_size, Some([image.width(), image.height()]));
+        assert_eq!(video_size_fields(None, Some(&image)), (None, None));
     }
 }

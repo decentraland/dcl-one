@@ -15,8 +15,6 @@ mod retry;
 mod source_state;
 
 pub use av::{AVCommand, VideoInfo};
-#[cfg(feature = "test-support")]
-pub use player::MediaPlayerProbe;
 pub use player::{
     MEDIA_PLAYER_BACKEND_NAME, MediaImageSizing, MediaImageUpdate, MediaPlayer, MediaPlayerClosed,
     MediaPlayerOutput, MediaPlayerSource, MediaReopenSchedule, MediaReopenUnsupported,
