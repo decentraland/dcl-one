@@ -11,13 +11,16 @@ pub use declarations::FAMILIES;
 pub struct ServeSample {
     connector: std::sync::Weak<crate::archipelago::AppStateInner>,
     pool: sqlx::PgPool,
-    last: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    last: std::sync::Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
 impl ServeSample {
-    pub fn new(state: &crate::archipelago::AppState, pool: sqlx::PgPool) -> Self {
+    pub fn new(
+        connector: std::sync::Weak<crate::archipelago::AppStateInner>,
+        pool: sqlx::PgPool,
+    ) -> Self {
         Self {
-            connector: std::sync::Arc::downgrade(state),
+            connector,
             pool,
             last: Default::default(),
         }
@@ -25,27 +28,45 @@ impl ServeSample {
 
     pub async fn refresh(&self) {
         use std::time::Duration;
-        if let Some(state) = self.connector.upgrade() {
-            crate::archipelago::metrics::record_diagnostics(&state);
-        }
-        let Ok(mut last) = self.last.try_lock() else {
+        let Ok(mut last) = self.last.clone().try_lock_owned() else {
             return;
         };
         if last.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
             return;
         }
+        let cold = last.is_none();
         *last = Some(tokio::time::Instant::now());
-        // sample_budget clears sample_ok before its first await and sets
-        // it only after commit. A timeout leaves the last counts visible.
-        match tokio::time::timeout(
-            Duration::from_millis(500),
-            crate::gatekeeper::webhook::durable::sample_budget(&self.pool),
-        )
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "webhook budget sample failed"),
-            Err(_) => tracing::warn!("webhook budget sample timed out"),
+        if let Some(state) = self.connector.upgrade() {
+            crate::archipelago::metrics::record_diagnostics(&state);
+        }
+        let pool = self.pool.clone();
+        let refresh = async move {
+            // Hold the slot until the query finishes, including on warm scrapes.
+            let _guard = last;
+            let ok = match tokio::time::timeout(
+                Duration::from_millis(500),
+                crate::gatekeeper::webhook::durable::sample_budget(&pool),
+            )
+            .await
+            {
+                Ok(Ok(())) => true,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "webhook budget sample failed");
+                    false
+                }
+                Err(_) => {
+                    tracing::warn!("webhook budget sample timed out");
+                    false
+                }
+            };
+            declarations::WEBHOOK_BUDGET_SAMPLE_OK
+                .handle([])
+                .set(if ok { 1.0 } else { 0.0 });
+        };
+        // Only the first scrape needs to wait for an initial observation.
+        let task = tokio::spawn(refresh);
+        if cold && let Err(error) = task.await {
+            tracing::warn!(%error, "webhook budget sampling task failed");
         }
     }
 }

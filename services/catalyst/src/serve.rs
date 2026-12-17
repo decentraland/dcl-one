@@ -156,7 +156,7 @@ mod metrics_tests {
                 .unwrap();
             replica.attach_fleet(pool.clone());
         }
-        super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
+        let samples = super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
         assert!(!replica.is_ready());
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(2))
@@ -169,9 +169,32 @@ mod metrics_tests {
             .unwrap();
         assert!(response.status().is_success());
         let rendered = response.text().await.unwrap();
-        if published.is_some() {
+        if let Some(pool) = &published {
             assert!(replica.is_ready());
             assert!(rendered.contains("dcl_content_server_sync_state 1"));
+            samples.get_or_init(|| {
+                crate::comms::metrics::ServeSample::new(Default::default(), pool.clone())
+            });
+            let scrape = || async {
+                client
+                    .get(format!("http://{bind}/metrics"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap()
+            };
+            let success = "comms_webhook_budget_sample_ok 1";
+            assert!(scrape().await.contains(success));
+            // A saturated pool forces the 500 ms deadline. A concurrent scrape
+            // must still see the last completed observation until it expires.
+            let _connection = pool.acquire().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            assert!(scrape().await.contains(success));
+            assert!(scrape().await.contains(success));
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            assert!(scrape().await.contains("comms_webhook_budget_sample_ok 0"));
         }
         for sample in ["comms_nats_connected 0", "comms_cluster_work_running 0"] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
@@ -1357,8 +1380,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await?;
 
-    samples
-        .get_or_init(|| comms::metrics::ServeSample::new(&comms_stage.archipelago, pool.clone()));
+    samples.get_or_init(|| {
+        comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
+    });
     match about_comms {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());

@@ -2867,8 +2867,11 @@ each lookup.
 
 ## Durable webhook receipts
 
-Every serve samples the shared PostgreSQL budget after its independent webhook
-cleanup pass, scheduled every five seconds after the preceding pass.
+Scraping `/metrics` requests a sample of the shared PostgreSQL budget at most
+once every five seconds per serve replica. Only the first scrape waits for
+the initial sample. Later scrapes can return the previous values while a
+refresh runs. The query has a 500 ms deadline. A timeout counts as a failed
+sample. Cleanup continues independently of scrapes.
 `comms_webhook_receipts` counts retained receipts and
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
 Both describe one database and are duplicated by replicas: do not sum replica

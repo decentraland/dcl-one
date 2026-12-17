@@ -695,7 +695,6 @@ pub(in crate::gatekeeper) async fn compact_pass(
 
 pub(crate) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
     use crate::metrics::declarations;
-    declarations::WEBHOOK_BUDGET_SAMPLE_OK.handle([]).set(0.0);
     let mut tx = begin(pool).await?;
     let budget: Option<(i64, i64)> = sqlx::query_as(
         "SELECT events,payload_bytes FROM social.livekit_webhook_budget WHERE singleton",
@@ -710,7 +709,6 @@ pub(crate) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
     declarations::WEBHOOK_RESERVED_BYTES
         .handle([])
         .set(crate::casts::i64_f64(bytes));
-    declarations::WEBHOOK_BUDGET_SAMPLE_OK.handle([]).set(1.0);
     Ok(())
 }
 

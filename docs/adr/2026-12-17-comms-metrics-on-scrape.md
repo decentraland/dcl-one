@@ -6,7 +6,7 @@ Each serving replica sampled local connector diagnostics every 15 seconds and qu
 
 ## Decision
 
-Use the existing metrics endpoint. Attach the connector once it is available. Read local counters from a weak reference and sample the database in parallel with sync status. Limit budget samples to one attempt per five seconds per replica with a 500 ms deadline. Concurrent scrapes can reuse existing readings. A failed or timed-out read leaves previous counts and clears the sample success gauge.
+Use the existing metrics endpoint. Attach the connector once it is available. Read local counters from a weak reference and sample the database in parallel with sync status. Rate limit both local diagnostics and the budget query to one attempt per five seconds per replica. The first scrape waits for the initial budget query, which has a 500 ms deadline. Subsequent refreshes run in the background under the same lock. Concurrent scrapes use the last completed observation. Only a failed or timed-out read clears the sample success gauge. Both preserve the previous counts.
 
 ## Reduction and rollout
 

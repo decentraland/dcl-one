@@ -5,8 +5,9 @@ The ownership boundary is the [root AGENTS.md "Ownership → comms" bullet](../.
 this file adds modules, interfaces and channel contracts. Decisions, findings and acceptance evidence live in the task report; use the [record workflow](README.md).
 
 The serve exporter calls `comms::metrics::ServeSample` on each metrics scrape once the connector is ready.
-Connector counters are local to that replica. The shared LiveKit webhook budget gets at most one query
-per replica every five seconds, bounded to 500 ms. Check sample success before interpreting counts.
+Each replica refreshes connector diagnostics and the shared LiveKit webhook budget at most
+once every five seconds. The first scrape waits for the initial budget query, bounded to 500 ms.
+Later queries run in the background. Check the last completed sample’s success before interpreting counts.
 Recovery and compaction continue if scraping stops.
 
 For the C# responsibility map and Rust ownership/threading migration instructions, read the
@@ -464,7 +465,7 @@ stays true until the view's last update is older than 90 seconds (false before a
 and after that age), `acceptingUsers` follows it, and the `MAX_USERS` gate does not
 refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is false.
 
-Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics every 15 seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
+Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics on scrape at most once every five seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 
 ## Bus messages
 
