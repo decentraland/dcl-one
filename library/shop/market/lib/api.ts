@@ -19,7 +19,7 @@ import type { Owner } from "@catalyst-api/market/Owner";
 import type { Sale } from "@catalyst-api/market/Sale";
 import { isShopApiError } from "../../api/client";
 import { catalogCategoryParams } from "../../discovery/lib/categories";
-import { catalogRowsByIds } from "../../discovery/lib/catalogRows";
+import { CATALOG_IDS_PER_READ, catalogRowsByIds } from "../../discovery/lib/catalogRows";
 import { type ShopClient } from "../../api/shop";
 import { isPolygon } from "../../model/chain";
 import { parseManaWei, type ManaWei } from "../../model/money";
@@ -306,7 +306,7 @@ const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()
 const TOKENS_PER_READ = 40;
 
 /**
- * The assets of a list of bids: the items in one read, Polygon's tokens in another and Ethereum's in one for each contract
+ * The assets of a list of bids, with the items, Polygon's tokens and each Ethereum contract's tokens read apart
  * (the server answers a read that names its contracts sooner, and one of LAND or NAMEs alone). An asset is kept only under
  * its own chain, kind, contract and number, and only if a bid is on it: one the server doesn't know, or answers for another
  * chain, is left out. So are those of a read that fails twice, unless every read does.
@@ -343,11 +343,14 @@ export async function fetchBidAssets(client: ShopClient, bids: readonly BidTarge
     if (!tokens.has(group)) tokens.set(group, new Set());
     tokens.get(group)!.add(assetId(bid));
   }
-  const reads = items.size ? [() => readItems([...items])] : [];
-  for (const group of tokens.values()) {
-    const ids = [...group];
-    for (let i = 0; i < ids.length; i += TOKENS_PER_READ) reads.push(() => readTokens(ids.slice(i, i + TOKENS_PER_READ)));
-  }
+  // One request each, so that one that fails is asked again, and goes missing, alone.
+  const reads: (() => Promise<void>)[] = [];
+  const schedule = (all: Iterable<string>, size: number, read: (id: string[]) => Promise<void>) => {
+    const ids = [...all];
+    for (let i = 0; i < ids.length; i += size) reads.push(() => read(ids.slice(i, i + size)));
+  };
+  schedule(items, CATALOG_IDS_PER_READ, readItems);
+  for (const group of tokens.values()) schedule(group, TOKENS_PER_READ, readTokens);
   const done = await Promise.allSettled(reads.map((read) => read().catch(read)));
   const failed = done.filter((read) => read.status === "rejected");
   if (failed.length > 0 && failed.length === done.length) throw failed[0]!.reason;
