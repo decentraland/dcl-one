@@ -394,8 +394,8 @@ State, in every build:
 - `/self_preview_state`: the self-preview session as JSON: `active`, the counts of
   `builderCollections`, `wearables`, `emotes` and `skipped` (malformed values left out),
   `collections` (each launch collection as `[id, state, items]`, state `waiting`, `signing`,
-  `registered`, `unsigned` (read without a grant), `stale` (its grant expired and a new one is
-  being signed) or `failed:<reason>`), `grantSecondsLeft` per collection, `clockOffset` (the
+  `registered`, `unsigned` (read without a grant), `stale` (the account changed
+  and the collection is not handed over again yet) or `failed:<reason>`), `grantSecondsLeft` per collection, `clockOffset` (the
   builder's clock minus the device's, in seconds, when its `Date` was read), `fileHost` (scheme
   and host only),
   `registeredItems` as `[wearables, emotes]`, `privateReads` as `[ok, denied]`, `unavailable` (why a
@@ -415,7 +415,7 @@ State, in every build:
   ([grant ADR](../../../../docs/adr/2026-12-08-builder-preview-read-grants.md)).
   Builder collection files are read under a private prefix, the builder service's
   `/v1/storage/`, on web and native alike: never cached on disk or in the web cache, never shared
-  with another read, and redacted to the prefix and last segment in logs and errors.
+  with another read, with the grant replaced by `REDACTED` in logs and errors.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview
   only): local demo avatars with random base wearables, up to 1024. `catalog <urn,urn,...>`
   adds wearable URNs to a catalog the random looks (`spawn`, `randomize`) draw from instead;

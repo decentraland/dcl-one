@@ -1692,38 +1692,22 @@ impl InlineCollectibles<'_, '_> {
     ) -> Result<(), String> {
         *self.next += 1;
         let id = format!("inline-{}", *self.next);
-        let entry = |ext: &str| format!("collectible.{ext}");
-        let definition_files = match kind {
-            "wearable" => [
-                entry(Wearable::extension()),
-                entry(Wearable::data_extension()),
-            ],
-            "emote" => [entry(Emote::extension()), entry(Emote::data_extension())],
-            other => return Err(format!("collectible kind `{other}`: wearable or emote")),
-        };
-        let mut collection = ipfs::ContentMap::from_content(files);
-        for file in definition_files {
-            collection = collection.with(file, definition.clone());
-        }
+        let files = ipfs::ContentMap::from_content(files);
         // files map to whole urls: an empty base keeps them as they are
-        self.ipfs.add_collection(
-            id.clone(),
-            collection,
-            Some(ipfs::IpfsModifier {
-                base_url: Some(String::new()),
-            }),
-            None,
-        );
+        let base_url = String::new();
         match kind {
             "wearable" => {
                 let urn =
                     CollectibleUrn::<Wearable>::new(urn).map_err(|e| format!("{urn}: {e:?}"))?;
-                self.wearables.insert_inline(urn, id);
+                self.wearables
+                    .register_inline(&self.ipfs, urn, id, definition, files, base_url);
             }
-            _ => {
+            "emote" => {
                 let urn = CollectibleUrn::<Emote>::new(urn).map_err(|e| format!("{urn}: {e:?}"))?;
-                self.emotes.insert_inline(urn, id);
+                self.emotes
+                    .register_inline(&self.ipfs, urn, id, definition, files, base_url);
             }
+            other => return Err(format!("collectible kind `{other}`: wearable or emote")),
         }
         Ok(())
     }

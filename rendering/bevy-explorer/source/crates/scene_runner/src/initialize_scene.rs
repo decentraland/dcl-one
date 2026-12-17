@@ -2652,7 +2652,7 @@ pub fn handle_live_scene_info(
             // a draft smart wearable's base names its grant
             base_url: base_urls
                 .get(&*ctx.hash)
-                .map(|url| ipfas.ipfs().display_url(url).into_owned()),
+                .map(|url| common::scrub::credentials(url).into_owned()),
             title: ctx.title.clone(),
             parcels: ctx
                 .parcels

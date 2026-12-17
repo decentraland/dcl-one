@@ -34,8 +34,8 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   items from the builder service (`GET /v1/collections/{id}/items`, signed by the account) and
   hands the collection id and the complete item list to the engine
   (`BevyExplorerApi.setPreviewCollection`), which answers `registered` or `failed` with a reason.
-  A repeated call replaces the item list. The engine checks each collection again, failing
-  closed: the session launched with its id, at most 500 items, and per item 300 files, 64 KiB of
+  A repeated call replaces the item list: a draft it no longer holds is unregistered. The engine
+  checks each collection again, failing closed: the session launched with its id, at most 500 items, and per item 300 files, 64 KiB of
   metadata and 512-byte file names. Each item becomes an off-chain collectible,
   `urn:decentraland:off-chain:builder-preview:<item id>`, whose entity document the engine
   composes and serves from memory, only to reads of that item's own collection: a scene whose
@@ -52,15 +52,18 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   collection as `wallet-unsupported`.
 - **Draft files stay out of every cache.** Files under the builder's `/v1/storage/` are a private
   prefix: never written to the disk or web cache, never joined to another read's download, never
-  remembered as failed, never played by a web media element, and shown in logs and errors as the
-  prefix and last segment only, so no grant reaches a log.
+  remembered as failed and never played by a web media element. With no cache key their bytes are
+  not checked against the hash either: the builder that answers the listing serves them. The
+  credential scrub (`common::scrub`) replaces the grant segment of a URL in the console log, the
+  benchmark log and the errors a failed read prints.
 - **Grants are renewed and recovered.** The engine signs a new grant three minutes before the old
-  one expires and moves the registered files to it. When a file read answers 401, it reads the
-  node's reason once: an expired grant is signed again (once for each expiry, so a grant refused
-  as expired right after it was signed fails as a clock problem); an invalid one fails the
-  collection as `clock`, since a device clock far off is what makes a well-formed grant invalid.
+  one expires and moves the registered files to it. A failed renewal keeps the current grant and is
+  tried again every 30 seconds until that grant expires. When a file read answers 401, it reads the
+  node's reason once: an expired grant is signed again (once: the new grant refused as expired
+  while it should still hold fails as a clock problem); an invalid one fails the collection as `clock`, since a device clock far off is what makes a well-formed grant invalid.
   A failure is reported on `getSelfPreviewEventStream` and the collection's files move to a base
-  that reads nothing. An account change drops every grant.
+  that reads nothing. An account change drops every grant and unregisters every
+  draft.
 - **The engine signs only for builders it trusts.** It signs for Decentraland's own builders, for
   the page's own origin on the web, and for a loopback builder on the desktop; any other builder
   fails as unavailable. `builder-api.decentraland.org`, `.zone` and `.today` answer the access
@@ -129,8 +132,9 @@ A session that fails to resolve an item shows fewer items; it never saves.
 Builder collections need the builder service's access check
 (`GET /v1/collections/{id}/preview-access`) and its granted file route. On a node whose builder
 does not serve them, every builder collection fails as unavailable; Decentraland's own builder is
-read through its unsigned contents route, with no renewal. On the web the builder must expose
-`Date` to the page for the engine to follow its clock; without it the engine uses the device's.
+read through its unsigned contents route, with no renewal. The
+builder exposes `Date` to the page, which the engine on the web follows; where a proxy or an older
+node hides it the engine uses the device's clock.
 
 | Environment | Builder collections covered by |
 | --- | --- |

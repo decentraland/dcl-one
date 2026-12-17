@@ -740,7 +740,7 @@ impl IpfsPath {
     }
 
     /// The collection a content file is read from; `None` for any other path.
-    pub fn content_file_container(&self) -> Option<&str> {
+    pub(crate) fn content_file_container(&self) -> Option<&str> {
         match &self.ipfs_type {
             IpfsType::ContentFile { content_hash, .. } => Some(content_hash),
             _ => None,

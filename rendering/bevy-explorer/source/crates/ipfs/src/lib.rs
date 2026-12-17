@@ -1669,6 +1669,15 @@ impl IpfsIo {
         context.entities.insert(hash, entity);
     }
 
+    /// Forgets a collection, its modifier and the documents it serves from memory, so no later read
+    /// finds its files. Collections derived from it keep their own entries.
+    pub fn remove_collection(&self, hash: &str) {
+        let mut context = self.context.blocking_write();
+        context.entities.remove(hash);
+        context.modifiers.remove(hash);
+        context.inline.retain(|_, (container, _)| container != hash);
+    }
+
     /// Merge additional path→hash entries into an existing collection (creating it if absent),
     /// WITHOUT clobbering the collection's other entries — unlike `add_collection`, which replaces.
     /// Injects imported-asset files into the *current scene's* content map at runtime.
@@ -1688,16 +1697,9 @@ impl IpfsIo {
         }
     }
 
-    /// Marks every URL under `prefix` private: never cached, shared or remembered as failed, and
-    /// redacted in logs.
+    /// Marks every URL under `prefix` private: never cached, shared or remembered as failed.
     pub fn add_private_prefix(&self, prefix: &str) {
         self.private.add_prefix(prefix);
-    }
-
-    /// `remote` as logs and error strings may show it: a private URL keeps only its prefix and
-    /// last segment.
-    pub fn display_url<'a>(&self, remote: &'a str) -> Cow<'a, str> {
-        self.private.display(remote)
     }
 
     /// Whether `url` sits under a private prefix.

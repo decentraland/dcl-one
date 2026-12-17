@@ -1347,6 +1347,27 @@ fn a_private_remote_is_never_cached_and_a_public_one_on_the_same_server_is() {
         .is_some());
 }
 
+#[test]
+fn a_removed_collection_leaves_nothing_behind() {
+    let io = ipfs();
+    for hash in ["kept", "gone"] {
+        io.add_inline_document(hash.to_owned(), format!("doc-{hash}"), b"x".to_vec());
+        io.add_collection(
+            hash.to_owned(),
+            ContentMap::new_single("model.glb".to_owned(), MISSING.to_owned()),
+            Some(IpfsModifier {
+                base_url: Some("https://files.example.test/".to_owned()),
+            }),
+            None,
+        );
+    }
+    io.remove_collection("gone");
+    let context = io.context.blocking_read();
+    assert_eq!(context.entities.keys().collect::<Vec<_>>(), ["kept"]);
+    assert_eq!(context.modifiers.keys().collect::<Vec<_>>(), ["kept"]);
+    assert_eq!(context.inline.keys().collect::<Vec<_>>(), ["doc-kept"]);
+}
+
 #[tokio::test]
 async fn a_private_401_is_reported_once_and_not_remembered_for_the_session() {
     timeout(LIMIT, async {

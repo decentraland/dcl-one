@@ -1,4 +1,6 @@
 use super::*;
+// the browser console, stderr and the session log print errors as given
+use common::scrub::credentials;
 use common::sync::MutexExt;
 use priority_gate::{DownloadAttempts, DownloadReaders, GateClosed, Registration};
 use std::sync::Mutex;
@@ -255,8 +257,7 @@ impl IpfsIo {
                     platform::FetchError::Body(e) => format!("body stream error: {e}"),
                 };
                 AssetReaderError::Io(Arc::new(std::io::Error::other(
-                    self.private
-                        .redact(remote, format!("first bytes of `{remote}`: {detail}")),
+                    credentials(&format!("first bytes of `{remote}`: {detail}")).into_owned(),
                 )))
             })?;
         Ok(fetched.body)
@@ -438,7 +439,7 @@ impl IpfsIo {
                     ),
                     _ => format!("request to `{url}` timed out, retrying in {delay:?} (attempt {attempt}/{max})"),
                 };
-                warn!("{}", self.private.redact(url, message));
+                warn!("{}", credentials(&message));
                 if !delay.is_zero() {
                     retry_wait(delay).await;
                 }
@@ -470,7 +471,7 @@ impl IpfsIo {
         let private = self.private.is_private(&remote);
         debug!(
             "[{token:?}]: remote url: `{}` awaiting a request slot",
-            self.display_url(&remote)
+            credentials(&remote)
         );
         // a request slot, granted nearest scene first
         let _deferred_in_flight = DeferredDropper::new(&IPFS_IN_FLIGHT);
@@ -570,10 +571,10 @@ impl IpfsIo {
                     );
                 }
                 return ipfs_io_read_state.send_failure(Err(DownloadFailed::reader_error(
-                    self.private.redact(
-                        &remote,
-                        format!("[{token:?}] failed to retrieve `{remote}`: {detail}"),
-                    ),
+                    credentials(&format!(
+                        "[{token:?}] failed to retrieve `{remote}`: {detail}"
+                    ))
+                    .into_owned(),
                     may_pass,
                 )));
             }
@@ -659,7 +660,7 @@ impl IpfsIo {
 
         debug!(
             "[{token:?}]: completed remote url: `{}`",
-            self.display_url(&remote)
+            credentials(&remote)
         );
         self.far_lod_fetched(&remote, Ok(()));
         self.private.record(&remote, None);

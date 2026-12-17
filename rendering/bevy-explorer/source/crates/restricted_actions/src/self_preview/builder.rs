@@ -18,7 +18,7 @@ use common::{
 };
 use ipfs::{
     ipfs_path::{IpfsPath, IpfsType},
-    ContentMap, IpfsModifier, IpfsResource,
+    ContentMap, IpfsResource,
 };
 use serde_json::{json, Value};
 use system_bridge::{
@@ -43,9 +43,8 @@ const ISSUED_BACK: i64 = 10;
 /// A grant is signed again this long before it expires; a throttled tab's first frame back
 /// still finds a live one.
 const RENEW_BEFORE: i64 = 180;
-/// A grant signed after an expiry and refused as expired within this many seconds means the clock
-/// is off.
-const YOUNG_GRANT: f64 = 60.0;
+/// The wait after a failed early renewal, while the current grant still reads.
+const RENEW_RETRY: f64 = 30.0;
 const PROBE_BODY: usize = 1024;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_THUMBNAIL_BYTES: usize = 1024 * 1024;
@@ -83,8 +82,8 @@ pub(super) enum CollectionState {
 pub(super) struct GrantTimes {
     /// Unix seconds on the builder's clock.
     expires: i64,
-    /// Local Unix seconds when it was signed.
-    signed_at: f64,
+    /// No renewal starts before this, on the builder's clock.
+    renew_from: f64,
     /// Signed because the previous grant was refused as expired.
     after_expiry: bool,
 }
@@ -96,8 +95,8 @@ pub(super) struct Registered {
     /// The complete list last handed over, kept to register again after a refused read and to
     /// answer thumbnails.
     pub items: Vec<PreviewItem>,
-    pub wearables: usize,
-    pub emotes: usize,
+    /// The items the collectibles hold now, by kind and id.
+    pub registered: Vec<(PreviewItemKind, String)>,
     pub state: CollectionState,
     /// Bumped by a new registration or an account change; a task of an older one is dropped.
     generation: u64,
@@ -110,6 +109,10 @@ impl Registered {
             self.state,
             CollectionState::Registered | CollectionState::Unsigned
         )
+    }
+
+    pub fn count(&self, kind: PreviewItemKind) -> usize {
+        self.registered.iter().filter(|(k, _)| *k == kind).count()
     }
 }
 
@@ -150,7 +153,15 @@ struct ProbeTask {
 
 /// The builder service's base URL, without a trailing slash.
 pub(super) fn builder_api() -> String {
-    base_domain::service(Service::BuilderApi)
+    normalised(base_domain::service(Service::BuilderApi))
+}
+
+/// `base` as a request spells it (host case, default port), so a refused read's base matches the
+/// one its collection is read under.
+fn normalised(base: impl AsRef<str>) -> String {
+    let base = base.as_ref();
+    url::Url::parse(base)
+        .map_or_else(|_| base.to_owned(), |url| url.to_string())
         .trim_end_matches('/')
         .to_owned()
 }
@@ -279,50 +290,67 @@ fn register_item<T: CollectibleType>(
     let bytes = entity_document(item, &hash, &urn)?;
     let parsed = collectibles::urn::CollectibleUrn::<T>::new_quiet(&urn)
         .map_err(|e| format!("{urn}: {e:?}"))?;
-    let collection = T::with_content_aliases(ContentMap::from_content(item.contents.clone()))
-        .with(format!("collectible.{}", T::extension()), document.clone())
-        .with(
-            format!("collectible.{}", T::data_extension()),
-            document.clone(),
-        );
-    ipfs.add_inline_document(hash.clone(), document, bytes);
-    ipfs.add_collection(
-        hash.clone(),
-        collection,
-        Some(IpfsModifier {
-            base_url: Some(base_url.to_owned()),
-        }),
-        None,
-    );
-    collectibles.insert_inline(parsed, hash);
+    let files = T::with_content_aliases(ContentMap::from_content(item.contents.clone()));
+    ipfs.add_inline_document(hash.clone(), document.clone(), bytes);
+    collectibles.register_inline(ipfs, parsed, hash, document, files, base_url.to_owned());
     Ok(())
 }
 
-/// Registers `entry`'s kept items under its base.
-fn apply_items(
-    entry: &mut Registered,
-    builder_api: &str,
+fn unregister_item<T: CollectibleType>(
     ipfs: &IpfsResource,
-    wearables: &mut Collectibles<Wearable>,
-    emotes: &mut Collectibles<Emote>,
+    collectibles: &mut Collectibles<T>,
+    id: &str,
 ) {
-    ipfs.add_private_prefix(&format!("{builder_api}/v1/storage/"));
-    let (mut wearable_count, mut emote_count) = (0, 0);
-    for item in &entry.items {
-        let registered = match item.kind {
-            PreviewItemKind::Wearable => {
-                register_item(ipfs, wearables, item, &entry.base_url).map(|()| wearable_count += 1)
-            }
-            PreviewItemKind::Emote => {
-                register_item(ipfs, emotes, item, &entry.base_url).map(|()| emote_count += 1)
-            }
-        };
-        if let Err(e) = registered {
-            warn!("self preview: {e}");
+    ipfs.remove_collection(&item_hash(id));
+    if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&item_urn(id)) {
+        collectibles.remove_inline(urn);
+    }
+}
+
+/// Where drafts are registered.
+pub(super) struct Drafts<'a> {
+    ipfs: &'a IpfsResource,
+    wearables: &'a mut Collectibles<Wearable>,
+    emotes: &'a mut Collectibles<Emote>,
+}
+
+impl Drafts<'_> {
+    fn register(&mut self, item: &PreviewItem, base_url: &str) -> Result<(), String> {
+        match item.kind {
+            PreviewItemKind::Wearable => register_item(self.ipfs, self.wearables, item, base_url),
+            PreviewItemKind::Emote => register_item(self.ipfs, self.emotes, item, base_url),
         }
     }
-    entry.wearables = wearable_count;
-    entry.emotes = emote_count;
+
+    fn unregister(&mut self, kind: PreviewItemKind, id: &str) {
+        match kind {
+            PreviewItemKind::Wearable => unregister_item(self.ipfs, self.wearables, id),
+            PreviewItemKind::Emote => unregister_item(self.ipfs, self.emotes, id),
+        }
+    }
+}
+
+/// Makes the registered drafts `entry`'s kept items, read under its base: one the list no longer
+/// holds, or that no longer registers, is dropped.
+fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts) {
+    drafts
+        .ipfs
+        .add_private_prefix(&format!("{builder_api}/v1/storage/"));
+    // before any is registered: an item listed under its other kind keeps its hash
+    for (kind, id) in std::mem::take(&mut entry.registered) {
+        if !entry.items.iter().any(|i| i.kind == kind && i.id == id) {
+            drafts.unregister(kind, &id);
+        }
+    }
+    for item in &entry.items {
+        match drafts.register(item, &entry.base_url) {
+            Ok(()) => entry.registered.push((item.kind, item.id.clone())),
+            Err(e) => {
+                warn!("self preview: {e}");
+                drafts.unregister(item.kind, &item.id);
+            }
+        }
+    }
 }
 
 /// Points `entry`'s files, and any smart wearable scene derived from them, at `base_url`.
@@ -419,7 +447,7 @@ async fn obtain(
         base_url: format!("{builder_api}/v1/storage/preview/{token}/contents/"),
         grant: Some(GrantTimes {
             expires,
-            signed_at: local,
+            renew_from: (expires - RENEW_BEFORE) as f64,
             after_expiry: false,
         }),
         clock_offset: offset,
@@ -445,18 +473,19 @@ enum ProbeAction {
     Nothing,
 }
 
-/// A grant refused as expired is signed again once; the new one refused as expired while young,
-/// or any refused as invalid, means the clock is off and signing again would not help.
-fn after_probe(outcome: Probe, young_retry: bool) -> ProbeAction {
+/// A grant refused as expired is signed again once: `retried` is a grant signed that way which
+/// should still hold. That one refused as expired, or any refused as invalid, means the clock is
+/// off and signing again would not help.
+fn after_probe(outcome: Probe, retried: bool) -> ProbeAction {
     match outcome {
-        Probe::Expired if !young_retry => ProbeAction::Recover,
+        Probe::Expired if !retried => ProbeAction::Recover,
         Probe::Expired | Probe::Invalid => ProbeAction::Fail(PreviewFailureReason::Clock),
         Probe::Other => ProbeAction::Nothing,
     }
 }
 
 fn renewal_due(grant: GrantTimes, calibrated_now: f64) -> bool {
-    calibrated_now >= (grant.expires - RENEW_BEFORE) as f64
+    calibrated_now >= grant.renew_from
 }
 
 /// Reads one file name under `base_url`: the node checks the grant before the hash, so the answer
@@ -521,9 +550,9 @@ impl PreviewCollections {
         });
     }
 
-    /// Drops every grant when the signed-in account changes, so no read uses the previous
-    /// account's token.
-    fn follow_account(&mut self, account: Option<Address>, ipfs: &IpfsResource) {
+    /// Drops every grant and draft when the signed-in account changes, so nothing of the previous
+    /// account's is listed or read.
+    fn follow_account(&mut self, account: Option<Address>, drafts: &mut Drafts) {
         if account == self.account {
             return;
         }
@@ -534,7 +563,24 @@ impl PreviewCollections {
             entry.busy = false;
             entry.grant = None;
             entry.state = CollectionState::Stale;
-            move_to(entry, ipfs, dead.clone());
+            // a smart wearable's running scene keeps its own entry, so its base moves first
+            move_to(entry, drafts.ipfs, dead.clone());
+            entry.items.clear();
+            for (kind, id) in std::mem::take(&mut entry.registered) {
+                drafts.unregister(kind, &id);
+            }
+        }
+    }
+
+    /// After a failed renewal: whether the current grant still reads. The next renewal then waits.
+    fn keeps_grant(&mut self, at: usize) -> bool {
+        let now = self.calibrated_now();
+        match &mut self.collections[at].grant {
+            Some(grant) if now < grant.expires as f64 => {
+                grant.renew_from = now + RENEW_RETRY;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -564,6 +610,11 @@ pub(super) fn set_preview_collection(
     mut emotes: ResMut<Collectibles<Emote>>,
     mut state: ResMut<PreviewCollections>,
 ) {
+    let mut drafts = Drafts {
+        ipfs: &ipfs,
+        wearables: &mut wearables,
+        emotes: &mut emotes,
+    };
     for event in events.read() {
         let SystemApi::SetPreviewCollection(collection, sender) = event else {
             continue;
@@ -576,7 +627,7 @@ pub(super) fn set_preview_collection(
             sender.send(Err(e));
             continue;
         }
-        state.follow_account(wallet.address(), &ipfs);
+        state.follow_account(wallet.address(), &mut drafts);
         let at = match state
             .collections
             .iter()
@@ -589,8 +640,7 @@ pub(super) fn set_preview_collection(
                     base_url: dead_base(&builder_api()),
                     grant: None,
                     items: Vec::new(),
-                    wearables: 0,
-                    emotes: 0,
+                    registered: Vec::new(),
                     state: CollectionState::Stale,
                     generation: 0,
                     busy: false,
@@ -602,7 +652,7 @@ pub(super) fn set_preview_collection(
         entry.items = collection.items.clone();
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature
-            apply_items(entry, &builder_api(), &ipfs, &mut wearables, &mut emotes);
+            apply_items(entry, &builder_api(), &mut drafts);
             sender.send(Ok(PreviewCollectionResult::Registered));
             continue;
         }
@@ -658,7 +708,12 @@ pub(super) fn drive_grants(
     if state.collections.is_empty() {
         return;
     }
-    state.follow_account(wallet.address(), &ipfs);
+    let mut drafts = Drafts {
+        ipfs: &ipfs,
+        wearables: &mut wearables,
+        emotes: &mut emotes,
+    };
+    state.follow_account(wallet.address(), &mut drafts);
     let builder_api = builder_api();
 
     let mut finished = Vec::new();
@@ -707,7 +762,7 @@ pub(super) fn drive_grants(
                     ..g
                 });
                 if !matches!(purpose, Purpose::Renew) {
-                    apply_items(entry, &builder_api, &ipfs, &mut wearables, &mut emotes);
+                    apply_items(entry, &builder_api, &mut drafts);
                 }
                 if let Purpose::Register(waiting) = purpose {
                     for sender in waiting {
@@ -721,6 +776,9 @@ pub(super) fn drive_grants(
                     for sender in waiting {
                         sender.send(Ok(PreviewCollectionResult::Failed { reason }));
                     }
+                }
+                Purpose::Renew if state.keeps_grant(at) => {
+                    warn!("self preview: renewing collection {id} failed: {reason:?}");
                 }
                 Purpose::Renew | Purpose::Recover => state.fail(at, reason, &ipfs, &mut senders),
             },
@@ -744,10 +802,11 @@ pub(super) fn drive_grants(
             continue;
         };
         state.collections[at].busy = false;
-        let young_retry = state.collections[at]
+        let now = state.calibrated_now();
+        let retried = state.collections[at]
             .grant
-            .is_some_and(|g| g.after_expiry && local_seconds() - g.signed_at < YOUNG_GRANT);
-        match after_probe(outcome, young_retry) {
+            .is_some_and(|g| g.after_expiry && now < g.expires as f64);
+        match after_probe(outcome, retried) {
             ProbeAction::Recover => state.spawn(at, Purpose::Recover, &wallet, &ipfs),
             ProbeAction::Fail(reason) => state.fail(at, reason, &ipfs, &mut senders),
             ProbeAction::Nothing => (),
@@ -912,7 +971,7 @@ pub(super) fn diagnostics(
             CollectionState::Stale => "stale".to_owned(),
             CollectionState::Failed(reason) => format!("failed:{}", reason_name(reason)),
         };
-        collections.push(json!([id, status, c.wearables + c.emotes]));
+        collections.push(json!([id, status, c.registered.len()]));
         match c.grant {
             Some(g) => {
                 seconds_left.insert(id.clone(), json!((g.expires as f64 - now).floor()));
@@ -963,7 +1022,12 @@ pub(super) fn registered_items(state: &PreviewCollections) -> [usize; 2] {
         .collections
         .iter()
         .filter(|c| c.live())
-        .fold([0, 0], |[w, e], c| [w + c.wearables, e + c.emotes])
+        .fold([0, 0], |[w, e], c| {
+            [
+                w + c.count(PreviewItemKind::Wearable),
+                e + c.count(PreviewItemKind::Emote),
+            ]
+        })
 }
 
 #[cfg(test)]

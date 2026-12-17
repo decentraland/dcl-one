@@ -1,8 +1,6 @@
 //! Private remotes: URL prefixes whose files belong to one account (a builder collection's
 //! unpublished items, read through a grant in the path). Their bytes stay out of every cache and
-//! shared download, a failure is not remembered, and their URLs are redacted wherever printed.
-
-use std::borrow::Cow;
+//! shared download and a failure is not remembered. `common::scrub` hides the grant in text.
 
 use common::sync::{MutexExt, RwLockExt};
 
@@ -66,26 +64,6 @@ impl PrivateRemotes {
         }
     }
 
-    /// `remote` for logs and error strings: a private one keeps its prefix and last segment.
-    pub(crate) fn display<'a>(&self, remote: &'a str) -> Cow<'a, str> {
-        match self.prefix_of(remote) {
-            Some(prefix) => {
-                let last = remote.rsplit('/').next().unwrap_or_default();
-                Cow::Owned(format!("{prefix}…/{last}"))
-            }
-            None => Cow::Borrowed(remote),
-        }
-    }
-
-    /// `text` with every copy of `remote` redacted, when `remote` is private: a client error's
-    /// own message names the URL too.
-    pub(crate) fn redact(&self, remote: &str, text: String) -> String {
-        match self.display(remote) {
-            Cow::Owned(shown) => text.replace(remote, &shown),
-            Cow::Borrowed(_) => text,
-        }
-    }
-
     pub(crate) fn record(&self, remote: &str, status: Option<u16>) {
         if !self.is_private(remote) {
             return;
@@ -127,7 +105,6 @@ mod tests {
 
     const PREFIX: &str = "https://builder-api.example.test/v1/storage/";
     // a token of the real shape (the builder's compact-lowercase vector)
-    const TOKEN: &str = "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg";
     const GRANTED: &str = concat!(
         "https://builder-api.example.test/v1/storage/preview/",
         "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg",
@@ -147,28 +124,6 @@ mod tests {
         assert!(!remotes.is_private("https://builder-api.example.test/v1/collections/x/items"));
         assert!(!remotes.is_private("https://other.example.test/v1/storage/contents/bafyfile"));
         assert!(!PrivateRemotes::default().is_private(GRANTED));
-    }
-
-    #[test]
-    fn a_private_url_is_redacted_and_a_public_one_kept() {
-        let remotes = remotes();
-        let shown = remotes.display(GRANTED);
-        assert!(!shown.contains(TOKEN), "{shown}");
-        assert!(
-            shown.starts_with(PREFIX) && shown.ends_with("/bafyfile"),
-            "{shown}"
-        );
-        let public = "https://peer.example.test/content/contents/bafyfile";
-        assert_eq!(remotes.display(public), public);
-
-        let message = remotes.redact(
-            GRANTED,
-            format!("failed to retrieve `{GRANTED}`: error sending request for url ({GRANTED})"),
-        );
-        assert!(!message.contains(TOKEN), "{message}");
-        assert_eq!(message.matches("/bafyfile").count(), 2, "{message}");
-        let kept = format!("failed to retrieve `{public}`");
-        assert_eq!(remotes.redact(public, kept.clone()), kept);
     }
 
     #[test]

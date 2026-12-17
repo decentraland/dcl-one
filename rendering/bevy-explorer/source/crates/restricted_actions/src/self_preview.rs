@@ -226,6 +226,24 @@ fn self_preview_command(
     }
 }
 
+/// An ipfs layer with no server behind it.
+#[cfg(test)]
+pub(crate) fn test_ipfs() -> IpfsResource {
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    IpfsResource {
+        inner: std::sync::Arc::new(ipfs::IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

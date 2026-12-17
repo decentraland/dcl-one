@@ -1,4 +1,5 @@
 use super::*;
+use crate::self_preview::test_ipfs as ipfs;
 
 const API: &str = "https://builder-api.example.test";
 const COLLECTION: &str = "0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
@@ -43,8 +44,7 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
         base_url,
         grant,
         items: vec![item()],
-        wearables: 0,
-        emotes: 0,
+        registered: Vec::new(),
         state,
         generation: 0,
         busy: false,
@@ -211,7 +211,7 @@ fn issued_follows_the_builders_clock() {
 fn a_grant_is_renewed_before_it_expires() {
     let grant = GrantTimes {
         expires: 1_000,
-        signed_at: 0.0,
+        renew_from: (1_000 - RENEW_BEFORE) as f64,
         after_expiry: false,
     };
     assert!(!renewal_due(grant, (1_000 - RENEW_BEFORE - 1) as f64));
@@ -238,7 +238,7 @@ fn a_refused_read_is_told_apart_by_its_body() {
     assert_eq!(
         after_probe(Probe::Expired, true),
         ProbeAction::Fail(PreviewFailureReason::Clock),
-        "a grant signed after an expiry and refused as expired at once: signing again would not help"
+        "a grant signed after an expiry that should still hold: signing again would not help"
     );
     assert_eq!(
         after_probe(Probe::Invalid, false),
@@ -248,38 +248,30 @@ fn a_refused_read_is_told_apart_by_its_body() {
     assert_eq!(after_probe(Probe::Other, false), ProbeAction::Nothing);
 }
 
-fn ipfs() -> IpfsResource {
-    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
-    IpfsResource {
-        inner: std::sync::Arc::new(ipfs::IpfsIo::new(
-            false,
-            Box::new(MemoryAssetReader {
-                root: Dir::default(),
-            }),
-            None,
-            Default::default(),
-            1,
-            tokio::sync::mpsc::unbounded_channel().0,
-        )),
+const EMOTE: &str = "22222222-3333-4444-8555-666666666666";
+
+fn emote() -> PreviewItem {
+    PreviewItem {
+        kind: PreviewItemKind::Emote,
+        id: EMOTE.to_owned(),
+        ..item()
     }
 }
 
 #[test]
 fn registration_puts_the_files_under_the_prefix_and_renewal_moves_them() {
     let ipfs = ipfs();
-    let (mut wearables, mut emotes) = (Collectibles::default(), Collectibles::default());
-    let mut emote = item();
-    emote.kind = PreviewItemKind::Emote;
-    emote.id = "22222222-3333-4444-8555-666666666666".to_owned();
+    let mut drafts = Drafts {
+        ipfs: &ipfs,
+        wearables: &mut Collectibles::default(),
+        emotes: &mut Collectibles::default(),
+    };
     let mut registered = entry(granted(), CollectionState::Registered, None);
-    registered.items = vec![item(), emote];
-    apply_items(&mut registered, API, &ipfs, &mut wearables, &mut emotes);
-    assert_eq!([registered.wearables, registered.emotes], [1, 1]);
-    assert_eq!(
-        ipfs.display_url(&format!("{}bafkreimodel", granted())),
-        format!("{API}/v1/storage/…/bafkreimodel"),
-        "the prefix is private"
-    );
+    registered.items = vec![item(), emote()];
+    apply_items(&mut registered, API, &mut drafts);
+    assert_eq!(registered.count(PreviewItemKind::Wearable), 1);
+    assert_eq!(registered.count(PreviewItemKind::Emote), 1);
+    assert!(ipfs.is_private_url(&format!("{}bafkreimodel", granted())));
 
     let renewed = granted().replace("AQBb", "AQBc");
     move_to(&mut registered, &ipfs, renewed.clone());
@@ -293,35 +285,66 @@ fn registration_puts_the_files_under_the_prefix_and_renewal_moves_them() {
 }
 
 #[test]
-fn an_account_change_drops_every_grant() {
+fn a_draft_missing_from_a_new_list_is_unregistered() {
     let ipfs = ipfs();
-    let (mut wearables, mut emotes) = (Collectibles::default(), Collectibles::default());
-    let grant = GrantTimes {
-        expires: 1,
-        signed_at: 0.0,
-        after_expiry: false,
+    let mut drafts = Drafts {
+        ipfs: &ipfs,
+        wearables: &mut Collectibles::default(),
+        emotes: &mut Collectibles::default(),
+    };
+    let mut registered = entry(granted(), CollectionState::Registered, None);
+    registered.items = vec![item(), emote()];
+    apply_items(&mut registered, API, &mut drafts);
+    registered.items = vec![item()];
+    apply_items(&mut registered, API, &mut drafts);
+    assert_eq!(
+        registered.registered,
+        [(PreviewItemKind::Wearable, ITEM.to_owned())]
+    );
+    assert_eq!(ipfs.rebase(&granted(), &granted()), 1, "its files are gone");
+
+    // the same item as its other kind, and metadata that no longer reads
+    registered.items = vec![PreviewItem {
+        kind: PreviewItemKind::Emote,
+        ..item()
+    }];
+    apply_items(&mut registered, API, &mut drafts);
+    assert_eq!(
+        registered.registered,
+        [(PreviewItemKind::Emote, ITEM.to_owned())]
+    );
+    assert_eq!(ipfs.rebase(&granted(), &granted()), 1);
+    registered.items[0].metadata = "[]".to_owned();
+    apply_items(&mut registered, API, &mut drafts);
+    assert!(registered.registered.is_empty());
+    assert_eq!(ipfs.rebase(&granted(), &granted()), 0);
+}
+
+#[test]
+fn an_account_change_drops_every_grant_and_draft() {
+    let ipfs = ipfs();
+    let mut drafts = Drafts {
+        ipfs: &ipfs,
+        wearables: &mut Collectibles::default(),
+        emotes: &mut Collectibles::default(),
     };
     let mut state = PreviewCollections {
         account: Some(Address::repeat_byte(1)),
         ..Default::default()
     };
-    state
-        .collections
-        .push(entry(granted(), CollectionState::Registered, Some(grant)));
-    apply_items(
-        &mut state.collections[0],
-        API,
-        &ipfs,
-        &mut wearables,
-        &mut emotes,
-    );
-    state.follow_account(Some(Address::repeat_byte(1)), &ipfs);
+    state.collections.push(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(0)),
+    ));
+    apply_items(&mut state.collections[0], API, &mut drafts);
+    state.follow_account(Some(Address::repeat_byte(1)), &mut drafts);
     assert_eq!(
         state.collections[0].generation, 0,
         "the same account keeps it"
     );
 
-    state.follow_account(Some(Address::repeat_byte(2)), &ipfs);
+    state.follow_account(Some(Address::repeat_byte(2)), &mut drafts);
     let dropped = &state.collections[0];
     assert_eq!(dropped.state, CollectionState::Stale);
     assert_eq!(dropped.grant, None);
@@ -329,17 +352,24 @@ fn an_account_change_drops_every_grant() {
         dropped.generation, 1,
         "a task of the old account is dropped"
     );
-    assert!(!dropped.base_url.contains(TOKEN));
-    assert_eq!(
-        ipfs.rebase(&granted(), "x"),
-        0,
-        "no read uses the old token"
-    );
-    assert_eq!(registered_items(&state), [0, 0]);
+    assert!(dropped.items.is_empty() && dropped.registered.is_empty());
+    let dead = dropped.base_url.clone();
+    assert!(!dead.contains(TOKEN));
+    assert_eq!(ipfs.rebase(&granted(), "x"), 0);
+    assert_eq!(ipfs.rebase(&dead, "x"), 0, "no draft is registered");
 }
 
-#[test]
-fn a_repeat_while_the_grant_holds_signs_nothing() {
+/// A grant that expires `left` seconds from now and is not due for renewal.
+fn grant(left: i64) -> GrantTimes {
+    GrantTimes {
+        expires: local_seconds() as i64 + left,
+        renew_from: f64::MAX,
+        after_expiry: false,
+    }
+}
+
+fn app(collection: Registered) -> App {
+    IoTaskPool::get_or_init(Default::default);
     let mut app = App::new();
     app.add_event::<SystemApi>()
         .insert_resource(session())
@@ -347,17 +377,171 @@ fn a_repeat_while_the_grant_holds_signs_nothing() {
         .init_resource::<Wallet>()
         .init_resource::<Collectibles<Wearable>>()
         .init_resource::<Collectibles<Emote>>()
+        .init_resource::<EventSenders>()
         .init_resource::<PreviewCollections>()
-        .add_systems(Update, set_preview_collection);
-    let grant = GrantTimes {
-        expires: i64::MAX / 2,
-        signed_at: 0.0,
-        after_expiry: false,
-    };
+        .add_systems(Update, (set_preview_collection, drive_grants).chain());
     app.world_mut()
-        .resource_mut::<PreviewCollections>()
-        .collections
-        .push(entry(granted(), CollectionState::Registered, Some(grant)));
+        .run_system_cached_with(
+            |collection: In<Registered>,
+             ipfs: Res<IpfsResource>,
+             mut wearables: ResMut<Collectibles<Wearable>>,
+             mut emotes: ResMut<Collectibles<Emote>>,
+             mut state: ResMut<PreviewCollections>| {
+                let mut drafts = Drafts {
+                    ipfs: &ipfs,
+                    wearables: &mut wearables,
+                    emotes: &mut emotes,
+                };
+                let mut collection = collection.0;
+                apply_items(&mut collection, API, &mut drafts);
+                state.collections.push(collection);
+            },
+            collection,
+        )
+        .unwrap();
+    app
+}
+
+fn state(app: &mut App) -> Mut<'_, PreviewCollections> {
+    app.world_mut().resource_mut::<PreviewCollections>()
+}
+
+/// Puts a finished grant task of the current generation in flight.
+fn answered(app: &mut App, purpose: Purpose, result: Result<Granted, PreviewFailureReason>) {
+    let mut state = state(app);
+    let account = state.account;
+    let entry = &mut state.collections[0];
+    entry.busy = true;
+    let (id, generation) = (entry.id.clone(), entry.generation);
+    state.tasks.push(GrantTask {
+        id,
+        generation,
+        account,
+        purpose,
+        task: IoTaskPool::get().spawn(async { result }),
+    });
+}
+
+/// Runs frames until no task is left.
+fn settle(app: &mut App) {
+    for _ in 0..500 {
+        app.update();
+        let state = state(app);
+        if state.tasks.is_empty() && state.probes.is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("a task never finished");
+}
+
+fn another_grant() -> Granted {
+    Granted {
+        base_url: granted().replace("AQBb", "AQBc"),
+        grant: Some(grant(600)),
+        clock_offset: None,
+    }
+}
+
+#[test]
+fn a_failed_early_renewal_keeps_the_grant_until_it_expires() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(170)),
+    ));
+    let unavailable = || Err(PreviewFailureReason::Unavailable);
+    answered(&mut app, Purpose::Renew, unavailable());
+    settle(&mut app);
+    let now = local_seconds();
+    let kept = &state(&mut app).collections[0];
+    assert_eq!(kept.state, CollectionState::Registered);
+    assert_eq!(kept.base_url, granted());
+    assert_eq!(kept.registered.len(), 1);
+    let next = kept.grant.unwrap().renew_from - now;
+    assert!((RENEW_RETRY - 5.0..=RENEW_RETRY).contains(&next), "{next}");
+
+    state(&mut app).collections[0].grant = Some(grant(-1));
+    answered(&mut app, Purpose::Renew, unavailable());
+    settle(&mut app);
+    let failed = &state(&mut app).collections[0];
+    assert_eq!(
+        failed.state,
+        CollectionState::Failed(PreviewFailureReason::Unavailable)
+    );
+    assert_ne!(failed.base_url, granted());
+}
+
+#[test]
+fn an_account_switch_during_a_renewal_registers_nothing() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(170)),
+    ));
+    answered(&mut app, Purpose::Renew, Ok(another_grant()));
+    // the wallet signs for nobody: the account the renewal was asked by is gone
+    let mut previous = state(&mut app);
+    previous.account = Some(Address::repeat_byte(1));
+    previous.tasks[0].account = Some(Address::repeat_byte(1));
+    settle(&mut app);
+    let entry = &state(&mut app).collections[0];
+    assert_eq!(entry.state, CollectionState::Stale);
+    assert_eq!(entry.grant, None);
+    assert!(entry.registered.is_empty() && entry.items.is_empty());
+    let dead = entry.base_url.clone();
+    let ipfs = app.world().resource::<IpfsResource>();
+    for base in [granted(), another_grant().base_url, dead] {
+        assert_eq!(ipfs.rebase(&base, "x"), 0, "{base}");
+    }
+}
+
+#[test]
+fn a_read_refused_as_expired_again_fails_instead_of_signing_again() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(600)),
+    ));
+    answered(&mut app, Purpose::Recover, Ok(another_grant()));
+    settle(&mut app);
+    assert!(state(&mut app).collections[0].grant.unwrap().after_expiry);
+
+    let mut refused = state(&mut app);
+    let generation = refused.collections[0].generation;
+    refused.probes.push(ProbeTask {
+        id: COLLECTION.to_owned(),
+        generation,
+        task: IoTaskPool::get().spawn(async { Probe::Expired }),
+    });
+    settle(&mut app);
+    let state = state(&mut app);
+    assert_eq!(
+        state.collections[0].state,
+        CollectionState::Failed(PreviewFailureReason::Clock)
+    );
+    assert!(state.tasks.is_empty(), "nothing signs again");
+}
+
+#[test]
+fn the_builder_base_is_spelled_as_a_request_spells_it() {
+    assert_eq!(
+        normalised("HTTPS://Builder-API.Example.test:443/"),
+        "https://builder-api.example.test"
+    );
+    assert_eq!(
+        normalised("http://127.0.0.1:5222/builder-api/"),
+        "http://127.0.0.1:5222/builder-api"
+    );
+}
+
+#[test]
+fn a_repeat_while_the_grant_holds_signs_nothing() {
+    let mut app = app(entry(
+        granted(),
+        CollectionState::Registered,
+        Some(grant(600)),
+    ));
     let mut second = item();
     second.id = "33333333-3333-4444-8555-666666666666".to_owned();
     let (sender, mut receiver) = RpcResultSender::channel();
@@ -373,7 +557,7 @@ fn a_repeat_while_the_grant_holds_signs_nothing() {
     let state = app.world().resource::<PreviewCollections>();
     assert!(state.tasks.is_empty());
     assert_eq!(state.collections[0].items.len(), 2);
-    assert_eq!(state.collections[0].wearables, 2);
+    assert_eq!(registered_items(state), [2, 0]);
     assert_eq!(state.collections[0].base_url, granted());
 }
 
@@ -388,12 +572,15 @@ fn diagnostics_hold_no_grant() {
         CollectionState::Registered,
         Some(GrantTimes {
             expires: local_seconds() as i64 + 61,
-            signed_at: 0.0,
+            renew_from: f64::MAX,
             after_expiry: false,
         }),
     );
-    registered.wearables = 2;
-    registered.emotes = 1;
+    registered.registered = vec![
+        (PreviewItemKind::Wearable, ITEM.to_owned()),
+        (PreviewItemKind::Wearable, COLLECTION.to_owned()),
+        (PreviewItemKind::Emote, EMOTE.to_owned()),
+    ];
     state.collections.push(registered);
     let mut session = session();
     session.builder_collections.push(ITEM.to_owned());

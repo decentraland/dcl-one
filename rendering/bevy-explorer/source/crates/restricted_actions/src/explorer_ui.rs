@@ -551,6 +551,7 @@ fn explorer_ui_state(
 mod tests {
     use super::*;
     use bevy::platform::collections::HashSet;
+    use collectibles::{emotes::Emote, wearables::Wearable, Collectibles};
     use common::{
         inputs::{InputMap, SystemActionEvent},
         rpc::{RpcResultReceiver, RpcStreamReceiver, RpcStreamSender},
@@ -570,6 +571,7 @@ mod tests {
         HudFocus, HudFullscreen,
     };
     use std::time::Duration;
+    use wallet::Wallet;
 
     use crate::self_preview::{ForceOpenBackpack, SelfPreviewPlugin};
 
@@ -754,6 +756,10 @@ mod tests {
         app.init_resource::<SelfPreview>()
             .init_resource::<CurrentUserProfile>()
             .init_resource::<OutfitsState>()
+            .init_resource::<Wallet>()
+            .init_resource::<Collectibles<Wearable>>()
+            .init_resource::<Collectibles<Emote>>()
+            .insert_resource(crate::self_preview::test_ipfs())
             .init_resource::<HudFullscreen>()
             .init_resource::<HudFocus>()
             .init_resource::<ForceOpenBackpack>()
