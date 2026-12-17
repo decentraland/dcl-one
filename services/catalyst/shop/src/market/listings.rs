@@ -1235,7 +1235,7 @@ pub async fn create_trade(
         )
     }) {
         let mut savepoint = sqlx::Connection::begin(&mut *tx).await?;
-        match crate::shared::notifications::queue_notifications(&mut *savepoint, &[n]).await {
+        match crate::shared::notifications::queue_shop_notifications(&mut *savepoint, &[n]).await {
             Ok((_, mail)) => {
                 savepoint.commit().await?;
                 pending = mail;
