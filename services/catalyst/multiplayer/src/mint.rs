@@ -110,6 +110,8 @@ pub struct MintRequest {
     pub want: Vec<Kind>,
     pub engine_address: Option<String>,
     pub engine_start: i32,
+    #[serde(default)]
+    pub shutdown_budget: bool,
 }
 
 /// A refusal: the contract's status and code.
@@ -519,6 +521,13 @@ impl Minter {
             tracing::warn!(%error, "reading the caller's pod");
             Refusal::Upstream
         })?;
+        if request.shutdown_budget {
+            // An engine event cannot authorize shutdown. Only the authenticated
+            // pod's own deletion timestamp can, even across pod name reuse.
+            let pod = pod.as_ref().ok_or(Refusal::NotAssigned)?;
+            let long = shutdown_budget(pod, &uid, &self.namespace, Utc::now())?;
+            return Ok(json!({"v":1,"longShutdown":long}));
+        }
         let assignment = self.authorize(pod.as_ref(), &uid, request.engine_start)?;
         let scope = DelegationScope {
             world: assignment.location(),
@@ -701,6 +710,35 @@ pub fn images_as_recorded(pod: &Pod) -> bool {
         && pods::container_image(pod, SUPERVISOR) == Some(supervisor)
 }
 
+fn shutdown_budget(
+    pod: &Pod,
+    uid: &str,
+    namespace: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, Refusal> {
+    let meta = &pod.metadata;
+    if meta.uid.as_deref() != Some(uid)
+        || meta.namespace.as_deref() != Some(namespace)
+        || meta
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get(LABEL_MANAGED_BY))
+            .map(String::as_str)
+            != Some(MANAGED_BY)
+    {
+        return Err(Refusal::NotAssigned);
+    }
+    let deadline = meta
+        .deletion_timestamp
+        .as_ref()
+        .ok_or(Refusal::NotAssigned)?;
+    // Leave room for the lookup, FIFO delivery and the engine's final flush.
+    Ok(meta
+        .deletion_grace_period_seconds
+        .is_some_and(|seconds| seconds >= 70)
+        && deadline.0.as_millisecond() - now.timestamp_millis() >= 70_000)
+}
+
 /// The request body, or `bad-request`.
 pub fn parse_request(body: &[u8]) -> Result<MintRequest, Refusal> {
     if body.len() > MAX_REQUEST_BYTES {
@@ -709,7 +747,7 @@ pub fn parse_request(body: &[u8]) -> Result<MintRequest, Refusal> {
     let request: MintRequest = serde_json::from_slice(body).map_err(|_| Refusal::BadRequest)?;
     let mut seen = std::collections::HashSet::new();
     if request.v != 1
-        || request.want.is_empty()
+        || request.want.is_empty() != request.shutdown_budget
         || !request.want.iter().all(|k| seen.insert(*k))
         || request.engine_start < 0
     {
@@ -776,12 +814,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_deleting_pod_can_confirm_a_full_shutdown_window() {
+        let now = Utc::now();
+        let mut pod = Pod::default();
+        pod.metadata.uid = Some("uid".into());
+        pod.metadata.namespace = Some("ns".into());
+        pod.metadata.labels = Some([(LABEL_MANAGED_BY.into(), MANAGED_BY.into())].into());
+        let budget = |p: &Pod| shutdown_budget(p, "uid", "ns", now);
+        assert_eq!(budget(&pod), Err(Refusal::NotAssigned));
+        pod.metadata.deletion_timestamp =
+            Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                k8s_openapi::jiff::Timestamp::from_second(now.timestamp() + 90).unwrap(),
+            ));
+        pod.metadata.deletion_grace_period_seconds = Some(90);
+        assert_eq!(budget(&pod), Ok(true));
+        assert_eq!(
+            shutdown_budget(&pod, "uid", "ns", now + chrono::Duration::seconds(21)),
+            Ok(false)
+        );
+        pod.metadata.deletion_grace_period_seconds = Some(15);
+        assert_eq!(budget(&pod), Ok(false));
+        pod.metadata.uid = Some("replacement".into());
+        assert_eq!(budget(&pod), Err(Refusal::NotAssigned));
+    }
+
+    #[test]
     fn requests_parse_strictly() {
         let ok = parse_request(
             br#"{"v":1,"want":["room-adapter","pulse-grant"],"engineAddress":"0x0000000000000000000000000000000000000001","engineStart":0}"#,
         )
         .unwrap();
         assert_eq!(ok.want, [Kind::RoomAdapter, Kind::PulseGrant]);
+        assert!(
+            parse_request(br#"{"v":1,"shutdownBudget":true,"want":[],"engineStart":0}"#)
+                .unwrap()
+                .shutdown_budget
+        );
+        assert!(
+            parse_request(
+                br#"{"v":1,"shutdownBudget":true,"want":["room-adapter"],"engineStart":0}"#
+            )
+            .is_err()
+        );
         for bad in [
             &br#"{"v":2,"want":["room-adapter"],"engineStart":0}"#[..],
             br#"{"v":1,"want":[],"engineStart":0}"#,

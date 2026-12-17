@@ -723,6 +723,12 @@ async fn a_planned_close_holds_stdin_without_renewing_until_removal() {
             respond: Arc::new(move |request, n| {
                 if n == 0 {
                     grant_all(request, n)
+                } else if request["shutdownBudget"] == true {
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({"v":1,"longShutdown":true})),
+                    )
+                        .into_response()
                 } else {
                     error(StatusCode::CONFLICT, refusal)
                 }
@@ -748,9 +754,60 @@ async fn a_planned_close_holds_stdin_without_renewing_until_removal() {
             engine.commands.recv_timeout(Duration::from_millis(600)),
             Err(RecvTimeoutError::Timeout)
         ));
-        assert_eq!(pod.calls().len(), 2);
+        assert_eq!(
+            pod.calls().len(),
+            if refusal == "terminating" { 3 } else { 2 }
+        );
         engine.ctl(json!({"type":"scene-removed", "scene":HASH}));
         assert_eq!(pod.exit_code().await, code);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_requested_uses_only_verified_pod_grace() {
+    for budget in [Some(true), Some(false), None] {
+        let pod = start(Options {
+            respond: Arc::new(move |request, n| {
+                if request["shutdownBudget"] == true {
+                    match budget {
+                        Some(long) => (
+                            StatusCode::OK,
+                            axum::Json(json!({"v":1,"longShutdown":long})),
+                        )
+                            .into_response(),
+                        None => error(StatusCode::FORBIDDEN, "not-assigned"),
+                    }
+                } else {
+                    grant_all(request, n)
+                }
+            }),
+            ..Default::default()
+        })
+        .await;
+        let mut engine = pod.engine().await;
+        add_scene(&pod, &mut engine, None).await;
+        engine.ctl(json!({"type":"scene-live","scene":HASH}));
+        eventually("ready", || pod.readiness.get()).await;
+        engine.ctl(json!({"type":"shutdown-requested"}));
+        engine.ctl(json!({"type":"shutdown-requested"}));
+        eventually("lookup", || pod.calls().len() >= 2).await;
+        assert_eq!(pod.calls()[1].1["want"], json!([]));
+        assert_eq!(pod.calls()[1].0, "Bearer mint-token-1");
+        if let Some(long) = budget {
+            let command = tokio::task::block_in_place(|| engine.command());
+            assert_eq!(command["type"], "remove-scene");
+            assert_eq!(command["reason"].as_str(), long.then_some("shutdown"));
+            engine.ctl(json!({"type":"scene-removed","scene":HASH}));
+            assert_eq!(pod.exit_code().await, exit::TERMINATED);
+        } else {
+            assert!(matches!(
+                engine.commands.recv_timeout(Duration::from_millis(200)),
+                Err(RecvTimeoutError::Timeout)
+            ));
+            assert!(pod.readiness.get());
+            assert_eq!(pod.calls().len(), 2);
+            pod.stop().await;
+        }
     }
 }
 
@@ -762,7 +819,7 @@ async fn termination_bounds_an_unresponsive_engine() {
     pod.shutdown.take().unwrap().send(()).unwrap();
     assert_eq!(
         tokio::task::block_in_place(|| engine.command()),
-        json!({"type":"remove-scene", "sceneId":HASH, "reason":"shutdown"})
+        json!({"type":"remove-scene", "sceneId":HASH})
     );
     assert_eq!(pod.exit_code().await, exit::TERMINATED);
 }
@@ -965,10 +1022,7 @@ exit 3"#
     let removal = pod.dir.join("removal");
     assert_eq!(pod.stop().await.0, exit::TERMINATED);
     let command: Value = serde_json::from_str(&std::fs::read_to_string(removal).unwrap()).unwrap();
-    assert_eq!(
-        command,
-        json!({"type":"remove-scene", "sceneId":HASH, "reason":"shutdown"})
-    );
+    assert_eq!(command, json!({"type":"remove-scene", "sceneId":HASH}));
     // the supervisor's exit is EOF on the engine's stdin
     let status = tokio::time::timeout(WAIT, child.wait())
         .await

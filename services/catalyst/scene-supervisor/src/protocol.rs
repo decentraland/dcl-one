@@ -34,6 +34,7 @@ pub fn classify(line: &str) -> Line<'_> {
 /// A control event the supervisor acts on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    ShutdownRequested,
     /// `starting`; `address` is absent on engines without the contract's addition.
     Starting {
         address: Option<String>,
@@ -93,6 +94,7 @@ impl Event {
         let text = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
         let scene = || text("scene");
         Some(match kind {
+            "shutdown-requested" => Event::ShutdownRequested,
             "starting" => Event::Starting {
                 address: text("address").and_then(|a| normalize_address(&a)),
             },

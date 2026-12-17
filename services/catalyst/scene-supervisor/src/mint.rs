@@ -155,6 +155,26 @@ impl MintClient {
         })
     }
 
+    /// One bounded lookup. An older controller rejects the empty credential list.
+    /// None means the engine must use its own fallback if it received SIGTERM.
+    pub async fn shutdown_budget(&self, engine_start: u64) -> Option<bool> {
+        let token = std::fs::read_to_string(&self.token_path).ok()?;
+        let mut response = self.http.post(self.url.clone())
+            .bearer_auth(token.trim())
+            .json(&serde_json::json!({"v":1,"engineStart":engine_start,"want":[],"shutdownBudget":true}))
+            .timeout(Duration::from_secs(1))
+            .send().await.ok()?;
+        if response.status() != reqwest::StatusCode::OK {
+            return None;
+        }
+        let bytes = read_capped(&mut response).await.ok()?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        if body["v"] != 1 {
+            return None;
+        }
+        body["longShutdown"].as_bool()
+    }
+
     /// Mints `want`, retrying transient failures until it succeeds or fails for good.
     /// `engine_start` is read again before every attempt.
     pub async fn mint(

@@ -95,6 +95,7 @@ struct Session {
     address: Option<String>,
     started: bool,
     sandbox_reported: bool,
+    shutdown_checked: bool,
     added: bool,
     initial: Option<AbortHandle>,
     storage: Renewal,
@@ -138,6 +139,7 @@ pub struct Supervisor {
 }
 
 enum Step {
+    CheckShutdown,
     Continue,
     Exit(i32),
 }
@@ -155,6 +157,7 @@ impl Supervisor {
         let mut session: Option<Session> = None;
         tokio::pin!(shutdown);
         let mut heartbeat = tokio::time::interval(crate::metrics::HEARTBEAT);
+        let mut long_shutdown = false;
         let code = loop {
             let redial_due = session.as_ref().and_then(|s| s.redial_due);
             let add_due = session.as_ref().and_then(|s| s.add_due);
@@ -189,8 +192,27 @@ impl Supervisor {
                     Step::Continue
                 }
             };
-            if let Step::Exit(code) = step {
-                break code;
+            match step {
+                Step::Continue => {}
+                Step::Exit(code) => {
+                    if code == exit::TERMINATED
+                        && let Some(s) = &session
+                    {
+                        long_shutdown =
+                            this.mint.shutdown_budget(s.engine_start).await == Some(true);
+                    }
+                    break code;
+                }
+                Step::CheckShutdown => {
+                    // Native sidecars can receive SIGTERM after the engine. Check
+                    // the pod before acting on an untrusted stdout request.
+                    if let Some(s) = &session
+                        && let Some(long) = this.mint.shutdown_budget(s.engine_start).await
+                    {
+                        long_shutdown = long;
+                        break exit::TERMINATED;
+                    }
+                }
             }
         };
         this.readiness.set(false);
@@ -199,11 +221,12 @@ impl Supervisor {
             let incarnation = s.incarnation;
             let reason = match code {
                 exit::SUPERSEDED if s.added => Some("redeploy"),
-                exit::TERMINATED if s.added => Some("shutdown"),
+                exit::TERMINATED if s.added && long_shutdown => Some("shutdown"),
                 _ => None,
             };
-            if reason.is_some() || code == exit::SUPERSEDED {
-                s.commands
+            let delivered = if code == exit::SUPERSEDED || (code == exit::TERMINATED && s.added) {
+                let written = s
+                    .commands
                     .send_and_wait(
                         &Command::RemoveScene {
                             scene_id: this.meta.entity_hash.clone(),
@@ -212,17 +235,22 @@ impl Supervisor {
                         Duration::from_secs(2),
                     )
                     .await;
-            }
+                if !written {
+                    tracing::warn!("remove-scene delivery failed; closing engine stdin");
+                }
+                written
+            } else {
+                false
+            };
+            let closing = reason.is_some() && delivered;
             // Keep stdin open until the engine acknowledges removal or exits.
             // Ignore all renewal and redial requests after the terminal decision.
-            let within = if reason.is_some() {
+            let within = if closing {
                 this.throttles.closing
             } else {
                 this.throttles.drain
             };
-            let ended = this
-                .drain(&mut events, incarnation, within, reason.is_some())
-                .await;
+            let ended = this.drain(&mut events, incarnation, within, closing).await;
             drop(s);
             if !ended
                 && !this
@@ -300,6 +328,7 @@ impl Supervisor {
                     address: None,
                     started: false,
                     sandbox_reported: false,
+                    shutdown_checked: false,
                     added: false,
                     initial: None,
                     storage: Renewal::default(),
@@ -352,6 +381,10 @@ impl Supervisor {
 
     fn on_event(&self, event: Event, s: &mut Session, mint_tx: &mpsc::Sender<Minting>) -> Step {
         match event {
+            Event::ShutdownRequested if s.added && !s.shutdown_checked => {
+                s.shutdown_checked = true;
+                Step::CheckShutdown
+            }
             Event::Starting { address } => {
                 if s.started {
                     return Step::Continue;

@@ -211,22 +211,9 @@ impl Commands {
 
     /// Queues a command; false (and counted) when the engine is gone or not reading.
     pub fn send(&self, command: &Command) -> bool {
-        self.queue(command, None)
-    }
-
-    /// Queues a command and waits until it is written, at most `timeout`.
-    pub async fn send_and_wait(&self, command: &Command, timeout: Duration) -> bool {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if !self.queue(command, Some(tx)) {
-            return false;
-        }
-        matches!(tokio::time::timeout(timeout, rx).await, Ok(Ok(())))
-    }
-
-    fn queue(&self, command: &Command, written: Option<tokio::sync::oneshot::Sender<()>>) -> bool {
         let outgoing = Outgoing {
             line: command.line(),
-            written,
+            written: None,
         };
         match self.0.try_send(outgoing) {
             Ok(()) => true,
@@ -242,6 +229,36 @@ impl Commands {
                 false
             }
         }
+    }
+
+    /// Queues a command and waits until it is written, at most `timeout`.
+    pub async fn send_and_wait(&self, command: &Command, timeout: Duration) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // Retry only a full queue. A timed-out write may already be in
+        // the FIFO, so never enqueue a second copy after acceptance.
+        let mut outgoing = Outgoing {
+            line: command.line(),
+            written: Some(tx),
+        };
+        let deliver = async {
+            loop {
+                match self.0.try_send(outgoing) {
+                    Ok(()) => return rx.await.is_ok(),
+                    Err(TrySendError::Disconnected(_)) => return false,
+                    Err(TrySendError::Full(item)) => {
+                        outgoing = item;
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+            }
+        };
+        let delivered = tokio::time::timeout(timeout, deliver)
+            .await
+            .unwrap_or(false);
+        if !delivered {
+            metrics::command_dropped();
+        }
+        delivered
     }
 }
 
@@ -569,6 +586,50 @@ fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn removal_waits_for_space_but_never_requeues_an_accepted_command() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let commands = Commands::new(tx);
+        let command = Command::RemoveScene {
+            scene_id: "test".into(),
+            reason: Some("shutdown"),
+        };
+        assert!(commands.send(&command));
+        let reader = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(rx.try_recv().unwrap().written.is_none());
+            let next = tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    if let Ok(item) = rx.try_recv() {
+                        break item;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            next.written.unwrap().send(()).unwrap();
+        };
+        let (ok, ()) = tokio::join!(
+            commands.send_and_wait(&command, Duration::from_secs(1)),
+            reader
+        );
+        assert!(ok);
+        assert!(
+            !commands
+                .send_and_wait(&command, Duration::from_millis(25))
+                .await
+        );
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        assert!(
+            !commands
+                .send_and_wait(&command, Duration::from_secs(1))
+                .await
+        );
+    }
 
     #[test]
     fn splits_lines_and_drops_oversized_ones() {

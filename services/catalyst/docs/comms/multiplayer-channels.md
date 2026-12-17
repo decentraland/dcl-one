@@ -101,7 +101,7 @@ a stale UID is refused.
 }
 ```
 
-- `want`: one or more distinct items; renewals ask only for what is expiring.
+- Credential requests list one or more distinct items in `want`. Renewals ask only for what is expiring.
 - `engineAddress`: the engine's session address from its `starting` event; required with
   `pulse-grant`. It must be `0x` and 40 hex digits; the controller lowercases it. Otherwise the
   request is refused with 400 `bad-request`.
@@ -237,19 +237,32 @@ per stdin line; control events on stdout as `@bevy-ctl {json}`; scene logs as `@
 stats as `@scene-stats`. These additions follow the storage delegation commands.
 
 **Closing an occupied scene.** A superseded renewal sends
-`{"type":"remove-scene","sceneId":"<hash>","reason":"redeploy"}`. A terminating
-renewal or supervisor shutdown uses `"shutdown"`. The supervisor stops renewing
-credentials, drops readiness and keeps the command pipe open for the matching
-`scene-removed` acknowledgement or engine exit. Omitting `reason` requests immediate removal.
+`{"type":"remove-scene","sceneId":"<hash>","reason":"redeploy"}`.
+Omitting `reason` requests immediate removal. The supervisor stops renewing credentials,
+drops readiness and waits up to two seconds for delivery. It retries a full command queue
+within that budget. Only a confirmed write with a reason starts the extended wait for
+the matching `scene-removed` acknowledgement or engine exit.
 
-The headless process also handles SIGTERM directly. Kubernetes normally stops the engine
-before its native sidecar, so the engine can receive SIGTERM first. In that case the reason
-is `shutdown` even on a redeploy. The first notice fixes a monotonic deadline up to 60 s
-away. Duplicate triggers cannot extend it. The engine ends the wait early when the last
-player leaves. The 90 s pod limit allows time for the supervisor's 65 s wait and cleanup.
-Only supersession uses that full limit among controller deletions. Revocation, failure
-recovery and empty-room cleanup retain a 15 s deletion limit. A direct SIGTERM carries
-no deletion reason, so the advertised deadline can exceed the time left on the pod.
+Kubernetes normally signals the engine before its native sidecar. A SIGTERM causes the
+engine to emit `{"type":"shutdown-requested"}` on the control stream. Once per engine
+incarnation the supervisor checks the deletion budget through the existing authenticated
+mint endpoint. It sends `{"v":1,"engineStart":0,"want":[],"shutdownBudget":true}` with
+the current restart count. The empty list is required for this request and makes older
+controllers reject it. The controller verifies the managed pod's namespace, UID and
+deletion timestamp. The response `{"v":1,"longShutdown":true}` contains no credentials.
+Both the deletion grace and the time remaining must be at least 70 seconds for a true result.
+
+A positive result sends `remove-scene` with reason `shutdown`. A false result requests
+immediate removal. A refusal or lookup failure leaves the engine to handle its own signal,
+so an engine event alone cannot authorize a stop. The lookup has a one-second timeout.
+A terminating renewal also checks the deletion budget. Without confirmation it requests
+immediate removal, as does a signal sent directly to the supervisor.
+
+The first notice fixes a monotonic deadline. The engine can end the wait early when
+the last player leaves. The 90 s pod limit allows time for the 60 s notice, the
+supervisor's 65 s wait and cleanup. Only supersession uses the full limit among
+controller deletions. Revocation, failure recovery and empty-room cleanup retain a
+15 s deletion limit.
 
 The host puts `serverClosing` on the closing scene's local `sendBinary` response.
 It contains `reason` and `deadlineMs`, the estimated Unix deadline in milliseconds.
