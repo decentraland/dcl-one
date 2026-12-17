@@ -402,9 +402,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
                     self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
                     self.assertIn('restore-prefixes-first-match: ' + key + '\n', snapshot)
-                    # One Rust test shard and the web job's Sites leg save; the other jobs save from every main run.
+                    # One Rust test shard, the clippy default pass, and the web job's Sites leg save; other jobs save from every main run.
                     self.assertIn("save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1'"
                                   + (' && matrix.shard == 1 }}' if 'shard: [' in job else
+                                     " && matrix.pass == 'default' }}" if 'pass: [default, ts]' in job else
                                      " && matrix.app == 'sites' }}" if 'app: [sites, play]' in job else ' }}'), snapshot)
                     self.assertIn('gc-max-store-size: 0', snapshot)
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)

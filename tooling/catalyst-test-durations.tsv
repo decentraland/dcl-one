@@ -10,6 +10,7 @@
 ../../library/dcl-metrics/tests/listen.rs	test	0
 ../../library/dcl-metrics/tests/listener.rs	test	0
 ../../library/dcl-metrics/tests/process_scrape.rs	test	0
+../../library/dcl-satellite-tiles/src/lib.rs	lib	0
 builder/src/lib.rs	lib	184
 camera-reel/src/lib.rs	lib	14
 chain-index/src/lib.rs	lib	9
@@ -32,6 +33,7 @@ comms-e2e/tests/pulse_in_process.rs	test	15
 comms-e2e/tests/pulse_scenarios.rs	test	44
 comms-e2e/tests/realm_description.rs	test	1
 comms-e2e/tests/scenario_waits.rs	test	0
+comms-e2e/tests/statistics_oracle.rs	test	1
 comms-e2e/tests/visit_profile_validation.rs	test	0
 comms-e2e/tests/visit_profiles.rs	test	2
 comms/src/lib.rs	lib	140

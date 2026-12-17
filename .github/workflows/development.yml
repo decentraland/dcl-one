@@ -229,10 +229,14 @@ jobs:
           path: .cache/dev/*.log
           retention-days: 7
   clippy:
-    name: Rust clippy
+    name: Rust clippy (${{ matrix.pass }})
     needs: changes
     # Same selection as the Rust tests; Linux only, the lints do not depend on the platform.
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pass: [default, ts]
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 60
     env:
@@ -245,7 +249,7 @@ jobs:
         with:
           primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
           restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-
-          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
+          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.pass == 'default' }}
           gc-max-store-size: 0
       - name: Root the shell and the flake inputs
         run: |
@@ -258,6 +262,7 @@ jobs:
           test -x "$toolchain/rustc"
           echo "$toolchain" >> "$GITHUB_PATH"
       - name: Rustfmt over the workspace
+        if: matrix.pass == 'default'
         # Needs no build, so it runs before the cache restore and a difference fails the job at once.
         # A pull request that changes only the scene CLI sources skips this job; sdk.yml checks those.
         run: bash tooling/dev-fmt.sh --check
@@ -267,12 +272,13 @@ jobs:
           # Only the Nix rustc enters the key; see the Rust tests job.
           RUSTUP_HOME: /dev/null
         with:
-          # Clippy keeps check metadata, not the test build's artifacts, so it has its own entry.
+          # Clippy keeps check metadata, not the test build's artifacts; each pass gets its own entry.
           workspaces: services/catalyst -> target-clippy
-          shared-key: dev-clippy-${{ hashFiles('flake.lock') }}
+          shared-key: dev-clippy-${{ matrix.pass }}-${{ hashFiles('flake.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
           cache-on-failure: true
       - name: Clippy over every workspace target
+        if: matrix.pass == 'default'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
         run: |
@@ -280,6 +286,7 @@ jobs:
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
             bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
       - name: Clippy with the TypeScript export types
+        if: matrix.pass == 'ts'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
         # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
@@ -288,6 +295,7 @@ jobs:
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
             bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
       - name: No unused dependencies
+        if: matrix.pass == 'default'
         # Reads sources only; services/catalyst covers cast-bot, and its gitignored target dirs are skipped.
         run: |
           nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete
