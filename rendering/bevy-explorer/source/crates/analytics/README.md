@@ -44,13 +44,18 @@ The Analytics debug section shows the current environment and deployment.
 Nothing leaves before the user has accepted the terms (`AppConfig::terms_accepted()`, set on the
 welcome page). Events are held meanwhile (2000, the oldest dropped), each with the time it was
 queued, so a held event keeps its place. A run that never shows the terms (a throwaway `--guest` on
-a fresh install) never sends. After that, every 10 s the held events go as batches into
-[`decentraland/segment`](https://github.com/decentraland/segment)'s queue, whose daemon sends them
-(15 s per send natively), retries a failed one with a wait that doubles up to 60 s and drops one
-Segment can never take. The queue survives a crash or a quit: natively a SQLite file in the config
-directory (`analytics-queue.sqlite3`; a second instance on the same profile keeps its queue in
-memory), on the web two slot files in the origin's private file system (`analytics-queue.a`/`.b`),
-written after each hand-over. A native quit queues what is still held. An event older than 36 h,
+a fresh install) never sends. Once they are accepted the queue of
+[`decentraland/segment`](https://github.com/decentraland/segment) opens; the held events go into it
+as batches as soon as it is open and then every 10 s, and its daemon sends them (15 s per send
+natively), retries a failed one with a wait that doubles up to 60 s and drops one Segment can never
+take. The queue keeps up to 2000 batches, the oldest dropped. It survives a crash or a quit: natively
+a SQLite file in the config directory (`analytics-queue.sqlite3`, readable by its owner only; a
+second instance on the same profile keeps its queue in memory, and a file SQLite reports as damaged
+is moved to `analytics-queue.sqlite3.corrupt` and replaced), on the web two slot files in the
+origin's private file system (`analytics-queue.a`/`.b`; two tabs share them, the last write wins),
+written after each hand-over and again once the daemon has drained the queue. A native quit
+finishes opening the queue and queues what is still held. The debug section shows where the queue
+keeps its batches (`disk` or `memory`) and how many wait to be sent. An event older than 36 h,
 past what the warehouse reads, is dropped rather than sent late, whether held or queued.
 
 A scene being developed still reports, flagged `is_local_scene` on every event as the desktop
