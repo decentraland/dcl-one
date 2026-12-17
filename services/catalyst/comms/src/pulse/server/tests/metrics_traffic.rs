@@ -384,3 +384,197 @@ async fn drain_cycles_are_recorded_for_non_empty_flushes_only() {
         "{rendered}"
     );
 }
+
+const RECEIVED_TYPES: [&str; 13] = [
+    "handshake",
+    "input",
+    "resync",
+    "profile_announcement",
+    "emote_start",
+    "emote_stop",
+    "teleport",
+    "scene_listener_handshake",
+    "scene_listener_update",
+    "application_join",
+    "application_leave",
+    "application_send",
+    "scene_content",
+];
+
+const SENT_TYPES: [&str; 17] = [
+    "handshake",
+    "player_state_full",
+    "player_state_delta",
+    "player_joined",
+    "player_left",
+    "player_profile_version_announced",
+    "emote_started",
+    "emote_stopped",
+    "teleported",
+    "player_state_delta_batch",
+    "player_state_delta_batch_baseline",
+    "application_join_result",
+    "application_peer_joined",
+    "application_peer_left",
+    "application_data",
+    "application_send_failed",
+    "scene_content_key",
+];
+
+fn received_type(rendered: &str, label: &str) -> u64 {
+    reading(
+        rendered,
+        &format!("pulse_messages_received_total{{type=\"{label}\"}}"),
+    )
+}
+
+fn sent_type(rendered: &str, label: &str) -> u64 {
+    reading(
+        rendered,
+        &format!("pulse_messages_sent_total{{type=\"{label}\"}}"),
+    )
+}
+
+/// Asserts that each received type reads as listed and every other reads 0.
+fn assert_received(rendered: &str, expected: &[(&str, u64)]) {
+    for label in RECEIVED_TYPES {
+        let want = expected
+            .iter()
+            .find_map(|(name, n)| (*name == label).then_some(*n))
+            .unwrap_or(0);
+        assert_eq!(received_type(rendered, label), want, "received {label}");
+    }
+}
+
+#[test]
+fn message_series_render_at_zero_before_any_event() {
+    let (handle, _guard) = recorder();
+    let rendered = handle.render();
+    assert_received(&rendered, &[]);
+    for label in SENT_TYPES {
+        assert_eq!(sent_type(&rendered, label), 0, "sent {label}");
+    }
+    for tier in ["0", "1", "2"] {
+        assert_eq!(
+            reading(
+                &rendered,
+                &format!("pulse_deltas_sent_total{{tier=\"{tier}\"}}")
+            ),
+            0
+        );
+        assert_eq!(
+            reading(
+                &rendered,
+                &format!("pulse_delta_staleness_seconds_count{{tier=\"{tier}\"}}")
+            ),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn received_messages_are_counted_by_type() {
+    let (handle, _guard) = recorder();
+    let mut transports = Transports::enet_only(enet_host(2).await, 2);
+    let mut server = PulseServer::new();
+    let input = client_msg(client_message::Message::Input(Default::default()));
+    let resync = client_msg(client_message::Message::Resync(Default::default()));
+    // Unknown peer: dropped after it is decoded, which is where it is counted.
+    for data in [&input, &resync] {
+        server
+            .on_receive(&mut transports, 1, channel::RELIABLE, data, 0, 0)
+            .await
+            .unwrap();
+    }
+    server.flush_metrics(&mut transports);
+    server.flush_metrics(&mut transports);
+
+    assert_received(&handle.render(), &[("input", 1), ("resync", 1)]);
+}
+
+#[tokio::test]
+async fn held_messages_are_counted_once_by_type() {
+    let (handle, _guard) = recorder();
+    let path = JournalPath::new("traffic-held-types");
+    let (handshake, _wallet, timestamp) = signed_handshake_request().await;
+    let (mut server, gate) = journaled_server(&path.0, timestamp);
+    server.peers.clear();
+    let mut transports = Transports::enet_only(enet_host(2).await, 2);
+    server
+        .connect_pending(1, "127.0.0.1".into(), 0, Transport::Enet)
+        .unwrap();
+    let profile = client_msg(client_message::Message::ProfileAnnouncement(
+        ProfileVersionAnnouncement { version: 7 },
+    ));
+
+    for data in [&handshake, &profile, &profile] {
+        server
+            .on_receive(&mut transports, 1, channel::RELIABLE, data, timestamp, 1)
+            .await
+            .unwrap();
+    }
+    server.flush_metrics(&mut transports);
+    // The two profile announcements are held: not decoded yet, so not counted yet.
+    assert_received(&handle.render(), &[("handshake", 1)]);
+
+    gate.send(WriterStep::Write).unwrap();
+    tokio::time::timeout(
+        crate::shared::test_wait::HANG_GUARD,
+        server.replay_policy.journal_progressed(),
+    )
+    .await
+    .unwrap();
+    server.release_journaled(&mut transports).await.unwrap();
+    assert!(server.is_authenticated(1), "the held packets were replayed");
+    server.flush_metrics(&mut transports);
+    server.flush_metrics(&mut transports);
+
+    assert_received(
+        &handle.render(),
+        &[("handshake", 1), ("profile_announcement", 2)],
+    );
+}
+
+#[tokio::test]
+async fn sent_messages_are_counted_by_type_on_both_send_paths() {
+    let (handle, _guard) = recorder();
+    let (mut transports, _client, slot) = connected_enet(enet_host(2).await, 2).await;
+    let mut server = PulseServer::new();
+    let message = |subject_id| ServerMessage {
+        message: Some(server_message::Message::PlayerLeft(PlayerLeft {
+            subject_id,
+        })),
+    };
+
+    server
+        .flush(
+            &mut transports,
+            vec![OutgoingMessage {
+                target: slot,
+                message: message(2),
+                mode: PacketMode::Reliable,
+            }],
+        )
+        .await
+        .unwrap();
+    server
+        .deliver_application(
+            &mut transports,
+            vec![Delivery {
+                target: slot,
+                unreliable: false,
+                message: message(3),
+            }],
+            vec![],
+        )
+        .await
+        .unwrap();
+    server.flush_metrics(&mut transports);
+    server.flush_metrics(&mut transports);
+
+    let rendered = handle.render();
+    for label in SENT_TYPES {
+        let want = if label == "player_left" { 2 } else { 0 };
+        assert_eq!(sent_type(&rendered, label), want, "sent {label}");
+    }
+}

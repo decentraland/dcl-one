@@ -111,6 +111,37 @@ than 4096 samples between two base ticks, it drops the extra ones.
 
 All of these are recorded once per base tick.
 
+## Messages and deltas
+
+`pulse_messages_received_total{type}` counts the client messages the server decodes, once each, by
+arm: `handshake`, `input`, `resync`, `profile_announcement`, `emote_start`, `emote_stop`,
+`teleport`, `scene_listener_handshake`, `scene_listener_update`, `application_join`,
+`application_leave`, `application_send` and `scene_content`. A message is counted when it decodes,
+before any check on its sender: messages the server then ignores or rejects are included, and a
+packet that fails to decode is counted only as corrupt. A packet held behind a pending handshake
+is decoded, and so counted, when it is replayed; one dropped while held is never counted.
+
+`pulse_messages_sent_total{type}` counts the server messages handed to a transport, by arm:
+`handshake`, `player_state_full`, `player_state_delta`, `player_joined`, `player_left`,
+`player_profile_version_announced`, `emote_started`, `emote_stopped`, `teleported`,
+`player_state_delta_batch`, `player_state_delta_batch_baseline`, `application_join_result`,
+`application_peer_joined`, `application_peer_left`, `application_data`, `application_send_failed`
+and `scene_content_key`. A batch is one message. A message to a slot with no connected ENet peer is
+not a send for the transport counters, but is counted here.
+
+`pulse_deltas_sent_total{tier}` counts the player state deltas sent, for each area-of-interest tier
+(`0`, `1`, `2`), whether sent alone or inside a batch, including deltas answering a resync. A delta
+is counted when it is queued for an observer, so one that is later lost on a transport is still
+counted.
+
+`pulse_delta_staleness_seconds{tier}` is a histogram of the time from a snapshot being published to
+the delta for it being queued for an observer, for steady-state deltas only: a delta answering a
+resync is not recorded, because its target can be arbitrarily old. It is measured on the simulation
+clock that stamps snapshots, in whole milliseconds. A snapshot stamped after the simulation's
+current time records 0. Buckets run from 1 millisecond to 1.024 seconds.
+
+All of these are recorded once per base tick.
+
 ## Legacy series
 
 | Legacy series | dcl-one series | Status | Notes |
@@ -134,6 +165,9 @@ All of these are recorded once per base tick.
 | `bytes_received_total`, `packets_received_total` | `pulse_transport_received_bytes_total`, `pulse_transport_received_packets_total` | replaced | Per transport, payload only. Wider than the C# counters, which skipped an ENet packet over the receive limit and a packet from an unknown slot; these count every packet delivered. |
 | `bytes_sent_total`, `packets_sent_total` | `pulse_transport_sent_bytes_total`, `pulse_transport_sent_packets_total` | replaced | Per transport, payload only. The C# counters also counted a packet whose send failed; these count only packets handed to the transport. |
 | `send_failures_total` | `pulse_transport_send_failures_total{kind}` | replaced | Per transport and kind. The C# counter was one number per transport; it counted an ENet send error, an oversized WebTransport message and a WebTransport send that returned false. An oversized message is now `pulse_webtransport_drops_total{kind="message_oversize"}` or `{kind="datagram_oversize"}`, not a send failure. |
+| `incoming_messages_total{type}` | `pulse_messages_received_total{type}` | replaced | Counted when a message decodes, as in C#, before any check on its sender. The `type` values are the Rust message arms, which also include the application relay and `scene_content`. |
+| `outgoing_messages_total{type}` | `pulse_messages_sent_total{type}` and `pulse_deltas_sent_total{tier}` | replaced | Deltas are batched, so the C# `type="player_state_delta"` count is `pulse_deltas_sent_total` summed over `tier`, not `pulse_messages_sent_total{type="player_state_delta"}`, which counts only deltas sent alone. The `type` values are the Rust message arms, which also include batches and the application relay. |
+| `delta_staleness_ms{tier}` | `pulse_delta_staleness_seconds{tier}` | replaced | Seconds, not milliseconds; buckets from 1 millisecond to 1.024 seconds. Steady-state deltas only, as in C#. |
 | `incoming_queue_depth`, `outgoing_queue_depth` | none | not carried | The server has no message pipe between the transports and the simulation to measure. |
 | `outgoing_drain_cycle_us` | `pulse_outgoing_drain_cycle_seconds{loop}` | replaced | Seconds, not microseconds, with the same non-empty-only rule; one series for the server's outbox flush and one for the WebTransport thread's queue. |
 | `wt_datagrams_dropped_stale_total` | `pulse_webtransport_drops_total{kind="datagram_stale"}` | replaced | |

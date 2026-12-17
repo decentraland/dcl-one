@@ -458,6 +458,9 @@ impl PulseServer {
         let Some(inner) = msg.message else {
             return self.ignore(peer, IgnoredReason::EmptyMessage);
         };
+        // Counted here, once: held packets are not decoded until they are replayed, and every
+        // packet reaches `dispatch` through one of those two paths.
+        self.traffic.message_received(&inner);
 
         let protocol = match &inner {
             client_message::Message::Handshake(_)
@@ -2361,6 +2364,9 @@ impl PulseServer {
         self.hardening.flush(transports.wt_metrics());
         let enet = transports.take_enet_traffic();
         self.traffic.flush(enet, transports.wt_metrics());
+        let delivery = self.simulation.take_delivery_metrics();
+        crate::pulse::metrics::traffic::record_delivery(&delivery);
+        self.simulation.recycle_delivery_metrics(delivery);
     }
 
     fn peer_transport(&self, peer: u32) -> Transport {
@@ -2435,7 +2441,7 @@ impl PulseServer {
     }
 
     async fn notify_player_left(
-        &self,
+        &mut self,
         transports: &mut Transports,
         peer: u32,
         observers: Vec<u32>,
@@ -2462,7 +2468,7 @@ impl PulseServer {
     }
 
     async fn send(
-        &self,
+        &mut self,
         transports: &mut Transports,
         peer: u32,
         channel: u8,
@@ -2477,6 +2483,9 @@ impl PulseServer {
             Packet::unthrottled(channel, bytes)
         };
         transports.send(peer, packet).await?;
+        if let Some(message) = &msg.message {
+            self.traffic.message_sent(message);
+        }
         Ok(())
     }
 }
