@@ -271,8 +271,8 @@ fn movement_state(
     let requested = step.requested_velocity.or_else(|| {
         player.map(|(movement, _)| Vector3::world_vec_from_vec3(&movement.component.velocity))
     });
-    // before the first step, a stationary controller reads as zero
     let reused = diagnostics.get(&REUSED_MOVEMENT_REPLY);
+    // before the first step, a stationary controller reads as zero
     let actual = step.actual_velocity.or_else(|| {
         player
             .filter(|(_, dynamics)| dynamics.velocity == Vec3::ZERO)

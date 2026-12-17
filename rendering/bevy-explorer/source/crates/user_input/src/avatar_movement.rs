@@ -463,8 +463,9 @@ pub struct LastMovementStep {
     pub external_velocity: Option<Vector3>,
 }
 
-/// On each frame a scene's reply moves the player: 1 when the reply is from an earlier frame (the scene missed the
-/// frame, so the engine applies its last reply again), else 0. For the Locomotion debug section.
+/// On each frame a scene's reply moves the player: 1 when no reply from the scene arrived this frame, so the engine
+/// applies the one it last received again, else 0. A reply that arrives a frame late counts on the frame it arrives
+/// on, as received then; the frame it missed counts 1. For the Locomotion debug section.
 pub(crate) const REUSED_MOVEMENT_REPLY: DiagnosticPath =
     DiagnosticPath::const_new("locomotion/reused_movement_reply");
 /// The frames a scene moved the player that `REUSED_MOVEMENT_REPLY` keeps: about 10 s at 60 frames a second.
