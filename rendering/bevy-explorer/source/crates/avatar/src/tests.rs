@@ -3032,6 +3032,57 @@ fn a_prop_shows_on_the_frame_its_clip_starts() {
     );
 }
 
+/// The sound emitters under `body`: each one's sound, and the time it asks the sound to play from
+/// (`seek_time` when it `seek`s).
+fn sound_emitters(
+    world: &mut World,
+    body: Entity,
+) -> Vec<(Handle<bevy_kira_audio::AudioSource>, Option<f32>)> {
+    world
+        .query::<(&common::structs::AudioEmitter, &ChildOf)>()
+        .iter(world)
+        .filter(|(_, parent)| parent.parent() == body)
+        .map(|(emitter, _)| {
+            let seek = emitter.seek_time.filter(|_| emitter.seek);
+            (emitter.handle.clone(), seek)
+        })
+        .collect()
+}
+
+/// an emote's sound fired again while the last firing may still be playing (a looping emote's next
+/// cycle, or the emote asked for again) is played again from the top, not left to the old play
+#[test]
+fn a_sound_fired_again_plays_from_the_top() {
+    let (mut app, player, body) = app_with_emote_player();
+    let dance = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:3").unwrap();
+    let sound = register_emote_held_for_its_sound(app.world_mut(), &dance, false);
+    app.world_mut()
+        .resource_mut::<Assets<bevy_kira_audio::AudioSource>>()
+        .insert(sound.id(), silent_sound());
+
+    request_emote(&mut app, player, &dance);
+    for _ in 0..3 {
+        app.update();
+    }
+    let first = sound_emitters(app.world_mut(), body);
+    assert_eq!(first.len(), 1, "the sound plays");
+    assert_eq!(
+        first[0],
+        (sound.clone(), None),
+        "a first firing starts the sound"
+    );
+
+    request_emote(&mut app, player, &dance);
+    app.update();
+    let again = sound_emitters(app.world_mut(), body);
+    assert_eq!(again.len(), 1, "the same emitter plays it again");
+    assert_eq!(
+        again[0],
+        (sound, Some(0.0)),
+        "fired again, the sound restarts from the top"
+    );
+}
+
 /// A switch, while a prop waits for its clip's sound, to `next`, itself waiting for its own sound
 /// and with a prop when `prop`: the prop shown before stays and the one that waited goes; once
 /// `next` starts, only its own prop, if any, is up.
