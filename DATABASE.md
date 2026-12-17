@@ -11933,6 +11933,16 @@ respectively. The item rank and count use that evidence with the existing
 mint rules. Ethereum uses its full legacy order leg. The selected page
 gets complete listing fields in the same snapshot.
 
+For shallow v2 on-sale pages sorted by `newest` or `recently_sold` that
+include Polygon and have no item, contract, URN, price or listing-type
+filter, the reader shares the off-chain orders between ranking and page
+details. A store mint, an eligible off-chain mint or an off-chain resale
+already puts the item on sale. Other Polygon items need one verified
+legacy order. The rank uses the later of the first off-chain mint listing
+and the item's first listing for `newest`, and the item's sale time for
+`recently_sold`. The reader counts all qualifying items before pagination
+and fetches complete legacy listing values for the page keys.
+
 **V1 legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
 the Account on-sale rows under
