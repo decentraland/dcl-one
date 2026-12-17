@@ -1,7 +1,6 @@
 /**
- * Hands every datagram of `reader` to `onDatagram`, in order, until the session closes or
- * `onDatagram` returns false. Resolves when the stream is done or `onDatagram` stops it, and rejects
- * when the stream errors.
+ * Hands every datagram of `reader` to `onDatagram`, in order, until the session closes. Resolves
+ * when the stream is done and rejects when it errors.
  *
  * The loop is in JS because a read that is already queued resolves in a microtask here, so one turn
  * of the event loop empties the browser's queue. Awaited from Rust, every read costs a turn of its
@@ -12,6 +11,6 @@ export async function readDatagrams(reader, onDatagram) {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return;
-    if (!onDatagram(value)) return;
+    onDatagram(value);
   }
 }
