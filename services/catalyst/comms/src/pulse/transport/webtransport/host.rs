@@ -10,7 +10,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::pulse::transport::webtransport::quic::{
     Event as QuicEvent, Host as QuicHost, HostConfig as QuicConfig,
-    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT,
+    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, StreamCounters,
 };
 
 use crate::pulse::hardening::DisconnectReason;
@@ -33,17 +33,19 @@ pub struct WtMetrics {
     pub datagrams_dropped_oversize: AtomicU64,
     pub messages_dropped_oversize: AtomicU64,
     pub peers_refused_full: AtomicU64,
-    /// Payload bytes of packets handed to a session.
-    pub sent_bytes: AtomicU64,
-    /// Packets handed to a session.
-    pub sent_packets: AtomicU64,
+    /// Payload bytes of packets handed to a session: datagrams when sent, reliable frames when
+    /// their write to the stream completes.
+    pub sent_bytes: Arc<AtomicU64>,
+    /// Packets handed to a session, counted at the same point as `sent_bytes`.
+    pub sent_packets: Arc<AtomicU64>,
     /// Sends a session refused.
     pub send_failures_rejected: AtomicU64,
     /// Sends for a peer that has no session.
     pub send_failures_unknown_peer: AtomicU64,
     /// Sends after the WebTransport thread had stopped.
     pub send_failures_host_stopped: AtomicU64,
-    /// Queued reliable writes that failed on the wire, which also count as rejected sends.
+    /// Reliable frames that were queued but not written: the one whose write failed and every one
+    /// queued behind it. They count as rejected sends.
     pub stream_write_failures: Arc<AtomicU64>,
     /// Microseconds each pass that drained the command queue took, kept until the server takes
     /// them.
@@ -59,8 +61,8 @@ impl Default for WtMetrics {
             datagrams_dropped_oversize: AtomicU64::default(),
             messages_dropped_oversize: AtomicU64::default(),
             peers_refused_full: AtomicU64::default(),
-            sent_bytes: AtomicU64::default(),
-            sent_packets: AtomicU64::default(),
+            sent_bytes: Arc::default(),
+            sent_packets: Arc::default(),
             send_failures_rejected: AtomicU64::default(),
             send_failures_unknown_peer: AtomicU64::default(),
             send_failures_host_stopped: AtomicU64::default(),
@@ -175,7 +177,11 @@ impl WtHost {
             cert_pem: config.cert_pem.clone(),
             key_pem: config.key_pem.clone(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
-            stream_write_failures: metrics.stream_write_failures.clone(),
+            stream_counters: StreamCounters {
+                sent_bytes: metrics.sent_bytes.clone(),
+                sent_packets: metrics.sent_packets.clone(),
+                failures: metrics.stream_write_failures.clone(),
+            },
         })
         .map_err(|e| anyhow::anyhow!("webtransport host bind: {e}"))?;
         let local_addr = quic.local_addr();
@@ -343,20 +349,22 @@ fn run_loop(
                             .fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
-                    let sent = if packet.channel == CHANNEL_RELIABLE {
+                    if packet.channel == CHANNEL_RELIABLE {
                         let bytes = bytes::Bytes::from_owner(ApplicationPayload {
                             bytes: stream_frame(&packet.data).into(),
                             _permit: permit,
                         });
-                        let queued = quic.send_stream_bytes(connection, bytes);
-                        if !queued {
+                        // Counted as sent by the stream writer once the write completes.
+                        if !quic.send_stream_bytes(connection, bytes) {
                             quic.disconnect(connection, DisconnectReason::Graceful.code());
+                            metrics
+                                .send_failures_rejected
+                                .fetch_add(1, Ordering::Relaxed);
                         }
-                        queued
                     } else {
-                        quic.send_datagram(connection, &packet.data)
-                    };
-                    count_send(&metrics, sent, packet.data.len());
+                        let sent = quic.send_datagram(connection, &packet.data);
+                        count_send(&metrics, sent, packet.data.len());
+                    }
                 }
                 Outbound::Disconnect { peer, reason } => {
                     if let Some(&qid) = sessions.quic_by_peer.get(&peer) {
@@ -385,8 +393,12 @@ fn run_loop(
                                 "webtransport: reliable message exceeds max_message_bytes -- dropped"
                             );
                         } else {
-                            let sent = quic.send_stream(qid, &stream_frame(&packet.data));
-                            count_send(&metrics, sent, packet.data.len());
+                            // Counted as sent by the stream writer once the write completes.
+                            if !quic.send_stream(qid, &stream_frame(&packet.data)) {
+                                metrics
+                                    .send_failures_rejected
+                                    .fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                     } else if packet.data.len() > config.max_datagram_bytes {
                         metrics

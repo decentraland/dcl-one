@@ -83,9 +83,10 @@ count the payload of every packet a transport delivers to the server, when it ar
 behind a pending handshake is counted on arrival, not again when it is replayed. This includes
 packets the server then drops or treats as corrupt. `pulse_transport_sent_bytes_total{transport}` and
 `pulse_transport_sent_packets_total{transport}` count the payload of packets handed to a transport.
-For ENet that is a packet ENet accepted into a peer's queue, for WebTransport a packet the
-WebTransport thread handed to the session. A packet that failed to send counts as a failure, not as
-a sent packet.
+For ENet that is a packet ENet accepted into a peer's queue. For WebTransport it is a datagram the
+session accepted, or a reliable frame at the moment its write to the stream completes; a frame
+queued behind a failed write is never written and counts as a failure. A packet that failed to send
+counts as a failure, not as a sent packet.
 
 Bytes are payload: they exclude ENet and QUIC headers and the 4-byte WebTransport stream frame
 header. To estimate wire traffic, use bytes + K x packets, with K = 38 for ENet, 57 for WebTransport
@@ -93,10 +94,12 @@ out and 62 for WebTransport in (the constants the C# server's wire estimate used
 approximate, for example they understate a WebTransport reliable stream packet).
 
 `pulse_transport_send_failures_total{transport,kind}` counts packets the server meant to send and the
-transport could not. `kind` is `rejected` (ENet refused to queue the packet; a WebTransport session
-refused it, or a queued reliable write failed on the wire), `would_block` (the ENet socket had no
-room for a datagram), `unknown_peer` (the WebTransport host had no session for the peer),
-`host_stopped` (the WebTransport thread had stopped) or `application` (an application relay delivery
+transport could not, except `would_block`, which counts datagrams the socket refused. `kind` is
+`rejected` (ENet refused to queue the packet; a WebTransport session refused it, a reliable write
+failed on the wire, or a reliable frame was queued behind a failed write and dropped), `would_block`
+(the ENet socket had no room for a datagram; ENet may still retry and deliver the packet),
+`unknown_peer` (the WebTransport host had no session for the peer), `host_stopped` (the
+WebTransport thread had stopped) or `application` (an application relay delivery
 could not be queued; counted once there, not again under another kind). Sending to an ENet peer that
 is not connected is not a send and is not counted.
 

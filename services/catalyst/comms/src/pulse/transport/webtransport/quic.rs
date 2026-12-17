@@ -59,9 +59,24 @@ pub struct HostConfig {
     /// How long a connection may stay silent before it is closed; [`IDLE_TIMEOUT`] in
     /// production.
     pub idle_timeout: Duration,
-    /// Counts reliable-stream writes that failed after they were queued, which close the session.
-    pub stream_write_failures: Arc<AtomicU64>,
+    /// Where the reliable-stream writer counts what it wrote and what it could not.
+    pub stream_counters: StreamCounters,
 }
+
+/// Counters the reliable-stream writer adds to, shared with whoever reads them.
+#[derive(Debug, Clone, Default)]
+pub struct StreamCounters {
+    /// Payload bytes of frames written to the stream.
+    pub sent_bytes: Arc<AtomicU64>,
+    /// Frames written to the stream.
+    pub sent_packets: Arc<AtomicU64>,
+    /// Frames that were not written: the one whose write failed, and every frame still queued
+    /// when the stream stopped.
+    pub failures: Arc<AtomicU64>,
+}
+
+/// Bytes of the length prefix a reliable frame carries before its payload.
+const FRAME_PREFIX_BYTES: usize = 4;
 
 /// Errors returned by [`Host::new`].
 #[derive(Debug)]
@@ -152,7 +167,7 @@ impl Host {
         let (events_tx, events_rx) = std::sync::mpsc::channel::<Event>();
         let peers: Arc<Mutex<HashMap<u64, PeerHandle>>> = Arc::new(Mutex::new(HashMap::new()));
         let accept_peers = peers.clone();
-        let write_failures = config.stream_write_failures;
+        let counters = config.stream_counters;
 
         // Accept loop: assign sequential peer ids and serve each session on its own task.
         crate::shared::task::spawn_on(runtime.handle(), async move {
@@ -166,7 +181,7 @@ impl Host {
                     peer_id,
                     events_tx.clone(),
                     accept_peers.clone(),
-                    write_failures.clone(),
+                    counters.clone(),
                 ));
             }
         });
@@ -256,7 +271,7 @@ async fn serve_connection(
     peer_id: u64,
     events_tx: Sender<Event>,
     peers: Arc<Mutex<HashMap<u64, PeerHandle>>>,
-    write_failures: Arc<AtomicU64>,
+    counters: StreamCounters,
 ) {
     let session = match request.ok().await {
         Ok(session) => session,
@@ -286,7 +301,7 @@ async fn serve_connection(
         peer_id,
         events_tx.clone(),
         cmd_rx,
-        write_failures,
+        counters,
     ));
 
     // This task is the disconnect monitor.
@@ -310,10 +325,10 @@ async fn stream_loop(
     session: Session,
     peer_id: u64,
     events_tx: Sender<Event>,
-    mut cmd_rx: UnboundedReceiver<PeerCommand>,
-    write_failures: Arc<AtomicU64>,
+    cmd_rx: UnboundedReceiver<PeerCommand>,
+    counters: StreamCounters,
 ) {
-    let (mut send, mut recv) = match tokio::select! {
+    let (send, mut recv) = match tokio::select! {
         stream = session.accept_bi() => stream,
         _ = session.closed() => return,
     } {
@@ -334,26 +349,72 @@ async fn stream_loop(
         }
     });
 
+    let mut writer = StreamWriter {
+        send,
+        session: &session,
+    };
+    if !write_commands(cmd_rx, session.closed(), &mut writer, &counters).await {
+        session.close(0, b"stream write failed");
+    }
+
+    reader.abort();
+}
+
+/// Where [`write_commands`] writes a frame; `false` means the write failed.
+trait FrameWriter {
+    async fn write(&mut self, bytes: Bytes) -> bool;
+}
+
+/// The peer's reliable stream, written until the session closes.
+struct StreamWriter<'a> {
+    send: web_transport_quinn::SendStream,
+    session: &'a Session,
+}
+
+impl FrameWriter for StreamWriter<'_> {
+    async fn write(&mut self, bytes: Bytes) -> bool {
+        tokio::select! {
+            result = self.send.write_all(&bytes) => result.is_ok(),
+            _ = self.session.closed() => false,
+        }
+    }
+}
+
+/// Writes queued reliable frames in order until the channel closes, `closed` resolves or a write
+/// fails. A frame counts as sent once its write completes. Whatever stops the loop, each frame
+/// still queued is dropped and counted as a failure, as is the frame whose write failed. Returns
+/// `false` when a write failed.
+async fn write_commands<C, W: FrameWriter>(
+    mut cmd_rx: UnboundedReceiver<PeerCommand>,
+    closed: impl std::future::Future<Output = C>,
+    writer: &mut W,
+    counters: &StreamCounters,
+) -> bool {
+    tokio::pin!(closed);
+    let mut healthy = true;
     loop {
         let command = tokio::select! {
             command = cmd_rx.recv() => command,
-            _ = session.closed() => break,
+            _ = &mut closed => break,
         };
         let Some(PeerCommand::Stream(bytes)) = command else {
             break;
         };
-        let written = tokio::select! {
-            result = send.write_all(&bytes) => result.is_ok(),
-            _ = session.closed() => false,
-        };
-        if !written {
-            write_failures.fetch_add(1, Ordering::Relaxed);
-            session.close(0, b"stream write failed");
+        let payload = crate::casts::usize_u64(bytes.len().saturating_sub(FRAME_PREFIX_BYTES));
+        if writer.write(bytes).await {
+            counters.sent_bytes.fetch_add(payload, Ordering::Relaxed);
+            counters.sent_packets.fetch_add(1, Ordering::Relaxed);
+        } else {
+            counters.failures.fetch_add(1, Ordering::Relaxed);
+            healthy = false;
             break;
         }
     }
-
-    reader.abort();
+    cmd_rx.close();
+    while cmd_rx.try_recv().is_ok() {
+        counters.failures.fetch_add(1, Ordering::Relaxed);
+    }
+    healthy
 }
 
 /// The QUIC server configuration: TLS 1.3 with the HTTP/3 ALPN, as `web-transport-quinn`'s
@@ -442,6 +503,51 @@ mod tests {
     /// How long a stream open or write may wait before the test treats it as held back.
     const HELD_BACK: Duration = Duration::from_millis(500);
 
+    fn frame(payload: usize) -> Bytes {
+        Bytes::from(vec![0u8; FRAME_PREFIX_BYTES + payload])
+    }
+
+    /// A writer that fails on its `fail_at`th call (counting from 1) and records what the
+    /// counters read when each write ran.
+    #[tokio::test]
+    async fn a_reliable_frame_counts_as_sent_after_its_write_and_a_failure_counts_the_backlog() {
+        let counters = StreamCounters::default();
+        let (tx, rx) = unbounded_channel();
+        // The failing frame is third; two more are queued behind it.
+        for payload in [10, 20, 30, 40, 50] {
+            tx.send(PeerCommand::Stream(frame(payload))).unwrap();
+        }
+        struct Scripted<'a> {
+            counters: &'a StreamCounters,
+            calls: usize,
+            seen: Vec<u64>,
+        }
+        impl FrameWriter for Scripted<'_> {
+            async fn write(&mut self, _: Bytes) -> bool {
+                self.calls += 1;
+                self.seen
+                    .push(self.counters.sent_packets.load(Ordering::Relaxed));
+                self.calls != 3
+            }
+        }
+        let mut writer = Scripted {
+            counters: &counters,
+            calls: 0,
+            seen: Vec::new(),
+        };
+
+        let healthy =
+            write_commands(rx, std::future::pending::<()>(), &mut writer, &counters).await;
+
+        assert!(!healthy);
+        // Before each write, only the frames written earlier were counted.
+        assert_eq!(writer.seen, [0, 1, 2]);
+        assert_eq!(counters.sent_packets.load(Ordering::Relaxed), 2);
+        assert_eq!(counters.sent_bytes.load(Ordering::Relaxed), 30);
+        // The failed frame once and each of the two queued behind it once.
+        assert_eq!(counters.failures.load(Ordering::Relaxed), 3);
+    }
+
     #[test]
     fn the_transport_config_carries_every_pulse_limit() {
         // quinn exposes no getters, so read the values back from its field-by-field Debug.
@@ -470,7 +576,7 @@ mod tests {
             cert_pem: cert.cert.pem(),
             key_pem: cert.signing_key.serialize_pem(),
             idle_timeout,
-            stream_write_failures: Arc::default(),
+            stream_counters: StreamCounters::default(),
         })
         .unwrap();
         (host, hash)

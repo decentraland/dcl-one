@@ -245,13 +245,26 @@ fn webtransport_counters_record_deltas_across_flushes() {
         let mut server = PulseServer::new();
         let packets = on(SENT_PACKETS, "webtransport");
 
+        // The host writes reliable frames once the client has opened its stream, which it
+        // announces by sending on it.
+        let (mut stream, _read) = connected[0].1.open_bi().await.unwrap();
+        stream.write_all(&[0]).await.unwrap();
+
         // A real send on the WebTransport thread.
         transports
             .send(wt_peer, Packet::reliable(channel::RELIABLE, vec![1; 11]))
             .await
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while transports.wt_metrics().unwrap().sent_packets.load(Relaxed) < 1 {
+        // The pass that sent it records its duration after the last command: wait for both.
+        while transports.wt_metrics().unwrap().sent_packets.load(Relaxed) < 1
+            || transports
+                .wt_metrics()
+                .unwrap()
+                .drain_samples
+                .lock()
+                .is_empty()
+        {
             assert!(std::time::Instant::now() < deadline, "the send never ran");
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }

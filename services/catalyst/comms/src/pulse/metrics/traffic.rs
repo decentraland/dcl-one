@@ -238,21 +238,23 @@ pub const FAMILIES: &[Descriptor] = &[
     ),
     Descriptor::counter(
         SENT_BYTES,
-        "Payload bytes of packets handed to a transport, by transport. Packets that failed to \
-         send are counted as failures only.",
+        "Payload bytes of packets handed to a transport, by transport: ENet when it accepts the \
+         packet into a peer's queue, WebTransport when a datagram is sent or a reliable frame is \
+         written to the stream. Packets that failed to send are counted as failures only.",
         Some(Unit::Bytes),
         &["transport"],
     ),
     Descriptor::counter(
         SENT_PACKETS,
-        "Packets handed to a transport, by transport. Packets that failed to send are counted as \
-         failures only.",
+        "Packets handed to a transport, by transport, counted at the same point as the sent bytes. \
+         Packets that failed to send are counted as failures only.",
         Some(Unit::Count),
         &["transport"],
     ),
     Descriptor::counter(
         SEND_FAILURES,
-        "Packets a transport could not send, by transport and kind.",
+        "Packets a transport could not send, by transport and kind; for kind would_block, ENet \
+         datagrams the socket refused, which ENet may still retry and deliver.",
         Some(Unit::Count),
         &["transport", "kind"],
     ),
