@@ -44,13 +44,74 @@ type StoreQueue = WebQueue;
 
 type SharedQueue = Arc<Mutex<HorizonQueue<StoreQueue>>>;
 
+/// Where the queue's file lives: a path natively (`None` without a config directory), a name in
+/// the origin's private file system on the web.
+#[cfg(not(target_arch = "wasm32"))]
+type QueueLocation = Option<std::path::PathBuf>;
+#[cfg(target_arch = "wasm32")]
+type QueueLocation = &'static str;
+
 /// The queue: opening, then open with its daemon running.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub(crate) struct SegmentQueue {
+    location: QueueLocation,
+    /// The Tracking API the daemon sends to.
+    host: String,
     opening: Option<Task<Opened>>,
     open: Option<OpenQueue>,
     /// The hand-over of held events under way, with the write of the queue's file on the web.
     handing_over: Option<Task<()>>,
+}
+
+impl Default for SegmentQueue {
+    fn default() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let location =
+            platform::project_directories().map(|dirs| dirs.config_dir().join(QUEUE_FILE));
+        #[cfg(target_arch = "wasm32")]
+        let location = QUEUE_FILE;
+        Self::at(location, SEGMENT_HOST.to_owned())
+    }
+}
+
+impl SegmentQueue {
+    fn at(location: QueueLocation, host: String) -> Self {
+        Self {
+            location,
+            host,
+            opening: None,
+            open: None,
+            handing_over: None,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn location(&self) -> QueueLocation {
+        self.location.clone()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn location(&self) -> QueueLocation {
+        self.location
+    }
+
+    /// Starts opening the queue, or takes the opened one and starts its daemon; `true` on the call
+    /// that started it.
+    fn poll_open(&mut self, write_key: &str) -> bool {
+        if self.open.is_some() {
+            return false;
+        }
+        let location = self.location();
+        let opening = self
+            .opening
+            .get_or_insert_with(|| IoTaskPool::get().spawn_compat(open_queue(location)));
+        let Some(opened) = opening.complete() else {
+            return false;
+        };
+        self.opening = None;
+        self.open = Some(start(opened, write_key, self.host.clone()));
+        true
+    }
 }
 
 struct Opened {
@@ -64,9 +125,9 @@ struct OpenQueue {
     daemon: AnalyticsEventSendDaemon<HttpClient>,
 }
 
-/// Every [`SegmentMetricTimer`] tick once the terms are accepted: opens the queue, then hands it
-/// the held events (on the web, then writes the queue's file). On the web it runs on the engine
-/// worker, whose event loop runs the daemon.
+/// Every frame once the terms are accepted: opens the queue, hands it the held events as soon as
+/// it opens and then on every [`SegmentMetricTimer`] tick (on the web, then writes the queue's
+/// file). On the web it runs on the engine worker, whose event loop runs the daemon.
 pub(crate) fn queue_segment_events(
     time: Res<Time>,
     mut timer: ResMut<SegmentMetricTimer>,
@@ -76,18 +137,16 @@ pub(crate) fn queue_segment_events(
     app_config: Res<AppConfig>,
     _js: JsThread,
 ) {
-    if !timer.0.tick(time.delta()).just_finished() || !app_config.terms_accepted() {
+    let tick = timer.0.tick(time.delta()).just_finished();
+    if !app_config.terms_accepted() {
         return;
     }
+    let just_opened = queue.poll_open(config.write_key());
     if queue.open.is_none() {
-        let opening = queue
-            .opening
-            .get_or_insert_with(|| IoTaskPool::get().spawn_compat(open_queue()));
-        let Some(opened) = opening.complete() else {
-            return;
-        };
-        queue.opening = None;
-        queue.open = Some(start(opened, config.write_key()));
+        return;
+    }
+    if !tick && !just_opened {
+        return;
     }
     if let Some(mut handing_over) = queue.handing_over.take() {
         if handing_over.complete().is_none() {
@@ -96,7 +155,7 @@ pub(crate) fn queue_segment_events(
         }
     }
     let batches = metrics.take_batches(config.user_id(), config.write_key(), Utc::now());
-    let shared = queue.open.as_ref().expect("opened above").queue.clone();
+    let shared = queue.open.as_ref().expect("checked above").queue.clone();
     queue.handing_over = Some(IoTaskPool::get().spawn_compat(async move {
         let mut queue = shared.lock().await;
         enque_all(&mut queue, batches);
@@ -113,25 +172,42 @@ pub(crate) fn queue_segment_events(
     }));
 }
 
-/// On exit, natively: the hand-over under way finishes and the events still held are queued, so
-/// the next run sends them; then the daemon stops. The web has no last frame to rely on.
+/// On exit, natively, once the terms are accepted: the queue finishes opening (without starting
+/// a daemon when it was not open yet), the hand-over under way finishes and the events still held
+/// are queued, so the next run sends them; then the daemon stops. The web has no last frame to
+/// rely on.
 pub(crate) fn flush_segment_queue_at_exit(
     mut exit: EventReader<AppExit>,
     #[cfg(not(target_arch = "wasm32"))] mut metrics: ResMut<SegmentMetricsEvents>,
     mut queue: ResMut<SegmentQueue>,
     #[cfg(not(target_arch = "wasm32"))] config: Res<SegmentConfig>,
+    #[cfg(not(target_arch = "wasm32"))] app_config: Res<AppConfig>,
 ) {
     if exit.read().last().is_none() {
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if app_config.terms_accepted() {
         if let Some(handing_over) = queue.handing_over.take() {
             bevy::tasks::block_on(handing_over);
         }
-        if let Some(open) = queue.open.as_ref() {
-            let batches = metrics.take_batches(config.user_id(), config.write_key(), Utc::now());
-            enque_all(&mut open.queue.blocking_lock(), batches);
+        let batches = metrics.take_batches(config.user_id(), config.write_key(), Utc::now());
+        match queue.open.as_ref() {
+            Some(open) => enque_all(&mut open.queue.blocking_lock(), batches),
+            None => {
+                let location = queue.location();
+                let opening = queue
+                    .opening
+                    .take()
+                    .unwrap_or_else(|| IoTaskPool::get().spawn_compat(open_queue(location)));
+                let opened = bevy::tasks::block_on(opening);
+                enque_all(
+                    &mut HorizonQueue {
+                        inner: opened.queue,
+                    },
+                    batches,
+                );
+            }
         }
     }
     if let Some(open) = queue.open.as_mut() {
@@ -149,31 +225,10 @@ fn enque_all(queue: &mut HorizonQueue<StoreQueue>, batches: Vec<Message>) {
 
 /// The queue in its file; in memory, with one warning, when the file can't be opened (another
 /// instance holds it, it is damaged, the storage is unavailable).
-async fn open_queue() -> Opened {
+async fn open_queue(location: QueueLocation) -> Opened {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use segment::queue::event_queue::{
-            CombinedAnalyticsEventQueue, CombinedAnalyticsEventQueueNewResult,
-        };
-        let path = platform::project_directories().map(|dirs| {
-            let _ = std::fs::create_dir_all(dirs.config_dir());
-            dirs.config_dir().join(QUEUE_FILE)
-        });
-        let queue = match path
-            .map(|path| CombinedAnalyticsEventQueue::new(path, Some(QUEUE_BATCHES)))
-        {
-            Some(CombinedAnalyticsEventQueueNewResult::Persistent(queue)) => queue,
-            Some(CombinedAnalyticsEventQueueNewResult::FallbackToInMemory(queue, e)) => {
-                warn!("analytics queue kept in memory: {e}");
-                queue
-            }
-            None => {
-                warn!("analytics queue kept in memory: no config directory");
-                CombinedAnalyticsEventQueue::InMemory(
-                    segment::queue::event_queue::InMemoryAnalyticsEventQueue::new(QUEUE_BATCHES),
-                )
-            }
-        };
+        let queue = open_store(location.as_deref());
         Opened {
             queue,
             runtime: tokio::runtime::Handle::current(),
@@ -181,26 +236,51 @@ async fn open_queue() -> Opened {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let queue =
-            match segment::queue::opfs::OpfsAnalyticsEventQueue::open(QUEUE_FILE, QUEUE_BATCHES)
-                .await
-            {
-                Ok(queue) => WebQueue::Opfs(queue),
-                Err(e) => {
-                    warn!("analytics queue kept in memory: {e}");
-                    WebQueue::InMemory(
+        match segment::queue::opfs::OpfsAnalyticsEventQueue::open(location, QUEUE_BATCHES).await {
+            Ok(queue) => Opened {
+                queue: WebQueue::Opfs(queue),
+            },
+            Err(e) => {
+                warn!("analytics queue kept in memory: {e}");
+                Opened {
+                    queue: WebQueue::InMemory(
                         segment::queue::event_queue::InMemoryAnalyticsEventQueue::new(
                             QUEUE_BATCHES,
                         ),
-                    )
+                    ),
                 }
-            };
-        Opened { queue }
+            }
+        }
     }
 }
 
-/// The open queue with its daemon sending to [`SEGMENT_HOST`].
-fn start(opened: Opened, write_key: &str) -> OpenQueue {
+/// The SQLite queue at `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
+    use segment::queue::event_queue::{
+        CombinedAnalyticsEventQueue, CombinedAnalyticsEventQueueNewResult,
+        InMemoryAnalyticsEventQueue,
+    };
+    let Some(path) = path else {
+        warn!("analytics queue kept in memory: no config directory");
+        return CombinedAnalyticsEventQueue::InMemory(InMemoryAnalyticsEventQueue::new(
+            QUEUE_BATCHES,
+        ));
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match CombinedAnalyticsEventQueue::new(path, Some(QUEUE_BATCHES)) {
+        CombinedAnalyticsEventQueueNewResult::Persistent(queue) => queue,
+        CombinedAnalyticsEventQueueNewResult::FallbackToInMemory(queue, e) => {
+            warn!("analytics queue kept in memory: {e}");
+            queue
+        }
+    }
+}
+
+/// The open queue with its daemon sending to `host`.
+fn start(opened: Opened, write_key: &str, host: String) -> OpenQueue {
     let queue: SharedQueue = Arc::new(Mutex::new(HorizonQueue {
         inner: opened.queue,
     }));
@@ -208,7 +288,7 @@ fn start(opened: Opened, write_key: &str) -> OpenQueue {
         queue.clone(),
         None,
         write_key.to_owned(),
-        HttpClient::new(http_client(), SEGMENT_HOST.to_owned()),
+        HttpClient::new(http_client(), host),
     );
     let on_failure = |failure: SendFailure<'_>| match failure {
         SendFailure::WillRetry(e) => warn!("analytics batch not sent, retrying: {e}"),
@@ -368,7 +448,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<AppConfig>()
-            .init_resource::<SegmentQueue>()
+            .insert_resource(SegmentQueue::at(None, NO_HOST.to_owned()))
             .insert_resource(SegmentMetricTimer(timer))
             .insert_resource(metrics)
             .insert_resource(config)
@@ -391,6 +471,105 @@ mod tests {
             .map(|item| serde_json::to_value(item).unwrap()["properties"]["time_spent"].clone())
             .collect();
         assert_eq!(spent, [1.0, 2.0]);
+    }
+
+    /// A Tracking API nobody listens on: sends fail as network errors and stay queued.
+    const NO_HOST: &str = "http://127.0.0.1:9";
+
+    fn temp_queue_path(test: &str) -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join(format!("dcl-analytics-{test}-{}", uuid::Uuid::new_v4()))
+            .join(QUEUE_FILE)
+    }
+
+    fn held_events(config: &SegmentConfig, count: usize) -> SegmentMetricsEvents {
+        use crate::data_definition::{SegmentEvent, SegmentEventTimeSpentInWorld};
+        let mut metrics = SegmentMetricsEvents::default();
+        for spent in 0..count {
+            metrics.add_event(
+                SegmentEvent::TimeSpentInWorld(SegmentEventTimeSpentInWorld {
+                    time_spent: spent as f32,
+                    realm_name: "main".into(),
+                }),
+                config.common(),
+            );
+        }
+        metrics
+    }
+
+    /// An app with accepted terms, two held events, a 10 s timer that has not elapsed and the
+    /// queue at `path`.
+    fn consented_app(path: &std::path::Path) -> App {
+        bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let config = SegmentConfig::new("user".into(), "s".into(), "1.0".into(), None, false);
+        let metrics = held_events(&config, 2);
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(AppConfig {
+                accepted_terms: Some(common::structs::TERMS_VERSION),
+                ..Default::default()
+            })
+            .insert_resource(SegmentQueue::at(Some(path.to_owned()), NO_HOST.to_owned()))
+            .insert_resource(SegmentMetricTimer(Timer::new(
+                std::time::Duration::from_secs(10),
+                TimerMode::Repeating,
+            )))
+            .insert_resource(metrics)
+            .insert_resource(config)
+            .add_event::<AppExit>()
+            .add_systems(Update, queue_segment_events)
+            .add_systems(Last, flush_segment_queue_at_exit);
+        app
+    }
+
+    fn batches_in_file(path: &std::path::Path) -> u64 {
+        open_store(Some(path)).count().unwrap()
+    }
+
+    // The held events reach the queue in the frames after it opens, without waiting for the
+    // 10 s timer.
+    #[test]
+    fn the_held_events_are_handed_over_as_soon_as_the_queue_opens() {
+        let path = temp_queue_path("open");
+        let mut app = consented_app(&path);
+        for _ in 0..500 {
+            app.update();
+            let queue = app.world().resource::<SegmentQueue>();
+            if queue.open.is_some()
+                && queue
+                    .handing_over
+                    .as_ref()
+                    .is_some_and(bevy::tasks::Task::is_finished)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.world().resource::<Time>().elapsed_secs(), 0.0);
+        assert!(app
+            .world_mut()
+            .resource_mut::<SegmentMetricsEvents>()
+            .take_batches("user", "key", Utc::now())
+            .is_empty());
+        let queue = app.world().resource::<SegmentQueue>();
+        let open = queue.open.as_ref().expect("the queue opened");
+        assert_eq!(open.queue.blocking_lock().count().unwrap(), 1);
+        drop(app);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    // A quit before the queue has opened finishes opening it and leaves the held events in the
+    // file for the next run.
+    #[test]
+    fn a_quit_while_the_queue_opens_keeps_the_held_events() {
+        let path = temp_queue_path("exit");
+        let mut app = consented_app(&path);
+        app.world_mut().send_event(AppExit::Success);
+        app.update();
+        assert!(app.world().resource::<SegmentQueue>().open.is_none());
+        drop(app);
+        assert_eq!(batches_in_file(&path), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     // A queued batch loses the events older than the warehouse reads before it is sent, and a
