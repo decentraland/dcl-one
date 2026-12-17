@@ -311,6 +311,18 @@ handlers wait at least one quarter of their normal interval between a
 successful pass and an early restart. Every lease acquisition applies
 the configured startup delay and jitter. Failed passes retain their backoff.
 
+The connector primary observes `comms-connected-bans` on this session.
+Writers send the topic alone after committing a platform ban, a Worlds
+block or a connection that records an actively banned device. The last
+case uses an indexed existence check in the connection upsert. Lifts
+and unblocks require no eviction. The observer skips an empty registry.
+Otherwise it sends two arrays of connected addresses, one to check
+`worlds.blocked_wallets` and one to match active `social.user_bans`
+by address or the current nonempty device in `social.player_connections`.
+The latter query allows separate plans for the open address and device
+indexes. Only distinct matches need individual admission checks. Lost
+hints delay enforcement until recovery or listener reconnection.
+
 The listener needs a session connection. It rechecks all subscribers after
 subscribing and reconnecting, pings after 30 idle seconds and bounds
 registration and ping waits at five seconds. Its private pool allows one
@@ -415,24 +427,11 @@ a read. The `catalyst-jobs` crate is its only writer.
   A LAND fold takes
   `pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || network, 0))`:
   one fold of a network at a time.
-- Explore's catalogue mirrors make it in every write of a pass.
-  `places-mirror`, `worlds-mirror` and `events-mirror` check it in each page
-  upsert, detail refresh, hidden row, retirement and sweep, and in each write
-  of their `explore.mirror_state` cursor and pass markers; a refused write
-  ends the pass, where any other failure costs it one page or row. So a
-  world's `disabled` flag read before another process took the lease never
-  follows that process's newer read, and starts no removal of a listed
-  place. An events page upsert also reads `explore.mirror_state.adopted_at`
-  with the mirror's row locked `FOR SHARE`: once the catalogue is adopted
-  the page inserts nothing, and an adoption that claims while a page is
-  being written waits for it and adopts its rows. `explorer-denylist-mirror`
-  checks it in the transaction that replaces `explore_api.denylist_users`.
-- The scheduled `communities-mirror` checks its generation before each write
-  transaction commits. This covers the page and its cursor, pass initialization,
-  error and completion records, and the deactivation sweep. Each transaction
-  adds one keyed `FOR SHARE` read. The mirror fetches upstream pages outside
-  those transactions. A stale generation stops the pass. A failed page
-  checkpoint leaves the last committed cursor available for the next runner.
+- Startup can explicitly adopt historical events. It takes the legacy
+  `events-mirror` lease when leasing is configured. The adoption transaction
+  records ownership on the mirror row and serializes with older writers
+  that lock that row before importing a page. The Explorer denylist
+  still checks its generation while replacing `explore_api.denylist_users`.
 - `explorer-map-grid`, `explorer-world-manifest` and `content-snapshots`
   write in transactions of the pool that make the check, not on the lease
   session: the grid's stored body and its `checked_at`, the computed world
@@ -566,39 +565,13 @@ Presence and place maintenance:
 
 Worlds jobs and the fence:
 
-- `worlds-content-mirror` checks it in every transaction of a pass: the
-  catalogue replacement, the retirement of unlisted worlds, each world's
-  commit, each world's record (`worlds.remote_worlds.mirrored_at`,
-  `last_error`) and the pass records in `worlds.mirror_passes` (start, cursor,
-  completion, error). A pass that lost its lease read an older index and older
-  listings; committed, its catalogue would unlist a world listed since and the
-  next walk would retire that world's scenes, and its world commits would
-  delete the scenes its successor stored and retire their storage identities.
-  A refused pass ends there and writes nothing more. The scenes cursor
-  (`worlds.mirror_passes.cursor`) also moves, and the walk completes, only
-  from the value the pass last left; a pass that finds another value ends the
-  same way, without an error on the record.
-- `worlds-forward` checks it in each claim's transaction, so a worker that
-  lost its lease claims no row, and again just before each deploy POST, where
-  a refused worker gives its claim back and ends the pass. The POST is outside
-  any transaction, so one already on its way when the lease moves still
-  arrives. A row of `worlds.forward_outbox` is also not claimed while another
-  row of the same world and target is `sending`, claimed less than half the
-  upstream's five-minute window ago (2.5 min), so a world's rows go one at a
-  time. The upstream's source (`decentraland/worlds-content-server` at
-  `ebbf8d4`) refuses a scene when a deployed one with a greater entity
-  timestamp, ties broken by entity id, holds any of its parcels, under a lock
-  per world; that covers publishes of overlapping parcels, read from the
-  source and not checked against the server that runs. The bound is below
-  the claim's own 15 minutes because a worker that died with its claim must
-  not hold the world's next publish until its signature is too old; a send
-  still in flight past the bound can therefore arrive after a newer one. The
-  claim holds the lease's fence, not a lock on the world, so two claims at
-  the same moment without a lease (tests, a process without leases) can each
-  take a row of one world. The check is a subquery over the target's open
-  rows due later in `forward_outbox_due_idx` (claims in flight and rows
-  waiting out a retry); the outbox keeps a row open for minutes, and no index
-  on `world_name` is added for it. Its cost is unmeasured.
+- Worlds retains historical pass records. Request-driven fills still verify
+  a missing world against the configured source and local authority.
+- Local Content and Worlds publishes no longer enqueue upstream deliveries.
+  The authenticated forwarding views read historical rows from
+  `content.forward_outbox` and `worlds.forward_outbox`. The disabled retry
+  routes cannot change them. The server neither drains nor prunes these
+  tables. See the [rollout notes](docs/adr/2026-12-17-local-deployments.md).
 - The federation poll does not use it: the admin refresh runs in any process,
   without the lease. A poll starts by raising
   `worlds.federation_peer_status.last_attempt_at` on the database clock,
@@ -958,9 +931,7 @@ database clock.
   store replaces by renaming a new file over it. Each is a transfer that ends
   before its `Content-Length`.
 - **What takes no pin.** A buffered read (`retrieve`, `read_range`) holds no
-  descriptor past its answer. The outbound stream of a deployment's files to
-  the upstream (`content/src/forward.rs`) reads blobs the deployment's rows
-  name, and a failed send is retried. The eviction of a corrupt entity file
+  descriptor past its answer. The eviction of a corrupt entity file
   reads no pin: the bytes it unlinks failed their check.
 
 Every expiry and comparison uses the database clock. A process's memory of a
@@ -4570,8 +4541,12 @@ Tables and what they hold:
   This also protects a changed body written by an older replica during an upgrade.
   Reacceptance replaces the reservation even when the payload is identical.
   An interrupted send can be retried after expiry without spending an
-  attempt. A warehouse response lost before settlement can cause repeat
-  delivery. Only the terms route inserts, updates and
+  attempt. A retryable API failure signals the shared delivery dispatcher
+  after settlement. It checks the earliest outstanding deadline every
+  minute while work remains and every five minutes when idle. Missed
+  signals and interrupted requests can therefore wait up to five minutes
+  for the next scheduled check on a healthy owner. A warehouse response
+  lost before settlement can cause repeat delivery. Only the terms route inserts, updates and
   deletes its rows, and only its forward reads and updates them; no other
   statement reads it, no route answers it, and an operator reads it with
   SQL.
@@ -4593,7 +4568,7 @@ Statements:
 | third-party publish | the collection row, then the provider's advisory lock, then the collection's named items `FOR UPDATE ORDER BY id`; the decision; the provider's submitted items counted against its allowance; the named items and their contents read; their files checked in one batch; the cheque inserted; one insert of the item curations; one of the collection curation | `collections_pkey`, `items_pkey`, `item_contents_pkey`, `collections_linked_contract_key`, `slot_usage_cheques_third_party_salt_key` |
 | publish | the collection's items in creation order, the copy's row and item ids for its contract; to assign ids, the rows locked as for a delete and one update per item | `items_collection_created_idx`, `shop.collections` and `shop.items` primary keys |
 | terms | the collection's item count; one delete of the signer's forwarded row of the event; one read of its waiting row; one insert or update of it; one conditional update when the send completes | `items_collection_created_idx`, `terms_acceptances_collection_signer_event_idx`, `terms_acceptances_pkey` |
-| terms forward pass | claims one due row at a time with `FOR UPDATE SKIP LOCKED`, up to 50 distinct rows per pass, and records each completed send | `terms_acceptances_due_idx` |
+| terms forward pass | reads the earliest outstanding deadline, then if due claims one due row at a time with `FOR UPDATE SKIP LOCKED`, up to 50 distinct rows per pass, and records each completed send | `terms_acceptances_due_idx` |
 
 Invariants:
 
@@ -5081,7 +5056,7 @@ Each producer queues durable work or publishes a range and signals its topic.
 One [notification dispatcher](docs/adr/2026-12-15-notification-wakes.md)
 per eligible server handles all the sources and channels below. These are
 handler and lease names. Only `notification-dispatch` appears in the job
-registry for up to 29 handlers. Per-handler metrics keep the original
+registry for up to 30 handlers. Per-handler metrics keep the original
 names. The dispatcher checks each handler's lease, eligibility and deadline
 independently. Timers cover missed signals, older producers and future
 deadlines. An API-only replica does not start a dispatcher.
@@ -5098,6 +5073,7 @@ leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
 |---|---|---|
+| A retryable warehouse failure after saving publication terms | `builder-terms-forward` | Only a writer with a configured warehouse can claim the due acceptance. The claim and body must still match at settlement. |
 | Confirmed LAND publication | `land-transfer-notifications` | The published network, registries, block and rewrite counter still cover the page. |
 | Polygon NFT, sale or trade publication, Ethereum trade publication, completed catalogue mirror or collections publication | `sale-notifications`, `royalty-notifications`, `bid-notifications`, `transfer-received-notifications`, `badges-sales` on their respective sources | Check source readiness, ownership, purchase evidence and catalogue coverage. Gift detection waits for both Polygon NFT and trade data. |
 | Rental and Polygon MANA publications | `rental-notifications`, `tip-notifications` respectively | Expiry follows published chain time. Each tip request already tries to resolve its own claim. |
@@ -5208,7 +5184,22 @@ canonical daily ID. Repeated daily keys leave that first row unchanged.
 Aliasing and insertion use the mutation's
 transaction and existing notification keys; no table or index is added.
 Only a new notification gets a `pending` delivery row, or `skipped` with the
-reason when the type has no template or the recipient cannot receive it.
+reason when the type has no template, the recipient cannot receive it, or
+the producer requests inbox-only delivery. For a paid signed bid, Shop
+adds the seller's `item_sold` in a separate inbox-only batch in the same
+transaction as the bidder notice and cursor. This adds at most one row per
+eligible log (200 per page) to each table. This notice gets a terminal
+`skipped` email decision even for a confirmed subscriber.
+
+For every new Shop notice, including keyed credit goals and reminders,
+the shared writer reads `social.subscriptions.details` by wallet within
+the insert statement. Either `ignore_all_in_app = true` or
+`message_type.<type>.in_app = false` hides the notice. Missing or
+non-boolean flags use the visible defaults. Hidden notices are stored with
+`in_app = false`, `read = true` and a read timestamp, keeping them out
+of both the signed inbox and the unread index. Email eligibility is
+independent. Replays by ID or by wallet and source key preserve the original
+visibility, read state and delivery decision. No historical rows are rewritten.
 Social owns both tables, reads them and delivers the email;
 `with_emailable_kinds!` is the one list of templated types the writer and
 Social's templates share.
@@ -5481,47 +5472,10 @@ and rebuild it before running migrate.
 
 ## Place catalogue mirror starts and derived-row reads
 
-**When a mirror passes.** `places-mirror`, `worlds-mirror` and
-`events-mirror` take their lease at every start. Each reads its
-`explore.mirror_state` row first (`mirror_state::scheduled`) and runs no pass
-when all of these hold:
-
-- no pass is in flight (`next_offset IS NULL`);
-- the last pass came from the configured source (`source_url`);
-- the last pass was complete (`last_pass_complete`);
-- it ended less than an interval ago, on the database clock
-  (`timezone('UTC', now()) - last_pass_at`).
-
-The job then waits out the rest of the interval. Otherwise it passes at
-once: no pass yet, a cursor to resume, another source, an incomplete last
-pass, or one an interval old. A fail-open leg (worlds, events) that skipped
-a page or row records `last_pass_at` with `last_pass_complete = false`, so a
-restart after it retries at once. A last pass past the database clock (the
-clock stepped back at a failover) is due too, so deferrals never chain. That
-costs at most one extra pass, whose end writes `last_pass_at` from the
-current clock.
-
-A deferred run reads no upstream page and writes nothing: no row, no pass
-marker, no `RECLAIM_LOCAL`. Its job report reads `deferred: a complete pass
-ran within the interval; next run in N s`, and it counts as a successful pass
-(METRICS.md). The catalogue is as fresh as on a process that never restarted,
-and `/api/status` reports the lag of the last complete pass.
-
-**Forcing a pass.** A restart does not re-run a mirror whose last complete
-pass is younger than its interval. To make the next start pass at once (a
-deploy that changes `extract_place` or the upsert, or an upstream fix to pick
-up), clear the row's `last_pass_at`, then restart:
-
-```sql
-UPDATE explore.mirror_state SET last_pass_at = NULL WHERE mirror = 'places';
-```
-
-The deferral needs `last_pass_at`, and only `/api/status` shows it besides;
-the pass writes it again at its end. The statement needs a role that may
-write `explore.mirror_state`. Do not set `last_pass_complete = false`
-for this: the credits stay goals read the `events` row's publication window
-only while it is true, so every upstream event would leave their evidence
-until the next complete pass.
+**Historical catalogues.** The server no longer schedules imports of places,
+world listings, events, public communities or world content. Historical
+markers remain available for inspection. Changing a marker cannot trigger
+a refresh. Existing records keep their origin. See the [cutover checks](docs/adr/2026-12-17-retire-catalogue-jobs.md).
 
 **The derived rows' indexes.**
 
@@ -6572,6 +6526,30 @@ node stores flags supplied by producers. When enabled, the writer retries
 connection-pool acquisition timeouts and known rolled-back transactions in arrival
 order while it holds the lease. Producers that require acknowledgement across
 listener restarts can submit flags through the admin HTTP endpoint.
+
+For HTTP callers that can lose a response, one `Idempotency-Key` identifies
+one final wallet decision across both admin route prefixes, all writers and
+both actions. `credits.wallet_flag_receipts` adds one permanent row per keyed
+command, regardless of wallet count or retries. For capacity planning,
+1,000 distinct keyed decisions per day would add 365,000 rows and primary
+key entries per year. Actual volume depends on producers. Each row holds
+the SHA-256 digests of the key and normalized decision, the original deletion
+result and a UTC creation timestamp. Use `created_at` to measure growth.
+Deleting old receipts would allow a late retry to apply the command again.
+No second copy of the IP or wallet list is needed. Install the table with
+the missing object pass of `catalyst schema migrate`. Existing wallet and
+audit rows need no backfill.
+
+The primary key serializes retries before a writer touches any wallet.
+The receipt, the flag changes and the audit rows commit together. A rollback
+leaves the key available. After a conflict the next READ COMMITTED statement
+reads the committed receipt. A different decision under that key returns
+409. The flag digest includes the action, sorted distinct addresses, source
+and optional IP. An unflag includes its action and address. The audit detail
+records the key digest in `idempotencyKeyHash`. Keep receipts after an unflag
+or operator unblock so replaying an acknowledged decision cannot undo a
+later one. Distinct keys convey no ordering. Coordinate commands per wallet
+as described in [the cutover procedure](infra/containers/README.md#switching-wallet-flags-to-the-admin-api).
 
 With `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica, only
 the admin API accepts flag commands. Writers require an admin bearer.
@@ -9051,7 +9029,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS collection_event_creatorship_position_id
 
 ### Online index builds for forwarding retention and credit reversals
 
-Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. These partial indexes cover terminal rows for the hourly sweep. On a large `credits.checkouts` table, also prebuild its reversal index: no statement reads it, but the schema keeps it with the table until a release drops both.
+Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. Older servers use these partial indexes for their hourly sweep during an upgrade. On a large `credits.checkouts` table, also prebuild its reversal index: no statement reads it, but the schema keeps it with the table until a release drops both.
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx

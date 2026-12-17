@@ -4,7 +4,7 @@ use super::*;
 fn startup_has_unknown_source_time_and_no_admission_authority() {
     let presence = Presence::new();
     assert_eq!(presence.last_updated(), "1970-01-01T00:00:00.000Z");
-    assert!(presence.world_counts().is_empty());
+    assert!(presence.livekit_lobby_counts().is_empty());
     assert!(
         presence
             .admission_count(&Scope::Lobby("foo.dcl.eth".into()))
@@ -16,7 +16,7 @@ fn startup_has_unknown_source_time_and_no_admission_authority() {
 fn dirty_events_never_create_membership_or_source_time() {
     let presence = Presence::new();
     presence.invalidate_room("world-foo.dcl.eth");
-    assert!(presence.world_counts().is_empty());
+    assert!(presence.livekit_lobby_counts().is_empty());
     assert_eq!(presence.last_updated(), "1970-01-01T00:00:00.000Z");
 }
 
@@ -223,7 +223,7 @@ async fn elapse(duration: Duration) {
 async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_clears_on_replica() {
     let (state, source, server) = fixture().await;
     let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
-    assert!(state.presence.world_counts().is_empty());
+    assert!(state.presence.livekit_lobby_counts().is_empty());
     assert!(
         state
             .presence
@@ -233,7 +233,7 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
     state.spawn_presence_recovery(&jobs);
     wait_pass(&jobs, 1).await;
     let foo_once = vec![("foo.dcl.eth".to_string(), 1)];
-    assert_eq!(state.presence.world_counts(), foo_once);
+    assert_eq!(state.presence.livekit_lobby_counts(), foo_once);
     let initial_updated = state.presence.last_updated();
     assert_eq!(
         state
@@ -255,10 +255,10 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
             .await
             .is_err()
     );
-    assert_eq!(state.presence.world_counts(), foo_once);
+    assert_eq!(state.presence.livekit_lobby_counts(), foo_once);
     elapse(Duration::from_secs(60)).await;
     wait_pass(&jobs, 3).await;
-    assert!(state.presence.world_counts().is_empty());
+    assert!(state.presence.livekit_lobby_counts().is_empty());
     assert_eq!(state.presence.last_updated(), initial_updated);
 
     // The error retry doubles to its 5 s cap (plus up to 1 s of jitter).
@@ -269,13 +269,13 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
     source.fail.store(false, Ordering::SeqCst);
     elapse(Duration::from_secs(6)).await;
     wait_pass(&jobs, 8).await;
-    assert_eq!(state.presence.world_counts(), foo_once);
+    assert_eq!(state.presence.livekit_lobby_counts(), foo_once);
     let restored_updated = state.presence.last_updated();
     assert_ne!(restored_updated, initial_updated);
     source.empty.store(true, Ordering::SeqCst);
     elapse(Duration::from_secs(31)).await;
     wait_pass(&jobs, 9).await;
-    assert!(state.presence.world_counts().is_empty());
+    assert!(state.presence.livekit_lobby_counts().is_empty());
     assert_ne!(state.presence.last_updated(), restored_updated);
     assert_eq!(
         state
@@ -309,7 +309,7 @@ async fn remote_room_event_invalidates_admission() {
     state.presence.apply_room_event(&event);
     assert!(state.presence.admission_count(&scope).is_none());
     assert_eq!(state.presence.last_updated(), observed_at);
-    assert_eq!(state.presence.world_participant_count("foo.dcl.eth"), 1);
+    assert_eq!(state.presence.livekit_lobby_count("foo.dcl.eth"), 1);
     assert_eq!(
         state
             .presence
@@ -334,7 +334,7 @@ async fn replacement_dirty_generation_partial_and_recreated_room_preserve_previo
             .is_none()
     );
     assert_eq!(state.presence.last_updated(), original_time);
-    assert_eq!(state.presence.world_participant_count("foo.dcl.eth"), 1);
+    assert_eq!(state.presence.livekit_lobby_count("foo.dcl.eth"), 1);
     source.sid_changed.store(true, Ordering::SeqCst);
     assert!(state.presence.recover_complete(&state).await.is_err());
     assert_eq!(state.presence.last_updated(), original_time);
@@ -445,7 +445,7 @@ async fn same_scope_refresh_is_single_flight_and_does_not_refresh_global_source_
     assert!(results.iter().all(|result| matches!(result, Ok(1))));
     assert_eq!(source.enumerate.load(Ordering::SeqCst), 2);
     assert_eq!(state.presence.last_updated(), "1970-01-01T00:00:00.000Z");
-    assert!(state.presence.world_counts().is_empty());
+    assert!(state.presence.livekit_lobby_counts().is_empty());
     server.abort();
 }
 
@@ -771,7 +771,7 @@ async fn baseline_world_lobby_and_scene_counts_remain_scoped() {
     ));
     state.presence.recover_complete(&state).await.unwrap();
     assert_eq!(
-        state.presence.world_counts(),
+        state.presence.livekit_lobby_counts(),
         vec![("foo.dcl.eth".into(), 3)]
     );
     assert_eq!(
@@ -944,7 +944,7 @@ async fn a_refused_room_is_left_out_and_keeps_only_its_own_world_undetermined() 
             .await
             .unwrap_or_else(|e| panic!("{room}: {e}"));
         assert_eq!(
-            state.presence.world_counts(),
+            state.presence.livekit_lobby_counts(),
             vec![("bar.dcl.eth".into(), 1), ("foo.dcl.eth".into(), 1)],
             "{room}"
         );
@@ -1043,7 +1043,7 @@ async fn classifier_store_error_among_valid_rooms_is_not_empty_or_successful_obs
     ));
     assert!(Arc::ptr_eq(&state.presence.complete(), &published));
     assert_eq!(state.presence.last_updated(), observed);
-    assert_eq!(state.presence.world_participant_count("foo.dcl.eth"), 1);
+    assert_eq!(state.presence.livekit_lobby_count("foo.dcl.eth"), 1);
     // A scoped read classifies only the rooms that could hold its
     // participants: the outage keeps bar undetermined, not foo. An unseen
     // world room's event sends both reads to LiveKit.
@@ -1082,7 +1082,7 @@ async fn unrelated_inventory_is_ignored_and_unrelated_only_or_empty_scan_replace
         vec![("voice-only".into(), "PA_voice".into())],
     ));
     state.presence.recover_complete(&state).await.unwrap();
-    assert_eq!(state.presence.world_participant_count("foo.dcl.eth"), 1);
+    assert_eq!(state.presence.livekit_lobby_count("foo.dcl.eth"), 1);
     assert_eq!(state.presence.comms_stats().users, 1);
     let occupied = state.presence.complete();
 
@@ -1132,7 +1132,7 @@ async fn not_found_reenumerates_and_reads_recreated_sid_without_fabricating_empt
     let view = state.presence.complete();
     assert_eq!(view.rooms[0].sid, "RM_recreated_after_missing");
     assert_eq!(view.rooms[0].participants[0].identity, "watch:foo");
-    assert_eq!(state.presence.world_participant_count("foo.dcl.eth"), 1);
+    assert_eq!(state.presence.livekit_lobby_count("foo.dcl.eth"), 1);
     server.abort();
 }
 
@@ -1408,7 +1408,7 @@ async fn one_wallet_in_two_world_rooms_counts_in_each_roster_and_follows_the_rem
     let before = state.presence.complete();
     assert!(Arc::ptr_eq(&state.presence.complete(), &before));
     assert_eq!(
-        state.presence.world_counts(),
+        state.presence.livekit_lobby_counts(),
         vec![("bar.dcl.eth".into(), 1), ("foo.dcl.eth".into(), 1)]
     );
     source
@@ -1417,7 +1417,7 @@ async fn one_wallet_in_two_world_rooms_counts_in_each_roster_and_follows_the_rem
         .retain(|(room, _, _)| room == "world-foo.dcl.eth");
     state.presence.recover_complete(&state).await.unwrap();
     assert_eq!(
-        state.presence.world_counts(),
+        state.presence.livekit_lobby_counts(),
         vec![("foo.dcl.eth".into(), 1)]
     );
     server.abort();
@@ -1706,7 +1706,7 @@ async fn shared_exact_scene_preserves_membership_without_widening_world_or_publi
         0
     );
     assert_eq!(
-        state.presence.world_counts(),
+        state.presence.livekit_lobby_counts(),
         vec![("foo.dcl.eth".into(), 1)]
     );
     assert_eq!(
@@ -1773,7 +1773,7 @@ async fn shared_exact_scene_preserves_membership_without_widening_world_or_publi
             expected
         );
         assert_eq!(
-            state.presence.world_counts(),
+            state.presence.livekit_lobby_counts(),
             vec![("foo.dcl.eth".into(), 1)]
         );
         assert_eq!(

@@ -249,8 +249,7 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_PLACES_OWNERSHIP_CHECK", default_value_t = true, action = clap::ArgAction::Set)]
     pub communities_places_ownership_check: bool,
 
-    /// Mirror the public community listing from `COMMUNITIES_UPSTREAM_URL`
-    /// (`social::communities::mirror`): read-only copies, no local roles.
+    /// Legacy option. Scheduled community imports are disabled.
     #[arg(long, env = "COMMUNITIES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub communities_mirror_upstream: bool,
 
@@ -617,6 +616,10 @@ pub struct SocialConfig {
 
     #[arg(long, env = "SENDGRID_API_KEY", hide_env_values = true)]
     pub sendgrid_api_key: Option<String>,
+
+    /// Optional key only for Account confirmation. Without it the shared key applies.
+    #[arg(long, env = "SENDGRID_ACCOUNT_API_KEY", hide_env_values = true)]
+    pub sendgrid_account_api_key: Option<String>,
 
     /// SendGrid's API origin; `/v3/mail/send` is appended. Empty means no SendGrid.
     #[arg(

@@ -376,9 +376,8 @@ enum CameraReelCommand {
 
 #[derive(Subcommand)]
 enum CommunitiesCommand {
-    /// One pass of the upstream communities mirror (the `communities-mirror`
-    /// job of `COMMUNITIES_MIRROR_UPSTREAM`, on demand): pages the upstream
-    /// public listing into `social.communities` as mirrored rows. Join and
+    /// Import one snapshot of the public listing into `social.communities`.
+    /// Only an explicit invocation runs this command. Join and
     /// leave are local; other writes answer 409. It resumes an interrupted
     /// pass, and prints the outcome as JSON. A complete pass deactivates the
     /// mirrored communities not listed for `--grace-secs`. Not behind

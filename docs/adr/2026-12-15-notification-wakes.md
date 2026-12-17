@@ -8,7 +8,7 @@ a range in a durable index. They register handlers for those inputs.
 The dispatcher runs the handlers when the shared PostgreSQL listener
 receives a topic or the next deadline arrives. No process starts per event.
 
-The dispatcher supports 23 handlers with wake sources and six scheduled
+The dispatcher supports 24 handlers with wake sources and six scheduled
 handlers for Credits reminders and summaries, badge recounts, presence
 sweeps, broadcast retention and [Camera event repair](2026-12-17-camera-upload-publication.md). Each handler has at most one pass in
 flight. A handler with a wake source can keep one pending signal.
@@ -38,6 +38,7 @@ record its outcome before stopping.
 
 | Source | Decision and result |
 | --- | --- |
+| Builder publication terms | The API stores the acceptance and attempts delivery. After a retryable failure, settlement starts a best-effort wake for `builder-terms-forward` without delaying the response. The handler keeps the original lease, row claims and retry limits. It follows the earliest deadline, checking again in one to sixty seconds while work remains and every five minutes when idle to recover missed signals and abandoned claims. |
 | Social inbox | The producer commits the notice and its email decision together. Visible notices are readable immediately. The email handler checks templates, consent and signing before sending. A LAND transfer has no email template. |
 | Community voice | The dispatcher checks the persisted room generation and current room state before sending an ended event to the selected audience through the existing RPC and WebSocket streams. Peer replicas deliver to their own sockets. |
 | Shop availability and Credits purchases | The dispatcher drains separate email queues. Waitlist cancellation, payment reversal and sender eligibility stay specific to each queue. |

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
-import styles from '../../features/backpack/BackpackPage.module.css'
 import { fakeProfileState, fakeSession } from '../harness'
 
 function renderBackpack(over: Record<string, unknown> = {}) {
@@ -11,18 +10,23 @@ function renderBackpack(over: Record<string, unknown> = {}) {
 }
 
 describe('backpack empty and loading states', () => {
-  it('an empty category says so and links to the marketplace, with no detail panel', () => {
+  it('an empty category says so and opens the Shop, with no detail panel', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
     renderBackpack()
     fireEvent.click(screen.getByRole('button', { name: 'Hat' }))
-    expect(screen.getByText(/There are no items in this category\./)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Marketplace' })).toHaveAttribute('href', 'https://decentraland.org/marketplace')
+    expect(screen.getByText('No items in this category')).toBeInTheDocument()
+    expect(screen.getByText('Explore the Shop to find the perfect fit for you.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Explore the Shop' }))
+    expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop'), '_blank', 'noopener')
     expect(screen.queryByText('No item selected')).toBeNull()
+    open.mockRestore()
   })
 
   it('an empty search has its own message', async () => {
     renderBackpack()
-    fireEvent.change(screen.getByPlaceholderText('Search item'), { target: { value: 'zzqq' } })
-    expect(await screen.findByText(/meets this category or search criteria/, {}, { timeout: 2000 })).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'zzqq' } })
+    expect(await screen.findByText('No results', {}, { timeout: 2000 })).toBeInTheDocument()
+    expect(screen.getByText(/You do not have any wearable that meets this search criteria\./)).toBeInTheDocument()
   })
 
   it('shows a skeleton tile per slot while a page loads', () => {
@@ -39,7 +43,7 @@ describe('backpack empty and loading states', () => {
     renderBackpack({ list: [{ urn: 'urn:t', name: 'Blue Shirt', rarity: 'base', category: 'upper_body', equipped: false }], total: 1 })
     const catalog = screen.getByRole('region', { name: 'Catalog' })
     expect(catalog).toHaveAttribute('aria-busy', 'false')
-    fireEvent.change(screen.getByPlaceholderText('Search item'), { target: { value: 'Shirt' } })
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'Shirt' } })
     expect(catalog).toHaveAttribute('aria-busy', 'true')
     expect(screen.getByRole('button', { name: 'Blue Shirt' })).toBeInTheDocument()
     await waitFor(() => expect(catalog).toHaveAttribute('aria-busy', 'false'), { timeout: 2000 })
@@ -51,8 +55,8 @@ describe('backpack wearables that fail to load', () => {
     const retry = vi.fn()
     renderBackpack({ failed: true, retry })
     expect(screen.getByText("Couldn't load your wearables")).toBeInTheDocument()
-    expect(screen.queryByText(/There are no items in this category/)).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Marketplace' })).toBeNull()
+    expect(screen.queryByText('No items in this category')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Explore the Shop' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(retry).toHaveBeenCalledTimes(1)
   })
@@ -66,7 +70,7 @@ describe('backpack wearables that fail to load', () => {
   it('a category that loaded with no items still says there are none, with no Retry', () => {
     renderBackpack({ failed: false })
     fireEvent.click(screen.getByRole('button', { name: 'Hat' }))
-    expect(screen.getByText(/There are no items in this category\./)).toBeInTheDocument()
+    expect(screen.getByText('No items in this category')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
@@ -85,11 +89,27 @@ describe('backpack tabs', () => {
   it('switching tab clears the selected item', () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, list: [{ urn: 'urn:t', name: 'Blue Shirt', rarity: 'base', category: 'upper_body', equipped: false }], total: 1 }
-    render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+    // an emote to list: beside an empty emote grid there is no detail panel
+    const emotes = { ...s.emotes, list: [{ urn: 'urn:e', name: 'Wave', rarity: 'base' }] }
+    render(<BackpackPage backpack={backpack} emotes={emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Blue Shirt' }))
     expect(screen.queryByText('No item selected')).toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: /emotes/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(screen.getByText('No item selected')).toBeInTheDocument()
+  })
+
+  it('an emote search shows its term after the slot in the breadcrumb, and clearing it drops the term', async () => {
+    const s = fakeSession()
+    const emotes = { ...s.emotes, list: [{ urn: 'urn:e', name: 'Wave', rarity: 'base' }, { urn: 'urn:f', name: 'Clap', rarity: 'base' }] }
+    render(<BackpackPage backpack={{ ...s.backpack, open: true }} emotes={emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(screen.getByRole('button', { name: /Emote 1$/ })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'wav' } })
+    await screen.findByRole('button', { name: 'wav' })
+    expect(screen.getByRole('button', { name: /Emote 1$/ })).toHaveAttribute('aria-pressed', 'false')
+    // the term's own clear button in the breadcrumb, named apart from the search field's Clear search
+    fireEvent.click(screen.getByRole('button', { name: 'Clear "wav"' }))
+    expect(screen.queryByRole('button', { name: 'wav' })).toBeNull()
   })
 })
 
@@ -98,13 +118,20 @@ describe('backpack outfits', () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, outfitSlots, outfitsLoaded }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    fireEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
   }
 
   it('without a NAME, five slots and the NAME banner', () => {
     renderOutfits(5)
     expect(screen.getAllByRole('button', { name: /^Save outfit in slot/ })).toHaveLength(5)
     expect(screen.getByText('Unlock 5 more Outfit slots by getting a NAME!')).toBeInTheDocument()
+  })
+
+  it('the NAME banner links World to the post about Worlds, in a new tab', () => {
+    renderOutfits(5)
+    const link = screen.getByRole('link', { name: 'World' })
+    expect(link.getAttribute('href')).toMatch(/\/blog\/about-decentraland\/decentraland-worlds-your-own-virtual-space$/)
+    expect(link).toHaveAttribute('target', '_blank')
   })
 
   it('the slots say they are loading until the saved outfits arrive', () => {
@@ -128,13 +155,13 @@ describe('the saved outfits prompt to save', () => {
   const grey = { color: { r: 0.5, g: 0.5, b: 0.5, a: 1 } }
   const outfit = { bodyShape: '', eyes: grey, hair: grey, skin: grey, wearables: [], forceRender: [] }
   const prompting = () =>
-    screen.getAllByRole('button', { name: /^Save outfit in slot/ }).filter((b) => b.classList.contains(styles.outfitFirstEmpty))
+    screen.getAllByRole('button', { name: /^Save outfit in slot/ }).filter((b) => /invite/.test(b.className))
 
   const renderOutfits = (outfits: { slot: number; outfit: typeof outfit }[]) => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, outfitSlots: 10, outfitsLoaded: true, outfits }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    fireEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
   }
 
   describe('when no slot holds an outfit', () => {
@@ -160,11 +187,11 @@ describe('the saved outfits prompt to save', () => {
 })
 
 describe('backpack section tabs', () => {
-  it('Categories and Saved Outfits switch back and forth', () => {
+  it('Categories and Outfits switch back and forth', () => {
     const s = fakeSession()
     render(<BackpackPage backpack={{ ...s.backpack, open: true }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    fireEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
-    expect(screen.getByRole('tab', { name: /saved outfits/i })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
+    expect(screen.getByRole('tab', { name: 'Outfits' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(screen.getByRole('tab', { name: /categories/i }))
     expect(screen.getByRole('tab', { name: /categories/i })).toHaveAttribute('aria-selected', 'true')
   })

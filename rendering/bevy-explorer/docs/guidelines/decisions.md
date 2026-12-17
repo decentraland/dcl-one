@@ -2189,7 +2189,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     scenes built for it behave as they do there. Impulses, and the horizontal part of forces,
     build a push velocity of their own that fades at 1.5/s (5.5/s on the ground), capped at 50 m/s
     as a whole vector, with its vertical part dropped on the ground. An upward impulse stops the
-    fall, leaves the ground and, within 1 m of it, gives the jumps back. A vertical force takes
+    fall, leaves the ground and, within 1 m of it, gives the jumps back as a landing does: the
+    jump count restarts and an air jump is cancelled, even mid-hover. A vertical force takes
     the vertical speed over from the physical model until the rise it gave ends: stepped on a
     fixed 50 Hz tick, the speed gains F − g per second while it does not rise and F − 4g while it
     rises, with no fade; gliding, the force is 1.5 times as strong and the speed falls no faster
