@@ -11943,6 +11943,13 @@ and the item's first listing for `newest`, and the item's sale time for
 `recently_sold`. The reader counts all qualifying items before pagination
 and fetches complete legacy listing values for the page keys.
 
+When reading trades directly, these pages read open item orders and NFT
+orders separately. A wearable or emote subcategory restricts item orders
+to the contract and canonical item ID pairs of approved items in that
+subcategory. The pair can match several networks. The page checks the
+network and remaining filters when ranking. NFT orders keep their token
+and ownership checks, including Ethereum's wearable lookup.
+
 **V1 legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
 the Account on-sale rows under
