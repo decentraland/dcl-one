@@ -46,10 +46,7 @@ pub(super) fn status_columns(lane: &Lane) -> String {
     format!(
         "id, entity_id, {} AS world_name, target, status, attempts, \
          last_error, upstream_status, created_at, updated_at",
-        match lane {
-            Lane::Worlds => "world_name",
-            Lane::Content => "NULL::text",
-        }
+        lane.world_column.unwrap_or("NULL::text")
     )
 }
 
@@ -58,7 +55,7 @@ pub async fn status_of(pool: &PgPool, lane: &Lane, entity_id: &str) -> sqlx::Res
     let sql = format!(
         "SELECT {} FROM {} WHERE entity_id = $1",
         status_columns(lane),
-        lane.table()
+        lane.table
     );
     let row: Option<StatusRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(entity_id)
@@ -103,7 +100,7 @@ pub async fn list(
         "SELECT {} FROM {} WHERE ($1::text IS NULL OR status = $1) AND ($2::bigint IS NULL OR id < $2) \
          ORDER BY id DESC LIMIT $3",
         status_columns(lane),
-        lane.table()
+        lane.table
     );
     let rows: Vec<StatusRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(status)
@@ -145,7 +142,7 @@ pub async fn get_forward(
     if let Err(refused) = content_admin(&state, &headers) {
         return *refused;
     }
-    match status_of(&state.pool, &Lane::Content, &entity_id).await {
+    match status_of(&state.pool, &CONTENT, &entity_id).await {
         Ok(Some(record)) => Json(record).into_response(),
         Ok(None) => json_error(
             StatusCode::NOT_FOUND,
@@ -168,7 +165,7 @@ pub async fn list_forwards(
         Ok(status) => status,
         Err(e) => return json_error(StatusCode::BAD_REQUEST, &e),
     };
-    match list(&state.pool, &Lane::Content, status, q.before, q.limit).await {
+    match list(&state.pool, &CONTENT, status, q.before, q.limit).await {
         Ok(page) => Json(page).into_response(),
         Err(e) => internal(e),
     }
@@ -182,9 +179,6 @@ pub async fn retry_forward(
 ) -> Response {
     if let Err(refused) = content_admin(&state, &headers) {
         return *refused;
-    }
-    if let Some(refused) = crate::writes::refuse_switch(&state) {
-        return refused;
     }
     json_error(
         StatusCode::SERVICE_UNAVAILABLE,

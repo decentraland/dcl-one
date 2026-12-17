@@ -23,19 +23,17 @@ pub const STATUSES: [&str; 6] = [
     "superseded",
 ];
 
-pub enum Lane {
-    Content,
-    Worlds,
+/// Static SQL identifiers supplied by the owner of each historical outbox.
+pub struct Lane {
+    pub table: &'static str,
+    pub world_column: Option<&'static str>,
 }
 
-impl Lane {
-    fn table(&self) -> &'static str {
-        match self {
-            Self::Content => "content.forward_outbox",
-            Self::Worlds => "worlds.forward_outbox",
-        }
-    }
-}
+const CONTENT: Lane = Lane {
+    table: "content.forward_outbox",
+    world_column: None,
+};
+
 fn origin(target: &str) -> String {
     url::Url::parse(target)
         .map(|u| u.origin().ascii_serialization())

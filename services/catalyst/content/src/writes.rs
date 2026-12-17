@@ -64,8 +64,8 @@ pub fn bootstrapping_response() -> Response {
     response
 }
 
-/// Check the write switch before answering a legacy forwarding retry.
-pub fn refuse_switch(state: &super::ContentState) -> Option<Response> {
+/// Return the disabled response when the write switch is off.
+fn refuse_switch(state: &super::ContentState) -> Option<Response> {
     (!state.writes_enabled()).then(disabled_response)
 }
 

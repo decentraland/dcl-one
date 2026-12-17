@@ -11,6 +11,11 @@ use super::SharedState;
 use super::auth::authorize_admin;
 use super::http::ApiError;
 
+const LANE: Lane = Lane {
+    table: "worlds.forward_outbox",
+    world_column: Some("world_name"),
+};
+
 /// `GET /admin/forwarding/{entity_id}`: one publish's forwarding record.
 pub async fn get(
     State(state): State<SharedState>,
@@ -18,7 +23,7 @@ pub async fn get(
     Path(entity_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     authorize_admin(state.settings.admin_token.as_deref(), &headers)?;
-    forward::status_of(&state.pool, &Lane::Worlds, &entity_id)
+    forward::status_of(&state.pool, &LANE, &entity_id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found(format!("No forwarding record for {entity_id}.")))
@@ -34,7 +39,7 @@ pub async fn list(
     authorize_admin(state.settings.admin_token.as_deref(), &headers)?;
     let status = q.status().map_err(ApiError::bad_request)?;
     Ok(Json(
-        forward::list(&state.pool, &Lane::Worlds, status, q.before, q.limit).await?,
+        forward::list(&state.pool, &LANE, status, q.before, q.limit).await?,
     ))
 }
 

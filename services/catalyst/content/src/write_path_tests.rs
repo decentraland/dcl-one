@@ -776,6 +776,19 @@ async fn signed_scene_roundtrip(positional: bool) {
         },
         storage.clone(),
     ));
+    // Before the write path is attached, a permanent retirement must
+    // still take precedence over the temporary writes-off response.
+    assert!(!state.writes_enabled());
+    let (status, headers, _) = call(
+        &build_router(state.clone()),
+        Request::post("/content/forwarding/retired/retry")
+            .header("authorization", "Bearer forward-admin")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!headers.contains_key(header::RETRY_AFTER));
     state.sync.set_state(SyncState::Syncing);
     let land = Arc::new(LandAuthzState::new(
         db.pool.clone(),
@@ -869,7 +882,7 @@ async fn signed_scene_roundtrip(positional: bool) {
     .await
     .unwrap();
     assert!(!queued, "a local deployment must stay local");
-    let (status, _, _) = call(
+    let (status, headers, _) = call(
         &router,
         Request::post(format!("/content/forwarding/{entity_id}/retry"))
             .header("authorization", "Bearer forward-admin")
@@ -879,6 +892,7 @@ async fn signed_scene_roundtrip(positional: bool) {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
+    assert!(!headers.contains_key(header::RETRY_AFTER));
     assert_eq!(active[0]["pointers"], json!([parcel]));
     assert_eq!(
         active[0]["content"],
