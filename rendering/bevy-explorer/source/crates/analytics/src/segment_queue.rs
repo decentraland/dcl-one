@@ -27,8 +27,9 @@ use crate::segment_system::{
     SegmentConfig, SegmentMetricTimer, SegmentMetricsEvents, MAX_EVENT_AGE, SEGMENT_HOST,
 };
 
-/// Batches the queue keeps; past this the oldest go.
-const QUEUE_BATCHES: u32 = 200;
+/// Batches the queue keeps; past this the oldest go. A batch holds at least one event, so this
+/// keeps at least as many events as the engine held before the queue moved to `segment`.
+const QUEUE_BATCHES: u32 = 2000;
 #[cfg(not(target_arch = "wasm32"))]
 const QUEUE_FILE: &str = "analytics-queue.sqlite3";
 #[cfg(target_arch = "wasm32")]
