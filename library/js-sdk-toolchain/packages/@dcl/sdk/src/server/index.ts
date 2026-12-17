@@ -24,3 +24,12 @@ export function enableServerCheckpoints<T = unknown>(options: CheckpointOptions<
   assertIsServer('enableServerCheckpoints')
   return scheduleCheckpoints(engine, Storage, onServerClosing, options)
 }
+
+import { recover, type RecoveryOptions } from './restore'
+export type { RecoveryOptions } from './restore'
+
+/** Call at server startup after defining component schemas and before starting gameplay. */
+export function startServerRecovery<T = unknown>(options: RecoveryOptions<T>) {
+  assertIsServer('startServerRecovery')
+  return recover(engine, Storage, onServerClosing, options)
+}

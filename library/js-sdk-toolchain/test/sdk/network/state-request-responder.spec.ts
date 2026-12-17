@@ -88,6 +88,20 @@ describe('when a peer asks the room for the CRDT state', () => {
     for (let i = 0; i < 3; i++) await engine.update(0.1)
   }
 
+  it('withholds replies until the checkpoint and scene are restored', async () => {
+    await boot(true)
+    const { beginStartup } = require('../../../packages/@dcl/sdk/network/startup')
+    const release = beginStartup(engine)
+    answers = 0
+    inbox.push(commsMessage(ASKING_PEER, CommsMessage.REQ_CRDT_STATE))
+    await engine.update(0.1)
+    expect(answers).toBe(0)
+    release()
+    inbox.push(commsMessage(ASKING_PEER, CommsMessage.REQ_CRDT_STATE))
+    await engine.update(0.1)
+    expect(answers).toBeGreaterThan(0)
+  })
+
   describe('and this participant is a client', () => {
     beforeEach(async () => {
       await boot(false)

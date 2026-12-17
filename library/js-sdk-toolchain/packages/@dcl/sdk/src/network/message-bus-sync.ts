@@ -4,6 +4,7 @@ import type { SendBinaryRequest, SendBinaryResponse } from '~system/Communicatio
 
 import type { ClosingSignal } from './server-closing'
 import { createServerClosing } from './server-closing'
+import { isStarting } from './startup'
 import { createPublisher, createRecovery } from './recovery'
 import { createSnapshotIndex } from './snapshot'
 import { syncFilter } from './filter'
@@ -94,6 +95,10 @@ export function addSyncTransport(
             sendBinary({ data: [], peerData: [{ data: [data], address: [] }] })
           )
         : undefined
+    if (isStarting(engine)) {
+      await broadcast
+      return
+    }
     binaryMessageBus.__processMessages(response.data)
     if (broadcast) binaryMessageBus.__processMessages((await broadcast).data)
   }
@@ -119,6 +124,11 @@ export function addSyncTransport(
       // Reserve the first send of the tick for a retry before bulk sync can exhaust the budget.
       const retry = closing.retry()
       if (retry) await exchange([{ data: [retry], address: [] }])
+      if (isStarting(engine)) {
+        pendingMessageBusMessagesToSend.length = 0
+        await exchange([])
+        return
+      }
       if (tick <= TRANSPORT_INITIALIZED_NUMBER) tick++
       for (const message of tick > TRANSPORT_INITIALIZED_NUMBER ? [messages].flat() : []) {
         if (message.byteLength) {
@@ -268,7 +278,7 @@ export function addSyncTransport(
 
       // For servers, mark as ready immediately when connected
       // (servers don't need to sync state from anyone)
-      if (isServer && isRoomReadyAtom.getOrNull() === false) {
+      if (isServer && !isStarting(engine) && isRoomReadyAtom.getOrNull() === false) {
         DEBUG_NETWORK_MESSAGES() && console.log('[isRoomReady] Server marking room as ready')
         isRoomReadyAtom.swap(true)
       }
@@ -302,6 +312,13 @@ export function addSyncTransport(
   let heartbeat = 0
   engine.addSystem((dt: number) => {
     if (isServerAtom.getOrNull()) {
+      if (isStarting(engine)) {
+        if (isRoomReadyAtom.getOrNull()) isRoomReadyAtom.swap(false)
+        return
+      }
+      if (!isRoomReadyAtom.getOrNull() && RealmInfo.getOrNull(engine.RootEntity)?.isConnectedSceneRoom) {
+        isRoomReadyAtom.swap(true)
+      }
       if ((heartbeat += dt) >= 2) {
         heartbeat = 0
         binaryMessageBus.emit(CommsMessage.SERVER_HEARTBEAT, publisher.heartbeat())
