@@ -3,6 +3,7 @@ import { EventEntry, eventEntryBadge } from '../../../components/EventEntry/Even
 import { NotificationsPanel } from '../../../components/NotificationsPanel/NotificationsPanel'
 import { useMobileDialogMotion } from '../../../components/Modal/useMobileDialogMotion'
 import { Button } from '../../../components/Button/Button'
+import { GeneralCheck } from '../../../foundations/icons'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import type { NavBarLinkProps } from '../../../components/NavBar/NavBar'
 import styles from './SitesNotificationsDialog.module.css'
@@ -277,7 +278,10 @@ export default function SitesNotificationsDialog({
                     aria-label={`Mark as read: ${row.title}`}
                     title="Mark as read"
                     onClick={() => onMarkRead([row.id])}
-                  />
+                  >
+                    <span className={styles.readIndicator} aria-hidden="true" />
+                    <GeneralCheck className={styles.readCheck} size={16} aria-hidden="true" />
+                  </Button>
                 ) : null
               const eventBadge = eventEntryBadge(row.type)
               if (eventBadge) {

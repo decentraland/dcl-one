@@ -192,7 +192,6 @@ a.row:focus-visible {
   padding: var(--dcl-space-8);
   font-size: var(--dcl-font-size-button-sm);
   font-weight: 600;
-  color: var(--dcl-text-primary);
 }
 .action [data-button-label] {
   text-decoration: underline;
@@ -206,21 +205,19 @@ a.row:focus-visible {
 .list li:has(.read) .row::after {
   content: none;
 }
-.read [data-button-label] {
+.readIndicator {
   display: block;
   border-radius: 50%;
   width: var(--dcl-space-8);
   height: var(--dcl-space-8);
   background: var(--dcl-action-primary);
 }
-.read:is(:hover, :focus-visible) [data-button-label] {
-  background: transparent;
-  width: 6px;
-  height: 12px;
-  border: solid currentColor;
-  border-width: 0 2px 2px 0;
-  border-radius: 0;
-  transform: rotate(45deg);
+.readCheck,
+.read:is(:hover, :focus-visible) .readIndicator {
+  display: none;
+}
+.read:is(:hover, :focus-visible) .readCheck {
+  display: block;
 }
 .limit {
   text-align: center;

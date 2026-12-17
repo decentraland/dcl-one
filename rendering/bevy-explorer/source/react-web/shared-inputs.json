@@ -21261,11 +21261,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "282db14a9a29deb86c06a45d8b3554b949cd51a6e12d3ea6a7f75ea9e32d4a4c"
+      "sha256": "38fb807030b3be1fa14b667bb31dcbdeb3459680df236c49ee49354c5871a110"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "d1db7be12f5a95804d762f1170e77cad2839b5edb445d6948dfc01c58d4f2ee5"
+      "sha256": "c770ab801b2f182a3d852a755e9010f7f470fda321a51d46b69e9de6392aebb3"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -77896,6 +77896,21 @@
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
