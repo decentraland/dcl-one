@@ -73,3 +73,20 @@ test('a bounce that comes before the landing starts the jump state, and the next
 test('impulses that give the jumps back on consecutive ticks start one jump state', () => {
   assert.deepEqual(bounceOnPad(3), [1, 2, 1, 2])
 })
+
+test('an impulse near the ground while the player\'s own jump rises starts no second jump state', () => {
+  const p = new Player()
+  const parameters = new AnimationParameters()
+  const starts: number[] = []
+  const tick = (onGround: boolean, pushLaunched = false) => {
+    p.tick(onGround, 1, noSlope(), pushLaunched)
+    const { params } = parameters.update(p.model(onGround), DT)
+    if (params.Jump) starts.push(Number(params.JumpCount))
+  }
+  for (let i = 0; i < 30; i++) tick(true)
+  p.press(); tick(true); p.release()
+  for (let i = 0; i < 5; i++) tick(false)
+  p.impulse(0.5); tick(false, true)
+  for (let i = 0; i < 5; i++) tick(false)
+  assert.deepEqual(starts, [1])
+})

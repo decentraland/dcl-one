@@ -116,7 +116,8 @@ export class AnimationParameters {
     const gait = m.engineMoveSpeed === undefined ? m.gait : engineMoveGait(m.engineMoveSpeed);
     const horizontalSpeed = m.engineMoveSpeed ?? m.horizontalSpeed;
     this.updateMoveBlend(gait, horizontalSpeed, dt);
-    const restart = m.jumpsGivenBack && !this.prevJumpsGivenBack;
+    // not while a jump of the player's own rises: the model counts it again on the same tick
+    const restart = m.jumpsGivenBack && !this.prevJumpsGivenBack && m.jumpStartHeight === undefined;
     this.prevJumpsGivenBack = m.jumpsGivenBack;
     const { jumps, trigger } = countJumps(restart ? 0 : this.jumps, m.jumpCount, m.isDoubleJump, m.jumpStartHeight, newJump);
     this.jumps = jumps;
