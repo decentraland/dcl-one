@@ -79,8 +79,11 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
               {token.name} goes to <AccountName address={bid.bidder} /> and you receive the MANA. This cannot be undone.
             </p>
             {/* Anyone can pick a name, so who gets the token is also said by their whole address, on a line no name can change. */}
-            <p className="shop-ta-confirm__hint shop-ta-confirm__address" dir="ltr" data-testid="shop-accept-bidder">
-              {bid.bidder}
+            <p className="shop-ta-confirm__hint">
+              Buyer&apos;s address:{" "}
+              <span className="shop-ta-confirm__address" dir="ltr" data-testid="shop-accept-bidder">
+                {bid.bidder}
+              </span>
             </p>
             {token.isOnSale ? <p className="shop-ta-confirm__hint">Your open listing for this item stops working once it is sold.</p> : null}
             {token.openRentalId ? <p className="shop-ta-confirm__hint">This LAND has an open rental listing; accepting ends it.</p> : null}
