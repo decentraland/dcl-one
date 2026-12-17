@@ -245,8 +245,11 @@ credentials, drops readiness and keeps the command pipe open for the matching
 The headless process also handles SIGTERM directly. Kubernetes normally stops the engine
 before its native sidecar, so the engine can receive SIGTERM first. In that case the reason
 is `shutdown` even on a redeploy. The first notice fixes a monotonic deadline up to 60 s
-away. Duplicate triggers cannot extend it. The pod termination limit is 90 s. Empty rooms
-retain their normal inactivity timer and a 15 s deletion limit.
+away. Duplicate triggers cannot extend it. The engine ends the wait early when the last
+player leaves. The 90 s pod limit allows time for the supervisor's 65 s wait and cleanup.
+Only supersession uses that full limit among controller deletions. Revocation, failure
+recovery and empty-room cleanup retain a 15 s deletion limit. A direct SIGTERM carries
+no deletion reason, so the advertised deadline can exceed the time left on the pod.
 
 The host puts `serverClosing` on the closing scene's local `sendBinary` response.
 It contains `reason` and `deadlineMs`, the estimated Unix deadline in milliseconds.

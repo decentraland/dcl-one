@@ -254,6 +254,7 @@ struct Options {
     limits: Limits,
     dir: Option<PathBuf>,
     starts: Option<PathBuf>,
+    closing: Duration,
 }
 
 impl Default for Options {
@@ -263,6 +264,7 @@ impl Default for Options {
             limits: Limits::default(),
             dir: None,
             starts: None,
+            closing: Duration::from_millis(1200),
         }
     }
 }
@@ -348,7 +350,7 @@ async fn start(options: Options) -> Pod {
             grant: Duration::from_secs(60),
             add_retry: Duration::from_millis(50),
             drain: Duration::from_millis(500),
-            closing: Duration::from_millis(1200),
+            closing: options.closing,
         },
         readiness: readiness.clone(),
     };
@@ -716,6 +718,8 @@ async fn a_planned_close_holds_stdin_without_renewing_until_removal() {
         ("terminating", "shutdown", exit::TERMINATED),
     ] {
         let pod = start(Options {
+            // The exit_code timeout must expire before an unacknowledged close.
+            closing: WAIT * 2,
             respond: Arc::new(move |request, n| {
                 if n == 0 {
                     grant_all(request, n)

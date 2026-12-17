@@ -380,6 +380,8 @@ impl PodTemplate {
                 host_ipc: Some(false),
                 // The engine restarts even after exit 0: a supervisor restart closes its stdin.
                 restart_policy: Some("Always".into()),
+                // Allow headless.rs CLOSE_WINDOW (60 s), the supervisor's overlapping
+                // Throttles::closing (65 s), and time for exit and telemetry.
                 termination_grace_period_seconds: Some(90),
                 node_selector: (!self.node_selector.is_empty()).then(|| self.node_selector.clone()),
                 tolerations: (!self.tolerations.is_empty()).then(|| {

@@ -102,13 +102,9 @@ pub mod update_scene;
 pub mod update_world;
 pub mod util;
 
-/// Only orchestrated workers install this resource. An entity check prevents a
-/// replacement of the same deployment from receiving the old server's notice.
-#[derive(Resource, Default)]
-pub struct ClosingScenes(pub HashMap<String, ClosingScene>);
-
-pub struct ClosingScene {
-    pub entity: Entity,
+/// A planned stop belongs to this instance, even when a replacement has the same hash.
+#[derive(Component)]
+pub struct SceneClosing {
     pub until: Instant,
     pub notice: dcl_component::proto_components::kernel::apis::ServerClosing,
 }
@@ -1830,6 +1826,7 @@ fn send_scene_updates(
         &GlobalTransform,
         Has<SuperUserScene>,
         Option<&mut scene_traffic::SceneTraffic>,
+        Option<&SceneClosing>,
         Has<FixedCaptureClock>,
     )>,
     mut updates: ResMut<SceneUpdates>,
@@ -1850,7 +1847,6 @@ fn send_scene_updates(
     preview_mode: Res<PreviewMode>,
     mut buf: Local<Vec<u8>>,
     mut realm_info_cache: Local<RealmInfoCache>,
-    closing: Option<Res<ClosingScenes>>,
 ) {
     let updates = &mut *updates;
     let buf = &mut *buf;
@@ -1922,7 +1918,7 @@ fn send_scene_updates(
 
     updates.scene_queue.pop_front();
 
-    let (_, mut context, scene_transform, is_super, traffic, capture) =
+    let (_, mut context, scene_transform, is_super, traffic, closing, capture) =
         scenes.get_mut(ent).unwrap();
 
     // only live scenes are queued, so this only fails if the scene broke this frame
@@ -2106,11 +2102,7 @@ fn send_scene_updates(
     if let Some(mut traffic) = traffic {
         traffic.record_sent(&crdt);
     }
-    let notice = closing
-        .as_ref()
-        .and_then(|closing| closing.0.get(context.hash.as_ref()))
-        .filter(|scene| scene.entity == ent)
-        .map(|scene| scene.notice.clone());
+    let notice = closing.map(|scene| scene.notice.clone());
     if let Err(e) = sender.send(RendererResponse::Ok(crdt, census, dt, notice)) {
         error!(
             "failed to send updates to scene {ent:?} [{:?}]: {e:?}",

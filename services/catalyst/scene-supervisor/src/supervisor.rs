@@ -46,7 +46,8 @@ impl Default for Throttles {
             grant: Duration::from_secs(30),
             add_retry: Duration::from_secs(1),
             drain: Duration::from_secs(2),
-            // A 60 s creator window plus time to process the command and acknowledge.
+            // Cover headless.rs CLOSE_WINDOW (60 s) and its acknowledgement,
+            // leaving time for telemetry in the 90 s pod grace (multiplayer/src/pods.rs).
             closing: Duration::from_secs(65),
         }
     }
@@ -596,6 +597,7 @@ impl Supervisor {
             // A terminating pod gets no new credentials. During initial mint this
             // also covers the failure cooldown, which keeps its fatal exit code.
             Err(MintError::Terminating) => {
+                tracing::warn!(reason = "409 terminating", added = s.added, "mint refused");
                 return Step::Exit(if s.added {
                     exit::TERMINATED
                 } else {

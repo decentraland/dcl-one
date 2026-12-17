@@ -931,7 +931,7 @@ async fn an_emptied_room_s_pod_stops_after_the_grace_period() {
 async fn a_world_scene_starts_only_for_its_own_world() {
     use catalyst_comms::rooms::worlds_service_scene_room;
     use catalyst_comms::world_identity::{SceneId, WorldName};
-    let h = harness().await;
+    let mut h = harness().await;
     {
         let mut w = h.world.lock();
         w.world_entities.insert(
@@ -1001,6 +1001,23 @@ async fn a_world_scene_starts_only_for_its_own_world() {
         body["roomAdapter"],
         "livekit:wss://livekit.example.org?access_token=scene:boedo.dcl.eth:bafkreiworld"
     );
+
+    // Denying the world must evict its occupied scene promptly.
+    h.controller.guards = Guards::new(
+        "*",
+        "boedo.dcl.eth",
+        6,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    h.controller.reconcile().await.unwrap();
+    assert!(
+        !h.world
+            .lock()
+            .pods
+            .contains_key(pod["metadata"]["name"].as_str().unwrap())
+    );
+    assert_eq!(h.world.lock().delete_grace, Some(15));
 }
 
 #[tokio::test]
@@ -1886,6 +1903,19 @@ async fn a_scene_whose_grant_would_not_fit_gets_no_pod() {
 }
 
 #[tokio::test]
+async fn a_misplaced_scene_is_evicted_promptly_even_with_players() {
+    let h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    h.world
+        .lock()
+        .footprints
+        .insert(SCENE_A.into(), vec!["9,9".into()]);
+    h.controller.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_none());
+    assert_eq!(h.world.lock().delete_grace, Some(15));
+}
+
+#[tokio::test]
 async fn nothing_active_at_the_base_never_drains_an_occupied_pod() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;
@@ -1924,6 +1954,7 @@ async fn a_realm_no_longer_allowed_stops_its_pods_and_mints_nothing() {
     );
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "stopped with players in the room");
+    assert_eq!(h.world.lock().delete_grace, Some(15));
 }
 
 #[tokio::test]
@@ -2095,6 +2126,7 @@ async fn a_pod_named_for_another_node_realm_is_stopped() {
     let controller = harness_controller(&h).with_genesis_room_realm(renamed);
     controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "the stale pod was stopped");
+    assert_eq!(h.world.lock().delete_grace, Some(15));
     let w = h.world.lock();
     assert!(
         w.pods.values().all(|pod| {
