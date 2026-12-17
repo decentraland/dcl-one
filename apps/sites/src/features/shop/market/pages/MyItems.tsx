@@ -4,9 +4,9 @@
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
+import { useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
-import { EmptyState, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSection, ShopFilterSidebar, ShopInventoryFilters, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryButton, GeneralMarketplace, ShopOffer, ShopCategoryLandsIcon } from "@dcl/one-ui";
+import { Button, EmptyState, ShopManaNotice, shopManaNoticeActionClass, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSection, ShopFilterSidebar, ShopInventoryFilters, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryButton, GeneralMarketplace, ShopOffer, ShopCategoryLandsIcon } from "@dcl/one-ui";
 import type { SortOption } from "@shop/discovery/lib/itemsGrid";
 import { CATEGORIES, SUBCAT_MAP, subCategoryLabel } from "@shop/discovery/lib/categories";
 import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
@@ -71,19 +71,26 @@ function sectionOf(raw: string | null): MyItemsSection {
   }
 }
 
+const LISTINGS_TO_MOVE = "/shop/activity?section=listings";
+
 function ImportNudge({ address }: { address: string }) {
   const { data } = useQuery({ queryKey: ["importable", address], queryFn: () => fetchImportable(address), staleTime: 5 * 60_000, retry: false });
+  const href = useHref(LISTINGS_TO_MOVE);
+  const open = useLinkClickHandler<HTMLAnchorElement>(LISTINGS_TO_MOVE);
   const count = data?.creations.length ?? 0;
   if (count === 0) return null;
   return (
-    <div className="mk-note" role="status" data-testid="shop-import-nudge">
-      <p>
-        {count === 1 ? "One of your creations is" : `${count} of your creations are`} still listed in MANA only. Move {count === 1 ? "it" : "them"} into the Shop so buyers can
-        pay with Credits too.
-      </p>
-      <Link className="mk-link" to="/shop/activity?section=listings">
-        Review listings
-      </Link>
+    <div className="mk-nudge" data-testid="shop-import-nudge">
+      <ShopManaNotice
+        processing={false}
+        lead={`${count === 1 ? "One of your creations is" : `${count} of your creations are`} still listed in MANA only.`}
+        rest={`Move ${count === 1 ? "it" : "them"} into the Shop so buyers can pay with Credits too.`}
+        action={
+          <Button size="md" variant="secondary" className={shopManaNoticeActionClass} href={href} onClick={open}>
+            Review listings
+          </Button>
+        }
+      />
     </div>
   );
 }

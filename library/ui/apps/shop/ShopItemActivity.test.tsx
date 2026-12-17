@@ -12,6 +12,7 @@ import {
   ShopItemActivity,
   ShopActivityRentals,
   ShopLatestSales,
+  ShopUserCell,
   type ShopActivityListingRow
 } from './ShopItemActivity'
 
@@ -381,6 +382,22 @@ describe('ShopLatestSales', () => {
     expect(second).toHaveTextContent('2 MANA on Polygon')
   })
 
+  it("should draw a dash for a price it can't read, and count by the page's own size", () => {
+    render(
+      <ShopLatestSales
+        rows={[{ ...sale, mana: null }]}
+        total={5}
+        failed={null}
+        pageSize={2}
+        {...paging}
+        page={1}
+        {...routing}
+      />
+    )
+    expect(screen.getByTestId('sale-row')).toHaveTextContent('—')
+    expect(screen.getByText('Showing 3-4 of 5')).toBeInTheDocument()
+  })
+
   it('should draw what it is given in place of the table while there is nothing to list', () => {
     render(<ShopLatestSales rows={[]} total={0} failed={null} empty={<p>No sales yet</p>} {...paging} {...routing} />)
     expect(screen.getByRole('region', { name: 'Latest Sales' })).toHaveTextContent('No sales yet')
@@ -431,6 +448,19 @@ describe('ShopActivityRentals', () => {
     const row = screen.getByTestId('rental-row')
     expect(within(row).queryByRole('link', { name: 'Bob' })).toBeNull()
     expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toContain('—')
+  })
+})
+
+describe('ShopUserCell', () => {
+  it('should link to the account by its name, its address without one, or the label it is given', () => {
+    const cell = { href: `/account/${SELLER}`, Link: routing.Link, address: SELLER }
+    const { rerender } = render(<ShopUserCell {...cell} profile={{ name: 'Ada' }} />)
+    expect(screen.getByRole('link', { name: 'Ada' })).toHaveAttribute('href', `/account/${SELLER}`)
+    rerender(<ShopUserCell {...cell} profile={null} />)
+    expect(screen.getByRole('link')).toHaveTextContent(/0x.*…/)
+    expect(screen.getByRole('link')).toHaveAttribute('title', SELLER)
+    rerender(<ShopUserCell {...cell} profile={{ name: 'Ada' }} label="You" />)
+    expect(screen.getByRole('link', { name: 'You' })).toBeInTheDocument()
   })
 })
 

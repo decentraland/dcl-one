@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { useLocation, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Hex } from "viem";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // Whether the node sells MANA by card: off unless a test says so, so Buy MANA leads to the wallets by default.
 const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
@@ -776,6 +776,14 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(last.get("sortDirection")).toBe("desc");
     expect(last.get("offset")).toBe("12");
     expect(last.get("page")).toBeNull();
+  });
+
+  it("names the LAND's owner by their profile", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([{ avatars: [{ ethAddress: OWNER, userId: OWNER, name: "Olga", hasClaimedName: true, avatar: {} }] }]))));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    renderManage("web3", parcelResult(), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    const details = await screen.findByRole("region", { name: "Item details" });
+    expect(await within(details).findByText("Olga")).toHaveAttribute("title", OWNER);
   });
 
   it("goes back to the last page of rentals when a later page comes back empty", async () => {

@@ -57,7 +57,8 @@ export type ShopSaleRow = {
   buyer: string
   type: string
   when: string
-  mana: ManaWei
+  /** Null for a price that can't be read, drawn as a dash. */
+  mana: ManaWei | null
   network: ShopActivityNetwork
 }
 
@@ -114,12 +115,28 @@ export function ShopActivityFooter({
   )
 }
 
-/** Figma user-cell: the 24px profile picture and the name as a link to the account. */
-function UserCell({ address, profiles, Link, accountHref }: Routing & { address: string }) {
-  const profile = profiles[address.toLowerCase()]
+/**
+ * Figma user-cell, how a table shows an account: the 24px profile picture and the name as a link to it. Without a name it
+ * shows the short address, and without a picture the blockie. `label` stands in the name's place ("You").
+ */
+export function ShopUserCell({
+  address,
+  profile,
+  label,
+  href,
+  Link,
+  testId
+}: {
+  address: string
+  profile: ShopActivityProfile | null | undefined
+  label?: string
+  href: string
+  Link: ComponentType<ShopCardLinkProps>
+  testId?: string
+}) {
   const name = profile?.name || shortAddress(address)
   return (
-    <Link className={styles.user} href={accountHref(address)} title={address}>
+    <Link className={styles.user} href={href} title={address} data-testid={testId}>
       <ProfilePic
         size={24}
         name={name}
@@ -128,8 +145,19 @@ function UserCell({ address, profiles, Link, accountHref }: Routing & { address:
         fallback={profile?.name ? 'initial' : 'blockie'}
         seed={address}
       />
-      <span className={styles.userName}>{name}</span>
+      <span className={styles.userName}>{label ?? name}</span>
     </Link>
+  )
+}
+
+function UserCell({ address, profiles, Link, accountHref }: Routing & { address: string }) {
+  return (
+    <ShopUserCell
+      address={address}
+      profile={profiles[address.toLowerCase()]}
+      href={accountHref(address)}
+      Link={Link}
+    />
   )
 }
 
@@ -748,8 +776,10 @@ export function ShopLatestSales({
   onPage,
   failed,
   empty,
+  pageSize,
   ...routing
-}: Routing & Paging & { rows: ShopSaleRow[]; failed: { onRetry(): void } | null; empty?: ReactNode }) {
+}: Routing &
+  Paging & { rows: ShopSaleRow[]; failed: { onRetry(): void } | null; empty?: ReactNode; pageSize?: number }) {
   const titleId = useId()
   return (
     <section
@@ -781,6 +811,7 @@ export function ShopLatestSales({
             page={page}
             total={total}
             onPage={onPage}
+            pageSize={pageSize}
             label={t('history.latestSales')}
             previousLabel={t('overview.previous')}
             nextLabel={t('overview.next')}
@@ -809,10 +840,11 @@ export function ShopActivityRentals({
   total,
   onPage,
   pageSize,
+  testId,
   ...routing
-}: Routing & Paging & { rows: ShopRentalRow[]; pageSize?: number }) {
+}: Routing & Paging & { rows: ShopRentalRow[]; pageSize?: number; testId?: string }) {
   return (
-    <div className={styles.rentals} data-testid="land-rentals">
+    <div className={styles.rentals} data-testid={testId}>
       <HistoryTable
         name={{ 'aria-label': t('history.latestRentals') }}
         columns={[

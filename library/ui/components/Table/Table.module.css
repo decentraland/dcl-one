@@ -54,11 +54,12 @@
     transition: background-color 100ms ease-out;
   }
 
-  .row:nth-of-type(odd) {
+  /* Striped by row, so one that opens its detail moves no other's stripe. */
+  .row:nth-child(odd of .row) {
     background: color-mix(in srgb, var(--dcl-neutrals-white) 3%, transparent);
   }
 
-  .row:nth-of-type(even) {
+  .row:nth-child(even of .row) {
     background: color-mix(in srgb, var(--dcl-neutrals-white) 6%, transparent);
   }
 
