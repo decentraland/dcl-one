@@ -118,7 +118,6 @@ export {
   namePricePosition,
   type ShopNamesFiltersProps
 } from './names/ShopNamesFilters'
-export { ShopSellForm } from './ShopSellForm'
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'

@@ -7614,14 +7614,6 @@
           "kind": "regular"
         },
         {
-          "name": "ShopSellForm.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopSellForm.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "ShopSendOffer.module.css",
           "kind": "regular"
         },
@@ -20232,14 +20224,6 @@
       "sha256": "ff4a77450fe9d390f1e6e0acae359774847e9ac8df7adfd597bc087cfa837be9"
     },
     {
-      "path": "library/ui/apps/shop/ShopSellForm.module.css",
-      "sha256": "58dd0fbe811599ee48302e70a0cf4b3fa4c00ffa3ff5284d7d0878df618eaa63"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopSellForm.tsx",
-      "sha256": "0509453d76527b2b604a8d6a930aaa01d1df5a9a8e59e2a478ae737b7359cdc2"
-    },
-    {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
       "sha256": "a9f0ef27dcbc5bf940957c6f0c500498a75143cc25127b8a230b7a97052e98b4"
     },
@@ -20473,7 +20457,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "266f951822e4e55587e3777fb9778571fddc8d145ab37f375bf4509ce0b79743"
+      "sha256": "73f7f8b05285395f1dc32bd786dc6367136bc33cfa44312baebba6e59dd6e223"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -73450,96 +73434,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/shop/model/money.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/shop/model/money.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/shop/model/money.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/apps/shop/ShopSellForm.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/apps/shop/ShopSellForm.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/apps/shop/ShopSellForm.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopSellForm.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/shop/ShopSendOffer.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -74797,21 +74691,6 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopSearch.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopSellForm.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopSellForm.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopSellForm.tsx",
       "kind": "test:runtime"
     },
     {
@@ -99457,11 +99336,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopSearch.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/shop/ShopSellForm.tsx",
       "kind": "type"
     },
     {
