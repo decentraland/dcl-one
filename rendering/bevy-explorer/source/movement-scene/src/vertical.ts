@@ -13,7 +13,7 @@ import {
 import { engineDriven, horizontalResync, playerPosition, playerRotation, prevActualVelocity, prevExternalVelocity, prevRequestedVelocity, tickTime, velocity } from '.';
 import { movementAxis } from './horizontal';
 import { doubleJumpHeight, glideEnabled, glidingFallingSpeed, jumpHeight, landingStunTime, maxAirJumps, maxGroundJumps, sprintJumpHeight, sprintSpeed } from './parameters';
-import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
+import { frameTime, NEVER, oneStep, stepsFor, tickAdvance } from './clock';
 import { GlideProp } from './glide-prop';
 import { intoFace, NO_SLOPE, Slope, slope, updateSlope } from './slope';
 import { handOver, legacyHoldsGravity, legacyLaunches, legacyVerticalSpeed } from './legacy-push';
@@ -183,7 +183,6 @@ export type VState = {
   // walkable)
   rayGround: number;
 };
-const NEVER = -1e9;
 // tolerance of time comparisons (s)
 const EPS = 1e-6;
 // The model's state before its first tick.

@@ -26,3 +26,6 @@ export function oneStep(): number {
   return frameTime > 0 ? frameTime : DEFAULT_STEP;
 }
 const DEFAULT_STEP = 1 / 60;
+
+// A model time long past: the time of an event that has not happened (a jump, an air jump, a landing).
+export const NEVER = -1e9;

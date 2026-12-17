@@ -12,6 +12,7 @@
 // The fixed tick is what makes a force between g and 4g hold the player: the speed steps up and back around 0, which
 // drifts slowly up or down depending on the force and on the speed it started from.
 import { Vector3 } from '@dcl/sdk/math';
+import { NEVER } from './clock';
 import { GRAVITY, MAX_EXTERNAL_SPEED, MAX_SPEED } from './constants';
 import { glidingFallingSpeed } from './parameters';
 
@@ -78,10 +79,11 @@ export function legacyVerticalSpeed(): number {
   return side.y + lift;
 }
 
-type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number, y: number };
+type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number, airLaunchT: number, y: number };
 
 // Before the model's tick: an upward impulse stops the fall (the model's and `lift`'s) and, near the ground, gives the
-// jumps back. While `lift` carries the vertical speed it takes the model's on every tick, but a jump of the model's own
+// jumps back, as a landing does: the airtime's air jump ends with them (an air jump not launched yet is cancelled), so
+// the next air jump is a new one. While `lift` carries the vertical speed it takes the model's on every tick, but a jump of the model's own
 // rises in the model, under its gravity, while `lift` adds the force: together they slow at 4g - F, or less while the
 // jump key is held, as gravity and the force would on one speed. When `lift` stops, the model takes the fall it is left
 // with.
@@ -92,7 +94,10 @@ export function handOver(s: ModelSpeeds, groundDistance: number) {
     s.vg = Math.max(0, s.vg);
     s.ve = Math.max(0, s.ve);
     lift = Math.max(0, lift);
-    if (groundDistance <= LEGACY_JUMP_RESET_DISTANCE) s.jumpCount = 0;
+    if (groundDistance <= LEGACY_JUMP_RESET_DISTANCE) {
+      s.jumpCount = 0;
+      s.airLaunchT = NEVER;
+    }
   }
   const rises = holds && s.vy > 0;
   // a jump sets the vertical speed: it replaces what `lift` carried
