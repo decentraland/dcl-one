@@ -13978,7 +13978,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "7c2ba47bcba0c836ad9dfeccd5b741da7ad90a01b3841e6a66d2cf4bde58352f"
+      "sha256": "ad1753cb24c9ce9994b6a144a4580846d999d5d6c592ab24c121e29637903906"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -14282,7 +14282,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeScenePoll.test.ts",
-      "sha256": "2e5ccc03eada0a731a9e5427a4a910c2c6e3d44c91aa8e9bfccae38fe708bf6b"
+      "sha256": "6160decdfa12b30734462aa63208e687242f58d733ce0ddda9bd52baa7bfb048"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
@@ -14713,7 +14713,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "ad2288910e58d4c13aaf886d19252a0d3e25ce15fba072f9cecd7f8b5e8dda21"
+      "sha256": "0997498d448ab8b64bf57d6e733dea30052f09520b3314169ffd4ba3232365d7"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -14869,7 +14869,7 @@
     },
     {
       "path": "library/explorer-core/features/lobby/goto.ts",
-      "sha256": "36b5327f5dd42c3d7fb45038ef1450bcf4bf296c4dc715cf37612ddd40da48d7"
+      "sha256": "d5884a9ad07a15dfb1eed3ad675b357a9c01244f58f2ac4177063e60bd974b6c"
     },
     {
       "path": "library/explorer-core/features/lobby/layout.ts",
@@ -15349,7 +15349,7 @@
     },
     {
       "path": "library/explorer-core/test/lobbyGoto.test.ts",
-      "sha256": "833f5579083d34a6b2b11c35d0414eeea008b5a3de9ef0329e1aa4578a534c14"
+      "sha256": "4ec5b2807dbb91a1107bbf61b107b1fb1c610f7e36fde6958b0e049393e5e6e2"
     },
     {
       "path": "library/explorer-core/test/lobbyLayout.test.ts",
@@ -18517,7 +18517,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "5f30adcd7b039494861783c65026cb78beb02a992ad2d755e261544980aaebc9"
+      "sha256": "c2662ea730858a7e9d556c6c399f561988cf44e9b81753975462b153063aeb41"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19113,7 +19113,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatGoto.test.tsx",
-      "sha256": "09e15381a5b928acd2de54ccba5365b691a76ed59e9b9ca6e6eeed4a1a0e581c"
+      "sha256": "86579a6f121734f7eb0c349548ebdb57f077085a27c7f62f23938a500844023f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx",
@@ -19409,7 +19409,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
-      "sha256": "d52a99032d47b983f394b35e793a73e80ef06dcccff149ad03cb4f10b4c22812"
+      "sha256": "9180d923d6918d667994a5547be4619ace99c90d23a0212b71cf5eeb46038e13"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
@@ -20033,7 +20033,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "ead6ac6b3c3911044af83865ea558db98ebf4faed96e9a1e977cd0ecc36743b8"
+      "sha256": "0335ff8e31a2d5234b49ba97856f02d20612489b7fe37c1afb562331b57c3095"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
@@ -20441,7 +20441,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "3768a68dac298bdfd173f779f3a9b37ebcbf41dfe9438a832e77e373612fcff6"
+      "sha256": "45edb4e3bb6ae747f8df44c319e3f1a14ef849fc33fe7f0e7b90a604f9309c27"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -22669,7 +22669,7 @@
     },
     {
       "path": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
-      "sha256": "1de9f38e670002d863a5ba9548336a1902c81c8c10cf2bafb667899304274e1c"
+      "sha256": "0f8ffb007f880aa1baea9c7bf4499d1bb5209a01d4a61c366016dd86c3e8b7d7"
     },
     {
       "path": "library/ui/components/ParcelAtlas/MapImagery.module.css",
@@ -22957,7 +22957,7 @@
     },
     {
       "path": "library/ui/components/Table/Table.module.css",
-      "sha256": "ea7469bc7377a3cb5b6491008631e646b28b67fee9dd97c46897caee05769801"
+      "sha256": "609aa3c3aa63fc11d810829497103ad4c0ac09aaefbe44db43ba7dd97b93f3e2"
     },
     {
       "path": "library/ui/components/Table/Table.tsx",

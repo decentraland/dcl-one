@@ -123,6 +123,12 @@
   opacity: 0.75;
 }
 
+/* A whole address, in as many lines as it takes. */
+.shop-ta-confirm .shop-ta-confirm__address {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
 .shop-ta-confirm .shop-ta-confirm__hint a {
   color: inherit;
   text-decoration: underline;

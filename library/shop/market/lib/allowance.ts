@@ -1,0 +1,22 @@
+// A MANA allowance on Ethereum can't go from one amount to another: MANA's `approve` there reverts unless the allowance or
+// the new amount is zero (zeppelin-solidity 1.2.0's StandardToken). One that is set but short is cleared first, with a
+// transaction of its own, and only then approved. Polygon's MANA takes the new amount as it is.
+import { isPolygon, type ChainId } from "../../model/chain";
+
+/** Whether an allowance that falls short has to be cleared before another amount is approved. */
+export const clearsFirst = (chainId: number, allowance: bigint): boolean => allowance > 0n && !isPolygon(chainId as ChainId);
+
+/**
+ * The earlier allowance was cleared and the new one didn't follow: the wallet declined it, it reverted, or what it was for
+ * ended meanwhile. The spender can take nothing until the owner approves again, which takes one step from here.
+ */
+export class AllowanceClearedError extends Error {
+  override name = "AllowanceClearedError";
+  /** `offers`: the spender is the one that settles the account's open offers, which need the allowance. */
+  constructor(cause: unknown, offers = false) {
+    super(
+      `Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent.${offers ? " If you have open offers on Ethereum, they can't be accepted until you authorize MANA again." : ""}`,
+      { cause },
+    );
+  }
+}
