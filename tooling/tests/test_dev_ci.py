@@ -29,6 +29,12 @@ class DevCiTest(unittest.TestCase):
     def macos(self, *changed):
         return dev.needs_macos(changed, self.dev)[0]
 
+    def test_driver_workspace_exemptions_match_the_committed_commands(self):
+        for path, command in dev.DRIVER_WORKSPACES.items():
+            with self.subTest(path=path):
+                source = subprocess.check_output(['git', 'show', f'HEAD:{path}'], cwd=dev.ROOT, text=True)
+                self.assertEqual(source.count(command), 1, f'Review the workspace exemption for {path}')
+
     def test_linux_covered_inputs_skip_macos(self):
         for changed in (['apps/sites/src/shop/Hud.tsx'], ['apps/sites/src/app.ts', 'apps/bevy-explorer/src/play/package.json'],
                         ['tooling/tests/test_dev.py'], ['tooling/bevy-ci.py'],
@@ -601,6 +607,39 @@ class FrontendSelectionTest(unittest.TestCase):
         # backend PR changes remain when comparing the correct two trees.
         self.assertFalse(self.selected(tested_merge, actual_base))
         self.assertTrue(self.selected(pr_head, actual_base))
+
+    def test_web_selection_uses_the_verified_merge_base_when_main_has_advanced(self):
+        self.write(self.backend, 'PR change')
+        pr_head = self.commit()
+        self.git('checkout', '-qb', 'main-update', self.base)
+        self.write('apps/sites/src/example.ts', 'unrelated main update')
+        tip = self.commit()
+        self.git('merge', '-q', '--no-edit', pr_head)
+        merge = self.git('rev-parse', 'HEAD')
+        self.assertTrue(self.selected(merge, self.base))
+        self.assertFalse(dev.web_plan('pull_request', self.base, merge, pr_head)['run-web-unit-tests'])
+        # A missing, reversed or unexpected parent must keep full coverage.
+        for head, expected in ((pr_head, self.base), (merge, ''), (merge, tip), (merge, self.base)):
+            with self.subTest(head=head, expected=expected):
+                self.assertTrue(dev.web_plan('pull_request', tip, head, expected)['run-web-unit-tests'])
+
+    def test_driver_workspace_commands_do_not_hide_source_or_directory_dependencies(self):
+        cast = 'apps/sites/scripts/drive/cast.mts'
+        scene = 'apps/sites/scripts/drive/scene-world.mts'
+        hint = '"cd services/catalyst && cargo build --bin catalyst"'
+        build = 'spawnSync("cargo", args, { cwd: path.join(ROOT, "services/catalyst"), stdio: "pipe" });'
+        self.write(cast, hint)
+        self.write(scene, build)
+        refs = dev.frontend_backend_references(self.commit())
+        self.assertNotIn('services/catalyst', refs)
+        self.write(cast, hint + f'\nconst source = "{self.backend}";')
+        self.write(scene, build + '\nconst root = "services/catalyst";')
+        refs = dev.frontend_backend_references(self.commit())
+        self.assertIn(self.backend, refs)
+        self.assertIn('services/catalyst', refs)
+        self.write(scene, build)
+        self.write('apps/sites/src/helper.ts', build)
+        self.assertIn('services/catalyst', dev.frontend_backend_references(self.commit()))
 
     def test_outputs_lowercase_boolean_and_reason(self):
         output = self.root / 'output'

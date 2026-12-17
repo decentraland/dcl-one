@@ -1491,12 +1491,13 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark (16px and 12px), solid and web, beside a list that scrolls',
+        title: 'Outline, dark (16px, 12px and 10px), solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
             <ScrollThumbExample tone="dark" size="md" />
+            <ScrollThumbExample tone="dark" size="sm" />
             <ScrollThumbExample tone="solid" />
             <ScrollThumbExample tone="web" />
           </div>

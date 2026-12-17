@@ -283,12 +283,14 @@ pub const CONTENT_SOURCES: &[&str] = &[
     "shop.campaign_images.blob_cid",
 ];
 
-/// The columns that keep the item-files tree's copy alive: the upload record its only writer
-/// (the Builder's item upload and video routes) commits beside the bytes, and a draft's computed
-/// hash. Neither keeps a public copy ([`CONTENT_SOURCES`]).
+/// The columns that keep the item-files tree's copy alive: the upload record its writers
+/// (the Builder's item upload and video routes) commit beside the bytes, a draft's computed
+/// hash, and a picture the validator stored for a review. None keeps a public copy
+/// ([`CONTENT_SOURCES`]).
 pub const ITEM_FILES_SOURCES: &[&str] = &[
     "builder.items.local_content_hash",
     "builder.uploaded_contents.hash",
+    "builder.validation_pictures.hash",
 ];
 
 /// The column that keeps the restricted report-evidence tree's copy alive: an evidence row whose

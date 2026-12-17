@@ -138,7 +138,9 @@ the curation queue from that copy and the collections index's curations.
   JSON-RPC for its walk, caught up and publishing. While the index is off,
   catching up, quarantined, diverged, bound to another chain than the
   builder's, or its publication is older than 30 minutes, every request
-  about a third party answers 503.
+  about a third party answers 503, and a wallet's own listings answer their
+  standard rows alone, with `third_parties_unavailable: true` on its
+  collections and curations.
 
 ## Ingress
 
@@ -163,22 +165,25 @@ the curation queue from that copy and the collections index's curations.
 - `CREATE_WRITES_ENABLED=true` opens the writes; off, each answers 503, and
   the builder's jobs (the terms forward to the warehouse and the
   validation-request sweep) change no row and call no outside service.
-- `STORAGE_ROOT_FOLDER/item-files` (or `STORAGE_ITEM_FILES_DIR`, [storage](storage.md)) holds item files and videos, apart from
+- `STORAGE_ROOT_FOLDER/item-files` (or `STORAGE_ITEM_FILES_DIR`, [storage](storage.md)) holds item files and videos, and the validator's pictures of a review, apart from
   the content tree, so no content or worlds route serves them. The next
   section bounds what each wallet, source address and the whole node may
   store and send there.
 - The `builder` document from `feature-flags-publish` turns
   the automated review on (`builder-auto-curation`) and the review flow
   (`builder-auto-curation-review-flow`); both also need
-  `WEARABLE_VALIDATOR_CALLBACK_SECRET`.
+  `WEARABLE_VALIDATOR_CALLBACK_SECRET`. The job that claims the requests is
+  `services/wearable-validator`, which holds the same secret
+  ([deployment](../../wearable-validator/docs/deployment.md)).
 - A preview grant lets a client read a collection's unpublished files
   without signing each request
   ([ADR](../../../docs/adr/2026-12-08-builder-preview-read-grants.md)). The
   player's identity signs it: a token of at most 576 characters carrying the
   login delegation and a grant of one collection signed by its ephemeral key,
   for at most 10 minutes, which the node verifies with no secret or stored
-  state. `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}` serves what
-  the grant's signer could read with a signature, within that collection. A
+  state. `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}` serves that
+  collection's files by the signer's role on it, and a published item's to
+  any signer. A
   signed `GET /v1/collections/{id}/preview-access` answers
   `{"ok":true,"data":{"collectionId"}}` when such a grant would open files;
   it grants nothing. A grant issued more than 60 seconds ahead of the node's
@@ -337,6 +342,7 @@ step, or a bound of the review, validator or outside-service areas).
 | Rows the committee's collection listing or the public search answers | 1,000 | `collections::listing::COMMITTEE_CAP` |
 | Rows an address's collection listing answers | 5,000 | `collections::listing::ADDRESS_CAP` |
 | How long before a read-only decision a third-party registry or committee read may have started and still answer it (a write's decision takes only a read that started after it began) | 5 seconds | `kept::READ_WINDOW` |
+| How long a listing waits for the third-party registry before it answers without what the registry decides | 2 seconds | `third_parties::LISTING_WAIT` |
 | Committee members a read of the committee index accepts; past it, committee decisions answer 503 | 1,000 | `committee::MAX_MEMBERS` |
 | Characters of a collection search's `q` | 256 | `collections::listing::Q_MAX` |
 | Assignees a collection listing filters by | 20 | `collections::listing::MAX_ASSIGNEES` |
@@ -368,6 +374,12 @@ step, or a bound of the review, validator or outside-service areas).
 | Characters of a subscription's `source` | 100 | `handlers::newsletter::MAX_SOURCE` |
 | Body of a validator claim or lease | 4 KiB | `handlers::validator::SMALL_BODY` |
 | Body of a validator verdict | 5 MiB | `handlers::validator::VERDICT_BODY` |
+| Body of a validator picture upload | 3 MiB | `handlers::validator::PICTURE_BODY` |
+| Bytes of one validator picture | 2 MiB | `validator::pictures::MAX_BYTES` |
+| Pixels of a validator picture's longest side | 2,048 | `validator::pictures::MAX_SIDE` |
+| Pictures one claim keeps of one item | 8 | `validator::pictures::PER_ITEM` |
+| Pictures one claim keeps | 400 | `validator::pictures::PER_CLAIM` |
+| Bytes one claim's pictures hold together | 128 MiB | `validator::pictures::CLAIM_BYTES` |
 | Characters of a third-party id in a path | 512 | `handlers::third_parties::ID_MAX` |
 | Body of a video upload | 251,048,576 bytes | `items::video::BODY_LIMIT` |
 | Bytes a video upload's form may hold besides the video's | 64 KiB | `items::video::FRAMING_BYTES` |

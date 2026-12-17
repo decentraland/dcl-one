@@ -49,7 +49,6 @@ export function TokenFrame({ token, title, subtitle, children }: { token: Pick<M
   return (
     <EnsureQueryClient>
       <AssetActionLayout
-        theme="dark"
         title={title}
         subtitle={subtitle}
         onBack={() => (token ? navigate(shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId })) : navigate(-1))}

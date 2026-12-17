@@ -339,6 +339,11 @@ across workers:
 
 ## Visibility and small changes
 
+- **Throwaway** (upstream [#21599](https://github.com/bevyengine/bevy/pull/21599), `8e05017d59`).
+  Drop this backport when upgrading to Bevy 0.17.3 or later.
+  Removing `NotShadowCaster` invalidates specialization only for entities that still hold
+  `MeshMaterial3d<M>`. Otherwise a despawn can reinsert a specialization tick after
+  cleanup, leaving it in the map indefinitely.
 - `ComputedCameraValues` fields, `RenderMaterialInstance` fields public; `Projection` is
   `PartialEq`.
 - Web screenshots blit through the sRGB swapchain view (upstream #22090).

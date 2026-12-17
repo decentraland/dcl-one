@@ -85,7 +85,7 @@ describe('ShopBuyManaDialog', () => {
   describe('when the purchase is processing (buy-mana/processing)', () => {
     it('should show the status, the amount floored to the cent, the note and the two actions', () => {
       const onClose = vi.fn()
-      render(<ShopBuyManaDialog step={status({ manaAmount: 12.341 })} onClose={onClose} />)
+      render(<ShopBuyManaDialog step={status({ amount: 12.341 })} onClose={onClose} />)
       expect(screen.getByRole('heading', { name: 'Your MANA is on its way!' })).toBeInTheDocument()
       expect(screen.getByText(/Your purchase is being processed/)).toBeInTheDocument()
       expect(screen.getByText('Purchase status').nextElementSibling).toHaveTextContent('Processing')
@@ -107,7 +107,7 @@ describe('ShopBuyManaDialog', () => {
     it('should show the amount received and lead to the balance or back to shopping', () => {
       const onClose = vi.fn()
       const onViewBalance = vi.fn()
-      render(<ShopBuyManaDialog step={status({ outcome: 'completed', manaAmount: 8000, onViewBalance })} onClose={onClose} />)
+      render(<ShopBuyManaDialog step={status({ outcome: 'completed', amount: 8000, onViewBalance })} onClose={onClose} />)
       expect(screen.getByRole('heading', { name: "You're all set!" })).toBeInTheDocument()
       expect(screen.getByText('+8,000')).toBeInTheDocument()
       expect(screen.getByText('Your MANA has been added to your account and is ready to use.')).toBeInTheDocument()
@@ -118,7 +118,7 @@ describe('ShopBuyManaDialog', () => {
     })
 
     it('should offer only Continue shopping when there is no balance to show', () => {
-      render(<ShopBuyManaDialog step={status({ outcome: 'completed', manaAmount: 8000 })} onClose={() => undefined} />)
+      render(<ShopBuyManaDialog step={status({ outcome: 'completed', amount: 8000 })} onClose={() => undefined} />)
       expect(screen.queryByRole('button', { name: 'View balance' })).toBeNull()
       expect(screen.getByRole('button', { name: 'Continue shopping' })).toBeInTheDocument()
     })
@@ -190,6 +190,48 @@ describe('ShopBuyManaDialog', () => {
       again.unmount()
       expect(document.activeElement).toBe(fallback)
       fallback.remove()
+    })
+  })
+
+  describe('when it sells ETH', () => {
+    const buyEth = (step: ShopBuyManaStep, onClose = () => undefined) => render(<ShopBuyManaDialog currency="ETH" step={step} onClose={onClose} />)
+
+    it('should say what ETH is for, and that the rest stays in the account', () => {
+      buyEth({ kind: 'intro', onContinue: vi.fn() })
+      const dialog = screen.getByRole('dialog', { name: 'Buy ETH' })
+      expect(dialog).toHaveTextContent("pays the network fee of a purchase on Ethereum with it. What you don't use stays in your account.")
+      expect(dialog).toHaveTextContent('ETH is added directly to your account')
+      expect(dialog).not.toHaveTextContent('MANA')
+    })
+
+    it('should show the ETH on its way cut to six decimals, and where to find it again, promising no notice', () => {
+      buyEth(status({ network: 'ethereum', amount: 0.0123459 }))
+      const dialog = screen.getByRole('dialog', { name: 'Your ETH is on its way!' })
+      expect(within(dialog).getByText('0.012345')).toBeInTheDocument()
+      expect(within(dialog).getByRole('img', { name: 'ETH' })).toBeInTheDocument()
+      expect(dialog).toHaveTextContent('View status, beside the network fee of your purchase, opens it again.')
+      expect(dialog).not.toHaveTextContent(/notify|MANA/)
+    })
+
+    it('should lead back to the purchase once it arrived', () => {
+      const onClose = vi.fn()
+      buyEth(status({ network: 'ethereum', outcome: 'completed', amount: 0.02 }), onClose)
+      expect(screen.getByRole('dialog', { name: "You're all set!" })).toHaveTextContent('+0.02')
+      fireEvent.click(screen.getByRole('button', { name: 'Back to your purchase' }))
+      expect(onClose).toHaveBeenCalledOnce()
+    })
+
+    it.each(['failed', 'cancelled', 'refunded'] as const)('should say that no ETH was sent when it %s', (outcome) => {
+      buyEth(status({ network: 'ethereum', outcome }))
+      expect(screen.getByRole('dialog')).toHaveTextContent('No ETH was sent.')
+    })
+
+    it('should name no currency and no amount when what it bought is not known', () => {
+      buyEth(status({ network: 'ethereum', outcome: 'unconfirmed' }))
+      const dialog = screen.getByRole('dialog', { name: 'This purchase is complete' })
+      expect(dialog).toHaveTextContent("We couldn't confirm what it bought. Check your account's balance.")
+      expect(dialog).not.toHaveTextContent(/ETH|MANA/)
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     })
   })
 })

@@ -3,7 +3,7 @@
 // (`lock.ts`), with a deadline on everything it waits for, it:
 //  1. checks that the confirmation is still live (the account didn't sign out or change) and reads the capability again
 //     (the switch, and this browser's in-app session for the account): waiting for the lock can take a while;
-//  2. checks the step against the intent again, on this build's chain and clock;
+//  2. checks the step against the intent again, on this build's chain, with a trade's dates held against the chain's clock;
 //  3. reads the account's records. Under this confirmation, each step needs the one before it mined first (the reset, the
 //     approve) and is sent once; a purchase confirmed again starts its steps anew. A step of the same purchase still on
 //     its way, from any confirmation, is refused; one the network never got may be replaced, only at its own nonce, so at
@@ -23,7 +23,7 @@ import { keccak256, parseTransaction, recoverTransactionAddress, type Hex } from
 
 import type { ShopEthereumRefusal } from "@dcl/one-ui";
 import type { ConfirmedIntent } from "@shop/market/lib/intentProvider";
-import { approveCallData, checkSendIntent, resetCallData, stepsOf, venueCallData, venueContract, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
+import { approveCallData, chainTime, checkSendIntent, resetCallData, stepsOf, venueCallData, venueContract, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
 import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
@@ -33,7 +33,7 @@ import { SendLockUnavailableError, type SendLock } from "./lock";
 import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
 import type { SignerFactory } from "./thirdweb";
-import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, venueState } from "./venue";
+import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, venueState } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -43,13 +43,12 @@ const REACHING_WAIT_MS = 1_500;
 const REACHING_TRIES = 3;
 
 /**
- * Why a step was not sent. `pending`: a step of this purchase, or one before it at the account's nonces, is still on its
- * way. `capability`: the switch or the
- * in-app session. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
+ * Why a step was not sent. `pending`: a step of this purchase is still on its way, or one of the account's may be reaching
+ * the network. `behind`: another purchase's step goes first (`nonceFor`). `capability`: the switch or the in-app session. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
  * why). `fee`: its gas no longer fits what was confirmed. `pool`: the pool refused it outright. `signer`: the wallet
  * couldn't sign it, or signed something else. `storage`, `lock`: this browser can't keep it sent once.
  */
-export type SendRefusal = "pending" | "capability" | "intent" | "simulation" | "fee" | "pool" | "signer" | "storage" | "lock" | "unreadable";
+export type SendRefusal = "pending" | "behind" | "capability" | "intent" | "simulation" | "fee" | "pool" | "signer" | "storage" | "lock" | "unreadable";
 
 export class SendRefusedError extends Error {
   override name = "SendRefusedError";
@@ -58,6 +57,8 @@ export class SendRefusedError extends Error {
   constructor(
     readonly reason: SendRefusal,
     readonly cause: ShopEthereumRefusal | null = null,
+    /** `behind` only: the other purchase's step. */
+    readonly another: Hex | null = null,
   ) {
     super(reason === "pending" ? "Your earlier transaction for this purchase is still on its way." : "Nothing was sent.");
   }
@@ -129,7 +130,7 @@ export function createEthereumSender(deps: SenderDeps) {
       const stillAllowed = () => {
         if (!live()) throw new ReviewEndedError();
         if (!deps.capable(self)) throw new SendRefusedError("capability");
-        // The wrapper checked the step; checked here, by the sender, against its own chain and clock, as the step after
+        // The wrapper checked the step; checked here, by the sender, against its own chain and the time now, as the step after
         // the ones before it, whose mined receipts are required below.
         const now = deps.now();
         try {
@@ -140,7 +141,6 @@ export function createEthereumSender(deps: SenderDeps) {
         }
       };
       stillAllowed();
-      const now = deps.now();
 
       const purchase = intentPurchaseKey(intent);
       const attempt = attemptOf(intent);
@@ -152,12 +152,14 @@ export function createEthereumSender(deps: SenderDeps) {
       const mined = (which: SendStep) => mine.some((r) => r.attempt === attempt && r.step === which && r.outcome === "success");
       if (mined(step) || !before.every(mined)) throw new SendRefusedError("intent");
 
-      // Simulated where every step of this purchase that was mined shows, whichever node answers.
-      const block = await readable(() => headAtLeast(chainId, minedFloor(mine, purchase), deps.sleep));
+      // Simulated where every step of the account that was mined shows, whichever node answers.
+      const block = await readable(() => headAtLeast(chainId, minedFloor(all, chainId), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
-      if (step === order[0] && step !== "buy") {
-        const state = await venueState(intent.venue, chainId, block, now, deps.sleep);
+      // Before the first step: a purchase's own call is simulated below, but a cancel's goes through even when it is late.
+      if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel")) {
+        const state = await venueState(intent.venue, chainId, block, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
+        if (state.kind === "over") throw new SendRefusedError("simulation");
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
       }
       // A price in USD is held to its cap by the allowance alone: one raised since the review would let it take more.
@@ -170,7 +172,7 @@ export function createEthereumSender(deps: SenderDeps) {
       try {
         estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
       } catch (e) {
-        const state = await venueState(intent.venue, chainId, block, now, deps.sleep);
+        const state = await venueState(intent.venue, chainId, block, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         // Only a revert says the step wouldn't go through: a node that didn't answer says nothing of it.
         throw new SendRefusedError(isRevert(e) ? "simulation" : "unreadable");
@@ -200,7 +202,7 @@ export function createEthereumSender(deps: SenderDeps) {
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.
       const same = all.find((r) => r.hash === hash);
-      const record: SendRecord = { purchase, step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), sentAt: deps.now() };
+      const record: SendRecord = { purchase, ...recordToken(intent.venue), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), sentAt: deps.now() };
       const others = all.filter((r) => r !== same);
       try {
         deps.records.write(self, [...others, record]);
@@ -227,8 +229,8 @@ export function createEthereumSender(deps: SenderDeps) {
   };
 }
 
-/** Whether the intent's signed trade has run out by `now`: the one part of an intent that stops holding on its own. */
-const expired = ({ venue }: EthereumPurchaseIntent, now: number): boolean => venue.kind === "trade" && venue.trade.checks.expiration <= BigInt(Math.floor(now / 1000));
+/** Whether the intent's signed trade has run out by now, by the chain's clock: the one part of an intent that stops holding on its own. */
+const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => venue.kind === "trade" && clock !== null && venue.trade.checks.expiration <= chainTime(clock, now);
 
 /** `read`'s answer; a failed read refuses the step, and a refusal of its own goes through. */
 async function readable<T>(read: () => Promise<T>): Promise<T> {
@@ -244,6 +246,7 @@ async function nextNonce(account: string, chainId: EthereumChainId, all: readonl
   for (let tries = 1; ; tries++) {
     const found = await nonceFor(chainId, account, all, purchase, deps.now());
     if (found.kind === "free") return found.nonce;
+    if (found.kind === "behind") throw new SendRefusedError("behind", null, found.hash);
     if (found.kind === "taken" || tries >= REACHING_TRIES) throw new SendRefusedError("pending");
     await deps.sleep(REACHING_WAIT_MS);
   }

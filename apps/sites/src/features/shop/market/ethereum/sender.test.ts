@@ -40,6 +40,7 @@ function intentFor(account: string, venue: EthereumVenue, amount: bigint): Ether
     venue,
     approve: { token: MANA, spender: venue.kind === "name" ? venue.controller : venue.marketplace, amount, reset: false },
     fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
+    clock: venue.kind === "trade" ? { chain: BigInt(NOW / 1000), device: NOW } : null,
   };
 }
 
@@ -141,13 +142,17 @@ describe("the Ethereum purchase sender", () => {
       return { intent, send: () => sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE) };
     };
 
-    it("should send past one the node knows but doesn't count yet", async () => {
+    it.each([
+      ["counts", 5],
+      ["doesn't count yet", 4],
+    ])("should send nothing behind one the node knows and %s", async (_name, pendingNonce) => {
       const { intent, send } = approve();
       const pending = other(intent, { nonce: 4 });
       records.write(signer.address, [pending]);
       chain.known.add(pending.hash);
-      await send();
-      expect(signer.signed[0]!.nonce).toBe(5);
+      chain.pendingNonce = pendingNonce;
+      await expect(send()).rejects.toMatchObject({ reason: "behind" });
+      expect(signer.signed).toEqual([]);
     });
 
     it("should send nothing past one the node may still be getting", async () => {
@@ -158,15 +163,15 @@ describe("the Ethereum purchase sender", () => {
       expect(slept).toBeGreaterThan(0);
     });
 
-    it("should send once the node gets it while it waits", async () => {
+    it("should send nothing behind one the node gets while it waits", async () => {
       const { intent, send } = approve();
       const reaching = other(intent, { nonce: 4 });
       records.write(signer.address, [reaching]);
       const asked = chain.known.has.bind(chain.known);
       let looks = 0;
       chain.known.has = (hash) => (hash === reaching.hash ? ++looks > 1 : asked(hash));
-      await send();
-      expect(signer.signed[0]!.nonce).toBe(5);
+      await expect(send()).rejects.toMatchObject({ reason: "behind" });
+      expect(signer.signed).toEqual([]);
     });
 
     it("should take the nonce of one the network never got, below one it knows", async () => {
@@ -178,11 +183,28 @@ describe("the Ethereum purchase sender", () => {
       expect(signer.signed[0]!.nonce).toBe(4);
     });
 
+    it("should not be held back by two the network never got, at two nonces", async () => {
+      const { intent, send } = approve();
+      const lost = { sentAt: NOW - LOST_AFTER_MS };
+      records.write(signer.address, [other(intent, { ...lost, nonce: 4 }), other(intent, { ...lost, nonce: 5, purchase: "1:name:third", hash: `0x${"dd".repeat(32)}` })]);
+      await send();
+      expect(signer.signed[0]!.nonce).toBe(4);
+    });
+
     it("should count a mined step of its own the node's count doesn't show yet", async () => {
       const { intent, send } = approve();
       records.write(signer.address, [other(intent, { nonce: 4, outcome: "success", block: "90" })]);
       await send();
       expect(signer.signed[0]!.nonce).toBe(5);
+    });
+
+    it("should simulate where one that was mined shows, when the node that answers is behind", async () => {
+      const { intent, send } = approve();
+      records.write(signer.address, [other(intent, { nonce: 3, outcome: "success", block: "101" })]);
+      chain.headAnswers = [100n, 101n];
+      await send();
+      expect(slept).toBe(1);
+      expect(chain.headAnswers).toEqual([]);
     });
 
     it("should leave another chain's nonces out", async () => {
@@ -390,6 +412,8 @@ describe("the Ethereum purchase sender", () => {
       // A fixed price can't take more than its amount, whatever is allowed.
       const fixed = { ...venue, manaCap: 4n, trade: { ...t, received: [{ ...t.received[0]!, assetType: 1n }] } };
       await expect(buy(fixed)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+      // Its key has only the trade's signature: the token is kept beside it.
+      expect(records.read(signer.address)).toEqual([expect.objectContaining({ purchase: intentPurchaseKey({ chainId: TEST_CHAIN, venue }), token: `${net.land.toLowerCase()}:7` })]);
       mine(records.read(signer.address)[0]!.hash);
       scriptCall(chain, MANA, ERC20_READS, "allowance", 10n);
       await expect(buy(venue)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
@@ -562,7 +586,12 @@ describe("the Ethereum purchase sender", () => {
       expect(records.read(signer.address)).toEqual([]);
     };
 
-    it("should drop the signature of a trade that expired", async () => {
+    it.each([
+      ["right", 0],
+      ["a year ahead", 365 * 86_400_000],
+      ["a year behind", -365 * 86_400_000],
+    ])("should drop the signature of a trade that expired, with this device's clock %s", async (_, off) => {
+      clock += off;
       const t = {
         signer: SELLER,
         signature: `0x${"11".repeat(65)}` as Hex,
@@ -572,7 +601,7 @@ describe("the Ethereum purchase sender", () => {
       };
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
       scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
-      const intent = intentFor(signer.address, { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n }, 5n);
+      const intent = { ...intentFor(signer.address, { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n }, 5n), clock: { chain: chain.time, device: clock } };
       await expect(sendWhile(() => (clock += 31_000), intent)).rejects.toMatchObject({ reason: "intent", cause: "listing-ended" });
       nothingLeft();
     });

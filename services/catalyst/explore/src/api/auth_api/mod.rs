@@ -403,6 +403,8 @@ pub struct LiveResponse {
 /// identities-list,identity-revoke}` calls (`ops::admin::explore`).
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/health/ready", get(health_ok))
+        .route("/health/startup", get(health_ok))
         .route("/health/live", get(health_live))
         .route("/health", get(health_live))
         .route("/accounts", delete(accounts::delete_account))
@@ -614,6 +616,12 @@ pub async fn admin_revoke_identity(state: &AppState, id: &str) -> (StatusCode, V
         status,
         json!({ "ok": removed, "identityId": id, "revoked": removed }),
     )
+}
+
+/// Readiness and startup deliberately check HTTP responsiveness only.
+/// The node's root `/health` checks database readiness.
+async fn health_ok() -> &'static str {
+    "OK"
 }
 
 async fn health_live() -> impl IntoResponse {
@@ -2337,7 +2345,22 @@ mod tests {
             return;
         };
         let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        // Exercise several active polling intervals with no binding. Keep the
+        // database and cross-replica socket exchange on the real clock.
+        tokio::time::pause();
         socket_state.auth_sockets.spawn(&socket_state, &jobs);
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::resume();
+        let idle = jobs
+            .report()
+            .into_iter()
+            .find(|job| job.name == "auth-api-socket-push")
+            .unwrap();
+        assert_eq!(idle.passes, 1);
+        assert!(
+            idle.progress
+                .is_some_and(|line| line.ends_with("no socket bindings"))
+        );
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
         let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";
@@ -3258,6 +3281,30 @@ mod tests {
             );
         }
         db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn auth_health_probes_keep_their_distinct_response_formats() {
+        use tower::ServiceExt;
+        let app = crate::api::router(crate::api::tests_support::state_without_db().await);
+        for path in ["/auth-api/health/ready", "/auth-api/health/startup"] {
+            let response = app.clone().oneshot(get_req(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/plain; charset=utf-8",
+                "{path}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), b"OK", "{path}");
+        }
+        for path in ["/auth-api/health/live", "/auth-api/health"] {
+            let (status, body) = call(&app, get_req(path)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(body["timestamp"].is_i64(), "{path}");
+        }
     }
 
     #[tokio::test]
