@@ -1,30 +1,37 @@
 # PR merge verification
 
+An advance on the target branch alone does not require a sync push, fresh CI
+or another review. Keep passing results for the current PR head unless a
+target change affects the PR or conflicts with it. Respect required branch
+checks and merge queue rules throughout.
+
 1. **Read the reviews.** Read review bodies and inline comments, including approving
    reviews. A concrete report that the PR fails when combined with the target branch
    blocks merging. Reproduce it on the merge candidate and record a passing check for
    the fix or evidence that the reported failure does not apply.
 2. **Verify what was tested.** Read the PR head and target branch name from GitHub. Get
    the live target tip with `git ls-remote origin refs/heads/<target-branch>` and fetch
-   both commits. Verify the checkout for each CI job used in step 3 using one of
-   these paths.
+   both commits. Identify the target revision covered by each relevant CI job
+   from its checkout log.
 
-   - CI checked out the current PR head, and
-     `git merge-base --is-ancestor <target-tip-sha> <head-sha>` exits 0.
-   - CI checked out GitHub's PR test merge commit. Take its SHA from the job's checkout
+   - For a checkout of the current PR head, use
+     `git merge-base <target-tip-sha> <head-sha>`.
+   - For GitHub's PR test merge commit, take its SHA from the job's checkout
      log, fetch it with `git fetch origin <tested-merge-sha>`, and read its parents with
-     `git show -s --format=%P <tested-merge-sha>`. The first parent must be the live
-     target tip and the second must be the current PR head.
+     `git show -s --format=%P <tested-merge-sha>`. Use the first parent as the tested
+     target revision. The second parent must be the current PR head.
 
-   If neither path can be verified, update the PR branch from its target and wait for
-   fresh CI.
-3. **Verify the jobs and steps.** Use the workflow definitions for that candidate and
+   If the tested target differs from the live tip, [assess the changes](#target-branch-changes).
+   Treat a job whose checkout cannot be verified as missing evidence in step 3.
+3. **Verify the jobs and steps.** Use the merge candidate's workflow definitions and
    the affected paths to identify relevant builds, tests and guards, including checks
    added on the target branch. Open their runs and confirm the relevant steps ran and
    passed. A green summary can omit skipped jobs and checks added after the run.
    Run missing checks against the candidate before merging.
 4. **Recheck before merging.** Fetch the two SHAs again immediately before merging.
-   Repeat verification if either changed. For a direct merge, pass
+   If the PR head changed, verify the new head. If only the target moved, assess
+   only the additional changes and recheck for conflicts. If more checks are
+   needed, let them finish and recheck the SHAs. For a direct merge, pass
    `--match-head-commit <head-sha>` with GitHub CLI and merge immediately after the
    recheck. This pins the PR head. The target can still advance during that interval.
    Enable auto-merge only when the target already requires an up-to-date branch and
@@ -37,3 +44,24 @@
    detect a target advance during the merge. Report any failure with its run or job
    link and compare it with the preceding target revision to identify regressions
    introduced by the merge.
+
+## Target branch changes
+
+Check for conflicts without pushing, for example with
+`git merge-tree --write-tree <target-tip-sha> <head-sha>`. Inspect
+`git diff <previous-tip-sha> <target-tip-sha>` against the PR's changes.
+Start from the tested target revision. For later advances on the same PR
+head, start from the last assessed tip and account for cumulative effects.
+Trace effects across file boundaries through callers, shared contracts,
+dependencies, build inputs and relevant CI workflows. File overlap alone
+does not establish impact. Record the revisions assessed, what changed and
+why the existing checks still apply or which checks need to run again.
+
+- **Clean merge with unrelated changes.** Reuse CI and review. Leave the branch untouched.
+- **Impact or conflict.** Identify the affected behavior and checks. Resolve
+  conflicts and run fresh CI for the affected checks on the combined result.
+  Prefer testing the merge candidate without pushing to the PR. Update the
+  branch only when needed to deliver a fix, resolve a conflict or satisfy a
+  required check. Combine necessary changes into one push where possible.
+  Limit follow-up analysis to the interaction, resolutions and new findings.
+  Reuse unaffected evidence and obtain any required review of a new head.
