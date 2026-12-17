@@ -416,6 +416,14 @@ impl Host {
             .map(|addr| addr.ip().to_string())
     }
 
+    /// ENet's smoothed round-trip time to `peer`; `None` for a slot with no connected peer.
+    pub fn peer_rtt(&mut self, peer: PeerId) -> Option<Duration> {
+        self.inner
+            .get_peer_mut(to_enet_peer(peer))
+            .filter(|peer| peer.state() == enet::PeerState::Connected)
+            .map(|peer| peer.round_trip_time())
+    }
+
     pub fn connect(&mut self, addr: SocketAddr, channels: u8) -> std::io::Result<PeerId> {
         let peer = self
             .inner

@@ -25,6 +25,7 @@ pub mod env;
 pub mod flags;
 #[cfg(test)]
 pub mod fuzz;
+pub mod geo;
 pub mod handshake;
 pub mod hardening;
 pub mod interest;

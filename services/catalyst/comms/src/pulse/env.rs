@@ -16,6 +16,7 @@ use super::cluster::{
     DEFAULT_ID_PREFIX, DEFAULT_PASS_INTERVAL_MS, DEFAULT_SESSION_RETENTION_PASSES,
     format_cluster_id,
 };
+use super::geo::ContinentResolver;
 use super::handshake::MAX_TIMESTAMP_SKEW_MS;
 use super::hardening::{
     DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC, DEFAULT_INPUT_BURST,
@@ -101,6 +102,10 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     (
         "PULSE_METRICS_BIND",
         "prometheus /metrics bind address (default 127.0.0.1:5005)",
+    ),
+    (
+        "PULSE_GEO_DB_DIR",
+        "folder with geo-whois-asn-country-ipv4-num.csv, geo-whois-asn-country-ipv6-num.csv and countryInfo.txt, which give the region (continent) label of pulse_peer_rtt_seconds; unset or blank leaves every peer's region unknown, and data that is unreadable, incomplete or malformed does the same after one warning at startup (default unset; the foundation-apis image sets it to its pinned copy)",
     ),
     (
         "PULSE_INPUT_MAX_HZ",
@@ -423,6 +428,14 @@ pub async fn run_from_env_with_generation_until(
         env_or("PULSE_DISCRETE_BURST", DEFAULT_DISCRETE_BURST)?,
     );
     server.aoi = SpatialAreaOfInterest::new(aoi);
+    if let Some(dir) = env_value("PULSE_GEO_DB_DIR", std::env::var("PULSE_GEO_DB_DIR"))?
+        .filter(|dir| !dir.trim().is_empty())
+    {
+        let dir = std::path::PathBuf::from(dir);
+        let continents =
+            tokio::task::spawn_blocking(move || ContinentResolver::load_or_empty(&dir)).await?;
+        server.set_continent_resolver(continents);
+    }
     apply_scene_listener_env(&mut server, &|key| std::env::var(key).ok())?;
     let fallback = limiter_options_from_lookup(&|key| std::env::var(key).ok())?;
     server.apply_ip_limiter_options(fallback.clone());

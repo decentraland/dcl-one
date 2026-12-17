@@ -14,6 +14,7 @@ use crate::pulse::transport::webtransport::quic::{
 };
 
 use crate::pulse::hardening::DisconnectReason;
+use crate::pulse::metrics::capacity::RTT_SAMPLE_INTERVAL;
 use crate::pulse::transport::application_budget::{
     ApplicationBudget, ApplicationGlobal, ApplicationPayload, ApplicationPermit,
 };
@@ -101,6 +102,36 @@ impl WtMetrics {
     }
 }
 
+/// The smoothed round-trip time of each WebTransport peer's connection in microseconds, by slot.
+/// The transport thread writes it (when a peer connects, then every
+/// [`RTT_SAMPLE_INTERVAL`]) and the server reads it.
+#[derive(Debug, Default)]
+struct RttBoard(Mutex<HashMap<u32, u64>>);
+
+impl RttBoard {
+    fn set(&self, peer: u32, micros: u64) {
+        self.0.lock().insert(peer, micros);
+    }
+
+    fn remove(&self, peer: u32) {
+        self.0.lock().remove(&peer);
+    }
+
+    fn get(&self, peer: u32) -> Option<Duration> {
+        self.0.lock().get(&peer).copied().map(Duration::from_micros)
+    }
+
+    /// Reads every session's round-trip time from `quic`.
+    fn refresh(&self, quic: &QuicHost, quic_by_peer: &HashMap<u32, u64>) {
+        let mut board = self.0.lock();
+        for (&peer, &connection) in quic_by_peer {
+            if let Some(micros) = quic.rtt_us(connection) {
+                board.insert(peer, micros);
+            }
+        }
+    }
+}
+
 enum Outbound {
     Send {
         peer: u32,
@@ -137,6 +168,7 @@ pub struct WtHost {
     outbound_tx: StdSender<Outbound>,
     local_addr: SocketAddr,
     metrics: Arc<WtMetrics>,
+    rtt: Arc<RttBoard>,
     application: Arc<ApplicationSenders>,
     max_message_bytes: usize,
     max_datagram_bytes: usize,
@@ -189,6 +221,8 @@ impl WtHost {
         let (events_tx, events_rx) = unbounded_channel::<Event>();
         let (outbound_tx, outbound_rx) = std::sync::mpsc::channel::<Outbound>();
         let thread_metrics = metrics.clone();
+        let rtt = Arc::new(RttBoard::default());
+        let thread_rtt = rtt.clone();
         let application = Arc::new(ApplicationSenders {
             global: ApplicationBudget::global(),
             peers: Mutex::new(HashMap::new()),
@@ -206,6 +240,7 @@ impl WtHost {
                     events_tx,
                     outbound_rx,
                     thread_metrics,
+                    thread_rtt,
                     thread_application,
                 )
             })?;
@@ -215,6 +250,7 @@ impl WtHost {
                 outbound_tx,
                 local_addr,
                 metrics,
+                rtt,
                 application,
                 max_message_bytes,
                 max_datagram_bytes,
@@ -301,6 +337,12 @@ impl WtHost {
         self.local_addr
     }
 
+    /// The smoothed round-trip time of `peer`'s connection as the transport thread last read it;
+    /// `None` for a slot with no session.
+    pub(in crate::pulse::transport) fn peer_rtt(&self, peer: u32) -> Option<Duration> {
+        self.rtt.get(peer)
+    }
+
     pub fn metrics(&self) -> Arc<WtMetrics> {
         self.metrics.clone()
     }
@@ -322,6 +364,7 @@ fn run_loop(
     events_tx: UnboundedSender<Event>,
     outbound_rx: StdReceiver<Outbound>,
     metrics: Arc<WtMetrics>,
+    rtt: Arc<RttBoard>,
     application: Arc<ApplicationSenders>,
 ) {
     let mut sessions = Sessions {
@@ -331,11 +374,18 @@ fn run_loop(
             .rev()
             .collect(),
         application,
+        rtt,
     };
 
     let timeout = Duration::from_millis(config.service_timeout_ms);
+    let mut next_rtt_refresh = std::time::Instant::now() + RTT_SAMPLE_INTERVAL;
 
     loop {
+        let now = std::time::Instant::now();
+        if now >= next_rtt_refresh {
+            sessions.rtt.refresh(&quic, &sessions.quic_by_peer);
+            next_rtt_refresh = now + RTT_SAMPLE_INTERVAL;
+        }
         let mut drain_started = None;
         while let Ok(cmd) = outbound_rx.try_recv() {
             drain_started.get_or_insert_with(std::time::Instant::now);
@@ -490,6 +540,7 @@ struct Sessions {
     quic_by_peer: HashMap<u32, u64>,
     free_slots: Vec<u32>,
     application: Arc<ApplicationSenders>,
+    rtt: Arc<RttBoard>,
 }
 
 fn send_event(events_tx: &UnboundedSender<Event>, event: Event) -> Forward {
@@ -510,6 +561,7 @@ fn handle_connect(
         quic_by_peer,
         free_slots,
         application,
+        rtt,
     } = sessions;
     let Some(slot) = free_slots.pop() else {
         metrics.peers_refused_full.fetch_add(1, Ordering::Relaxed);
@@ -526,6 +578,9 @@ fn handle_connect(
         },
     );
     quic_by_peer.insert(slot, peer_id);
+    if let Some(micros) = quic.rtt_us(peer_id) {
+        rtt.set(slot, micros);
+    }
     application.peers.lock().insert(
         slot,
         ApplicationPeer {
@@ -637,11 +692,13 @@ fn handle_disconnect(
         quic_by_peer,
         free_slots,
         application,
+        rtt,
     } = sessions;
     let Some(session) = by_quic.remove(&peer_id) else {
         return Ok(());
     };
     quic_by_peer.remove(&session.our_peer);
+    rtt.remove(session.our_peer);
     application.peers.lock().remove(&session.our_peer);
     free_slots.push(session.our_peer);
     tracing::debug!(peer = session.our_peer, "webtransport peer disconnected");

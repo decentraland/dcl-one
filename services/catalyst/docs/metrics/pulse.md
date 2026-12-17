@@ -152,6 +152,62 @@ current time records 0. Buckets run from 1 millisecond to 1.024 seconds.
 
 All of these are recorded once per base tick.
 
+## Peer round-trip time
+
+`pulse_peer_rtt_seconds{transport,region}` is a histogram of the round-trip time of a connected
+peer's transport connection. Every 5 seconds, each connected peer adds one sample, pending
+authentication or admitted. `transport` is `enet` or `webtransport`; `region` is the continent of
+the peer's address (`af`, `as`, `eu`, `na`, `oc`, `sa` or `unknown`), resolved once when the
+connection opens (see [peer region data](#peer-region-data)). All 14 series render at 0 from
+process start. Buckets are 15, 30, 50, 75, 100, 150, 200, 300, 500 and 1000 milliseconds, in
+seconds.
+
+An ENet sample is ENet's smoothed round-trip time for the peer. A WebTransport sample is the
+smoothed round-trip time of its QUIC connection as the WebTransport thread last read it, at most 5
+seconds old; the thread also reads it when the peer connects, so a first sample can be that
+connection-time estimate. ENet starts every peer at 500 milliseconds until its first reliable
+packet is acknowledged, so an ENet peer's first sample can carry that starting value. A connection
+that has ended is no longer sampled.
+
+### Peer region data
+
+Pulse reads three files from the folder `PULSE_GEO_DB_DIR` names, once at startup:
+
+- `geo-whois-asn-country-ipv4-num.csv` and `geo-whois-asn-country-ipv6-num.csv`, rows of
+  `start,end,country` with decimal integer bounds, from the npm package
+  [`@ip-location-db/geo-whois-asn-country`](https://github.com/sapics/ip-location-db), released
+  under CC0 1.0.
+- `countryInfo.txt`, which maps each country to its continent, from
+  [GeoNames](https://www.geonames.org/) (`download.geonames.org/export/dump/countryInfo.txt`),
+  released under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribution: country
+  and continent data from GeoNames, https://www.geonames.org.
+
+A country the continent file does not list, Antarctica and any address outside the ranges read as
+`unknown`, and so does a loopback, private, link-local, shared (100.64.0.0/10) or multicast
+address, even where the ranges list one. An IPv4-mapped IPv6 address is looked up as IPv4. Where
+the ranges overlap, the most specific listing answers. If a file is missing, unreadable or
+malformed, Pulse logs one warning, resolves every address as `unknown` and starts normally.
+
+The `foundation-apis` image carries pinned copies in `share/dcl-one/geo` and sets
+`PULSE_GEO_DB_DIR` to that folder (`pulseGeoDb` in `infra/containers/images.nix`). Both sources are
+fetched with `pkgs.fetchurl` by hash:
+
+- The npm package at one version. The URL is
+  `https://registry.npmjs.org/@ip-location-db/geo-whois-asn-country/-/geo-whois-asn-country-<version>.tgz`;
+  the registry's `dist-tags.latest` names the newest version. Update the version in the file name
+  and URL, and set `hash` to `sha256-` followed by the base64 of the SHA-256 digest of the
+  `.tgz`.
+- `countryInfo.txt` from one Wayback Machine snapshot, because GeoNames serves only the current
+  file. The URL is
+  `https://web.archive.org/web/<timestamp>id_/https://download.geonames.org/export/dump/countryInfo.txt`
+  (`id_` asks for the file as archived); `https://archive.org/wayback/available?url=download.geonames.org/export/dump/countryInfo.txt`
+  lists a snapshot's timestamp. Update the timestamp in the file name and URL, and set `hash` the same
+  way.
+
+After an update, check the files against the code with the ignored test
+`PULSE_GEO_DB_DIR=<folder with the three files> cargo test -p catalyst-comms --lib -- --ignored real_data`
+from `services/catalyst`.
+
 ## Legacy series
 
 | Legacy series | dcl-one series | Status | Notes |
@@ -192,6 +248,7 @@ All of these are recorded once per base tick.
 | `nats_assignment_requests_rejected_total` | none | not carried | |
 | `nats_assignment_requests_throttled_total` | none | not carried | |
 | `resync_seq_gap` | `pulse_resync_seq_gap` | same meaning | Same buckets. |
+| `peer_rtt_ms{region}` | `pulse_peer_rtt_seconds{transport,region}` | replaced | Seconds, not milliseconds, with the same buckets. The C# server sampled ENet peers only; this one samples both transports and adds the `transport` label, so sum over `transport` for the old series. Both sample every 5 seconds and resolve the region once, when the connection opens. Region data comes from `PULSE_GEO_DB_DIR` (the C# server read the `GeoDbDirectory` option, default `geodb`, next to the executable). This server also reads a private or loopback address as `unknown`, where C# looked it up in the ranges, and starts every region as `unknown` unless all three data files load, where C# skipped a malformed row or a missing IPv6 file and kept the rest. |
 
 The C# server kept one counter per kind of refusal. Here each is a `reason` of
 `pulse_disconnects_total`, which also counts the reasons the C# server had no counter for.

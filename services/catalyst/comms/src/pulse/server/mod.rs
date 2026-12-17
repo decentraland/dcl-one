@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -12,6 +12,7 @@ use crate::protocol::pulse::decentraland::pulse::{
     client_message, server_message,
 };
 use crate::protocol::realm::{DEFAULT_MAX_REALM_LENGTH, realm_within_limit};
+use crate::pulse::geo::{Continent, ContinentResolver};
 use crate::pulse::handshake::{VerifiedHandshake, verify_handshake_bytes};
 use crate::pulse::hardening::{
     BanList, CorruptedPacketLimiter, DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC,
@@ -26,6 +27,7 @@ use crate::pulse::interest::{
     SceneListenerState, SpatialAreaOfInterest, SpatialAreaOfInterestOptions,
 };
 use crate::pulse::ip_limiter::{IpLimiter, IpLimiterOptions};
+use crate::pulse::metrics::capacity::{RTT_SAMPLE_INTERVAL, RttHandles};
 use crate::pulse::metrics::labels::Transport;
 use crate::pulse::metrics::lifecycle::{self, HardeningTallies, IgnoredReason};
 use crate::pulse::metrics::traffic::TrafficTallies;
@@ -246,6 +248,13 @@ mod validate {
     }
 }
 
+/// What the server keeps for each open connection beyond its peer state.
+#[derive(Debug, Clone, Copy)]
+struct Connection {
+    transport: Transport,
+    region: Continent,
+}
+
 pub struct PulseServer {
     pub peers: HashMap<u32, PeerState>,
     pub board: SnapshotBoard,
@@ -275,8 +284,14 @@ pub struct PulseServer {
     // driver actually releases the peer ID.
     admitted_connections: HashSet<u32>,
 
-    /// The transport of each admitted connection, until it is released.
-    connection_transports: HashMap<u32, Transport>,
+    /// The transport and region of each admitted connection, until it is released: an entry is
+    /// added by `connect_pending` and removed by `release_connection`, so the map holds one entry
+    /// per open connection.
+    connections: HashMap<u32, Connection>,
+    /// Resolves a connection's address to its region once, when the connection opens.
+    continents: ContinentResolver,
+    /// When the next round-trip sampling pass is due; `None` until the first flush.
+    rtt_due: Option<tokio::time::Instant>,
     /// Admitted connections per transport, indexed by [`Transport::index`].
     open_connections: [usize; 2],
 
@@ -393,7 +408,9 @@ impl PulseServer {
             ban_snapshots: None,
             attempt_policy: HandshakeAttemptPolicy::new(DEFAULT_MAX_HANDSHAKE_ATTEMPTS),
             admitted_connections: HashSet::new(),
-            connection_transports: HashMap::new(),
+            connections: HashMap::new(),
+            continents: ContinentResolver::empty(),
+            rtt_due: None,
             open_connections: [0; 2],
             hardening: HardeningTallies::default(),
             traffic: TrafficTallies::default(),
@@ -2189,9 +2206,13 @@ impl PulseServer {
         self.disconnects_counted.remove(&peer);
         self.open_connections[transport.index()] += 1;
         lifecycle::connection_opened(transport);
+        let region = ip.parse::<IpAddr>().map_or(Continent::Unknown, |address| {
+            self.continents.resolve(address)
+        });
         let mut state = PeerState::new(PeerConnectionState::PendingAuth, now);
         state.ip = Some(ip);
-        self.connection_transports.insert(peer, transport);
+        self.connections
+            .insert(peer, Connection { transport, region });
         self.peers.insert(peer, state);
         Ok(())
     }
@@ -2347,7 +2368,7 @@ impl PulseServer {
     fn release_connection(&mut self, peer: u32) {
         let transport = self.peer_transport(peer);
         self.disconnects_counted.remove(&peer);
-        self.connection_transports.remove(&peer);
+        self.connections.remove(&peer);
         if self.admitted_connections.remove(&peer) {
             let open = &mut self.open_connections[transport.index()];
             *open = open.saturating_sub(1);
@@ -2367,13 +2388,43 @@ impl PulseServer {
         let delivery = self.simulation.take_delivery_metrics();
         crate::pulse::metrics::traffic::record_delivery(&delivery);
         self.simulation.recycle_delivery_metrics(delivery);
+        self.sample_rtt(transports);
+    }
+
+    /// Every [`RTT_SAMPLE_INTERVAL`] of the server's clock, records one round-trip sample for
+    /// each open connection, pending or admitted. The first flush only starts the schedule.
+    fn sample_rtt(&mut self, transports: &mut Transports) {
+        let now = tokio::time::Instant::now();
+        match self.rtt_due {
+            Some(due) if now < due => return,
+            Some(_) => {}
+            None => {
+                self.rtt_due = Some(now + RTT_SAMPLE_INTERVAL);
+                return;
+            }
+        }
+        self.rtt_due = Some(now + RTT_SAMPLE_INTERVAL);
+        if self.connections.is_empty() {
+            return;
+        }
+        let histograms = RttHandles::new();
+        for (&peer, connection) in &self.connections {
+            if let Some(rtt) = transports.peer_rtt(peer) {
+                histograms.record(connection.transport, connection.region, rtt);
+            }
+        }
+    }
+
+    /// Replaces the resolver that gives each new connection its region. For a server that has
+    /// opened no connection yet: connections already open keep the region they were given.
+    pub fn set_continent_resolver(&mut self, continents: ContinentResolver) {
+        self.continents = continents;
     }
 
     fn peer_transport(&self, peer: u32) -> Transport {
-        self.connection_transports
+        self.connections
             .get(&peer)
-            .copied()
-            .unwrap_or(Transport::Enet)
+            .map_or(Transport::Enet, |connection| connection.transport)
     }
 
     fn count_corrupted(&mut self, peer: u32) {

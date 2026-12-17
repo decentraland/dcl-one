@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `catalyst-message-router`; Pulse's region data | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -876,6 +876,14 @@ Apply the schema before starting Pulse. Its root process holds a PostgreSQL sess
 lease and commits a fresh UUID/epoch binding before opening admissions; another Pulse
 for that audience cannot acquire the lease concurrently. Database errors fail closed.
 The local development launcher waits for the schema-ready API before starting Pulse.
+
+The APIs image carries the data behind the `region` label of Pulse's
+`pulse_peer_rtt_seconds` (the `pulseGeoDb` derivation in `images.nix`) at
+`share/dcl-one/geo`, and sets `PULSE_GEO_DB_DIR` to its store path. Both sources are pinned by
+hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
+(CC0) at one version, and GeoNames' `countryInfo.txt` (CC BY 4.0) from one Wayback Machine
+snapshot. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
+how to move the pins.
 
 Upgrade Pulse and every Gatekeeper writer together while admissions are stopped;
 older binaries do not enforce generation guards and cannot safely share this deployment.

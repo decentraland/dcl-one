@@ -4,7 +4,7 @@ use crate::pulse::transport::host::{Event, Host, HostTraffic};
 use crate::pulse::transport::silence::RelaySilence;
 use crate::pulse::transport::webtransport::{WtHost, WtMetrics};
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct Transports {
@@ -81,6 +81,16 @@ impl Transports {
             None
         } else {
             self.enet.peer_ip(enet_peer(peer))
+        }
+    }
+
+    /// The smoothed round-trip time to `peer`: ENet's own, or for WebTransport the latest the
+    /// transport thread refreshed. `None` when the peer has no connection to measure.
+    pub(crate) fn peer_rtt(&mut self, peer: u32) -> Option<Duration> {
+        if self.owns_wt(peer) {
+            self.wt.as_ref()?.peer_rtt(peer)
+        } else {
+            self.enet.peer_rtt(enet_peer(peer))
         }
     }
 
