@@ -16,7 +16,7 @@ use crate::http::Outbound;
 use crate::http::jsonrpc::{Rpc, RpcError, hex_of, request, result_of};
 use crate::shared::identity::Address;
 
-use super::quota::{MIB, SpaceAllowance, Unlimited};
+use super::quota::{AccountHoldings, MIB, SpaceAllowance, Unlimited};
 
 sol! {
     interface BalanceOf {
@@ -118,34 +118,31 @@ pub fn configured(
     }
 }
 
-/// The same snapshot backs the byte limit and the public storage breakdown.
-/// Only the display balance uses floating point. Compute quota in wei.
-#[derive(Clone, Debug)]
-pub struct AccountHoldings {
-    names: U256,
-    lands: U256,
-    mana_wei: U256,
+type Lookup = Result<AccountHoldings, String>;
+type CachedAllowance = (Instant, Lookup);
+type Subscriber = tokio::sync::watch::Receiver<Option<Lookup>>;
+type PublicReads = dashmap::DashMap<Address, Subscriber>;
+
+enum PublicRead<'a> {
+    Join(Subscriber),
+    Start(
+        tokio::sync::SemaphorePermit<'a>,
+        tokio::sync::watch::Sender<Option<Lookup>>,
+    ),
 }
 
-impl AccountHoldings {
-    fn allowance_bytes(&self) -> i64 {
-        allowance_bytes(self.names, self.lands, self.mana_wei)
-    }
-
-    pub(super) fn response(&self, owner: &str) -> Value {
-        let wei = U256::from(1_000_000_000_000_000_000u64);
-        let mana = f64::from(self.mana_wei / wei) + f64::from(self.mana_wei % wei) / 1e18;
-        serde_json::json!({
-            "owner": owner,
-            "ownedNames": self.names.saturating_to::<u64>(),
-            "ownedLands": self.lands.saturating_to::<u64>(),
-            "ownedMana": mana,
-            "spaceAllowance": self.allowance_bytes() / MIB,
-        })
-    }
+/// Remove the pending read even if the initiating HTTP request is cancelled.
+/// Closing the channel wakes any other callers waiting for this wallet.
+struct PendingRead<'a> {
+    reads: &'a PublicReads,
+    wallet: &'a Address,
 }
 
-type CachedAllowance = (Instant, Result<AccountHoldings, String>);
+impl Drop for PendingRead<'_> {
+    fn drop(&mut self) {
+        self.reads.remove(self.wallet);
+    }
+}
 
 /// The allowance computed from chain reads, cached per wallet.
 pub struct ChainHoldings {
@@ -155,6 +152,7 @@ pub struct ChainHoldings {
     contracts: HoldingsContracts,
     cache: dashmap::DashMap<Address, CachedAllowance>,
     in_flight: tokio::sync::Semaphore,
+    public_reads: PublicReads,
     idle_in_flight: tokio::sync::Semaphore,
 }
 
@@ -208,6 +206,7 @@ impl ChainHoldings {
             contracts,
             cache: dashmap::DashMap::new(),
             in_flight: tokio::sync::Semaphore::new(ALLOWANCE_MAX_IN_FLIGHT),
+            public_reads: PublicReads::new(),
             idle_in_flight: tokio::sync::Semaphore::new(ALLOWANCE_IDLE_MAX_IN_FLIGHT),
         }
     }
@@ -220,7 +219,7 @@ impl ChainHoldings {
         entry.0.elapsed() < ttl
     }
 
-    fn cached(&self, wallet: &Address) -> Option<Result<AccountHoldings, String>> {
+    fn cached(&self, wallet: &Address) -> Option<Lookup> {
         self.cache
             .get(wallet)
             .filter(|e| Self::fresh(e))
@@ -228,7 +227,7 @@ impl ChainHoldings {
     }
 
     /// Full of fresh entries, a new answer is not kept (no wholesale clear).
-    fn remember(&self, wallet: &Address, answer: Result<AccountHoldings, String>) {
+    fn remember(&self, wallet: &Address, answer: Lookup) {
         if self.cache.len() >= ALLOWANCE_CACHE_MAX && !self.cache.contains_key(wallet) {
             self.cache.retain(|_, e| Self::fresh(e));
             if self.cache.len() >= ALLOWANCE_CACHE_MAX {
@@ -238,7 +237,7 @@ impl ChainHoldings {
         self.cache.insert(wallet.clone(), (Instant::now(), answer));
     }
 
-    async fn fetch(&self, wallet: &Address) -> Result<AccountHoldings, String> {
+    async fn fetch(&self, wallet: &Address) -> Lookup {
         let owner: EvmAddress = wallet
             .as_str()
             .parse()
@@ -298,10 +297,14 @@ impl ChainHoldings {
         );
         let [names, lands, estate_lands, l1_mana] = l1.map_err(|fault| ("ethereum", fault))?;
         let l2_mana = l2.map_err(|fault| ("polygon", fault))?;
+        let lands = lands.saturating_add(estate_lands);
+        let mana_wei = l1_mana.saturating_add(l2_mana);
+        let wei = U256::from(1_000_000_000_000_000_000u64);
         Ok(AccountHoldings {
-            names,
-            lands: lands.saturating_add(estate_lands),
-            mana_wei: l1_mana.saturating_add(l2_mana),
+            allowance_bytes: allowance_bytes(names, lands, mana_wei),
+            names: names.saturating_to::<u64>(),
+            lands: lands.saturating_to::<u64>(),
+            mana: f64::from(mana_wei / wei) + f64::from(mana_wei % wei) / 1e18,
         })
     }
 
@@ -379,7 +382,7 @@ fn allowance_bytes(names: U256, lands: U256, mana_wei: U256) -> i64 {
 impl SpaceAllowance for ChainHoldings {
     async fn allowance_bytes(&self, wallet: &Address) -> Result<i64, String> {
         if let Some(answer) = self.cached(wallet) {
-            return answer.map(|h| h.allowance_bytes());
+            return answer.map(|h| h.allowance_bytes);
         }
         let _permit = tokio::time::timeout(ALLOWANCE_QUEUE_TIMEOUT, self.in_flight.acquire())
             .await
@@ -387,29 +390,58 @@ impl SpaceAllowance for ChainHoldings {
             .map_err(|_| "holdings closed".to_string())?;
         // A caller queued behind the same wallet's lookup reuses its answer.
         if let Some(answer) = self.cached(wallet) {
-            return answer.map(|h| h.allowance_bytes());
+            return answer.map(|h| h.allowance_bytes);
         }
         let answer = self.fetch(wallet).await;
         self.remember(wallet, answer.clone());
-        answer.map(|h| h.allowance_bytes())
+        answer.map(|h| h.allowance_bytes)
     }
 
     async fn allowance_bytes_if_idle(&self, wallet: &Address) -> Result<i64, String> {
         self.account_holdings_if_idle(wallet)
             .await
-            .map(|h| h.allowance_bytes())
+            .map(|h| h.allowance_bytes)
     }
 
     async fn account_holdings_if_idle(&self, wallet: &Address) -> Result<AccountHoldings, String> {
         if let Some(answer) = self.cached(wallet) {
             return answer;
         }
-        let _permit = self
-            .idle_in_flight
-            .try_acquire()
-            .map_err(|_| "holdings: too many lookups in flight".to_string())?;
+        // Stats and the breakdown start together in Creator Hub. Only a new
+        // wallet needs a slot. Never hold a map guard across a network await.
+        let lookup = match self.public_reads.entry(wallet.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(entry) => PublicRead::Join(entry.get().clone()),
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                if let Some(answer) = self.cached(wallet) {
+                    return answer;
+                }
+                let slot = self
+                    .idle_in_flight
+                    .try_acquire()
+                    .map_err(|_| "holdings: too many lookups in flight".to_string())?;
+                let (sender, receiver) = tokio::sync::watch::channel(None);
+                entry.insert(receiver);
+                PublicRead::Start(slot, sender)
+            }
+        };
+        let (_permit, sender) = match lookup {
+            PublicRead::Start(slot, sender) => (slot, sender),
+            PublicRead::Join(mut pending) => {
+                return pending
+                    .wait_for(Option::is_some)
+                    .await
+                    .ok()
+                    .and_then(|value| value.clone())
+                    .unwrap_or_else(|| Err("holdings: lookup cancelled".to_owned()));
+            }
+        };
+        let _pending = PendingRead {
+            reads: &self.public_reads,
+            wallet,
+        };
         let answer = self.fetch(wallet).await;
         self.remember(wallet, answer.clone());
+        sender.send_replace(Some(answer.clone()));
         answer
     }
 }
@@ -534,6 +566,15 @@ pub(super) mod tests {
         (holdings, l1, l2)
     }
 
+    pub(in crate::core) fn occupy_public_slots(
+        holdings: &ChainHoldings,
+    ) -> tokio::sync::SemaphorePermit<'_> {
+        holdings
+            .idle_in_flight
+            .try_acquire_many(ALLOWANCE_IDLE_MAX_IN_FLIGHT as u32)
+            .unwrap()
+    }
+
     pub(in crate::core) async fn name_and_mana_only() -> ChainHoldings {
         let (holdings, l1, l2) = chains().await;
         let c = contracts();
@@ -567,10 +608,9 @@ pub(super) mod tests {
             Ok((2 + 3 + 4 + 1) * 100 * MIB)
         );
         let snapshot = holdings.account_holdings_if_idle(&wallet()).await.unwrap();
-        let data = snapshot.response(wallet().as_str());
-        assert_eq!(data["ownedLands"], 7);
-        assert_eq!(data["ownedNames"], 2);
-        assert_eq!(data["spaceAllowance"], 1000);
+        assert_eq!(snapshot.lands, 7);
+        assert_eq!(snapshot.names, 2);
+        assert_eq!(snapshot.allowance_bytes, 1000 * MIB);
         assert_eq!((l1.requests(), l2.requests()), (1, 1));
     }
 
@@ -684,6 +724,54 @@ pub(super) mod tests {
         let err = holdings.allowance_bytes(&wallet()).await.unwrap_err();
         assert!(err.contains("in flight"), "{err}");
         assert_eq!(l1.requests(), 0);
+    }
+
+    #[tokio::test]
+    async fn parallel_public_reads_share_the_last_slot_and_one_request_per_chain() {
+        let (holdings, l1, l2) = chains().await;
+        let _other = holdings.idle_in_flight.try_acquire().unwrap();
+        let owner = wallet();
+        let (stats, breakdown) = tokio::join!(
+            holdings.allowance_bytes_if_idle(&owner),
+            holdings.account_holdings_if_idle(&owner),
+        );
+        assert_eq!(stats.unwrap(), breakdown.unwrap().allowance_bytes);
+        assert_eq!((l1.requests(), l2.requests()), (1, 1));
+        assert!(holdings.public_reads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn both_public_reads_receive_the_same_rpc_failure() {
+        let (holdings, l1, l2) = chains().await;
+        l1.values
+            .lock()
+            .unwrap()
+            .remove(&(contracts().estate, ESTATE));
+        let owner = wallet();
+        let (breakdown, stats) = tokio::join!(
+            holdings.account_holdings_if_idle(&owner),
+            holdings.allowance_bytes_if_idle(&owner),
+        );
+        let error = breakdown.unwrap_err();
+        assert!(error.contains("reverted"));
+        assert_eq!(stats.unwrap_err(), error);
+        assert_eq!((l1.requests(), l2.requests()), (1, 1));
+        assert!(holdings.public_reads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_read_wakes_followers_and_releases_the_slot() {
+        let (holdings, _, _) = chains().await;
+        let owner = wallet();
+        let mut follower = Box::pin(holdings.allowance_bytes_if_idle(&owner));
+        {
+            let mut leader = Box::pin(holdings.account_holdings_if_idle(&owner));
+            assert!(futures::poll!(&mut leader).is_pending());
+            assert!(futures::poll!(&mut follower).is_pending());
+        }
+        assert!(follower.await.unwrap_err().contains("cancelled"));
+        assert!(holdings.public_reads.is_empty());
+        assert_eq!(holdings.allowance_bytes_if_idle(&owner).await, Ok(0));
     }
 
     #[tokio::test]

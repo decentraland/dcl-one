@@ -20,12 +20,13 @@ describe('World storage allowance', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('reads the breakdown from the configured Worlds server in dcl-one', async () => {
+    expect(environment.DCL_NAME_STATS_URL).toBe(environment.WORLDS_CONTENT_SERVER_URL);
     const request = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: account }) });
     vi.stubGlobal('fetch', request);
 
     expect(await new Account().fetchAccountHoldings(account.owner)).toEqual(account);
     expect(request).toHaveBeenCalledWith(
-      `${environment.WORLDS_CONTENT_SERVER_URL}/account-holdings/${account.owner}`,
+      `${environment.DCL_NAME_STATS_URL}/account-holdings/${account.owner}`,
       {
         method: 'POST',
       },

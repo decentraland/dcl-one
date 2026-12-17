@@ -42,9 +42,12 @@ A difference not listed here is a gap, not a decision.
   keeps existing blocks. An answered allowance is reused for 60 seconds and
   a failed lookup for 15 seconds. At most 8 publish and `/limits` lookups
   run at once, and one that waits over 5 seconds for a slot answers 503;
-  the two public wallet reads share 2 separate slots. When both are busy,
-  wallet stats reports the per-scene caps. The 12-hourly quota pass evaluates
-  both the stored owner and the live holder of each DCL NAME world.
+  the two public wallet reads share 2 separate slots. Concurrent requests
+  for the same wallet share one lookup and its result, even when the other
+  slot is busy. When both slots serve other wallets and the requested wallet
+  is uncached, wallet stats reports the per-scene caps. The 12-hourly quota
+  pass evaluates both the stored owner and the live holder of each DCL
+  NAME world.
   A publish credits back only the replaced scenes of a world charged to
   the same owner.
 - **Creator Hub storage breakdown.** In the dcl-one environment, Creator Hub

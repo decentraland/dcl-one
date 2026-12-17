@@ -7373,9 +7373,12 @@ async fn creator_hub_reads_storage_contributions_without_land_or_world_writes() 
     // A byte cap by itself cannot supply a breakdown.
     expect(&f.app, Case::new("post", &path), 503).await;
     drop(f.app);
-    let holdings = super::holdings::tests::name_and_mana_only().await;
-    Arc::get_mut(&mut f.state).unwrap().allowance = Arc::new(holdings);
+    let holdings = Arc::new(super::holdings::tests::name_and_mana_only().await);
+    Arc::get_mut(&mut f.state).unwrap().allowance = holdings.clone();
     let app = crate::writes::guard(router(f.state.clone()), false);
+    let busy = super::holdings::tests::occupy_public_slots(&holdings);
+    expect(&app, Case::new("post", &path), 503).await;
+    drop(busy);
     let body = expect(&app, Case::new("post", &path), 200).await;
     assert_eq!(
         body,

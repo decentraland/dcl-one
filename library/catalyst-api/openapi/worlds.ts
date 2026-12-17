@@ -1349,6 +1349,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         data: {
+                            /** @description LAND parcels, including parcels held in estates. */
                             ownedLands: number;
                             ownedMana: number;
                             ownedNames: number;

@@ -112,6 +112,27 @@ pub struct WalletStats {
     pub blocked_since: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "worlds/"))]
+pub struct AccountHoldingsResponse {
+    pub data: StorageContributions,
+}
+
+/// Storage allowance in MiB. LAND includes parcels held in estates.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "worlds/"))]
+pub struct StorageContributions {
+    pub owner: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub owned_lands: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub owned_names: u64,
+    pub owned_mana: f64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub space_allowance: i64,
+}
+
 fn wallet_address(wallet: &str) -> Result<Address, ApiError> {
     Some(wallet)
         .filter(|w| is_eth_address(w))
@@ -128,16 +149,22 @@ fn wallet_address(wallet: &str) -> Result<Address, ApiError> {
 pub async fn account_holdings(
     State(state): State<SharedState>,
     Path(wallet): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<AccountHoldingsResponse>, ApiError> {
     let address = wallet_address(&wallet)?;
     let holdings = state
         .allowance
         .account_holdings_if_idle(&address)
         .await
         .map_err(|_| ApiError::service_unavailable("Account holdings unavailable"))?;
-    Ok(Json(
-        serde_json::json!({ "data": holdings.response(&wallet) }),
-    ))
+    Ok(Json(AccountHoldingsResponse {
+        data: StorageContributions {
+            owner: wallet,
+            owned_lands: holdings.lands,
+            owned_names: holdings.names,
+            owned_mana: holdings.mana,
+            space_allowance: holdings.allowance_bytes / quota::MIB,
+        },
+    }))
 }
 
 /// GET /wallet/{wallet}/stats
