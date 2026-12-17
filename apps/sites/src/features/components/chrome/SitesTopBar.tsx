@@ -54,6 +54,7 @@ import {
 import { useMarketplaceHere } from "@/data/lib/shop/marketplace-access";
 import { sitesNavigationLabel } from "./sites-navigation-copy";
 import { navProfileCopy } from "./nav-profile-copy";
+import { NOTIFICATION_PAGE_LIMIT } from "@/data/lib/chrome";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
 
@@ -312,6 +313,7 @@ export default function SitesTopBar({
       presentation="popover"
       onClose={() => setNotificationOwner(null)}
       onRetry={() => void notifications.refetch()}
+      pageLimit={NOTIFICATION_PAGE_LIMIT}
       onMarkRead={ready && auth.markNotificationsRead ? read.mutate : undefined}
       markingRead={read.isPending}
       readFailed={read.isError && rows?.some((row) => !row.read && read.variables.includes(row.id))}
@@ -396,8 +398,8 @@ export default function SitesTopBar({
           <ProfileNetwork provider={provider} label={walletNetwork} ethereum={ethereum} polygon={polygon} />
         ) : undefined}
         onAccountMenuOpenChange={setProfileOpen}
-        labels={rows?.length === 50
-          ? { ...labels, unreadNotifications: (count) => `Notifications, ${count} unread in the latest 50` }
+        labels={rows?.length === NOTIFICATION_PAGE_LIMIT
+          ? { ...labels, unreadNotifications: (count) => `Notifications, ${count} unread in the latest ${NOTIFICATION_PAGE_LIMIT}` }
           : labels}
         locale={locale}
         mobileSecondaryNavigation={

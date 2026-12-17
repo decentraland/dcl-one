@@ -1,6 +1,8 @@
 import { queryOptions } from "@tanstack/react-query";
 import { parseNotificationsLoose } from "@web-core/notifications/notificationsView";
 
+export const NOTIFICATION_PAGE_LIMIT = 50;
+
 export type ChromeNotificationsFetcher = (
   signal?: AbortSignal,
 ) => Promise<unknown>;

@@ -21261,11 +21261,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "95514235ca2326441674c0278e3027ac55f3d1ec628e602b096580b3566ea1ad"
+      "sha256": "282db14a9a29deb86c06a45d8b3554b949cd51a6e12d3ea6a7f75ea9e32d4a4c"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "ca32625801471b4e2e4624549445203998f132b34ca665d8299b20ac26f9387f"
+      "sha256": "d1db7be12f5a95804d762f1170e77cad2839b5edb445d6948dfc01c58d4f2ee5"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -77821,6 +77821,21 @@
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/assets/notifications-empty.webp",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "test:runtime"
     },
     {

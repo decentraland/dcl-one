@@ -188,35 +188,15 @@ a.row:focus-visible {
   content: '';
 }
 
-.action,
-.read {
-  border: 0;
-  background: transparent;
-  color: var(--dcl-text-primary);
-  font: inherit;
-  cursor: pointer;
-  border-radius: var(--dcl-radius-md);
-}
 .action {
   padding: var(--dcl-space-8);
-  font-size: 13px;
+  font-size: var(--dcl-font-size-button-sm);
   font-weight: 600;
+  color: var(--dcl-text-primary);
+}
+.action [data-button-label] {
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-.action:hover,
-.read:hover {
-  background: var(--dcl-transparencies-white-10);
-}
-.action:focus-visible,
-.read:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: -2px;
-}
-.action:disabled,
-.read:disabled {
-  opacity: 0.6;
-  cursor: wait;
 }
 .list li:has(.read) {
   display: grid;
@@ -226,20 +206,14 @@ a.row:focus-visible {
 .list li:has(.read) .row::after {
   content: none;
 }
-.read {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-}
-.read::before {
-  content: '';
+.read [data-button-label] {
+  display: block;
   border-radius: 50%;
   width: var(--dcl-space-8);
   height: var(--dcl-space-8);
   background: var(--dcl-action-primary);
 }
-.read:is(:hover, :focus-visible)::before {
+.read:is(:hover, :focus-visible) [data-button-label] {
   background: transparent;
   width: 6px;
   height: 12px;
@@ -250,6 +224,6 @@ a.row:focus-visible {
 }
 .limit {
   text-align: center;
-  font-size: 13px;
+  font-size: var(--dcl-font-size-button-sm);
   margin: var(--dcl-space-16) 0 0;
 }

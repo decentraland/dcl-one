@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, type ComponentType } from 'react
 import { EventEntry, eventEntryBadge } from '../../../components/EventEntry/EventEntry'
 import { NotificationsPanel } from '../../../components/NotificationsPanel/NotificationsPanel'
 import { useMobileDialogMotion } from '../../../components/Modal/useMobileDialogMotion'
+import { Button } from '../../../components/Button/Button'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import type { NavBarLinkProps } from '../../../components/NavBar/NavBar'
 import styles from './SitesNotificationsDialog.module.css'
@@ -33,6 +34,7 @@ export default function SitesNotificationsDialog({
   onMarkRead,
   markingRead,
   readFailed,
+  pageLimit,
   presentation = 'modal',
   state,
   rows,
@@ -43,11 +45,13 @@ export default function SitesNotificationsDialog({
   onMarkRead?: ((ids: string[]) => void) | undefined
   markingRead?: boolean
   readFailed?: boolean
+  pageLimit?: number
   presentation?: 'modal' | 'popover'
   state: 'loading' | 'error' | 'ready'
   rows: Row[]
   Link: ComponentType<NavBarLinkProps>
 }) {
+  const atLimit = pageLimit !== undefined && rows.length === pageLimit
   const unread = rows.filter((row) => row.unread)
   const ref = useRef<HTMLDialogElement>(null)
   const openerRef = useRef<HTMLElement | null>(null)
@@ -192,14 +196,14 @@ export default function SitesNotificationsDialog({
         actions={
           <>
             {onMarkRead && unread.length > 0 && (
-              <button
-                type="button"
+              <Button
+                variant="inline"
                 className={styles.action}
                 disabled={markingRead}
                 onClick={() => onMarkRead(unread.map((row) => row.id))}
               >
-                {rows.length === 50 ? `Mark ${unread.length} read` : 'Mark all read'}
-              </button>
+                {atLimit ? `Mark ${unread.length} read` : 'Mark all read'}
+              </Button>
             )}
             <CloseButton
               variant="filled"
@@ -214,7 +218,7 @@ export default function SitesNotificationsDialog({
           </>
         }
       >
-        {readFailed && (
+        {readFailed && state !== 'error' && (
           <p role="alert" className={styles.status}>
             Couldn’t mark notifications as read. Try again.
           </p>
@@ -225,16 +229,19 @@ export default function SitesNotificationsDialog({
           </p>
         ) : null}
         {state === 'error' ? (
-          <p className={styles.status} role="alert">
-            {rows.length > 0
-              ? 'Couldn’t refresh notifications. Showing previous notifications.'
-              : 'Couldn’t load notifications.'}
+          <div className={styles.status}>
+            <span role="alert">
+              {readFailed && 'Couldn’t mark notifications as read. '}
+              {rows.length > 0
+                ? 'Couldn’t refresh notifications. Showing previous notifications.'
+                : 'Couldn’t load notifications.'}
+            </span>
             {onRetry && (
-              <button type="button" className={styles.action} onClick={onRetry}>
+              <Button variant="inline" className={styles.action} onClick={onRetry}>
                 Retry
-              </button>
+              </Button>
             )}
-          </p>
+          </div>
         ) : null}
         {state === 'ready' && rows.length === 0 ? (
           <div className={styles.empty}>
@@ -256,13 +263,15 @@ export default function SitesNotificationsDialog({
           <ul className={styles.list}>
             {rows.map((row) => {
               const openRow = () => {
-                if (row.unread) onMarkRead?.([row.id])
+                if (row.unread && !markingRead) onMarkRead?.([row.id])
                 onClose()
               }
               const readAction =
                 row.unread && onMarkRead ? (
-                  <button
-                    type="button"
+                  <Button
+                    variant="text"
+                    size="md"
+                    iconOnly
                     className={styles.read}
                     disabled={markingRead}
                     aria-label={`Mark as read: ${row.title}`}
@@ -344,7 +353,7 @@ export default function SitesNotificationsDialog({
             })}
           </ul>
         ) : null}
-        {rows.length === 50 && <p className={styles.limit}>Showing your latest 50 notifications</p>}
+        {atLimit && <p className={styles.limit}>Showing your latest {pageLimit} notifications</p>}
       </NotificationsPanel>
     </dialog>
   )

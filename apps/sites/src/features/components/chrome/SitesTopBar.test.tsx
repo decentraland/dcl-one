@@ -1457,6 +1457,46 @@ describe("the shared Sites inbox", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("keeps a failed bulk write visible after opening a link while it was pending", async () => {
+    const user = userEvent.setup();
+    const rows = notices(2);
+    const auth = accountWith(rows);
+    auth.fetchNotifications.mockResolvedValue({
+      notifications: rows.map(row => ({ ...row, metadata: { ...row.metadata, link: "/shop" } })),
+    });
+    let fail!: (error: Error) => void;
+    auth.markNotificationsRead.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    render(<Host auth={auth} />);
+    const bell = await screen.findByRole("button", { name: /2 unread/ });
+    await user.click(bell);
+    await user.click(screen.getByText("Mark all read"));
+    await user.click(screen.getByRole("link", { name: /Announcement 1/ }));
+    expect(auth.markNotificationsRead).toHaveBeenCalledOnce();
+    await act(async () => fail(new Error("offline")));
+    await user.click(bell);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t mark");
+  });
+
+  it("cancels a stale refresh on read confirmation and fetches the latest rows", async () => {
+    const user = userEvent.setup();
+    const rows = notices(2);
+    const auth = accountWith(rows.slice(0, 1));
+    const fetchNotifications = vi.fn<(signal?: AbortSignal) => Promise<unknown>>()
+      .mockResolvedValueOnce({ notifications: [rows[0]] })
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue({ notifications: [rows[1], { ...rows[0], read: true }] });
+    render(<Host auth={{ ...auth, fetchNotifications }} />);
+    await user.click(await screen.findByRole("button", { name: /1 unread/ }));
+    await waitFor(() => expect(fetchNotifications).toHaveBeenCalledTimes(2));
+    const stale = fetchNotifications.mock.calls[1][0];
+    expect(stale?.aborted).toBe(false);
+    await user.click(screen.getByText("Mark all read"));
+    await screen.findByText("Announcement 2");
+    expect(stale?.aborted).toBe(true);
+    expect(screen.queryByRole("button", { name: "Mark as read: Announcement 1" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark as read: Announcement 2" })).toBeTruthy();
+  });
+
   it("marks the returned page only and leaves a new arrival unread", async () => {
     const user = userEvent.setup();
     const rows = notices(51);

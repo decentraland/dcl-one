@@ -88,6 +88,7 @@ function Fixture() {
               presentation="popover"
               onClose={() => setOpen(false)}
               state={failed ? "error" : "ready"}
+              pageLimit={50}
               rows={items}
               onRetry={() => setFailed(false)}
               onMarkRead={(ids) => setRead(previous => [...previous, ...ids])}

@@ -8,6 +8,7 @@ import { useAuth } from "@/data/lib/auth/index";
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { useProfileIdentity } from "@/data/lib/auth/use-profile-name";
 import { watchBrowserWalletAccount } from "@/data/lib/auth/wallet-account-switch";
+import { NOTIFICATION_PAGE_LIMIT } from "@/data/lib/chrome";
 import { NOTIFICATIONS_PREFIX } from "@/data/lib/catalyst/bases";
 import { MarkReadResponseSchema } from "@/data/lib/catalyst/generated-schemas/notifications";
 import { catalystBase } from "@/data/lib/catalyst/client";
@@ -53,7 +54,7 @@ export default function ChromeAuthBridge({ children }: { children: ReactNode }) 
   const { name, avatarUrl, avatarColor, bodyUrl } = useProfileIdentity(effAddress || null, effSignedIn);
 
   const fetchNotifications = useCallback(async (signal?: AbortSignal): Promise<unknown> => {
-    const res = await signedFetch(`${catalystBase()}${NOTIFICATIONS_PREFIX}/notifications?limit=50`, {
+    const res = await signedFetch(`${catalystBase()}${NOTIFICATIONS_PREFIX}/notifications?limit=${NOTIFICATION_PAGE_LIMIT}`, {
       headers: { accept: "application/json" },
       signal,
     });

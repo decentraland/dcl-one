@@ -16,6 +16,7 @@ export function useChromeNotifications(
     enabled: !!account && !!fetcher,
     staleTime: 30_000,
     refetchInterval: 60_000,
+    // Returning from another tab can follow a wallet action even if the last poll was recent.
     refetchOnWindowFocus: "always",
   });
   const read = useMutation({
