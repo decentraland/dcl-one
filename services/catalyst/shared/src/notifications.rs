@@ -257,7 +257,8 @@ where
         .map(|(n, _)| n)
 }
 
-/// Social's event notices only.
+/// Social's event notices only. Other producers use [`queue_notifications`]
+/// for standard delivery or [`insert_in_app_notifications`] for inbox only.
 /// Event delivery opts into in-app preferences without silently changing the
 /// established behavior of other producers. Hidden rows are already read so
 /// they never enter the bell's partial unread index; email remains independent.

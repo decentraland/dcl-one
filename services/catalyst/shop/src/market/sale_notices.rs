@@ -1208,6 +1208,23 @@ mod tests {
             1,
             "the moved transaction is not announced twice"
         );
+
+        // An acceptor other than the indexed creator cannot establish an item sale.
+        let sales_before = stored(&pool, KIND_ITEM_SOLD).await;
+        traded(&pool, 121, 0, BUYER, SELLER, price(), item()).await;
+        publish(&pool, INDEXER_TRADE_EVENTS, 121).await;
+        assert_eq!(
+            run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
+            1
+        );
+        assert_eq!(stored(&pool, KIND_ITEM_SOLD).await, sales_before);
+        assert!(
+            stored(&pool, KIND_BID_ACCEPTED)
+                .await
+                .iter()
+                .any(|(wallet, meta)| wallet == BUYER && meta["seller"] == SELLER)
+        );
+
         let names: Vec<String> =
             sqlx::query_scalar("SELECT producer FROM shop.notification_cursor")
                 .fetch_all(&pool)
