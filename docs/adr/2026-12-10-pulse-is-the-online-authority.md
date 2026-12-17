@@ -1,6 +1,6 @@
 # Pulse is the online authority
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-10
 - Supersedes in part: [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md), for its heartbeat population and the observation and producer feeds that fill it. The same statistics stream stays and now carries native members.
 - Supersedes in part: [World presence counts as online](2026-11-21-world-presence-counts-as-online.md), for the topology union that decides social presence: its World LiveKit leg and its Genesis island leg.

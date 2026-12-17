@@ -270,12 +270,19 @@ fn samples(
         .collect();
     for lease in held {
         if !matched.contains(&lease.acquisition) {
+            let (state, progress) = match jobs.nested_lease_parent(&lease.name) {
+                Some(parent) => ("handler", format!("nested lease held by {parent}")),
+                None => (
+                    "unregistered",
+                    "lease sampled without a matching registry entry".into(),
+                ),
+            };
             samples.push(JobSample {
                 detail_sampled_at: Some(sampled_at),
                 name: bounded_text(&lease.name, 128),
-                state: "unregistered".into(),
+                state: state.into(),
                 uptime_secs: 0,
-                progress: Some("lease sampled without a matching registry entry".into()),
+                progress: Some(bounded_text(&progress, 384)),
                 last_error: None,
                 passes: 0,
                 fleet_wide: true,
@@ -746,6 +753,54 @@ mod tests {
             assert_eq!(handler.job.passes, 1);
             assert_eq!(handler.lease_observation, "held");
         }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn nested_lease_reports_its_parent_only_while_held() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default());
+        jobs.register_nested_lease("catalogue", "repair");
+        let leases = jobs.leases().unwrap();
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let signal = ready.clone();
+        jobs.spawn_leased("catalogue", move |ctx| {
+            signal.notify_one();
+            async move {
+                ctx.cancel.cancelled().await;
+                Ok(())
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), ready.notified())
+            .await
+            .unwrap();
+        let repair = leases.try_acquire("repair").await.unwrap().unwrap();
+        let id = Uuid::new_v4();
+        publish(&pool, &jobs, id, "replica").await.unwrap();
+        let report = read(&pool).await.unwrap();
+        let child = report
+            .jobs
+            .iter()
+            .find(|row| row.job.name == "repair")
+            .unwrap();
+        assert_eq!(child.job.state, "handler");
+        assert_eq!(
+            child.job.progress.as_deref(),
+            Some("nested lease held by catalogue")
+        );
+        assert_eq!(child.lease_observation, "held");
+        repair.release().await;
+        publish(&pool, &jobs, id, "replica").await.unwrap();
+        let report = read(&pool).await.unwrap();
+        assert!(!report.jobs.iter().any(|row| row.job.name == "repair"));
+        assert!(
+            report
+                .jobs
+                .iter()
+                .any(|row| row.job.name == "catalogue" && row.lease_observation == "held")
+        );
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 

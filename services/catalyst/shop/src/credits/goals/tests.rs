@@ -643,6 +643,56 @@ async fn a_credits_trial_signs_no_goal_credit_even_for_its_buyers() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn trial_publication_records_terminal_outcomes_and_keeps_the_scan_for_old_events() {
+    let Some(db) = OwnDatabase::create("trial_inline_photos").await else {
+        return;
+    };
+    let trial = trial_state(db.pool.clone());
+    let normal = fixture_state(db.pool.clone(), true);
+    assert!(!can_skip_photo_scan(&normal, true).await);
+    assert!(!can_skip_photo_scan(&trial, false).await);
+    assert!(can_skip_photo_scan(&trial, true).await);
+
+    async fn publish(pool: &sqlx::PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let event = photo(&mut *tx, OWNER).await;
+        let (id, created): (Uuid, chrono::DateTime<chrono::Utc>) =
+            sqlx::query_as("SELECT photo_id, created_at FROM camera_reel.photo_events WHERE id=$1")
+                .bind(event)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        record_trial_photo(&mut tx, id, event, OWNER.into(), created.naive_utc())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    publish(&db.pool).await;
+
+    seed(&db.pool, 1, "1000000000000000000", "1000000000000000000000").await;
+    publish(&db.pool).await;
+    assert!(can_skip_photo_scan(&trial, true).await);
+    assert_eq!(process_batch(&normal, 10).await.unwrap(), 0);
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM credits.goal_grants").await,
+        0
+    );
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM credits.goal_progress").await,
+        0
+    );
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts WHERE outcome='no-season' AND season_id IS NULL AND week_id IS NULL AND ordinal IS NULL").await, 1);
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts WHERE outcome='disabled' AND season_id=1 AND week_id IS NOT NULL AND ordinal IS NULL").await, 1);
+
+    // A publisher from the previous release committed without a receipt.
+    photo(&db.pool, OWNER).await;
+    assert!(!can_skip_photo_scan(&trial, true).await);
+    assert_eq!(process_batch(&trial, 10).await.unwrap(), 1);
+    assert!(can_skip_photo_scan(&trial, true).await);
+    db.drop().await;
+}
+
 /// A grant signed before the trial reaches its wallet only when claimed: a wallet outside the
 /// trial's buyers completed the goal before the trial, and claims during it.
 #[tokio::test]
