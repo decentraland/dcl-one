@@ -3,7 +3,7 @@
 //! ownership-controlled positions stay local. Every decoded authenticated position
 //! and disconnect separately enters the statistics observation queue. Pulse alone
 //! owns statistics; read-only HTTP views use its complete snapshots on the same bus.
-//! Social retains the independent topology subscription. Gatekeeper alone holds
+//! Social reads online status from the population view. Gatekeeper alone holds
 //! LiveKit credentials and validates room authority at every credential boundary.
 
 pub mod auth;
@@ -122,6 +122,7 @@ pub async fn build_state_for_role(
     );
 
     let statistics = Arc::new(crate::stats::Reader::default());
+    let population = statistics.population();
     let statistics_subscription = statistics.subscribe(gatekeeper.bus.as_ref());
     let observations = observations::Observations::new(gatekeeper.bus.clone(), jobs);
     let state = Arc::new(AppStateInner {
@@ -152,7 +153,7 @@ pub async fn build_state_for_role(
         settings,
         enforcement,
         registry,
-        feed: Arc::new(FeedCache::default()),
+        feed: Arc::new(FeedCache::new(population)),
         outbox: Outbox::new(Arc::clone(&gatekeeper.bus)),
         gatekeeper,
         challenges,
@@ -162,7 +163,7 @@ pub async fn build_state_for_role(
         deny_list,
         primary,
         logins: match logins {
-            Some(recorder) if primary => logins::LoginCredits::start(recorder, jobs),
+            Some(recorder) if primary => logins::LoginCredits::start(recorder),
             _ => logins::LoginCredits::disabled(),
         },
     });
@@ -395,7 +396,7 @@ mod tests {
             assert!(registered("archipelago-feed"));
             assert!(registered("archipelago-metrics"));
             assert_eq!(registered("archipelago-ban-sweep"), primary);
-            assert_eq!(registered("archipelago-login-credits"), primary && writes);
+            assert!(!registered("archipelago-login-credits"));
 
             state.logins.credit("wallet", "challenge");
             let deadline = std::time::Duration::from_secs(2);
@@ -408,6 +409,10 @@ mod tests {
                 .await
                 .expect("login was not credited");
             }
+            tokio::time::timeout(deadline, state.logins.shutdown())
+                .await
+                .unwrap();
+            state.logins.credit("wallet", "after-drain");
             assert!(jobs.shutdown(deadline).await.is_empty());
             assert_eq!(
                 recorder.0.lock().unwrap().len(),

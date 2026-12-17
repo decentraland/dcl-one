@@ -568,11 +568,16 @@ impl ExploreState {
             let cfg = PeriodicCfg::every(Duration::from_secs(300))
                 .with_jitter(Duration::from_secs(30))
                 .with_error_backoff(Duration::from_secs(900));
-            jobs.spawn_periodic_leased("explore-nonce-sweep", cfg, move |_ctx| {
+            jobs.register_expiry("explore-nonce-sweep", cfg, move |ctx| {
                 let pool = pool.clone();
                 async move {
-                    catalyst_fed::sweep_nonces(&pool, fed::NONCES, chrono::Utc::now().timestamp())
-                        .await?;
+                    let deleted = catalyst_fed::sweep_nonces(
+                        &pool,
+                        fed::NONCES,
+                        chrono::Utc::now().timestamp(),
+                    )
+                    .await?;
+                    ctx.progress(format!("{deleted} expired nonces deleted"));
                     Ok(())
                 }
             });
@@ -589,7 +594,6 @@ impl ExploreState {
                 self.storage.clone(),
                 places::ingestion_notices::Notices::configured(&self.settings),
             );
-            places::poi::spawn_job(jobs, self.pool.clone());
         }
         if let Some(source) = self.settings.places_upstream.clone() {
             let (client, pool, interval) = (
@@ -1177,6 +1181,9 @@ pub fn router(state: SharedState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             copies::gate,
+        ))
+        .layer(axum::middleware::from_fn(
+            places::live::population_state_header,
         ))
         .layer(axum::middleware::from_fn(created_status))
         .layer(axum::middleware::from_fn(
@@ -2115,7 +2122,7 @@ mod tests {
         );
         assert_eq!(
             h["access-control-expose-headers"],
-            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma"
+            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma,X-Population-State"
         );
         let (_, h, _) = send(
             &app,

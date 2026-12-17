@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadHomeLive } from "./home.server";
+import { loadHomeLive, resetHomeLive } from "./home.server";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  resetHomeLive();
+});
 
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -20,6 +23,43 @@ function hang(signals: AbortSignal[], init?: RequestInit): Promise<Response> {
 }
 
 describe("Home Live Now read", () => {
+  it.each([
+    { count: 1, expected: ["live-0", "genesis-plaza"] },
+    { count: 4, expected: ["live-0", "live-1", "live-2"] },
+  ])("shows up to three cards for $count live events without occupied scenes", async ({ count, expected }) => {
+    const data = Array.from({ length: count }, (_, i) => ({ id: "live-" + i, name: "Event " + i, x: i, y: 1 }));
+    const fetchImpl: typeof fetch = async (url) => json(String(url).includes("/v1/events") ? { data } : []);
+    const result = await loadHomeLive({ base: "https://node.example", fetchImpl, includeQuiet: true });
+    expect(result.cards.map((card) => card.id)).toEqual(expected);
+    expect(result.cards.filter((card) => !card.place).every((card) => card.users === undefined)).toBe(true);
+  });
+
+  it("keeps quiet scenes out of the default cache when the override loads first", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      const path = String(url);
+      if (path.includes("/hot-scenes")) {
+        return json([{
+          id: "quiet",
+          name: "Quiet",
+          baseCoords: [1, 2],
+          usersTotalCount: 1,
+          parcels: [[1, 2]],
+        }]);
+      }
+      return json(path.includes("/v1/events") ? { data: [] } : []);
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    try {
+      const all = await loadHomeLive({ includeQuiet: true });
+      expect(all.cards.map((card) => card.title)).toEqual(["Quiet", "Genesis Plaza"]);
+      const regular = await loadHomeLive();
+      expect(regular.cards.map((card) => card.title)).toEqual(["Genesis Plaza"]);
+      expect(await loadHomeLive({ includeQuiet: true })).toBe(all);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("aborts a node that does not answer at the 2 s deadline and renders without cards", async () => {
     vi.useFakeTimers();
     const signals: AbortSignal[] = [];

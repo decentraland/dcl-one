@@ -733,7 +733,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         changes = jobs()['changes']
         self.assertIn('run: python3 tooling/dev-ci.py\n', changes)
-        self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha }}', changes)
+        self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
         self.assertIn('app: [sites, play]', web)

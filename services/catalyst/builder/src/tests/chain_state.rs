@@ -1119,8 +1119,14 @@ async fn a_standard_collection_this_node_published_waits_in_the_committees_queue
         .execute(&pool)
         .await
         .unwrap();
+        item(&mut conn, c.id, false).await;
         queued.push(c.id.to_string());
     }
+    queued.sort();
+    let mut conn = pool.acquire().await.unwrap();
+    let draft = builder_collection(&mut conn, false, None).await;
+    item(&mut conn, draft.id, false).await;
+    drop(conn);
     let fake = super::support::FakeCommittee::with(&[&member]);
     fake.publish(&pool).await;
     let committee = super::support::index_without_subgraphs().await;
@@ -1129,28 +1135,35 @@ async fn a_standard_collection_this_node_published_waits_in_the_committees_queue
         state.limits = crate::limits::Limits::unbounded();
     })
     .await;
-    for status in ["to_review", "pending"] {
-        let (code, body, _) = super::limits::send(
-            &app,
-            &super::limits::Call {
-                key: Some(OWNER_KEY),
-                ..super::limits::Call::get(format!(
-                    "/v1/collections?status={status}&page=1&limit=50"
-                ))
-            },
-        )
-        .await;
-        assert_eq!(code, 200, "{status}: {body}");
+    let call = |path: &str| super::limits::Call {
+        key: Some(OWNER_KEY),
+        ..super::limits::Call::get(path.to_string())
+    };
+    for (path, rows, id) in [
+        (
+            "/v1/collections?status=to_review&page=1&limit=50",
+            "/data/results",
+            "id",
+        ),
+        (
+            "/v1/collections?status=pending&page=1&limit=50",
+            "/data/results",
+            "id",
+        ),
+        ("/v1/collections", "/data", "id"),
+        ("/v1/items", "/data", "collection_id"),
+    ] {
+        let (code, body, _) = super::limits::send(&app, &call(path)).await;
+        assert_eq!(code, 200, "{path}: {body}");
         let listed: Value = serde_json::from_str(&body).unwrap();
-        let mut ids: Vec<String> = listed["data"]["results"]
-            .as_array()
+        let mut ids: Vec<&str> = listed
+            .pointer(rows)
+            .and_then(Value::as_array)
             .unwrap()
             .iter()
-            .map(|c| c["id"].as_str().unwrap().to_string())
+            .map(|row| row[id].as_str().unwrap())
             .collect();
-        ids.sort();
-        let mut expected = queued.clone();
-        expected.sort();
-        assert_eq!(ids, expected, "{status}");
+        ids.sort_unstable();
+        assert_eq!(ids, queued, "{path}");
     }
 }

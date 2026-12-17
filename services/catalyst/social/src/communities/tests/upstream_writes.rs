@@ -1315,20 +1315,8 @@ async fn a_started_room_carries_the_places_and_the_thumbnail() {
         voice,
     );
     ctx.set_communities(rig.state.clone());
-    {
-        use crate::comms::protocol::pulse::decentraland::kernel::comms::v3::{
-            IslandData, IslandStatusMessage,
-        };
-        use prost::Message as _;
-        let frame = IslandStatusMessage {
-            data: vec![IslandData {
-                peers: vec![member.address.to_string()],
-                ..Default::default()
-            }],
-        }
-        .encode_to_vec();
-        ctx.topology().receive(&frame).unwrap();
-    }
+    ctx.topology()
+        .set_members_for_tests([member.address.as_str()]);
     let mut to_member = ctx.pubsub().subscribe(member.address.as_str());
     crate::rpc::service::ops::start_community_voice_chat(
         &ctx,

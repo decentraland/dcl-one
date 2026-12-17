@@ -416,11 +416,11 @@ Data dependency: as in §1. For `collectionId`, as in §3.
 
 ### Request
 
-| Param | Upstream (decentraland/lamb2:src/controllers/handlers/wearables-catalog-handler.ts:26-76; decentraland/lamb2:src/logic/items-catalog.ts:14-43) | dcl-one (services/catalyst/shop/src/market/lambdas_catalog.rs:227-383, 875-955) | Verdict |
+| Param | Upstream (decentraland/lamb2:src/controllers/handlers/wearables-catalog-handler.ts:26-76; decentraland/lamb2:src/logic/items-catalog.ts:14-43) | dcl-one (services/catalyst/shop/src/market/lambdas_catalog.rs `wearables_query` and `parse_catalog_query`) | Verdict |
 |---|---|---|---|
 | `collectionId` | `getAll`, lowercased | `qs_get_array`, lowercased | MATCH |
 | `wearableId` | `getAll`, lowercased | Same | MATCH |
-| `textSearch` | `get`, lowercased; an empty string means absent; a value shorter than 3 (UTF-16 length) gives 400 `The text search must be at least 3 characters long` | Same message, but counts **chars** (lambdas_catalog.rs:353-357) | MATCH (P2 for astral characters) |
+| `textSearch` | Lowercase the first value and treat an empty string as absent. A nonempty search shorter than 3 UTF-16 code units returns 400 `The text search must be at least 3 characters long`. | `parse_catalog_query` checks the lowercased value in UTF-16 code units and returns the same error. See `catalogue_text_search_counts_utf16_code_units`. | MATCH |
 | No filter | 400 `You must use one of the filters: 'textSearch', 'collectionId' or 'wearableId'` | Same message. With `LAMBDAS_CATALOG_EXTENSIONS_ENABLED` (opt-in) any **extended** filter (`collectionType`, `category`, `rarity`, `name`) also satisfies the requirement (lambdas_catalog.rs `parse_catalog_query`) | MATCH by default (LI-22) |
 | More than 500 ids | 400 `You can't ask for more than 500 wearables` / `You can't filter for more than 500 collection ids` | Same | MATCH |
 | `limit` | `parseInt`; NaN, ≤0 or >500 give 500 (items-catalog.ts:88-97) | `parse_int_js`, same clamp (lambdas_catalog.rs `clamp_limit`) | MATCH (LI-26) |

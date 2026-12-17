@@ -43,7 +43,8 @@ export type EventsAction =
   | { type: 'failed'; query: EventsQuery }
   | { type: 'idle'; query: EventsQuery }
   | { type: 'attendingSent'; eventId: string }
-  | { type: 'attendingDone'; eventId: string; attending: boolean; failed: boolean }
+  | { type: 'attendingDone'; eventId: string }
+  | { type: 'attendingShown'; eventId: string; attending: boolean }
   | { type: 'places'; places: EventPlace[] }
   | { type: 'community'; events: EventData[]; append: boolean }
   | { type: 'reset' }
@@ -56,7 +57,11 @@ export function eventsReducer(store: EventsStore, action: EventsAction): EventsS
       return { ...store, queries: { ...store.queries, [action.query]: { status: 'loading', ids: action.query === 'lobby' ? store.queries.lobby.ids : [] } } }
     case 'loaded': {
       const byId = { ...store.byId }
-      for (const event of action.events) byId[event.id] = event
+      // a reminder still out keeps showing as the player set it, and counted, whatever the list says
+      for (const event of action.events) {
+        const shown = store.pending.includes(event.id) ? store.byId[event.id]?.attending : undefined
+        byId[event.id] = shown == null || shown === event.attending ? event : { ...event, attending: shown, total_attendees: Math.max(0, event.total_attendees + (shown ? 1 : -1)) }
+      }
       const read = new Set(action.events.map((e) => e.id))
       const remindedWhenRead = [...store.remindedWhenRead.filter((id) => !read.has(id)), ...action.events.filter((e) => e.attending).map((e) => e.id)]
       return { ...store, byId, remindedWhenRead, queries: { ...store.queries, [action.query]: { status: 'loaded', ids: action.events.map((e) => e.id) } } }
@@ -67,12 +72,14 @@ export function eventsReducer(store: EventsStore, action: EventsAction): EventsS
       return { ...store, queries: { ...store.queries, [action.query]: idle() } }
     case 'attendingSent':
       return store.pending.includes(action.eventId) ? store : { ...store, pending: [...store.pending, action.eventId] }
-    case 'attendingDone': {
-      const pending = store.pending.filter((id) => id !== action.eventId)
+    case 'attendingDone':
+      return { ...store, pending: store.pending.filter((id) => id !== action.eventId) }
+    // the reminder as the player last set it, shown before the service answers (and put back if it refuses)
+    case 'attendingShown': {
       const event = store.byId[action.eventId]
-      if (action.failed || event == null || event.attending === action.attending) return { ...store, pending }
+      if (event == null || event.attending === action.attending) return store
       const total_attendees = Math.max(0, event.total_attendees + (action.attending ? 1 : -1))
-      return { ...store, pending, byId: { ...store.byId, [event.id]: { ...event, attending: action.attending, total_attendees } } }
+      return { ...store, byId: { ...store.byId, [event.id]: { ...event, attending: action.attending, total_attendees } } }
     }
     case 'places': {
       const places = { ...store.places }

@@ -15,6 +15,42 @@ use crate::notifications::store::test_support::{fresh_address, private_pool};
 
 const BASE: &str = "https://cdn.example";
 
+#[tokio::test]
+async fn cancellation_keeps_the_current_batch_and_stops_before_the_next_source() {
+    let cancel = super::CancellationToken::new();
+    let mut calls = 0;
+    let result = super::drain(&cancel, 5, || {
+        calls += 1;
+        cancel.cancel();
+        std::future::ready(Ok((3, true)))
+    })
+    .await;
+    assert_eq!(calls, 1);
+    let skipped = super::drain(&cancel, 0, || async { panic!("unexpected batch") }).await;
+    let earlier = super::drain(&cancel, 5, || async { panic!("unexpected batch") }).await;
+    for (partial, expected) in [(result, Some(8)), (earlier, Some(5)), (skipped, None)] {
+        let error = partial.unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<super::DrainProgress>()
+                .map(|progress| progress.0),
+            expected
+        );
+        assert_eq!(
+            error.downcast::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::Interrupted
+        );
+    }
+    let cancel = super::CancellationToken::new();
+    let completed = super::drain(&cancel, 0, || {
+        cancel.cancel();
+        std::future::ready(Ok((3, false)))
+    })
+    .await
+    .unwrap();
+    assert_eq!(completed, 3);
+}
+
 fn pass(pool: &PgPool) -> Pass {
     Pass {
         pool: pool.clone(),

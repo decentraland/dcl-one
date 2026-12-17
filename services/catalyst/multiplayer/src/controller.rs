@@ -195,6 +195,7 @@ pub struct Controller {
     pub grace: chrono::Duration,
     pub tuning: Tuning,
     pub genesis: GenesisRoomRealm,
+    lifecycle: Option<crate::lifecycle::Lifecycle>,
     starting: Mutex<HashSet<String>>,
     /// Rooms with players and no pod, retried every pass until started or read empty.
     pending: Mutex<HashSet<Target>>,
@@ -235,6 +236,7 @@ impl Controller {
             grace: chrono::Duration::from_std(grace).unwrap_or(chrono::Duration::MAX),
             tuning: Tuning::default(),
             genesis: GenesisRoomRealm::default(),
+            lifecycle: None,
             starting: Mutex::default(),
             pending: Mutex::default(),
             crash_looping: Mutex::default(),
@@ -242,6 +244,23 @@ impl Controller {
             fresh: Mutex::default(),
             deleted: Mutex::default(),
         }
+    }
+
+    pub fn with_lifecycle_logs(
+        mut self,
+        endpoint: Option<&str>,
+        token_path: Option<&std::path::Path>,
+    ) -> anyhow::Result<Self> {
+        self.lifecycle = match (endpoint, token_path) {
+            (None, None) => None,
+            (Some(url), Some(path)) if path.is_absolute() => Some(
+                crate::lifecycle::Lifecycle::spawn(url, path.to_owned(), self.pods.clone())?,
+            ),
+            _ => anyhow::bail!(
+                "set MULTIPLAYER_LIFECYCLE_LOGS_URL and an absolute MULTIPLAYER_LIFECYCLE_TOKEN_PATH together"
+            ),
+        };
+        Ok(self)
     }
 
     pub fn with_tuning(mut self, tuning: Tuning) -> Self {
@@ -528,6 +547,9 @@ impl Controller {
         };
         match self.pods.create(&self.template.pod(&assignment)).await {
             Ok(Created::Created) => {
+                if let Some(logs) = &self.lifecycle {
+                    logs.created(&assignment);
+                }
                 if retry {
                     self.guards.replaced(&target.entity_hash);
                     tracing::info!(
@@ -593,10 +615,24 @@ impl Controller {
             };
             let uid = pod.metadata.uid.as_deref();
             let rv = pod.metadata.resource_version.as_deref();
+            if let Some(logs) = &self.lifecycle
+                && matches!(
+                    decision,
+                    Decision::Occupied { clear: false, .. }
+                        | Decision::Empty {
+                            stop: false,
+                            stamped: true,
+                            ..
+                        }
+                        | Decision::Nothing
+                )
+            {
+                logs.restarts(pod);
+            }
             match decision {
                 Decision::Nothing => {}
                 Decision::Stop { reason } => {
-                    if self.stop(name, uid, None, reason).await {
+                    if self.stop(name, uid, rv, reason, Some(pod)).await {
                         live.remove(name);
                     }
                 }
@@ -608,6 +644,9 @@ impl Controller {
                     if let Err(error) = self.pods.set_failed_at(name, rv, now).await {
                         tracing::warn!(%error, pod = name, "stamping failed-at");
                         continue;
+                    }
+                    if let Some(logs) = &self.lifecycle {
+                        logs.failed(pod, reason);
                     }
                     let failures =
                         self.guards
@@ -661,7 +700,7 @@ impl Controller {
                     stamped,
                     reason,
                 } => {
-                    if stop && self.stop(name, uid, rv, reason).await {
+                    if stop && self.stop(name, uid, rv, reason, Some(pod)).await {
                         live.remove(name);
                         if let Some(a) = pods::assignment_of(pod) {
                             self.guards.settled(&a.entity_hash);
@@ -754,7 +793,7 @@ impl Controller {
     /// `false` when the pod was not deleted (another replica replaced it first, or the call
     /// failed and the next pass tries again).
     async fn replace(&self, name: &str, uid: Option<&str>, target: Target) -> bool {
-        let deleted = self.stop(name, uid, None, "failed").await;
+        let deleted = self.stop(name, uid, None, "failed", None).await;
         if deleted {
             self.remember(target);
         }
@@ -968,15 +1007,44 @@ impl Controller {
         }
     }
 
+    /// Drain already queued reports during process shutdown.
+    pub async fn drain_lifecycle(&self) {
+        if let Some(logs) = &self.lifecycle {
+            logs.drain().await;
+        }
+    }
+
     async fn stop(
         &self,
         name: &str,
         uid: Option<&str>,
         resource_version: Option<&str>,
         reason: &'static str,
+        pod: Option<&k8s_openapi::api::core::v1::Pod>,
     ) -> bool {
+        // A snapshot delete must match the resource version. Only the first replica
+        // to begin graceful deletion may report the stop, even while the UID survives.
         match self.pods.delete(name, uid, resource_version).await {
-            Ok(()) => {
+            Err(kube::Error::Api(e)) if e.code == 409 && resource_version.is_some() => {
+                tracing::debug!(pod = name, "scene pod changed or stopped elsewhere");
+                // A join may instead have cleared the empty stamp. Keep that live pod.
+                match self.pods.get(name).await {
+                    Ok(current)
+                        if current.as_ref().is_none_or(|p| {
+                            p.metadata.deletion_timestamp.is_some()
+                                && p.metadata.uid.as_deref() == uid
+                        }) =>
+                    {
+                        self.deleted.lock().insert(name.to_owned());
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Ok(removed) => {
+                if removed && let (Some(logs), Some(pod)) = (&self.lifecycle, pod) {
+                    logs.stopped(pod, reason);
+                }
                 self.deleted.lock().insert(name.to_owned());
                 metrics::stop(reason);
                 tracing::info!(pod = name, reason, "scene pod stopped");
