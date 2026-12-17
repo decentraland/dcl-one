@@ -16,6 +16,7 @@ on:
       - 'tooling/catalyst-test*'
       - 'tooling/enet-provenance.py'
       - 'tooling/*.py'
+      - 'tooling/docker-hub-pull.sh'
       - 'tooling/tests/**'
       - 'tooling/migration/**'
       - 'services/catalyst/**'

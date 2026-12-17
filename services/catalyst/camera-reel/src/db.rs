@@ -228,8 +228,19 @@ pub struct ImagePage {
     pub next: Option<Option<Cursor>>,
 }
 
+/// An optional consumer that commits its receipt with a newly published photo.
+/// Arguments after the connection are the photo, event, normalized owner and event time.
+pub type PhotoReceipt = fn(
+    &mut sqlx::PgConnection,
+    Uuid,
+    i64,
+    String,
+    NaiveDateTime,
+) -> futures::future::BoxFuture<'_, Result<(), sqlx::Error>>;
+
 #[derive(Clone)]
 pub struct Database {
+    photo_receipt: Option<PhotoReceipt>,
     pool: PgPool,
     api_url: String,
     world_places: Cache<String, Vec<String>>,
@@ -257,12 +268,18 @@ impl Database {
     ) -> Self {
         Self {
             pool,
+            photo_receipt: None,
             api_url: api_url.into(),
             world_places: Cache::builder()
                 .max_capacity(places_cache_max_size)
                 .time_to_live(Duration::from_secs(places_cache_ttl_seconds))
                 .build(),
         }
+    }
+
+    /// Install before starting either uploads or ranking repair.
+    pub fn attach_photo_receipt(&mut self, receipt: PhotoReceipt) {
+        self.photo_receipt = Some(receipt);
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -628,8 +645,12 @@ impl Database {
                 &metadata,
                 occurred_at.and_utc().timestamp(),
             );
-            crate::events::record(&mut *tx, crate::events::PHOTO_TAKEN, id, &owner, &payload)
-                .await?;
+            let (event, created, address) =
+                crate::events::record(&mut *tx, crate::events::PHOTO_TAKEN, id, &owner, &payload)
+                    .await?;
+            if let Some(receipt) = self.photo_receipt {
+                receipt(&mut tx, id, event, address, created.naive_utc()).await?;
+            }
         }
         tx.commit().await
     }

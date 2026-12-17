@@ -428,6 +428,54 @@ fn metadata_json(address: &str, place_id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let photo = image(
+        &owner,
+        &hash_bytes_v1(b"image"),
+        &hash_bytes_v1(b"thumb"),
+        false,
+        "",
+    );
+    let mut db = s.db().clone();
+    db.insert_image_within_limit(&photo, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    db.attach_photo_receipt(|_, _, _, _, _| {
+        Box::pin(async { Err(sqlx::Error::Protocol("receipt unavailable".into())) })
+    });
+    assert!(db.publish_ranking(photo.id).await.is_err());
+    assert!(events_of(&s, &owner).await.is_empty());
+    db.attach_photo_receipt(|conn, id, event, address, created| {
+        Box::pin(async move {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM camera_reel.photo_events WHERE id=$1 AND photo_id=$2
+             AND user_address=$3 AND created_at=$4 AND kind='photo-taken')",
+            )
+            .bind(event)
+            .bind(id)
+            .bind(address)
+            .bind(created.and_utc())
+            .fetch_one(conn)
+            .await?;
+            assert!(found);
+            Ok(())
+        })
+    });
+    db.publish_ranking_before(photo.id, Some(Instant::now() + Duration::from_secs(3)))
+        .await
+        .unwrap();
+    db.attach_photo_receipt(|_, _, _, _, _| panic!("duplicate receipt"));
+    db.publish_ranking(photo.id).await.unwrap();
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
+#[tokio::test]
 async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomplete_blobs() {
     let Some(mut s) = scratch(Settings::new(API_URL)).await else {
         return;

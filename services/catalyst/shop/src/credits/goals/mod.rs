@@ -66,9 +66,12 @@ impl Season {
         )
     }
 }
-async fn current(conn: &mut PgConnection, now: NaiveDateTime) -> Result<Option<Season>, ApiError> {
-    Ok(sqlx::query_as("SELECT id,name,start_date,end_date,max_mana_wei::text,grace_days FROM credits.seasons WHERE start_date <= $1 AND end_date >= $1 ORDER BY start_date DESC LIMIT 1")
-        .bind(now).fetch_optional(conn).await?)
+async fn current(
+    conn: &mut PgConnection,
+    now: NaiveDateTime,
+) -> Result<Option<Season>, sqlx::Error> {
+    sqlx::query_as("SELECT id,name,start_date,end_date,max_mana_wei::text,grace_days FROM credits.seasons WHERE start_date <= $1 AND end_date >= $1 ORDER BY start_date DESC LIMIT 1")
+        .bind(now).fetch_optional(conn).await
 }
 pub(super) async fn wallet_lock(conn: &mut PgConnection, address: &str) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('credits-goals:' || $1, 0))")
@@ -379,6 +382,64 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     }
 
     Ok(processed)
+}
+
+/// Called only by trial writers on the publication transaction. A trial always
+/// refuses rewards, so there is no wallet mutation, policy I/O or signature.
+/// The outbox timestamp determines the season even when repairing an old upload.
+pub async fn record_trial_photo(
+    conn: &mut PgConnection,
+    photo: Uuid,
+    event: i64,
+    address: String,
+    occurred_at: NaiveDateTime,
+) -> Result<(), sqlx::Error> {
+    let season = current(conn, occurred_at).await?;
+    let outcome = if season.is_some() {
+        "disabled"
+    } else {
+        "no-season"
+    };
+    sqlx::query(
+        "INSERT INTO credits.photo_goal_receipts
+         (photo_id,event_id,address,processed_at,outcome,season_id,week_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(photo)
+    .bind(event)
+    .bind(address)
+    .bind(super::store::now())
+    .bind(outcome)
+    .bind(season.as_ref().map(|s| s.id))
+    .bind(season.as_ref().map(|s| s.week(occurred_at).0))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Only an operator who has drained every older publisher can opt out of the
+/// scan. The check catches a backlog left by older binaries during that rollout.
+pub async fn can_skip_photo_scan(state: &SharedState, requested: bool) -> bool {
+    if !requested || state.settings.trial.is_none() || !state.settings.writes_enabled {
+        return false;
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT EXISTS (SELECT 1 FROM camera_reel.photo_events e
+         WHERE e.kind='photo-taken' AND NOT EXISTS (
+           SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id=e.photo_id))",
+        )
+        .fetch_one(&state.credits.pool),
+    )
+    .await
+    {
+        Ok(Ok(true)) => true,
+        _ => {
+            tracing::warn!("trial photo backlog present or unknown, keeping the photo goal scan");
+            false
+        }
+    }
 }
 
 async fn process_event(state: &SharedState, id: i64, now: NaiveDateTime) -> Result<bool, ApiError> {

@@ -21,6 +21,15 @@ def docker(*args, check=True):
     return result
 
 
+def pull(image):
+    hub = docker('pull', image, check=False)
+    if hub.returncode:
+        print(f'Docker Hub refused {image}, trying ECR Public: {hub.stderr.strip()}', flush=True)
+        image = 'public.ecr.aws/docker/library/' + image
+        docker('pull', image)
+    return image
+
+
 def wait_until(check, description, timeout=90):
     deadline = time.monotonic() + timeout
     delay = .1
@@ -64,7 +73,7 @@ def main():
     database = f'postgresql://foundation:{password}@db:5432/catalyst'
     logs = ROOT / '.cache/image-smoke'
     logs.mkdir(parents=True, exist_ok=True)
-    docker('pull', POSTGRES)
+    postgres = pull(POSTGRES)
     try:
         # No upstream data or network access is available to these services.
         docker('network', 'create', '--internal', name)
@@ -73,7 +82,7 @@ def main():
         docker('run', '-d', '--name', db, '--network', name, '--network-alias', 'db',
                '-e', 'POSTGRES_USER=foundation', '-e', f'POSTGRES_PASSWORD={password}',
                '-e', 'POSTGRES_DB=catalyst', '-e', 'POSTGRES_INITDB_ARGS=--locale=en_US.utf8',
-               '-v', f'{volumes[0]}:/var/lib/postgresql', POSTGRES)
+               '-v', f'{volumes[0]}:/var/lib/postgresql', postgres)
         def sql(query):
             return docker('exec', db, 'psql', '-U', 'foundation', '-d', 'catalyst',
                           '-AtX', '-v', 'ON_ERROR_STOP=1', '-c', query)
