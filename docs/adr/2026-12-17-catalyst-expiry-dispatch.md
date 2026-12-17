@@ -9,8 +9,10 @@ retry policy and fleet lease. They can share a scheduler within their role.
 The serving process registers the following handlers with its existing
 `expiry-dispatch` task before startup.
 
-| Handler | Interval | Responsibility |
+| Handler | Idle interval | Responsibility |
 | --- | --- | --- |
+| `worlds-scene-eviction` | 1 hour | Delete expired retired scenes in batches of 1,000 |
+| `private-voice-chat-expiry` | Configured tick | Expire unanswered calls and notify both parties |
 | `auth-api-identity-sweep` | 30 seconds | Sweep expired auth requests, relays and deletion attempts |
 | `credits-room-goal-retention` | 1 minute | Remove old room goal events |
 | `builder-validation-requests` | 10 minutes | Settle overdue requests and remove old results and signatures |
@@ -24,6 +26,19 @@ and offers while capture is active. The CLI still performs both operations.
 An unreferenced missing entry can keep the reader on its wider path until
 the next successful minute pass.
 
+The listing, client event, profile image and retired scene handlers return
+after one batch. A full batch or an explicit indication of remaining work
+schedules another pass after 10 ms. A failed pass retries after five seconds
+with exponential backoff capped at one minute. These limits keep large
+backlogs moving without requiring the entire backlog to fit one deadline.
+Single slow batches can still time out. The CLI retains its own batch cap.
+
+Private voice expiry also runs one batch at a time. A full batch resumes
+within 10 ms or the configured tick, whichever is shorter. If lease loss,
+shutdown or a timeout interrupts a sweep, dropping its claim makes the next
+tick eligible. A successful sweep preserves any earlier deadline registered
+by another call. Status delivery after deletion remains best effort.
+
 Each handler keeps its previous lease key so old and new replicas contend
 for the same work during rollout. The dispatcher applies a 60-second
 deadline per pass. Completed batches stay committed. A timed-out handler
@@ -32,6 +47,6 @@ curator notices after each settlement commit, before the next database
 operation. As before, a process failure between commit and notice can lose
 a best-effort notice.
 
-This removes five independent serving tasks and replaces two index tasks
+This removes seven independent serving tasks and replaces two index tasks
 with one. Lease counts and the number of cleanup responsibilities stay
 the same. Observe failures and progress per handler.

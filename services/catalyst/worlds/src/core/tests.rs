@@ -8900,7 +8900,12 @@ async fn owner_reconciliation_registers_only_with_a_reader() {
             state.spawn_jobs(&jobs);
             let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
             assert_eq!(registered("worlds-owner-reconcile"), enabled);
-            assert!(registered("worlds-scene-eviction"));
+            assert!(!registered("worlds-scene-eviction"));
+            assert!(
+                jobs.expiry_names()
+                    .iter()
+                    .any(|name| name == "worlds-scene-eviction")
+            );
             assert!(
                 jobs.shutdown(std::time::Duration::from_secs(3))
                     .await

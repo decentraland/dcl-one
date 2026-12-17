@@ -405,7 +405,18 @@ async fn the_expiry_sweep_pages_through_and_tells_both_parties() {
         );
         pairs.push((id, caller, callee, rx));
     }
-    let swept = rig.ctx.expire_private_voice_chats(EXPIRATION_MS, 1).await;
+    let mut swept = 0;
+    for _ in 0..100 {
+        let batch = rig
+            .ctx
+            .sweep_private_voice_chats_if_due(EXPIRATION_MS, 1)
+            .await;
+        if batch == 0 {
+            break;
+        }
+        assert_eq!(batch, 1);
+        swept += batch;
+    }
     assert!(swept >= 3, "{swept}");
     for (id, caller, callee, (mut to_caller, mut to_callee)) in pairs {
         for rx in [&mut to_caller, &mut to_callee] {

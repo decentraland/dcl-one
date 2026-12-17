@@ -1979,6 +1979,16 @@ impl Leases {
     }
 }
 
+/// Yield between committed batches, then resume a backlog without waiting
+/// for the next idle interval. A short delay also avoids a tight retry loop.
+pub fn expiry_batch_delay(more: bool, idle: Duration) -> Duration {
+    if more {
+        Duration::from_millis(10)
+    } else {
+        idle
+    }
+}
+
 /// Timing of one [`Jobs::spawn_periodic`] loop.
 #[derive(Clone, Debug)]
 pub struct PeriodicCfg {
@@ -2148,6 +2158,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    #[test]
+    fn expiry_batch_delay_drains_full_batches_and_restores_idle_cadence() {
+        for idle in [60, 600, 3600].map(Duration::from_secs) {
+            assert_eq!(expiry_batch_delay(false, idle), idle);
+            assert_eq!(expiry_batch_delay(true, idle), Duration::from_millis(10));
+        }
+    }
 
     #[tokio::test]
     async fn nested_lease_uses_parent_eligibility_for_the_startup_check() {

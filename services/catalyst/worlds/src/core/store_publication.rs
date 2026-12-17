@@ -580,7 +580,9 @@ fn spawn_within(current: Option<&str>, rect: Option<(i32, i32, i32, i32)>) -> Op
     Some(format!("{},{}", mid(min_x, max_x), mid(min_y, max_y)))
 }
 
-/// Deletes the retired scenes older than `ttl` (`SCENE_EVICTION_TTL_MS`);
+pub const EVICTION_BATCH: i64 = 1000;
+
+/// Deletes a batch of retired scenes older than `ttl` (`SCENE_EVICTION_TTL_MS`);
 /// their content becomes collectable. Returns the rows evicted.
 pub async fn evict_retired_scenes(
     pool: &PgPool,
@@ -591,13 +593,17 @@ pub async fn evict_retired_scenes(
         .naive_utc()
         .checked_sub_signed(ttl)
         .unwrap_or(NaiveDateTime::MIN);
-    Ok(
-        sqlx::query("DELETE FROM worlds.retired_world_scenes WHERE retired_at < $1")
-            .bind(cutoff)
-            .execute(pool)
-            .await?
-            .rows_affected(),
+    Ok(sqlx::query(
+        "DELETE FROM worlds.retired_world_scenes WHERE (world_name, entity_id) IN (
+                SELECT world_name, entity_id FROM worlds.retired_world_scenes WHERE retired_at < $1
+                ORDER BY retired_at LIMIT $2 FOR UPDATE SKIP LOCKED
+            )",
     )
+    .bind(cutoff)
+    .bind(EVICTION_BATCH)
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 /// Undeploy every scene standing on `parcel`. `authorized` scopes the delete

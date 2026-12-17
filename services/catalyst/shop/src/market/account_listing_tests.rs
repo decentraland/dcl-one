@@ -1777,14 +1777,7 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
     build(pool).await.unwrap();
     assert_eq!(rows(pool).await.0.len(), 300);
     let before = Utc::now().naive_utc();
-    let mut tx = pool.begin().await.unwrap();
-    let first: (i32, bool) =
-        sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, 512)")
-            .bind(before)
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-    tx.commit().await.unwrap();
+    let first = prune_batch(pool, before).await.unwrap();
     assert_eq!(first, (256, true));
     assert_eq!(prune(pool, before).await.unwrap(), 44);
     assert_eq!(rows(pool).await.0.len(), 0);
@@ -1795,15 +1788,17 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
          SELECT 'matic:0x' || lpad(to_hex(8192 + g), 40, '0') || ':9' FROM generate_series(1, 300) g",
     )
     .await;
-    let mut tx = pool.begin().await.unwrap();
-    let first: (i32, bool) =
-        sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-    tx.commit().await.unwrap();
+    let first = missing_batch(pool).await.unwrap();
     assert_eq!(first, (256, true));
-    recompute_missing(pool).await.unwrap();
+    // The scheduled prune leaves missing entries to the separate handler.
+    assert_eq!(prune_batch(pool, before).await.unwrap(), (0, false));
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.account_listing_missing")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(pending, 44);
+    // Manual prune still drains both queues, even with no expired listings.
+    assert_eq!(prune(pool, before).await.unwrap(), 0);
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.account_listing_missing")
         .fetch_one(pool)
         .await

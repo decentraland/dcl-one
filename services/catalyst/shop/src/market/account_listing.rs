@@ -1894,21 +1894,19 @@ pub(super) fn spawn_prune(
     jobs: &crate::jobs::Jobs,
 ) {
     let pool = state.pool.clone();
-    jobs.register_expiry(
-        "account-listings-missing",
-        crate::jobs::PeriodicCfg::every(MISSING_INTERVAL)
-            .with_error_backoff(Duration::from_secs(600)),
-        move |_ctx| {
-            let pool = pool.clone();
-            async move { recompute_missing(&pool).await }
-        },
-    );
+    let schedule = crate::jobs::PeriodicCfg::every(Duration::from_secs(5))
+        .with_error_backoff(Duration::from_secs(60));
+    jobs.register_expiry_with_delay("account-listings-missing", schedule.clone(), move |_ctx| {
+        let pool = pool.clone();
+        async move {
+            let (_, more) = missing_batch(&pool).await?;
+            Ok(crate::jobs::expiry_batch_delay(more, MISSING_INTERVAL))
+        }
+    });
     let pool = state.pool.clone();
-    jobs.register_expiry(
+    jobs.register_expiry_with_delay(
         "account-listings-prune",
-        crate::jobs::PeriodicCfg::every(PRUNE_INTERVAL)
-            .with_jitter(Duration::from_secs(60))
-            .with_error_backoff(Duration::from_secs(3600)),
+        schedule.with_jitter(Duration::from_secs(60)),
         move |_ctx| {
             let pool = pool.clone();
             async move {
@@ -1917,11 +1915,11 @@ pub(super) fn spawn_prune(
                 )
                 .fetch_one(&pool)
                 .await?;
-                if capturing {
-                    // The separate minute handler already owns missing-set cleanup.
-                    prune_expired(&pool, Utc::now().naive_utc() - PRUNE_MARGIN).await?;
+                if !capturing {
+                    return Ok(PRUNE_INTERVAL);
                 }
-                Ok(())
+                let (_, more) = prune_batch(&pool, Utc::now().naive_utc() - PRUNE_MARGIN).await?;
+                Ok(crate::jobs::expiry_batch_delay(more, PRUNE_INTERVAL))
             }
         },
     );
@@ -1936,24 +1934,41 @@ pub async fn prune(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
     Ok(pruned)
 }
 
+async fn prune_batch(pool: &PgPool, before: NaiveDateTime) -> sqlx::Result<(i32, bool)> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    let (n, more): (i32, bool) =
+        sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, $2)")
+            .bind(before)
+            .bind(PRUNE_BATCH)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok((n, more))
+}
+
+async fn missing_batch(pool: &PgPool) -> sqlx::Result<(i32, bool)> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    let (named, more): (i32, bool) =
+        sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok((named, more))
+}
+
 async fn prune_expired(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
     let (mut pruned, mut batches) = (0u64, 0usize);
     loop {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx)
-            .await?;
-        let (n, more): (i32, bool) =
-            sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, $2)")
-                .bind(before)
-                .bind(PRUNE_BATCH)
-                .fetch_one(&mut *tx)
-                .await?;
-        match tx.commit().await {
-            Ok(()) => {}
+        let (n, more) = match prune_batch(pool, before).await {
             Err(e) if sql_code(&e).as_deref() == Some("40001") => continue,
-            Err(e) => return Err(e.into()),
-        }
+            result => result?,
+        };
         pruned += u64::try_from(n)?;
         batches += 1;
         if !more {
@@ -1978,22 +1993,13 @@ async fn prune_expired(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
 pub async fn recompute_missing(pool: &PgPool) -> Result<()> {
     let (mut batches, mut retries) = (0usize, 0usize);
     loop {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx)
-            .await?;
-        let (named, more): (i32, bool) =
-            sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
-                .fetch_one(&mut *tx)
-                .await?;
-        match tx.commit().await {
-            Ok(()) => {}
+        let (named, more) = match missing_batch(pool).await {
             Err(e) if retries < 3 && sql_code(&e).as_deref() == Some("40001") => {
                 retries += 1;
                 continue;
             }
-            Err(e) => return Err(e.into()),
-        }
+            result => result?,
+        };
         batches += 1;
         if !more {
             break;

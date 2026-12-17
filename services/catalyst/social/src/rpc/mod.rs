@@ -278,8 +278,8 @@ impl State {
 
     /// The RPC server loop (one job; at shutdown it ends every socket of
     /// both protocols with 1001 "Server shutting down", as upstream's
-    /// `ws-pool` stop) and the private-voice expiry sweep (a periodic job on
-    /// the configured tick).
+    /// `ws-pool` stop) and expiry handlers for pending calls and the friendship
+    /// limiter. Start expiry dispatch after registration.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if let Some(mut server) = self.server.lock().take() {
             let sockets = self.ctx.clone();
@@ -327,15 +327,20 @@ impl State {
             self.ctx.clone(),
             self.settings.community_voice_chat_polling_job_interval_ms,
         );
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "private-voice-chat-expiry",
             PeriodicCfg::every(interval),
             move |_job| {
                 let ctx = ctx.clone();
                 async move {
-                    ctx.sweep_private_voice_chats_if_due(expiration_ms, batch_size)
+                    let swept = ctx
+                        .sweep_private_voice_chats_if_due(expiration_ms, batch_size)
                         .await;
-                    Ok(())
+                    Ok(crate::jobs::expiry_batch_delay(
+                        swept > 0 && i64::try_from(swept) == Ok(batch_size),
+                        interval,
+                    )
+                    .min(interval))
                 }
             },
         );

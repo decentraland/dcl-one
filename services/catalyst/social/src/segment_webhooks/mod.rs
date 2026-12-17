@@ -67,15 +67,14 @@ impl State {
         Self { pool, settings }
     }
 
-    /// The hourly purge of rows older than the retention: at most a million
-    /// rows a pass, so the table keeps up with some 280 inserts a second.
+    /// Check retention hourly and drain full batches on a short delay.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
-        jobs.register_expiry(
+        jobs.register_expiry_with_delay(
             "client-events-purge",
-            PeriodicCfg::every(Duration::from_secs(3600))
+            PeriodicCfg::every(Duration::from_secs(5))
                 .with_jitter(Duration::from_secs(60))
-                .with_error_backoff(Duration::from_secs(3600)),
+                .with_error_backoff(Duration::from_secs(60)),
             move |ctx| {
                 let state = state.clone();
                 async move {
@@ -85,7 +84,10 @@ impl State {
                         tracing::info!(deleted, "client events purge pass");
                         ctx.progress(format!("deleted {deleted}"));
                     }
-                    Ok(())
+                    Ok(crate::jobs::expiry_batch_delay(
+                        deleted == store::PURGE_BATCH.unsigned_abs(),
+                        Duration::from_secs(3600),
+                    ))
                 }
             },
         );

@@ -826,6 +826,21 @@ async fn sweep_releases_expired_pending_calls() {
 }
 
 #[tokio::test]
+async fn private_voice_sweep_rearms_on_cancellation_and_keeps_earlier_starts() {
+    let db = Db::new(closed_pool());
+    let claim = db.claim_private_voice_sweep();
+    assert!(!db.private_voice_sweep_due(1));
+    drop(claim);
+    assert!(db.private_voice_sweep_due(1));
+
+    let claim = db.claim_private_voice_sweep();
+    db.note_private_voice_due(5);
+    claim.finish(30);
+    assert!(!db.private_voice_sweep_due(4));
+    assert!(db.private_voice_sweep_due(5));
+}
+
+#[tokio::test]
 async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     let Some(pool) = scratch_pool().await else {
         return;
@@ -1563,6 +1578,7 @@ async fn spawn_server_with_context(
     let jobs = Jobs::new();
     state.start_topology(&jobs, Arc::new(crate::comms::topology::Topology::default()));
     state.spawn_jobs(&jobs);
+    jobs.start_expiry_dispatcher();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = super::router(state.clone());

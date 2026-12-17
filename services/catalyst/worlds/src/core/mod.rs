@@ -563,9 +563,10 @@ impl CoreState {
         );
         metrics::partial_capacity(self.settings.partial_uploads.max_pending_bytes);
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "worlds-scene-eviction",
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(3600)),
+            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5))
+                .with_error_backoff(std::time::Duration::from_secs(60)),
             move |_ctx| {
                 let state = state.clone();
                 async move {
@@ -574,7 +575,10 @@ impl CoreState {
                             .await
                             .map_err(|e| anyhow::anyhow!("evicting retired scenes: {e:?}"))?;
                     tracing::info!(evicted, "retired world scenes evicted");
-                    Ok(())
+                    Ok(crate::jobs::expiry_batch_delay(
+                        evicted == store::EVICTION_BATCH.unsigned_abs(),
+                        std::time::Duration::from_secs(3600),
+                    ))
                 }
             },
         );
