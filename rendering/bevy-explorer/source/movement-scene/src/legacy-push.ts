@@ -78,13 +78,13 @@ export function legacyVerticalSpeed(): number {
   return side.y + lift;
 }
 
-type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number, y: number };
+type ModelSpeeds = { vy: number, vg: number, ve: number, y: number };
 
 // Before the model's tick: an upward impulse stops the fall (the model's and `lift`'s) and, near the ground, gives the
-// jumps back. While `lift` carries the vertical speed it takes the model's on every tick, but a jump of the model's own
+// jumps back, which the caller does (vertical.ts, legacyHandOver). While `lift` carries the vertical speed it takes the model's on every tick, but a jump of the model's own
 // rises in the model, under its gravity, while `lift` adds the force: together they slow at 4g - F, or less while the
 // jump key is held, as gravity and the force would on one speed. When `lift` stops, the model takes the fall it is left
-// with. Returns whether it gave the jumps back.
+// with. Returns whether the jumps are given back.
 export function handOver(s: ModelSpeeds, groundDistance: number): boolean {
   model = s;
   const jumpsBack = upward && groundDistance <= LEGACY_JUMP_RESET_DISTANCE;
@@ -93,7 +93,6 @@ export function handOver(s: ModelSpeeds, groundDistance: number): boolean {
     s.vg = Math.max(0, s.vg);
     s.ve = Math.max(0, s.ve);
     lift = Math.max(0, lift);
-    if (jumpsBack) s.jumpCount = 0;
   }
   const rises = holds && s.vy > 0;
   // a jump sets the vertical speed: it replaces what `lift` carried

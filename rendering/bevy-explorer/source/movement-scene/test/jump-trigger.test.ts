@@ -5,7 +5,7 @@ import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { JUMP_COYOTE_TIME } from '../src/constants'
 import { noSlope } from '../src/slope'
-import { DT, model, Player } from './player'
+import { DT, Player } from './player'
 
 type JumpStart = { jumps: number; airTime: number }
 
@@ -42,36 +42,34 @@ test('a walk off that lands inside the coyote window starts no jump state', () =
   assert.deepEqual(walkOff(Math.floor(JUMP_COYOTE_TIME / DT) - 2), [])
 })
 
-test('a push that launches the avatar off the ground ends the coyote time: a press after it is no ground jump', () => {
-  const pressAfter = (pushed: boolean) => {
-    const p = new Player()
-    p.ticks(60, true)
-    // the tick the push arrives still stands on the ground; the next is in the air
-    p.tick(true, 1, noSlope(), pushed)
-    p.tick(false, 1, noSlope(), pushed)
-    p.press()
-    p.tick(false, 1, noSlope(), pushed)
-    return p.s
+// A jump, then an air jump unless `single`, then the fall onto a pad whose impulse arrives `bounces` ticks in a row
+// 0.5 m above it, before the model counts a landing; then an air jump. Returns the JumpCount of each jump state started.
+function bounceOnPad(bounces: number, single = false): number[] {
+  const p = new Player()
+  const parameters = new AnimationParameters()
+  const starts: number[] = []
+  const tick = (onGround: boolean, pushLaunched = false) => {
+    p.tick(onGround, 1, noSlope(), pushLaunched)
+    const { params } = parameters.update(p.model(onGround), DT)
+    if (params.Jump) starts.push(Number(params.JumpCount))
   }
-  const walked = pressAfter(false)
-  assert.ok(walked.launched, 'inside the coyote time, a press is a ground jump')
-  const pushed = pressAfter(true)
-  assert.ok(!pushed.launched, 'after a launching push, a press is no ground jump')
-  assert.equal(pushed.jumpCount, 2, 'it is an air jump')
+  const press = () => { p.press(); tick(false); p.release() }
+  for (let i = 0; i < 30; i++) tick(true)
+  p.press(); tick(true); p.release()
+  for (let i = 0; i < 20; i++) tick(false)
+  if (!single) press()
+  for (let i = 0; i < 60; i++) tick(false)
+  for (let i = 0; i < bounces; i++) { p.impulse(0.5); tick(false, true) }
+  for (let i = 0; i < 20; i++) tick(false)
+  press()
+  return starts
+}
+
+test('a bounce that comes before the landing starts the jump state, and the next air jump the double jump', () => {
+  assert.deepEqual(bounceOnPad(1, true), [1, 1, 2], 'after a jump onto the pad')
+  assert.deepEqual(bounceOnPad(1), [1, 2, 1, 2], 'after a double jump onto the pad')
 })
 
-test('a bounce that gives the jumps back before the model counts the landing starts the jump state', () => {
-  const bounce = (jumpsGivenBack: boolean) => {
-    const parameters = new AnimationParameters()
-    parameters.update(model(), DT)
-    // a jump off the ground, and its fall onto the pad
-    parameters.update(model({ grounded: false, jumpCount: 1, jumpStartHeight: 0, verticalSpeed: 4 }), DT)
-    parameters.update(model({ grounded: false, jumpCount: 1, verticalSpeed: -6 }), DT)
-    // the pad's impulse arrives first: the model never stands, and leaves the tick in the air with one jump
-    return parameters.update(model({ grounded: false, jumpCount: 1, jumpsGivenBack }), DT).params
-  }
-  assert.equal(bounce(false).Jump, false, 'a count of one again is no new jump')
-  const params = bounce(true)
-  assert.equal(params.Jump, true)
-  assert.equal(params.JumpCount, 1)
+test('impulses that give the jumps back on consecutive ticks start one jump state', () => {
+  assert.deepEqual(bounceOnPad(3), [1, 2, 1, 2])
 })

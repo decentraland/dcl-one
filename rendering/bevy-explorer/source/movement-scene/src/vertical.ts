@@ -126,7 +126,7 @@ function leaveEdge() {
 var currentJumpHeight = 0;
 // Feet height at launch while the jump rises, else undefined.
 export var jumpStartHeight: number | undefined = undefined;
-// From an air jump's press until the landing or a glide.
+// From an air jump's press until the jumps are given back (a landing, or a bounce near the ground) or a glide.
 export var isDoubleJump = false;
 // A legacy impulse gave the jumps back this tick (handOver).
 export var jumpsGivenBack = false;
@@ -251,8 +251,7 @@ function vstep(
   }
   if (onGround) {
     s.lastGroundedEnd = s.t;
-    s.jumpCount = 0;
-    s.airLaunchT = NEVER; // the landing cancels an air jump that has not launched
+    giveJumpsBack(s);
   }
   s.groundedLast = onGround || sliding;
   // the ground for an air jump: a steep face the casts find under the feet is none (stuck there, the avatar is on the
@@ -512,9 +511,21 @@ export function vadvance(
     vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n, slope);
     if (s.launched) onGround = false;
   }
-  // a push that launches the avatar ends the coyote time, so no ground jump adds its speed to the push's; the steps of
-  // the tick the push arrives may still stand on the ground
-  if (pushLaunched) s.lastGroundedEnd = NEVER;
+}
+
+// The jumps given back, by a landing or by an upward legacy impulse near the ground: the jumps count from none again,
+// and an air jump is cancelled, whether it holds the height or has launched.
+function giveJumpsBack(s: VState) {
+  s.jumpCount = 0;
+  s.airLaunchT = NEVER;
+}
+
+// Hands the model to the legacy pushes before its tick (handOver); an upward impulse near the ground gives the jumps
+// back (giveJumpsBack). Returns whether it did.
+export function legacyHandOver(s: VState, groundDistance: number): boolean {
+  const back = handOver(s, groundDistance);
+  if (back) giveJumpsBack(s);
+  return back;
 }
 
 // On the ground, or on a steep face, the model stands where the avatar stands, at `y`, unless it rises.
@@ -548,11 +559,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     || Vector3.lengthSquared(movementAxis) > 0);
 
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
-  // jumps given back include the air jump, as a landing gives them (vstep): a bounce off a pad that fires above the
-  // ground can launch the avatar before the model counts the landing, and the air jump left in place reads as a double
-  // jump to the animation, which then starts neither the bounce's jump nor the next air jump
-  jumpsGivenBack = handOver(vstate, groundDistance);
-  if (jumpsGivenBack) vstate.airLaunchT = NEVER;
+  jumpsGivenBack = legacyHandOver(vstate, groundDistance);
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);
