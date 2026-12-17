@@ -199,7 +199,14 @@ are external. Explorer images: pipeline.
 - The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
   a single forward byte range for a public video active in a presentation.
   An operator can authorize additional public file IDs with the comma-separated
-  `DRIVE_VIDEO_ALLOWED_FILE_IDS` or its `_FILE` setting. Leave this empty to require active playback.
+  `DRIVE_VIDEO_ALLOWED_FILE_IDS` or `DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE`.
+  Leave this empty to require playback. Session grants expire after 60 seconds
+  of pause and are checked throughout a transfer. The URL contains no room
+  token. Anyone with the ID can request the video during that window.
+  Only video MIME types are accepted. Forward ranges are capped at 8 MiB.
+  The node allows 64 concurrent transfers with up to eight per IPv4 address
+  or IPv6 /64. Preserve trusted client IP information through the proxy.
+  Transfers close after 30 seconds without progress.
   `DRIVE_VIDEO_CORS_ORIGIN` optionally restricts browser reads to one origin.
   Preserve Range and Content-Range through the edge and bypass shared caches.
 - Cast client composition: `CAST_PRESENTER_PUBLIC_URL=https://cast-presenter-service.<base domain>`
