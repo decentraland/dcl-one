@@ -11,7 +11,11 @@ import { encodeFunctionData, type Abi } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
+import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
 import { rpc } from "./rpc";
+
+export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 
 export class TxRevertedError extends Error {
   override name = "TxRevertedError";
@@ -20,12 +24,16 @@ export class TxRevertedError extends Error {
   }
 }
 
-/** No receipt yet: the transaction may still mine. Show it as pending, never retry it. */
+/**
+ * No receipt yet: the transaction may still mine. Show it as pending, never retry it. `clears`: it is the clearing of an
+ * earlier allowance, so the new one is still to be approved.
+ */
 export class TxPendingError extends Error {
   override name = "TxPendingError";
   constructor(
     readonly txHash: string,
     what: string,
+    readonly clears = false,
   ) {
     super(`${what} is still pending. It may still complete; check again in a moment.`);
   }
@@ -35,11 +43,29 @@ export function isTxPending(e: unknown): e is TxPendingError {
   return (e as { name?: string } | null)?.name === "TxPendingError";
 }
 
-/** A buy dialog's answer when the sale went out and its wait ran out: it may still complete, and is never sent again. */
-export const SALE_STILL_PENDING = "The purchase was sent and is still confirming. It was not sent twice; check your activity in a moment.";
+/** A buy dialog's answer when the sale went out and its wait ran out: it may still complete, and is never sent again. The dialog keeps checking (`useTxWatch`). */
+export const SALE_STILL_PENDING = "Your purchase was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also close this: it goes on either way, and it is never sent twice.";
 
 /** A buy dialog's answer when the wait that ran out was the MANA approval's: the sale itself was never sent. */
-export const APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was bought yet. Close this and buy again once it confirms.";
+export const APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was bought yet. We'll keep checking here, and you can finish your purchase once it confirms.";
+
+/** What a buy dialog says over its Buy once that approval confirmed. */
+export const APPROVAL_CONFIRMED = "Your MANA approval confirmed. Press Buy to finish your purchase.";
+
+/** The same once what confirmed was the clearing of an earlier allowance (`@shop/market/lib/allowance`). */
+export const ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. Press Buy to finish your purchase: your wallet will ask for the new one first.";
+
+/** A buy dialog's answer when that approval can't confirm any more: the wallet cancelled it, or sent something else in its place. */
+export const APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
+
+/** A buy dialog's answer when the purchase itself reverted. */
+const SALE_REVERTED = "The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought.";
+
+/** The same when it can't confirm any more. */
+export const SALE_DROPPED = "Your purchase was cancelled or replaced in your wallet. Nothing was bought.";
+
+/** Added to a pending answer about a transaction whose end only its receipt can tell (`@shop/market/lib/sent`). */
+export const RELOAD_IF_CANCELLED = " If you cancelled it in your wallet, reload the page to try again.";
 
 /** A buy dialog's answer when the MANA approval reverted: the sale was never sent. */
 export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";
@@ -69,26 +95,6 @@ export class ApprovalBusyError extends Error {
   }
 }
 
-/** How long one chain read may take before it counts as a failed read. */
-export const READ_TIMEOUT_MS = 15_000;
-
-/** A wallet or chain read that did not answer in time: the step waiting on it went no further. */
-export class ReadTimeoutError extends Error {
-  override name = "ReadTimeoutError";
-  constructor() {
-    super("Your wallet or the network took too long to answer, so this step was not sent. Try again in a moment.");
-  }
-}
-
-/** `read`, or a ReadTimeoutError once `ms` have passed without an answer (the read itself is left to finish). */
-export function bounded<T>(read: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new ReadTimeoutError()), ms);
-  });
-  return Promise.race([read, late]).finally(() => clearTimeout(timer));
-}
-
 export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
@@ -103,15 +109,23 @@ export function declined(e: unknown): boolean {
  * How a MANA buy (approve, then the sale) that threw ended, for its dialog. `sent` is the sale's hash once its
  * `onSubmitted` had it: only that says the sale went out. A wait that ran out or a revert before it was the MANA
  * approval's. An approval still confirming carries its hash, and a second Buy then would send a second approval,
- * so that answer offers none.
+ * so that answer offers none. `clears`: what is still confirming is the clearing before that approval.
  */
-export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string } | { kind: "error"; message: string };
+export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean } | { kind: "error"; message: string };
+
+/** What the dialog says while one of those two keeps confirming. */
+export const stillPending = (failure: { kind: "pending" | "approval-pending"; txHash: string }): string =>
+  (failure.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING) + (nonceKnown(failure.txHash) ? "" : RELOAD_IF_CANCELLED);
+
+/** What it says once one of them ended without the purchase (`useTxWatch`). */
+export const endedText = (kind: "pending" | "approval-pending", end: "reverted" | "dropped"): string =>
+  end === "dropped" ? (kind === "pending" ? SALE_DROPPED : APPROVAL_DROPPED) : kind === "pending" ? SALE_REVERTED : APPROVAL_REVERTED;
 
 export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailure {
-  if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash };
+  if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash, clears: e.clears };
   if (declined(e)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was bought." };
   if (isTxReverted(e))
-    return { kind: "error", message: sent ? "The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought." : APPROVAL_REVERTED };
+    return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };
   return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought." };
 }
@@ -153,6 +167,8 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   assertReviewLive(call.review);
   const hash = (await provider.request({ method: "eth_sendTransaction", params: [tx] })) as string;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
+  noteSent(hash, from);
+  void learnNonce((method, params) => provider.request({ method, params }), hash);
   return hash;
 }
 
@@ -185,6 +201,7 @@ export async function waitForReceipt(chainId: ChainId, txHash: string, what = "T
     }
     if (receipt?.status === "0x1") return txHash;
     if (receipt?.status === "0x0") throw new TxRevertedError(txHash);
+    void learnNonce((method, params) => rpc(chainId, method, params), txHash);
     if (now() - started >= timeoutMs) throw new TxPendingError(txHash, what);
     await sleep(pollMs);
   }
