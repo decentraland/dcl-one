@@ -6,7 +6,9 @@
 //! a node can query the configured subgraphs if no network belongs to
 //! the index or is awaiting its first publication.
 //!
-//! The optional `collectionType` filter requires `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`.
+//! The wearables catalogue ignores `collectionType`, `category`, `rarity`,
+//! `name`, `orderBy` and `direction` unless `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`
+//! is set to true. Sorting requires exactly one `collectionType`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
