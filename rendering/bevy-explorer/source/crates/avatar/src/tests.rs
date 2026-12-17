@@ -648,10 +648,11 @@ fn built_avatar_with(
 /// A built avatar whose bevy animation runs, and its body's armature.
 fn animated_avatar_armature() -> (App, Entity) {
     let (mut app, _) = built_avatar_with(false, false, false, |app| {
-        app.add_plugins(bevy::animation::AnimationPlugin).add_systems(
-            PostUpdate,
-            restore_armature_rest.before(bevy::app::Animation),
-        );
+        app.add_plugins(bevy::animation::AnimationPlugin)
+            .add_systems(
+                PostUpdate,
+                restore_armature_rest.before(bevy::app::Animation),
+            );
     });
     let world = app.world_mut();
     let armature = world
