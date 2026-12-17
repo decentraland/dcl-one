@@ -8,9 +8,9 @@ a range in a durable index. They register handlers for those inputs.
 The dispatcher runs the handlers when the shared PostgreSQL listener
 receives a topic or the next deadline arrives. No process starts per event.
 
-The dispatcher supports 23 handlers with wake sources and five scheduled
+The dispatcher supports 23 handlers with wake sources and six scheduled
 handlers for Credits reminders and summaries, badge recounts, presence
-sweeps and broadcast retention. Each handler has at most one pass in
+sweeps, broadcast retention and [Camera event repair](2026-12-17-camera-upload-publication.md). Each handler has at most one pass in
 flight. A handler with a wake source can keep one pending signal.
 A single scheduler polls active passes concurrently and sleeps until
 the next deadline or signal. Network waits, panics and retry delays leave

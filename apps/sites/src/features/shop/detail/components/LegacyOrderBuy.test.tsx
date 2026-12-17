@@ -129,7 +129,7 @@ describe("LegacyOrderBuy", () => {
       vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", clears));
       await buy();
       expect((await screen.findAllByText(note)).length).toBeGreaterThan(0);
-      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "approval-pending", txHash: APPROVAL, clears }, expect.objectContaining({ buyer: buyerOf, price: PRICE }));
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "approval-pending", txHash: APPROVAL, clears, allows: null }, expect.objectContaining({ buyer: buyerOf, price: PRICE }));
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       expect(executeLegacyOrder).toHaveBeenCalledTimes(2);

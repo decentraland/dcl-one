@@ -1128,7 +1128,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .await
         .context("loading camera_reel.withheld_blobs")?;
     camera_reel.watch_withheld(&jobs);
-    camera_reel.spawn_ranking_job(&jobs);
+    camera_reel.register_ranking_repair(&jobs);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
     tracing::info!(
@@ -1864,7 +1864,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 /// Shared rate limit buckets that are full again, deleted by one process.
 fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use crate::shared::fleet_limit;
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_expiry_with_delay(
         fleet_limit::SWEEP_JOB,
         jobs::PeriodicCfg::every(fleet_limit::SWEEP_INTERVAL),
         move |_ctx| {

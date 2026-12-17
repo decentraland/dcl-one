@@ -794,8 +794,9 @@ jobs:
           context="$RUNNER_TEMP/headless-image"
           mkdir -p "$context/dist/headless"
           cp ../../../apps/bevy-explorer/dist/headless/native/{headless,dcl_deno_ipc,LICENSE} "$context/dist/headless/"
-          docker build --build-arg "VCS_REF=$GITHUB_SHA" -f ../../../apps/bevy-explorer/Dockerfile.headless \
-            -t bevy-explorer-headless:ci "$context"
+          registry=$(../../../tooling/docker-hub-pull.sh ../../../apps/bevy-explorer/Dockerfile.headless)
+          docker build --build-arg "REGISTRY=$registry" --build-arg "VCS_REF=$GITHUB_SHA" \
+            -f ../../../apps/bevy-explorer/Dockerfile.headless -t bevy-explorer-headless:ci "$context"
           python3 ../../../apps/bevy-explorer/image-smoke.py headless --revision "$GITHUB_SHA" --arch amd64
       - name: Upload smoke log
         if: always()
