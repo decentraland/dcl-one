@@ -13958,7 +13958,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/graphicsPresets.ts",
-      "sha256": "d21d5677824634f6255a15dba8def3a4fea73dfd2729bafb5a48d761847950c9"
+      "sha256": "3ee4f89a46573e0a487fc66ce0a14d17bc2e9f3dda95586ad286f12cdd5209dc"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/itemPurchase.ts",
@@ -14394,7 +14394,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSettings.test.ts",
-      "sha256": "b18aa39833b8fbd1b7a068b3e5431d03f1b17064cb5fc6a5408b3b453ca4bb05"
+      "sha256": "278d4d241b05eb423dda614ebdcaf448bfad8e92cc0e5ef345150b6a48f6bd19"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSettingsStream.test.ts",
