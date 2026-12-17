@@ -10,7 +10,7 @@ import { U256_MAX } from "@shop/model/decimal";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { LAND_NETWORKS } from "@shop/land/contracts";
-import { erc20Abi, erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
+import { ensureAllowance, erc20Abi, erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import {
   canBeClaimed,
   canCreateANewRental,
@@ -439,6 +439,32 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
         client: stubClient({}),
       }),
     ).rejects.toThrow("different account");
+  });
+});
+
+describe("ensureAllowance with a set but short allowance", () => {
+  const ask = (chainId: number, opts: { autoMine?: boolean } = {}) => {
+    const wallet = fakeWallet({ account: TENANT, chainId, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 3n }], writes: [erc20Abi], ...opts });
+    return { wallet, done: (onStage?: (stage: string) => void) => ensureAllowance(wallet, { chainId, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2), onStage }) };
+  };
+  const approved = (wallet: ReturnType<typeof fakeWallet>) => wallet.sent.map((t) => t.args[1]);
+
+  it("approves the new amount at once on Polygon, whose MANA takes it", async () => {
+    const { wallet, done } = ask(CHAIN.POLYGON);
+    await done();
+    expect(approved(wallet)).toEqual([14n]);
+  });
+
+  it("tells a new one still confirming by its own hash, and not as a cleared allowance", async () => {
+    const { wallet, done } = ask(CHAIN.ETHEREUM);
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      const answer = await request(args);
+      if (args.method === "eth_sendTransaction" && wallet.sent.length === 2) wallet.receipts.delete(answer as string);
+      return answer;
+    };
+    await expect(done()).rejects.toMatchObject({ name: "TxPendingError", txHash: `0x${"2".padStart(64, "0")}` });
+    expect(approved(wallet)).toEqual([0n, 14n]);
   });
 });
 
