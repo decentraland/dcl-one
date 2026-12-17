@@ -19,7 +19,7 @@ use ipfs::IpfsResource;
 use livestream_manager::{
     ReceiverImage, ReceiverVolume, SelectedVideoReceiver, VideoTrackSource, LIVEKIT_CURRENT_STREAM,
 };
-use media_player::{AVCommand, VideoData, VideoInfo};
+use media_player::{AVCommand, MediaImageSizing};
 use scene_runner::{
     automatic_testing::SnapshotInProgress,
     renderer_context::RendererSceneContext,
@@ -94,7 +94,7 @@ fn new_audio_stream_source(
     };
 
     let sinks = match &(**source) {
-        "" => noop_sinks::<AudioStream>((**source).to_owned(), None),
+        "" => noop_sinks::<AudioStream>(&ipfs, None),
         other => av_sinks::<AudioStream>(
             (*ipfs).clone(),
             other.to_owned(),
@@ -168,7 +168,7 @@ fn new_video_player_source(
         (_, None) => images.add(video_output_image(basic::FUCHSIA)),
     };
     let sinks = match &(**source) {
-        "" => noop_sinks::<VideoPlayer>((**source).to_owned(), Some(image.clone())),
+        "" => noop_sinks::<VideoPlayer>(&ipfs, Some(image.clone())),
         other => av_sinks::<VideoPlayer>(
             (*ipfs).clone(),
             other.to_owned(),
@@ -375,78 +375,16 @@ fn play_videos(
         return;
     }
 
-    for (mut video_player_sinks, mut output) in q.iter_mut() {
-        let AVSinks {
-            video: Some(video),
-            command_sender: _,
-            rate: sink_rate,
-            state: _,
-            sent_event: _,
-            sent_volume: _,
-            sent_state: _,
-            #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
-                retry: _,
-            _phantom,
-        } = video_player_sinks.as_mut()
-        else {
-            continue;
-        };
-
-        let mut last_frame_received = None;
-        loop {
-            match video.video_receiver.try_recv() {
-                Ok(VideoData::Info(VideoInfo {
-                    width,
-                    height,
-                    rate,
-                    length,
-                })) => {
-                    debug!("resize");
-                    let image = images.get_mut(&video.image).unwrap();
-                    let target_extent = Extent3d {
-                        width: width.max(16),
-                        height: height.max(16),
-                        depth_or_array_layers: 1,
-                    };
-                    if image.texture_descriptor.size != target_extent {
-                        debug!("resize {target_extent:?}");
-                        image.data = None;
-                        image.texture_descriptor.size = target_extent;
-                        image.transfer_priority = RenderAssetTransferPriority::Immediate;
-                        video.resized = true;
-                    }
-                    video.length = Some(length);
-                    *sink_rate = Some(rate);
-                }
-                Ok(VideoData::Frame(frame, time)) => {
-                    last_frame_received = Some(frame);
-                    video.current_time = time;
-                }
-                Err(_) => break,
-            }
-        }
-
-        if let Some(frame) = last_frame_received {
-            trace!("set frame on {:?}", video.image);
-
-            // no pixels: the render world copied the frame into the gpu image itself
-            if let Some(pixels) = frame.data() {
-                let image = images.get_mut(&video.image).unwrap();
-
-                match &mut image.data {
-                    Some(data) => {
-                        data.copy_from_slice(pixels);
-                        image.transfer_priority = RenderAssetTransferPriority::Priority(-2);
-                    }
-                    None => {
-                        image.data = Some(pixels.to_owned());
-                    }
-                }
-            }
-            if video.resized {
-                video.resized = false;
-                output.set_changed();
-            }
+    for (mut sinks, mut output) in q.iter_mut() {
+        let sinks = sinks.as_mut();
+        let update = sinks
+            .player
+            .update_image(&mut images, MediaImageSizing::FollowSource);
+        sinks.rebind_pending |= update.image_resized;
+        // the materials rebind once a frame of the new size is in the image
+        if update.frame_arrived && sinks.rebind_pending {
+            sinks.rebind_pending = false;
+            output.set_changed();
         }
     }
 }
@@ -491,23 +429,17 @@ fn publish_av_player_state<T: AVPlayer>(
 ) {
     for (mut video_player_sinks, source, container, is_engine_video) in q.iter_mut() {
         let AVSinks {
-            video,
-            command_sender: _,
-            rate: _,
-            state,
+            player,
             sent_event,
-            sent_volume: _,
             sent_state,
-            #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
-                retry: _,
-            _phantom,
+            ..
         } = video_player_sinks.as_mut();
 
         let Ok(mut context) = scenes.get_mut(container.root) else {
             continue;
         };
 
-        let new_state = *state.borrow_and_update();
+        let new_state = *player.state_mut().borrow_and_update();
         if let Some(source_type) = newly_opened_source(*sent_state, new_state, source) {
             opened.write(RuntimeAnalytics::MediaStreamOpened {
                 scene: container.root,
@@ -529,7 +461,7 @@ fn publish_av_player_state<T: AVPlayer>(
                 &audio_timestamp,
                 &video_timestamp,
                 new_state,
-                video.as_mut(),
+                Some(&*player),
             );
         }
     }
@@ -631,8 +563,8 @@ mod snapshot_tests {
         }
 
         fn ready<T: AVPlayer>(world: &mut World, root: Entity, source: T::Source) -> Entity {
-            let mut sinks = noop_sinks::<T>(String::new(), None);
-            sinks.state = tokio::sync::watch::channel(VideoState::VsReady).1;
+            let (sinks, probe) = crate::video_stream::probe_sinks::<T>(None);
+            probe.state.send_replace(VideoState::VsReady);
             world
                 .spawn((
                     sinks,
@@ -731,30 +663,6 @@ mod snapshot_tests {
     }
 
     #[test]
-    fn playback_config_preserves_the_frame_rate_from_video_metadata() {
-        let mut app = App::new();
-        app.add_observer(player_config_added::<VideoPlayer>);
-        let mut sinks = noop_sinks::<VideoPlayer>(String::new(), Some(Handle::default()));
-        sinks.rate = Some(24.0);
-        let player = app.world_mut().spawn(sinks).id();
-        app.world_mut()
-            .entity_mut(player)
-            .insert(crate::VideoPlayerConfig {
-                playing: false,
-                volume: 0.5,
-                playback_rate: 2.0,
-                r#loop: true,
-            });
-        assert_eq!(
-            app.world()
-                .get::<AVSinks<VideoPlayer>>(player)
-                .unwrap()
-                .rate,
-            Some(24.0)
-        );
-    }
-
-    #[test]
     fn holds_video_updates_until_snapshot_readback_finishes() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>()
@@ -774,29 +682,9 @@ mod snapshot_tests {
                 TextureFormat::Rgba8UnormSrgb,
                 RenderAssetUsages::all(),
             ));
-        let (sender, receiver) = tokio::sync::mpsc::channel(10);
-        let (commands, _commands_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (_state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
+        let (sinks, probe) = crate::video_stream::probe_sinks::<VideoPlayer>(Some(image.clone()));
         app.world_mut().spawn((
-            AVSinks::<VideoPlayer> {
-                video: Some(crate::video_stream::VideoSink {
-                    source: "fixture.mp4".to_owned(),
-                    video_receiver: receiver,
-                    image: image.clone(),
-                    current_time: -1.0,
-                    length: None,
-                    resized: false,
-                }),
-                command_sender: Some(commands),
-                rate: None,
-                state: state_receiver,
-                sent_event: 0.,
-                sent_state: VideoState::VsLoading,
-                sent_volume: None,
-                #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
-                retry: tokio::sync::watch::channel(Default::default()).1,
-                _phantom: Default::default(),
-            },
+            sinks,
             ContainerEntity {
                 container: Entity::PLACEHOLDER,
                 root: Entity::PLACEHOLDER,
@@ -805,14 +693,12 @@ mod snapshot_tests {
             VideoTextureOutput(image.clone()),
         ));
         let queue_size = |width| {
-            assert!(sender
-                .try_send(VideoData::Info(VideoInfo {
-                    width,
-                    height: 16,
-                    rate: 30.0,
-                    length: 4.0,
-                }))
-                .is_ok());
+            assert!(probe.report_video_info(media_player::VideoInfo {
+                width,
+                height: 16,
+                rate: 30.0,
+                length: 4.0,
+            }));
         };
         let width = |app: &App| {
             app.world()

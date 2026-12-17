@@ -11,7 +11,7 @@ pub(super) struct MediaDebugPanelPlugin;
 
 impl Plugin for MediaDebugPanelPlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
+        #[cfg(feature = "media-player")]
         app.add_console_command::<MediaRetryDelay, _>(media_retry_delay);
         app.add_console_command::<MediaState, _>(media_state)
             .add_debug_section(DebugSection {
@@ -33,8 +33,9 @@ impl Plugin for MediaDebugPanelPlugin {
     }
 }
 
-/// Set the wait before a failed web media source's first reopen; later waits double from it.
-#[cfg(all(feature = "media-player", target_arch = "wasm32"))]
+/// Set the wait before a failed media source's first reopen; later waits double from it. Only
+/// web sources reopen.
+#[cfg(feature = "media-player")]
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/media_retry_delay")]
 struct MediaRetryDelay {
@@ -42,18 +43,31 @@ struct MediaRetryDelay {
     milliseconds: Option<u64>,
 }
 
-#[cfg(all(feature = "media-player", target_arch = "wasm32"))]
+#[cfg(feature = "media-player")]
 fn media_retry_delay(mut cmd: ConsoleCommand<MediaRetryDelay>) {
     let Some(Ok(MediaRetryDelay { milliseconds })) = cmd.take() else {
         return;
     };
     if let Some(milliseconds) = milliseconds {
-        media_player::set_first_reopen_delay(std::time::Duration::from_millis(milliseconds));
+        let delay = std::time::Duration::from_millis(milliseconds);
+        if media_player::set_media_first_reopen_delay(delay).is_err() {
+            cmd.reply_failed(format!(
+                "{} does not reopen failed sources",
+                media_player::MEDIA_PLAYER_BACKEND_NAME
+            ));
+            return;
+        }
     }
-    cmd.reply_ok(
-        json!({"firstDelayMs": media_player::first_reopen_delay().as_millis() as u64, "maxReopens": media_player::MAX_REOPENS})
-            .to_string(),
-    );
+    match media_player::media_reopen_schedule() {
+        Some(schedule) => cmd.reply_ok(
+            json!({"firstDelayMs": schedule.first_delay.as_millis() as u64, "maxReopens": schedule.max_reopens})
+                .to_string(),
+        ),
+        None => cmd.reply_failed(format!(
+            "{} does not reopen failed sources",
+            media_player::MEDIA_PLAYER_BACKEND_NAME
+        )),
+    }
 }
 
 /// Inspect scene media players and their requested and scheduled playback states.
@@ -135,13 +149,10 @@ fn media_state(
         add_sink(&mut item, audio_sinks.get(_ent).ok(), &images);
         rows.push(item);
     }
-    let backend = if cfg!(all(feature = "media-player", target_arch = "wasm32")) {
-        "HTML media"
-    } else if cfg!(all(feature = "media-player", not(target_arch = "wasm32"))) {
-        "FFmpeg"
-    } else {
-        "No playback backend"
-    };
+    #[cfg(feature = "media-player")]
+    let backend = media_player::MEDIA_PLAYER_BACKEND_NAME;
+    #[cfg(not(feature = "media-player"))]
+    let backend = "No playback backend";
     cmd.reply_ok(json!({"backend":backend, "scene":scene, "video":video.iter().len(), "audio":audio.iter().len(), "parcelVideo":parcel_video, "parcelAudio":parcel_audio, "parcelExternal":parcel_external, "players":rows,
         "unavailable":{"scene":"No loaded scene at the player's parcel."}}).to_string());
 }
@@ -171,32 +182,30 @@ fn source_label(source: &str) -> String {
 
 #[cfg(feature = "media-player")]
 fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &Assets<Image>) {
-    let sink = sinks.and_then(|s| s.video.as_ref());
+    let player = sinks.map(|s| &s.player);
+    let info = player.and_then(|p| p.video_info());
     row["hasSink"] = json!(sinks.is_some());
     row["lastPlaybackState"] = json!(sinks.map(|s| s.sent_state.as_str_name()));
     row["appliedVolume"] = json!(sinks.and_then(|s| s.sent_volume));
-    row["frameRate"] = json!(sinks
-        .and_then(|s| s.rate)
+    row["frameRate"] = json!(info
+        .map(|i| i.rate)
         .filter(|hz| hz.is_finite() && *hz > 0.0));
-    row["textureSize"] = json!(sink
-        .filter(|_| T::HAS_VIDEO && sinks.is_some_and(|s| s.rate.is_some()))
-        .and_then(|s| images.get(&s.image))
+    row["textureSize"] = json!(player
+        .filter(|_| T::HAS_VIDEO && info.is_some())
+        .and_then(|p| p.video_image())
+        .and_then(|image| images.get(image))
         .map(|image| [image.width(), image.height()]));
-    row["timeSeconds"] = json!(sink
-        .filter(|s| s.current_time >= 0.0)
-        .map(|s| s.current_time));
-    row["durationSeconds"] = json!(sink.and_then(|s| s.length));
-    #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
-    {
-        let retry = sinks.map(|s| *s.retry.borrow());
-        row["retryAttempt"] = json!(retry.map(|r| r.attempt));
-        row["retryFailures"] = json!(retry.map(|r| r.failures));
-        row["retryDelaySeconds"] = json!(retry
-            .and_then(|r| r.next_delay)
-            .map(|delay| delay.as_secs_f64()));
-        row["retryGaveUp"] = json!(retry.map(|r| r.gave_up));
-        row["lastError"] = json!(retry.and_then(|r| r.last_error));
-    }
+    let video = player.filter(|p| p.video_image().is_some());
+    row["timeSeconds"] = json!(video.and_then(|p| p.current_time_seconds()));
+    row["durationSeconds"] = json!(video.and_then(|p| p.video_info()).map(|i| i.length));
+    let retry = player.and_then(|p| p.reopen_status());
+    row["retryAttempt"] = json!(retry.map(|r| r.attempt));
+    row["retryFailures"] = json!(retry.map(|r| r.failures));
+    row["retryDelaySeconds"] = json!(retry
+        .and_then(|r| r.next_delay)
+        .map(|delay| delay.as_secs_f64()));
+    row["retryGaveUp"] = json!(retry.map(|r| r.gave_up));
+    row["lastError"] = json!(retry.and_then(|r| r.last_error));
 }
 
 #[cfg(all(test, feature = "media-player", not(target_arch = "wasm32")))]
@@ -224,8 +233,17 @@ mod tests {
     fn a_video_without_a_reported_frame_rate_can_still_have_a_texture() {
         let mut images = Assets::<Image>::default();
         let image = images.add(Image::default());
-        let mut sinks = crate::video_stream::noop_sinks::<VideoPlayer>(String::new(), Some(image));
-        sinks.rate = Some(0.0); // HTML media provides dimensions but no frame rate.
+        let (mut sinks, probe) = crate::video_stream::probe_sinks::<VideoPlayer>(Some(image));
+        // HTML media provides dimensions but no frame rate.
+        assert!(probe.report_video_info(media_player::VideoInfo {
+            width: 16,
+            height: 16,
+            rate: 0.0,
+            length: 1.0,
+        }));
+        sinks
+            .player
+            .update_image(&mut images, media_player::MediaImageSizing::FollowSource);
         let mut row = json!({});
         add_sink(&mut row, Some(&sinks), &images);
         assert!(row["frameRate"].is_null());

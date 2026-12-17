@@ -18,11 +18,15 @@ pub const HEALTHY_PLAYBACK: Duration = Duration::from_secs(5);
 static FIRST_REOPEN_DELAY_MS: AtomicU64 = AtomicU64::new(FIRST_REOPEN_DELAY.as_millis() as u64);
 
 /// The wait before the first reopen of every source failing from now on.
+// the web backend's; native builds compile this module only for its tests
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn first_reopen_delay() -> Duration {
     Duration::from_millis(FIRST_REOPEN_DELAY_MS.load(Ordering::Relaxed))
 }
 
 /// Sets [`first_reopen_delay`]; later waits double from it.
+// the web backend's; native builds compile this module only for its tests
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn set_first_reopen_delay(delay: Duration) {
     FIRST_REOPEN_DELAY_MS.store(delay.as_millis() as u64, Ordering::Relaxed);
 }
@@ -79,20 +83,6 @@ impl MediaRetry {
     pub fn attempts(&self) -> u32 {
         self.attempts
     }
-}
-
-/// A source's reopen state.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct MediaRetryStatus {
-    /// Reopens since the source last played for `HEALTHY_PLAYBACK` (5 s).
-    pub attempt: u32,
-    /// Failures counted since the source was created.
-    pub failures: u32,
-    /// The wait before the scheduled reopen, while one is scheduled.
-    pub next_delay: Option<Duration>,
-    pub gave_up: bool,
-    /// The last failure's kind.
-    pub last_error: Option<&'static str>,
 }
 
 #[cfg(test)]

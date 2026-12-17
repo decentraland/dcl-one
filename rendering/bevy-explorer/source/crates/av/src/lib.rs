@@ -32,19 +32,12 @@ pub mod av_player_debug;
 
 use std::{borrow::Borrow, marker::PhantomData, ops::Deref};
 
-#[cfg(feature = "media-player")]
-use bevy::ecs::component::Mutable;
 use bevy::prelude::*;
 #[cfg(feature = "media-player")]
 use dcl_component::proto_components::sdk::components::VideoState;
 use dcl_component::proto_components::sdk::components::{PbAudioStream, PbVideoPlayer};
 #[cfg(feature = "media-player")]
-use media_player::AVCommand;
-#[cfg(feature = "media-player")]
-use tokio::sync::watch;
-
-#[cfg(feature = "media-player")]
-use crate::video_stream::VideoSink;
+use media_player::{AVCommand, MediaPlayer, MediaPlayerClosed};
 
 pub trait AVPlayer: Component {
     type Source: Component + Deref<Target = str> + PartialEq;
@@ -76,55 +69,35 @@ pub trait AVPlayerConfig {
     fn r#loop(&self) -> bool;
 }
 
-#[cfg(feature = "media-player")]
-pub trait AVPlayerSinks: Component<Mutability = Mutable> {
-    fn video_sink(&self) -> Option<&VideoSink>;
-    fn video_sink_mut(&mut self) -> Option<&mut VideoSink>;
-}
-
-/// The av backend's ends of a player. The backend plays its audio itself.
+/// A scene player's media player, and what was last reported of it.
 #[cfg(feature = "media-player")]
 #[derive(Component)]
 pub struct AVSinks<T: AVPlayer> {
-    pub video: Option<VideoSink>,
-    pub command_sender: Option<tokio::sync::mpsc::UnboundedSender<AVCommand>>,
-    /// Frame rate reported with video metadata. HTML provides dimensions but reports zero here.
-    pub rate: Option<f64>,
-    pub state: watch::Receiver<VideoState>,
+    pub player: MediaPlayer,
+    /// The image took a new size: what samples it rebinds once the next frame reaches it.
+    pub rebind_pending: bool,
     pub sent_event: f64,
     /// The last volume sent, to send only changes.
     pub sent_volume: Option<f32>,
     pub sent_state: VideoState,
-    /// The web source's reopen state.
-    #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
-    pub retry: watch::Receiver<media_player::MediaRetryStatus>,
     pub _phantom: PhantomData<T>,
 }
 
 #[cfg(feature = "media-player")]
 impl<T: AVPlayer> AVSinks<T> {
-    fn send_command(
-        &self,
-        command: AVCommand,
-    ) -> Result<(), tokio::sync::mpsc::error::SendError<AVCommand>> {
-        match &self.command_sender {
-            Some(sender) => match sender.send(command) {
-                Err(tokio::sync::mpsc::error::SendError(AVCommand::Dispose)) => Ok(()),
-                result => result,
-            },
-            None => Ok(()),
+    fn new(player: MediaPlayer) -> Self {
+        Self {
+            player,
+            rebind_pending: false,
+            sent_event: 0.,
+            sent_volume: None,
+            sent_state: VideoState::VsNone,
+            _phantom: PhantomData,
         }
     }
-}
 
-#[cfg(feature = "media-player")]
-impl<T: AVPlayer> AVPlayerSinks for AVSinks<T> {
-    fn video_sink(&self) -> Option<&VideoSink> {
-        self.video.as_ref()
-    }
-
-    fn video_sink_mut(&mut self) -> Option<&mut VideoSink> {
-        self.video.as_mut()
+    fn send_command(&self, command: AVCommand) -> Result<(), MediaPlayerClosed> {
+        self.player.send(command)
     }
 }
 

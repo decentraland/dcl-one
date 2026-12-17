@@ -6,17 +6,20 @@ edition = "2024"
 [lints]
 workspace = true
 
+[features]
+# `MediaPlayerProbe`: a player driven by a test instead of a backend.
+test-support = []
+
 [dependencies]
 common = { workspace = true }
 dcl_component = { workspace = true }
+ipfs = { workspace = true }
 platform = { workspace = true }
 
 bevy = { workspace = true }
 tokio = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ipfs = { workspace = true }
-
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 

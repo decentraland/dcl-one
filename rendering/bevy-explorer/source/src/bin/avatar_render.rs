@@ -410,7 +410,7 @@ fn main() -> AppExit {
     app.add_plugins((
         bevy_kira_audio::AudioPlugin,
         livestream_manager::plugin::LivestreamManagerPlugin,
-        media_player::plugin::MediaPlugin,
+        media_player::MediaPlayerPlugin,
     ));
     app.add_plugins((
         collectibles::CollectiblesPlugin,

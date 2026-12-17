@@ -82,12 +82,13 @@ fn record_commands<T: AVPlayer>(
     app: &mut App,
     entity: Entity,
 ) -> tokio::sync::mpsc::UnboundedReceiver<media_player::AVCommand> {
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (player, probe) =
+        media_player::MediaPlayerProbe::player(media_player::MediaPlayerOutput::AudioOnly);
     app.world_mut()
         .get_mut::<AVSinks<T>>(entity)
         .unwrap()
-        .command_sender = Some(sender);
-    receiver
+        .player = player;
+    probe.commands
 }
 
 fn assert_disposed_once(
@@ -331,7 +332,8 @@ fn livekit_audio_stream_is_not_a_livestream_receiver() {
             .world()
             .get::<AVSinks<AudioStream>>(audio_stream)
             .unwrap()
-            .state
+            .player
+            .state()
             .clone();
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -1276,5 +1278,42 @@ pub(super) fn test_stalled_source_shutdown() {
     connection.read_exact(&mut request).unwrap();
     assert_eq!(&request, b"GET ");
     drop(app);
-    assert!(media_player::join_av_threads(Duration::from_secs(10)));
+    assert!(media_player::MediaPlayer::join_all_threads(
+        Duration::from_secs(10)
+    ));
+}
+
+/// An https video opens and its decoder starts: the source reaches `VsReady`.
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
+pub(super) fn test_https_source_opens() {
+    use dcl_component::proto_components::sdk::components::VideoState;
+
+    let app = min_test_app();
+    let ipfs = app.world().resource::<ipfs::IpfsResource>().clone();
+    let player = media_player::MediaPlayer::spawn(
+        &ipfs,
+        media_player::MediaPlayerSource::Scene {
+            path: "https://vz-7c61c1b5-d59.b-cdn.net/ccea595a-b910-4de6-b160-092819db021d/play_480p.mp4"
+                .to_owned(),
+            content_hash: "hash".to_owned(),
+        },
+        media_player::MediaPlayerOutput::AudioAndVideo {
+            image: Handle::default(),
+        },
+    );
+    let mut state = player.state().clone();
+    let reached = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                state.wait_for(|state| matches!(state, VideoState::VsReady | VideoState::VsError)),
+            )
+            .await
+            .expect("the source must open or fail within 30 s")
+            .map(|state| *state)
+        });
+    assert_eq!(reached.ok(), Some(VideoState::VsReady));
 }

@@ -24,7 +24,8 @@ use web_sys::{HtmlMediaElement, HtmlVideoElement, VideoFrame, Worker};
 
 use super::{HOST, HostCommand, HostHandle, MediaEvent, MediaId};
 use crate::{
-    AVCommand, first_reopen_delay,
+    AVCommand,
+    retry::first_reopen_delay,
     source_state::{
         ElementObservation, ElementSnapshot, MediaFailureKind, MediaReopenPolicy, MediaSourceCmd,
         MediaSourceMsg, MediaSourceState, MediaSourceView, init, update, view,

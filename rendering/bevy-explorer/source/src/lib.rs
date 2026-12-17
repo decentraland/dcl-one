@@ -485,9 +485,6 @@ impl DecentralandApp {
         #[cfg(target_arch = "wasm32")]
         app.add_plugins(wasm_default_plugins(&decentraland_app_config));
 
-        #[cfg(all(not(target_arch = "wasm32"), feature = "media-player"))]
-        media_player::init_ffmpeg();
-
         // we use kira for audio source asset management, regardless of native / wasm
         app.add_plugins(bevy_kira_audio::AudioPlugin);
 
@@ -861,7 +858,7 @@ impl DecentralandApp {
             .add_plugins(ParticleSystemPlugin)
             .add_plugins(LivestreamManagerPlugin);
         #[cfg(feature = "media-player")]
-        app.add_plugins(media_player::plugin::MediaPlugin);
+        app.add_plugins(media_player::MediaPlayerPlugin);
 
         if !decentraland_app_config.arguments.launch.preview {
             app.add_plugins(DclImposterPlugin {

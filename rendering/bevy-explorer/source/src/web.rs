@@ -316,7 +316,7 @@ pub fn report_pointer_lock(locked: bool) {
 #[wasm_bindgen]
 pub fn media_host_main(render_worker: web_sys::Worker) {
     #[cfg(feature = "media-player")]
-    media_player::html::host::media_host_main(render_worker);
+    media_player::page::media_host_main(render_worker);
     // without a player there are no media elements to host
     #[cfg(not(feature = "media-player"))]
     drop(render_worker);

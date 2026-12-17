@@ -31,10 +31,21 @@ use crate::{
 /// The kira sound playing a stream's audio.
 type AudioHandle = <StreamingSoundData<AudioDecoderError> as kira::sound::SoundData>::Handle;
 
-/// Starts the streams' kira sounds on the main thread, which owns kira's audio manager.
+/// Initializes FFmpeg once, and starts the streams' kira sounds on the main thread, which owns
+/// kira's audio manager.
 pub(crate) fn build_ffmpeg_plugin(app: &mut App) {
+    init_ffmpeg_once();
     app.init_resource::<PendingSounds>()
         .add_systems(PostUpdate, start_media_sounds_system);
+}
+
+/// Initializes FFmpeg, on the first call only.
+fn init_ffmpeg_once() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        ffmpeg_next::init().unwrap();
+        ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
+    });
 }
 
 /// Every av thread not yet seen finished, for [`join_av_threads`].
@@ -44,7 +55,7 @@ static AV_THREADS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
 /// Decodes `path` (a content file of the entity `hash`, or an http(s) url) on a new thread,
 /// driven by `commands` and reporting frames on `frames` and its state on `state_sender`. Its
 /// audio plays in kira, at the volume `AVCommand::Volume` sets.
-pub fn spawn_av_thread(
+pub(crate) fn spawn_av_thread(
     ipfs: IpfsResource,
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     disposed: WeakUnboundedSender<AVCommand>,
@@ -53,6 +64,7 @@ pub fn spawn_av_thread(
     path: String,
     hash: String,
 ) {
+    init_ffmpeg_once();
     let (audio_sender, audio_receiver) = tokio::sync::mpsc::channel(10);
     let (handle_sender, handle_receiver) = tokio::sync::oneshot::channel();
     queue_sound(PendingSound {
@@ -90,7 +102,7 @@ pub fn spawn_av_thread(
 /// Waits up to `timeout` for every av thread spawned so far, returning whether all finished.
 /// A thread whose sinks are gone leaves promptly: ffmpeg's open and reads are interrupted
 /// once the command sender is dropped.
-pub fn join_av_threads(timeout: std::time::Duration) -> bool {
+pub(crate) fn join_av_threads(timeout: std::time::Duration) -> bool {
     let mut threads = std::mem::take(&mut *AV_THREADS.lock_ignore_poison());
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -109,11 +121,6 @@ pub fn join_av_threads(timeout: std::time::Duration) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-}
-
-pub fn init_ffmpeg() {
-    ffmpeg_next::init().unwrap();
-    ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Error);
 }
 
 /// Polled by ffmpeg while it opens and reads. True once every command sender is gone, so a

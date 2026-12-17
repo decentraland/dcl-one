@@ -1,21 +1,37 @@
+//! Scene media playback: [`MediaPlayer`] plays a source on the target's backend, FFmpeg
+//! natively and HTML media on the web, and owns its outputs (audio, and frames kept in an
+//! image). [`MediaPlayerPlugin`] runs what the backend needs on the app.
+
 mod av;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffmpeg;
 #[cfg(target_arch = "wasm32")]
-pub mod html;
-pub mod plugin;
+mod html;
+mod player;
+mod plugin;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod retry;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod source_state;
 
-pub use av::*;
-#[cfg(not(target_arch = "wasm32"))]
-pub use ffmpeg::*;
-#[cfg(target_arch = "wasm32")]
-pub use html::*;
-#[cfg(any(test, target_arch = "wasm32"))]
-pub use retry::{MAX_REOPENS, MediaRetryStatus, first_reopen_delay, set_first_reopen_delay};
+pub use av::{AVCommand, VideoInfo};
+#[cfg(feature = "test-support")]
+pub use player::MediaPlayerProbe;
+pub use player::{
+    MEDIA_PLAYER_BACKEND_NAME, MediaImageSizing, MediaImageUpdate, MediaPlayer, MediaPlayerClosed,
+    MediaPlayerOutput, MediaPlayerSource, MediaReopenSchedule, MediaReopenUnsupported,
+    MediaRetryStatus, media_reopen_schedule, set_media_first_reopen_delay,
+};
+pub use plugin::MediaPlayerPlugin;
+
+pub(crate) use av::{VideoData, VideoFrame};
 
 /// Page-wide media element id.
 pub type MediaId = u32;
+
+/// What the page thread runs: it hosts the media elements, which the engine's worker has no DOM
+/// for.
+#[cfg(target_arch = "wasm32")]
+pub mod page {
+    pub use crate::html::host::{adopt_video_element, media_host_main};
+}

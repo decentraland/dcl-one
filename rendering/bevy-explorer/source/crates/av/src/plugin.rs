@@ -31,7 +31,9 @@ use crate::{
     ShouldBePlaying, Stream, VideoPlayer, MAX_ENGINE_VIDEOS,
 };
 #[cfg(feature = "media-player")]
-use crate::{video_player::VideoPlayerPlugin, video_stream::VideoSink, AVPlayerSinks, AVSinks};
+use crate::{video_player::VideoPlayerPlugin, AVSinks};
+#[cfg(feature = "media-player")]
+use media_player::MediaPlayer;
 
 #[cfg(feature = "media-player")]
 type AVPlayerQuery<'w, 's, T> =
@@ -183,7 +185,7 @@ fn av_player_on_remove<T: AVPlayer>(
         Stream,
         SelectedVideoReceiver,
     )>();
-    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
+    #[cfg(feature = "media-player")]
     commands.entity(entity).try_remove::<AVSinks<T>>();
 
     #[cfg(feature = "media-player")]
@@ -222,9 +224,7 @@ fn av_player_on_remove<T: AVPlayer>(
         &video_timestamp,
         VideoState::VsNone,
         #[cfg(feature = "media-player")]
-        av_sinks
-            .as_mut()
-            .and_then(|av_sinks| av_sinks.video_sink_mut()),
+        av_sinks.as_deref().map(|av_sinks| &av_sinks.player),
     );
 }
 
@@ -545,11 +545,11 @@ pub(crate) fn push_state_to_crdt<T: AVPlayer>(
     audio_timestamp: &MonotonicTimestamp<PbAudioEvent>,
     video_timestamp: &MonotonicTimestamp<PbVideoEvent>,
     new_state: VideoState,
-    #[cfg(feature = "media-player")] video: Option<&mut VideoSink>,
+    #[cfg(feature = "media-player")] player: Option<&MediaPlayer>,
 ) {
     if T::HAS_VIDEO {
         #[cfg(feature = "media-player")]
-        if let Some(video) = video {
+        if let Some(video) = player.filter(|player| player.video_image().is_some()) {
             push_video_event(context, container, video_timestamp, new_state, video);
         } else {
             push_timeless_video_event(context, container, video_timestamp, new_state);
@@ -587,14 +587,15 @@ fn push_video_event(
     container: &ContainerEntity,
     timestamp: &MonotonicTimestamp<PbVideoEvent>,
     new_state: VideoState,
-    #[cfg(feature = "media-player")] video: &mut VideoSink,
+    video: &MediaPlayer,
 ) {
-    trace!("send current time = {}", video.current_time);
+    let current_time = video.current_time_seconds().unwrap_or(-1.0);
+    trace!("send current time = {current_time}");
     let event = PbVideoEvent {
         timestamp: timestamp.next_timestamp(),
         tick_number: context.tick_number,
-        current_offset: video.current_time as f32,
-        video_length: video.length.unwrap_or(-1.0) as f32,
+        current_offset: current_time as f32,
+        video_length: video.video_info().map_or(-1.0, |info| info.length) as f32,
         state: new_state as i32,
     };
     context.update_crdt(

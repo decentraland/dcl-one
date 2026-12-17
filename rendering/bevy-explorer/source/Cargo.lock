@@ -1374,7 +1374,6 @@ dependencies = [
  "dcl_component",
  "dcl_types",
  "disqualified",
- "ffmpeg-next",
  "futures-channel",
  "futures-lite",
  "ipfs",

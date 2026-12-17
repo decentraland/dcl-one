@@ -63,10 +63,8 @@ futures-lite = { workspace = true }
 once_cell = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-ffmpeg-next = "6.0.0"
-
 [dev-dependencies]
+media-player = { workspace = true, features = ["test-support"] }
 test_logging = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 js-sys = { workspace = true }
