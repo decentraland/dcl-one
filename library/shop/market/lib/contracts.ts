@@ -238,7 +238,11 @@ export const LEGACY_MARKETPLACE_ABI = parseAbi([
   "function cancelOrder(address nftAddress, uint256 assetId)",
 ]);
 
-export const LEGACY_BID_ABI = parseAbi(["function cancelBid(address _tokenAddress, uint256 _tokenId)"]);
+export const LEGACY_BID_ABI = parseAbi([
+  "function cancelBid(address _tokenAddress, uint256 _tokenId)",
+  "function bidIndexByBidId(bytes32 _bidId) view returns (uint256)",
+  "function getBidByToken(address _tokenAddress, uint256 _tokenId, uint256 _index) view returns (bytes32 bidId, address bidder, uint256 price, uint256 expiresAt)",
+]);
 
 /** ERC721 `safeTransferFrom(from, bidContract, tokenId, bidId)`: how the owner accepts a legacy bid. */
 export const LEGACY_ACCEPT_BID_ABI = parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]);

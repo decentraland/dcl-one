@@ -18,7 +18,7 @@ import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
 import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
-import { MyStoreView, StoreTiles } from "@/features/shop/seller/pages/MyStore";
+import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { hashV1 } from "@/features/shop/seller/lib/entity";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -1032,6 +1032,21 @@ describe("Discounts, issuance and the listing import", () => {
     } finally {
       setShopClient(null);
     }
+  });
+
+  it("recent sales name each buyer by their profile, and by their address without one", async () => {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const named = `0x${"ad".repeat(20)}`;
+    const unnamed = `0x${"be".repeat(20)}`;
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: () => ({ body: { data: [sale({ id: "s1", buyer: named }), sale({ id: "s2", buyer: unnamed })], total: 2 } }) }]).client);
+    onTestFinished(() => setShopClient(null));
+    const before = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).includes("/profiles") ? new Response(JSON.stringify([{ avatars: [{ ethAddress: named, userId: named, name: "Ada", hasClaimedName: true, avatar: {} }] }])) : before(url, init)) as typeof fetch;
+    await renderAlone(<SalesHistory address={BOOK.creator} />);
+    expect(await screen.findByRole("link", { name: "Ada" })).toHaveAttribute("href", `/shop/accounts/${named}`);
+    expect(screen.getByRole("link", { name: "0xbebe…bebe" })).toHaveAttribute("href", `/shop/accounts/${unnamed}`);
   });
 
   it("putting an item on sale takes whole credits, says why a price is refused, and describes the price", async () => {

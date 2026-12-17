@@ -20,8 +20,9 @@
 // trade's MANA leg or the cap shown for a USD-pegged one, the NAME's price; for offers, the sum the screen showed, which
 // nothing here can work out, bounded), and a trade must have the shape a resale
 // has whatever its signature says: exactly the reviewed NFT for exactly one MANA payment, signed by someone else, on a
-// book marketplace, not expired. Every transaction is then compared, byte for byte, with the one call its step may make.
-// The checks are pure: no reads; the clock comes in as a parameter.
+// book marketplace, started and not expired. Every transaction is then compared, byte for byte, with the one call its step
+// may make. The checks are pure: no reads. A trade's dates are held against the chain's clock as the review read it
+// (`clock`); this device's comes in as a parameter, only to count the time since.
 
 import { encodeFunctionData, type Hex } from "viem";
 
@@ -93,7 +94,18 @@ export type EthereumPurchaseIntent = {
    * `buy`: the venue's call, 0n when it has none.
    */
   fee: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; gas: { approve: bigint | null; buy: bigint } };
+  /** A signed trade's, whose dates are checked here; null for any other venue. */
+  clock: ChainClock | null;
 };
+
+/** The chain's clock as a review read it. `chain`: when its block was made, in seconds; `device`: this device's clock then, in ms. */
+export type ChainClock = { chain: bigint; device: number };
+
+/**
+ * The chain's time once this device's clock says `nowMs`, in seconds: the block's, plus what went by since. A device whose
+ * clock is wrong still counts that right. Never before the block's, should its clock be set back meanwhile.
+ */
+export const chainTime = ({ chain, device }: ChainClock, nowMs: number): bigint => chain + BigInt(Math.max(0, Math.floor((nowMs - device) / 1000)));
 
 /** `buy`: the venue's own call, a purchase or a cancel. */
 export type SendStep = "reset" | "approve" | "buy";
@@ -233,16 +245,15 @@ function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId:
   if (venue.fingerprint !== null && !WORD.test(venue.fingerprint)) mismatch("intent");
 }
 
-function checkTradeShape(venue: Extract<EthereumVenue, { kind: "trade" }>, chainId: EthereumChainId, account: string, nowMs: number): void {
+function checkTradeShape(venue: Extract<EthereumVenue, { kind: "trade" }>, chainId: EthereumChainId, account: string, time: bigint): void {
   const market = deployedOffChainMarketplaces(chainId).find((m) => m.address === lower(venue.marketplace));
   if (!market) mismatch("venue");
   if (isUsedName(venue.nft.contract, chainId)) mismatch("contract");
   const trade = venue.trade;
   if (!ADDRESS.test(trade.signer) || trade.signer.toLowerCase() === account) mismatch("from");
   if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");
-  const nowSeconds = BigInt(Math.floor(nowMs / 1000));
-  if (trade.checks.expiration <= nowSeconds) mismatch("expiration");
-  if (trade.checks.effective > nowSeconds) mismatch("checks");
+  if (trade.checks.expiration <= time) mismatch("expiration");
+  if (trade.checks.effective > time) mismatch("checks");
   // Exactly the reviewed NFT, sent to the account (or to whoever accepts, unset).
   if (trade.sent.length !== 1) mismatch("sent");
   const sent = trade.sent[0]!;
@@ -268,15 +279,16 @@ function checkName(venue: Extract<EthereumVenue, { kind: "name" }>, chainId: Eth
 /**
  * Throws `IntentMismatchError` unless `intent` is one this build may send: its own Ethereum chain, a book venue of the
  * right shape, an allowance of exactly the venue's amount to that venue, and fee terms within the bounds. A confirmation
- * point runs it before it confirms; the bound sender runs it again before each step.
+ * point runs it before it confirms; the bound sender runs it again before each step. `nowMs`: this device's clock.
  */
 export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buildChainId: number, nowMs: number): void {
   if (intent.kind !== "ethereumPurchase") mismatch("kind");
   if (!isEthereumChain(intent.chainId) || intent.chainId !== buildChainId) mismatch("chain");
   if (!ADDRESS.test(intent.account) || intent.account !== intent.account.toLowerCase()) mismatch("intent");
-  const venue = intent.venue;
+  const { venue, clock } = intent;
+  if (venue.kind !== "trade" && clock !== null) mismatch("intent");
   if (venue.kind === "legacy") checkLegacy(venue, intent.chainId, intent.account);
-  else if (venue.kind === "trade") checkTradeShape(venue, intent.chainId, intent.account, nowMs);
+  else if (venue.kind === "trade") checkTradeShape(venue, intent.chainId, intent.account, clock === null ? mismatch("intent") : chainTime(clock, nowMs));
   else if (venue.kind === "name") checkName(venue, intent.chainId);
   else if (venue.kind === "offer") checkOffer(venue, intent.chainId);
   else if (venue.kind === "cancel") checkCancel(venue, intent.chainId, intent.account);

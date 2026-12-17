@@ -2,7 +2,7 @@
 import "../test-setup";
 import { hashTypedData, recoverTypedDataAddress, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { CHAIN } from "@shop/model/chain";
@@ -11,7 +11,6 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
-import { estateRegistryAbi } from "@shop/land/estate";
 import {
   canBeClaimed,
   canCreateANewRental,
@@ -34,6 +33,9 @@ import {
   upsertRental,
 } from "./rentals";
 import { fakeWallet, pollCountedWait, stubClient } from "./testkit";
+
+const readEstateAsShown = vi.hoisted(() => vi.fn());
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 
 const MAINNET = LAND_NETWORKS[CHAIN.ETHEREUM]!;
 const LESSOR = "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a";
@@ -277,34 +279,45 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     expect(stages).toEqual(["checking", "awaiting-approval", "approving", "awaiting-confirmation", "confirming", "indexing"]);
   });
 
-  it("skips the approval when the allowance covers the rent and binds an estate to its fingerprint", async () => {
-    const fp = `0x${"ef".repeat(32)}`;
-    const wallet = fakeWallet({
-      account: TENANT,
-      chainId: 1,
-      reads: [
-        { abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n },
-        { abi: estateRegistryAbi, name: "getFingerprintV2", answer: () => fp },
-      ],
-      writes: [rentalsAbi],
+  describe("of an Estate", () => {
+    const FP = `0x${"ef".repeat(32)}`;
+    const PARCELS = [{ x: 12, y: -4 }, { x: 13, y: -4 }];
+    beforeEach(() => void readEstateAsShown.mockReset().mockResolvedValue({ fingerprint: FP, asShown: true }));
+
+    const rent = (allowance: bigint, parcels?: typeof PARCELS) => {
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowance }], writes: [erc20Abi, rentalsAbi] });
+      const reader = { chainId: 1, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> };
+      const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/r": { body: { ok: true, data: listing({ status: "executed" }) } } });
+      const asset = { chainId: 1, contractAddress: MAINNET.estate, tokenId: "9", openRentalId: "r" };
+      const done = acceptRentalListing({ review: reviewAttempt(), provider: wallet, account: TENANT, asset, rental: listing({ contractAddress: MAINNET.estate, tokenId: "9" }), periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, parcels, reader, client, poll, wait });
+      return { wallet, done };
+    };
+
+    it("skips the approval when the allowance covers it, and binds it to the fingerprint of the parcels on the page", async () => {
+      const { wallet, done } = rent(10n ** 30n, PARCELS);
+      await done;
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
+      expect((wallet.sent[0]!.args as unknown[])[4]).toBe(FP);
+      expect(readEstateAsShown).toHaveBeenCalledWith(expect.anything(), MAINNET.estate, "9", PARCELS);
     });
-    const reader = { chainId: 1, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> };
-    const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/r": { body: { ok: true, data: listing({ status: "executed" }) } } });
-    await acceptRentalListing({ review: reviewAttempt(),
-      provider: wallet,
-      account: TENANT,
-      asset: { chainId: 1, contractAddress: MAINNET.estate, tokenId: "9", openRentalId: "r" },
-      rental: listing({ contractAddress: MAINNET.estate, tokenId: "9" }),
-      periodIndex: 0,
-      operator: TENANT,
-      agreedWei: 14n * 10n ** 18n,
-      reader,
-      client,
-      poll,
-      wait,
+
+    it.each([
+      ["its parcels aren't the ones on the page", PARCELS, "This Estate's parcels changed"],
+      ["it has none", [], "This Estate has no parcels"],
+      ["the page doesn't say which it has", undefined, "This Estate has no parcels"],
+    ])("asks the wallet for nothing when %s", async (_why, parcels, says) => {
+      readEstateAsShown.mockResolvedValue({ fingerprint: FP, asShown: false });
+      const { wallet, done } = rent(0n, parcels);
+      await expect(done).rejects.toThrow(says);
+      expect(wallet.sent).toEqual([]);
     });
-    expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
-    expect((wallet.sent[0]!.args as unknown[])[4]).toBe(fp);
+
+    it("sends no rental when they change while the approval is on its way", async () => {
+      readEstateAsShown.mockResolvedValueOnce({ fingerprint: FP, asShown: true }).mockResolvedValue({ fingerprint: FP, asShown: false });
+      const { wallet, done } = rent(0n, PARCELS);
+      await expect(done).rejects.toThrow("The rental wasn't sent.");
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
   });
 
   it("refuses a rent above the price the buyer agreed to", async () => {
@@ -322,6 +335,27 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       }),
     ).rejects.toThrow("The rental price changed");
     expect(wallet.sent).toEqual([]);
+  });
+
+  it.each([
+    ["another token", { tokenId: "43" }],
+    ["the Estate with that number", { contractAddress: MAINNET.estate }],
+    ["the same LAND on another network", { chainId: 11155111 }],
+  ])("asks the wallet for nothing when the listing is for %s", async (_which, over) => {
+    const request = vi.fn();
+    await expect(
+      acceptRentalListing({ review: reviewAttempt(),
+        provider: { request } as never,
+        account: TENANT,
+        asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" },
+        rental: listing(over),
+        periodIndex: 0,
+        operator: TENANT,
+        agreedWei: 14n * 10n ** 18n,
+        client: stubClient({}),
+      }),
+    ).rejects.toThrow("This listing is for another LAND");
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("does not send from another account than the one that started", async () => {

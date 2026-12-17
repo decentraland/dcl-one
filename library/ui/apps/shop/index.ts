@@ -163,6 +163,8 @@ export {
   ShopActivityOffers,
   ShopItemActivity,
   ShopLatestSales,
+  ShopActivityRentals,
+  type ShopRentalRow,
   type ShopActivityTab,
   type ShopListingSort,
   type ShopOwnerSort,
