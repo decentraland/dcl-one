@@ -5231,7 +5231,8 @@ never holding a connection across a Slack call:
   row is still a claim); a refused post deletes its claim. The others read
   that claim by primary key every 100 ms, holding no connection between
   reads, until it is recorded, gone or 60 s old, then use its thread, claim
-  again or take it over; they give up after 120 s.
+  again or take it over; they give up once 120 s have passed when a wait
+  ends, so within about 180 s.
 - A notice that starts a review (a publication, each third-party batch, or
   changes submitted on an approved collection) posts its root under a
   claim; when another start holds the claim, it replies in that start's
@@ -5258,9 +5259,11 @@ never holding a connection across a Slack call:
   call for are diffed against the row's `reactions`, read by primary key
   right before, and the row is updated by primary key, only when Slack took
   a change and only while it still holds the reactions read
-  (`AND reactions = $3`). A sync that changed anything reads both again, at
-  most 4 times, so a sync that waited on a claim or on uploads, or one
-  another replica overtook, ends on the state as it stands.
+  (`AND reactions = $3`). A sync that changed anything reads both again, 4
+  reads in all at most, so a sync that waited on a claim or on uploads, or
+  one another replica overtook, ends on the state as it stands; a round
+  whose update matched no row diffs the next one against the stored
+  reactions corrected by what it added and removed on Slack itself.
 - Reaction syncs also follow a first review request, a retry and every item
   curation write; a curator decision, assignment, comment, appeal and
   validator verdict reach it through their notice or report.
@@ -5280,14 +5283,15 @@ Invariants:
   whose root takes longer than the 60 s hold can be taken over: its root
   stays in Slack unrecorded.
 - `reactions` names only the emoji Slack confirmed: at most one for the
-  curator and one for the automated review (checked at no more than 8).
+  curator and one for the automated review (checked at no more than 9, the emoji the bot sets).
 - Slack never decides a write: every Slack failure is logged and leaves the
   row as it was, deletes the claim whose root Slack refused, or deletes the
   thread whose root is gone.
 
 Size: a few rows per collection, one per review (a publication or changes
 submitted after an approval), so at most a few thousand rows, never updated
-more than 5 times per notice (its record and up to 4 reaction rounds).
+more than 7 times per notice (up to 3 records of a root when a reply
+starts a thread again, and up to 4 reaction rounds).
 
 ## Email outbox claims
 

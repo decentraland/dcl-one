@@ -548,6 +548,10 @@ pub async fn update_collection(
     }
     tx.commit().await?;
     let notices = &state.notices;
+    // A curation set back to pending sends no notice, and the queue lists the collection again.
+    if reassigned.is_none() && !matches!(decision, Some((_, Decision::New))) {
+        notices.sync(&state.guarded, id);
+    }
     if let Some(assignee) = reassigned {
         notices.send(
             &state.guarded,

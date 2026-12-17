@@ -462,7 +462,7 @@ CREATE TABLE builder.collection_slack_threads (
         REFERENCES builder.collections (id) ON DELETE CASCADE,
     CONSTRAINT collection_slack_threads_channel_id_check CHECK (char_length(channel_id) BETWEEN 1 AND 64),
     CONSTRAINT collection_slack_threads_ts_check CHECK (char_length(ts) BETWEEN 1 AND 64),
-    CONSTRAINT collection_slack_threads_reactions_check CHECK (cardinality(reactions) <= 8),
+    CONSTRAINT collection_slack_threads_reactions_check CHECK (cardinality(reactions) <= 9),
     CONSTRAINT collection_slack_threads_claim_check CHECK (
         (ts IS NULL AND channel_id IS NULL AND claimed_at IS NOT NULL)
         OR (ts IS NOT NULL AND channel_id IS NOT NULL AND claimed_at IS NULL))

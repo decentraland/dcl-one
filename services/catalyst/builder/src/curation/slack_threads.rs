@@ -566,25 +566,29 @@ impl Bot {
     /// Replicas sync the same root at once, and a caller may have waited on
     /// a claim or on uploads: each round reads the state and the stored
     /// reactions again, stores under a compare-and-set, and a round that
-    /// changed anything is followed by another.
+    /// changed anything is followed by another. A round whose store lost
+    /// hands what it did on Slack to the next one ([`on_slack`]).
     pub(crate) async fn sync_thread(
         &self,
         collection: &Collection,
         thread: Thread,
     ) -> sqlx::Result<()> {
+        let mut unstored: Option<Unstored> = None;
         for _ in 0..SYNC_ROUNDS {
             let Some((_, state)) = self.collection(collection.id).await? else {
                 return Ok(());
             };
-            let current: Option<Vec<String>> = sqlx::query_scalar(
+            let stored: Option<Vec<String>> = sqlx::query_scalar(
                 "SELECT reactions FROM builder.collection_slack_threads WHERE id = $1",
             )
             .bind(thread.id)
             .fetch_optional(&self.pool)
             .await?;
-            let Some(current) = current else {
+            let Some(stored) = stored else {
                 return Ok(());
             };
+            let current = on_slack(&stored, unstored.as_ref());
+            let mut removed = Vec::new();
             let wanted = reactions(&state.borrowed());
             let mut kept: Vec<String> = current
                 .iter()
@@ -596,7 +600,7 @@ impl Bot {
                 .iter()
                 .filter(|name| !wanted.contains(&name.as_str()))
             {
-                if let Err(error) = self
+                match self
                     .call(
                         "reactions.remove",
                         Body::Json(target(name)),
@@ -604,10 +608,11 @@ impl Bot {
                     )
                     .await
                 {
-                    if missing_message(&error) {
+                    Ok(_) => removed.push(name.clone()),
+                    Err(error) if missing_message(&error) => {
                         return self.drop_thread(collection, &thread, &error).await;
                     }
-                    kept.push(name.clone());
+                    Err(_) => kept.push(name.clone()),
                 }
             }
             for name in wanted
@@ -630,23 +635,48 @@ impl Bot {
                 }
             }
             let changed =
-                kept.len() != current.len() || kept.iter().any(|name| !current.contains(name));
+                kept.len() != stored.len() || kept.iter().any(|name| !stored.contains(name));
             if !changed {
                 return Ok(());
             }
-            sqlx::query(
+            let won = sqlx::query(
                 "UPDATE builder.collection_slack_threads SET reactions = $2 \
                  WHERE id = $1 AND reactions = $3",
             )
             .bind(thread.id)
             .bind(&kept)
-            .bind(&current)
+            .bind(&stored)
             .execute(&self.pool)
-            .await?;
+            .await?
+            .rows_affected()
+                > 0;
+            unstored = (!won).then_some(Unstored { kept, removed });
         }
         tracing::warn!(collection = %collection.id, ts = %thread.ts, "a curation thread's reactions did not settle");
         Ok(())
     }
+}
+
+/// What a round whose store lost left on the root: the reactions it holds
+/// there and the ones it took off.
+struct Unstored {
+    kept: Vec<String>,
+    removed: Vec<String>,
+}
+
+/// The root's reactions as the next round must diff them: the stored ones,
+/// which another replica wrote, corrected by what this sync did on Slack
+/// and could not store.
+fn on_slack(stored: &[String], unstored: Option<&Unstored>) -> Vec<String> {
+    let Some(Unstored { kept, removed }) = unstored else {
+        return stored.to_vec();
+    };
+    stored
+        .iter()
+        .filter(|name| !removed.contains(name))
+        .chain(kept.iter().filter(|name| !stored.contains(name)))
+        .cloned()
+        .collect()
 }
 
 /// [`ReviewState`] as read.
@@ -841,6 +871,34 @@ mod tests {
             }),
             [AWAITING_CURATOR],
             "its request keeps it in the queue once every item is approved"
+        );
+    }
+
+    #[test]
+    fn a_round_that_lost_its_store_diffs_against_what_it_left_on_slack() {
+        let names = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(on_slack(&names(&[ASSIGNED]), None), [ASSIGNED]);
+        assert_eq!(
+            on_slack(
+                &names(&[ASSIGNED]),
+                Some(&Unstored {
+                    kept: names(&[AWAITING_CURATOR]),
+                    removed: Vec::new(),
+                })
+            ),
+            [ASSIGNED, AWAITING_CURATOR],
+            "the reaction it added is still there for the next round to take off"
+        );
+        assert_eq!(
+            on_slack(
+                &names(&[APPROVED, AUTOMATED_PASSED]),
+                Some(&Unstored {
+                    kept: Vec::new(),
+                    removed: names(&[APPROVED]),
+                })
+            ),
+            [AUTOMATED_PASSED],
+            "the reaction it took off is gone, whatever the winner stored"
         );
     }
 

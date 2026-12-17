@@ -249,6 +249,15 @@ pub(crate) fn item_text(name: &str, item: &ResultItem) -> String {
     joined(lines)
 }
 
+/// Slack's file host over https, or the configured API's own origin.
+fn upload_host(api: &str, url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    (url.scheme() == "https" && url.host_str() == Some("files.slack.com"))
+        || reqwest::Url::parse(api).is_ok_and(|api| api.origin() == url.origin())
+}
+
 impl Bot {
     /// Posts `report` in the collection's review thread, then sets its
     /// reactions.
@@ -336,6 +345,9 @@ impl Bot {
             else {
                 return Err("no upload_url or file_id".into());
             };
+            if !upload_host(&self.slack.api, url) {
+                return Err("an upload_url outside Slack".into());
+            }
             let sent = self
                 .client
                 .post(url)
@@ -378,5 +390,23 @@ impl Bot {
             tokio::time::sleep(SHARE_POLL).await;
             waited += SHARE_POLL;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upload_host;
+
+    #[test]
+    fn pictures_go_only_to_slacks_file_host_or_the_configured_api() {
+        let api = "https://slack.com/api";
+        assert!(upload_host(api, "https://files.slack.com/upload/v1/abc"));
+        assert!(!upload_host(api, "http://files.slack.com/upload/v1/abc"));
+        assert!(!upload_host(api, "https://files.example.org/upload/v1/abc"));
+        assert!(!upload_host(api, "not a url"));
+        assert!(upload_host(
+            "http://127.0.0.1:4000/api",
+            "http://127.0.0.1:4000/upload/F1"
+        ));
     }
 }
