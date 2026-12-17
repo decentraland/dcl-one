@@ -6,8 +6,6 @@ mod blob_handoff_pins_fillfactor;
 mod fleet_host_authority;
 #[path = "nft_watch_missing.rs"]
 mod nft_watch_missing;
-#[path = "social_voice_release.rs"]
-mod social_voice_release;
 #[path = "social_voice_upgrade.rs"]
 mod social_voice_upgrade;
 #[path = "stripe_dispute_identity_upgrade.rs"]

@@ -8,6 +8,10 @@ autotests = false
 
 
 [[test]]
+name = "social_voice_release"
+path = "tests/social_voice_release.rs"
+
+[[test]]
 name = "upgrades_1"
 path = "tests/upgrades_1.rs"
 
