@@ -6,7 +6,8 @@ import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { StoryShell } from "@/routes/shop/market-test-harness";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { setShopClient } from "@shop/api/document-client";
 import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
@@ -26,12 +27,17 @@ async function ready({ chainId = 1, network = {} }: { chainId?: number; network?
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
   onTestFinished(() => setShopClient(null));
   const onClose = vi.fn();
+  const host: ShopWalletHost = {
+    identity: { signer: wallet.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
+    walletKind: "web3",
+    provider: () => wallet,
+  };
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <StoryShell who="web3" wallet={wallet}>
+        <ShopWalletProvider host={host}>
           <TransferDialog contractAddress={BOOK.registrar.contract} tokenId="66" onClose={onClose} wait={noWait} />
-        </StoryShell>
+        </ShopWalletProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
