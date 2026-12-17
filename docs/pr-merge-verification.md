@@ -30,8 +30,9 @@ checks and merge queue rules throughout.
    Run missing checks against the candidate before merging.
 4. **Recheck before merging.** Fetch the two SHAs again immediately before merging.
    If the PR head changed, verify the new head. If only the target moved, assess
-   only the additional changes and recheck for conflicts. If more checks are
-   needed, let them finish and recheck the SHAs. For a direct merge, pass
+   the additional changes and recheck for conflicts. Recheck current branch rules
+   and repeat step 3's check discovery if rules or relevant workflows changed.
+   Let any additional checks finish and recheck the SHAs. For a direct merge, pass
    `--match-head-commit <head-sha>` with GitHub CLI and merge immediately after the
    recheck. This pins the PR head. The target can still advance during that interval.
    Enable auto-merge only when the target already requires an up-to-date branch and
@@ -47,15 +48,26 @@ checks and merge queue rules throughout.
 
 ## Target branch changes
 
-Check for conflicts without pushing, for example with
-`git merge-tree --write-tree <target-tip-sha> <head-sha>`. Inspect
-`git diff <previous-tip-sha> <target-tip-sha>` against the PR's changes.
-Start from the tested target revision. For later advances on the same PR
-head, start from the last assessed tip and account for cumulative effects.
-Trace effects across file boundaries through callers, shared contracts,
+Run `git merge-tree --write-tree <target-tip-sha> <head-sha>` to check for
+conflicts without pushing. Exit status 0
+means a clean merge and 1 means conflicts. Investigate any other error
+before proceeding.
+
+Group jobs by tested target revision. For each group, use its tested revision
+as `<previous-tip-sha>` unless the PR's review report in `.agent-work/` records
+a completed assessment for the same head, jobs and tested revision. In that
+case, use the last assessed tip and account for cumulative effects.
+
+Run `git merge-base --is-ancestor <previous-tip-sha> <target-tip-sha>`.
+On exit 0, inspect `git diff <previous-tip-sha> <target-tip-sha>`. On exit 1,
+discard the earlier assessment. Compare the tested revision and the live tip
+from their common ancestor to cover both removed and added changes.
+
+Trace how the changes affect the PR through callers, shared contracts,
 dependencies, build inputs and relevant CI workflows. File overlap alone
-does not establish impact. Record the revisions assessed, what changed and
-why the existing checks still apply or which checks need to run again.
+does not establish impact. Record the PR head, jobs, tested revisions and
+assessed tip in the review report. Explain which results still apply and
+which checks need to run again.
 
 - **Clean merge with unrelated changes.** Reuse CI and review. Leave the branch untouched.
 - **Impact or conflict.** Identify the affected behavior and checks. Resolve
