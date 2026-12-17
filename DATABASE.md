@@ -642,7 +642,9 @@ Both reads and cleanup compare age using the PostgreSQL statement clock
 and a signed 32-bit day count. Startup rejects larger settings. A
 successful engine response refreshes the answer and its timestamp together.
 On engine failure, the request uses retained answers only if every input
-was cached. Otherwise it returns 502. A fallback leaves the timestamp
+was cached. Otherwise it returns 502. The refresh can take up to
+`TRANSLATE_REQUEST_TIMEOUT_SECS` (30 seconds by default) before fallback.
+Clients with shorter timeouts may miss the cached response. A fallback leaves the timestamp
 unchanged so the next request retries. Zero keeps cached answers
 indefinitely and disables that cleanup handler. Reads and writes still
 require no scan of unrelated texts. The periodic prune scans for expired

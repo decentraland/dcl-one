@@ -306,8 +306,9 @@ impl MediaState {
         self.settings.backend.label()
     }
 
-    /// `translation-cache-prune`: with `TRANSLATE_CACHE_TTL_DAYS` set, deletes
-    /// expired rows in bounded batches every [`CACHE_PRUNE_INTERVAL`].
+    /// With a positive `TRANSLATE_CACHE_TTL_DAYS`, prune expired rows every
+    /// [`CACHE_PRUNE_INTERVAL`]. A pass that reaches its time or batch limit
+    /// resumes after five minutes.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let Some(ttl_days) = self.settings.cache_ttl_days else {
             tracing::info!("TRANSLATE_CACHE_TTL_DAYS=0: translation cache rows are kept forever");
