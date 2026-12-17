@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
+import type { BidAsset } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { MADE_BIDS } from "../fixtures";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
@@ -14,17 +15,17 @@ const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ capable: true, kind: "web2" }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.capable }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: s.kind, account: ACCOUNT } }) }));
-vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid }: { bid: { tradeId: string } }) => <p>cancelling {bid.tradeId}</p> }));
+vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid, item }: { bid: { tradeId: string }; item: { name: string } }) => <><p>cancelling {bid.tradeId}</p><p>item: {item.name}</p></> }));
 
 const { default: BidRow } = await import("./BidRow");
 
 const ON_ETHEREUM = { ...MADE_BIDS[0]!, bidder: ACCOUNT, chainId: 1 as const, network: "ETHEREUM", tradeContractAddress: latestOffChainMarketplace(1).address, contractAddress: landNetwork(1).land };
-const mount = (over: object = {}) =>
+const mount = (over: object = {}, asset: BidAsset | null | undefined = null) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
         <ul>
-          <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} viewer={ACCOUNT} />
+          <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} asset={asset} viewer={ACCOUNT} />
         </ul>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -43,6 +44,18 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
   ])("should open the dialog with its fee before cancelling one on %s", (_what, over) => {
     mount(over);
     fireEvent.click(cancel());
+    expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
+  });
+
+  it.each<[string, BidAsset | null | undefined, string]>([
+    ["the item's name", { name: "Corner", image: "", rarity: null, category: "parcel", issuedId: null }, "Corner"],
+    ["a NAME with its domain", { name: "ada", image: "", rarity: null, category: "ens", issuedId: null }, "ada.dcl.eth"],
+    ["its number while the item is still read", undefined, `Token #${ON_ETHEREUM.tokenId}`],
+    ["its number when nobody knows the item", null, `Token #${ON_ETHEREUM.tokenId}`],
+  ])("should name what it cancels in the dialog by %s, and cancel the bid's own trade", (_what, asset, name) => {
+    mount({}, asset);
+    fireEvent.click(cancel());
+    expect(screen.getByText(`item: ${name}`)).toBeInTheDocument();
     expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
   });
 

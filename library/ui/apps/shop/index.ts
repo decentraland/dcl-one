@@ -49,6 +49,7 @@ export {
   ShopCategoryFilter,
   ShopCategoryButton,
   ShopCategoryLandsIcon,
+  ShopCategoryNamesIcon,
   ShopFilterSection,
   ShopFilterSidebar,
   ShopRarityFilter
@@ -177,6 +178,7 @@ export {
   type ShopSaleRow,
   type ShopActivityProfile
 } from './ShopItemActivity'
+export { ShopBidList, ShopBidItem, type ShopBidListProps, type ShopBidItemProps } from './ShopBids'
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'

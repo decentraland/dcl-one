@@ -1,29 +1,42 @@
 // from: marketplace@f3956826:webapp/src/components/Bid (the bid row of the account's bids);
 //       catalyrst-v2 ui3/src/marketplace/pages/MkMyBids.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
-// One bid: the MANA offered, who and until when. The owner reviews it on the token's bids page (where it
+// One bid: the item it is on, who made it, the MANA offered and how long it has left. The owner reviews it on the token's bids page (where it
 // can be accepted) or archives it locally; the bidder cancels it. Bids are MANA only.
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link } from "react-router";
+import { useHref, useLinkClickHandler } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Button, ShopBidItem, ShopCategoryNamesIcon } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession, relayedBid } from "@shop/market/access-rule";
 import { sameAddress } from "@shop/model/address";
 import { shopPath } from "@shop/route-pages";
-import type { Bid } from "@shop/market/lib/api";
+import type { Bid, BidAsset } from "@shop/market/lib/api";
 import { landChainId } from "@/data/lib/shop/land-chain";
-import { AccountName } from "../../components/AccountName";
+import { AccountCell } from "../../components/AccountName";
+import { ActivityLink } from "../../detail/components/ItemActivity";
 import { useEthereumByEmail } from "../ethereum/capability";
 import { bidPrice, cancelBid, isBidExpired, isBidTrade } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
 import { useCancelledOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
-import { formatDate, ManaAmount, manaNetworkOf, useShopProvider, useWrite, WriteStatus } from "./kit";
+import { distanceToNow } from "../pages/tokenActionUi";
+import { ManaAmount, manaNetworkOf, useShopProvider, useWrite, WriteStatus } from "./kit";
 
-export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; viewer: string; archived?: boolean }) {
+function ReviewButton({ to }: { to: string }) {
+  const href = useHref(to);
+  const open = useLinkClickHandler<HTMLAnchorElement>(to);
+  return (
+    <Button size="sm" href={href} onClick={open}>
+      Review
+    </Button>
+  );
+}
+
+/** `asset`: what the bid is on; undefined while it is read, null when the server doesn't know it. */
+export default function BidRow({ bid, asset, viewer, archived = false }: { bid: Bid; asset: BidAsset | null | undefined; viewer: string; archived?: boolean }) {
   const qc = useQueryClient();
   const wallet = useShopWallet();
   // The session itself (marketplaceSession), not the rollout's answer: a web3 bidder still resolving keeps its wallet.
@@ -42,53 +55,55 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
     ? shopPath("tokenDetail", { contractAddress: bid.contractAddress, tokenId: bid.tokenId })
     : shopPath("itemDetail", { contractAddress: bid.contractAddress, itemId: bid.itemId ?? "0" });
   const expired = isBidExpired(bid);
+  const id = bid.tokenId ? `Token #${bid.tokenId}` : `Item ${bid.itemId}`;
+  const name = asset ? (asset.category === "ens" ? `${asset.name}.dcl.eth` : asset.name) || id : id;
 
   return (
-    <li className="mk-row" data-testid="shop-bid-row">
-      <div className="mk-row__main">
-        <Link to={target} className="mk-link">
-          {bid.tokenId ? `Token #${bid.tokenId}` : `Item ${bid.itemId}`}
-        </Link>
-        <span className="mk-row__sub">
-          {mine ? "To " : "From "}
-          <AccountName address={mine ? bid.seller : bid.bidder} /> · {expired ? "expired" : `until ${formatDate(bid.expiresAt)}`}
-        </span>
-      </div>
-      <div className="mk-row__price">{price === null ? "—" : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />}</div>
-      <div className="mk-row__actions">
-        {mine && gone ? (
-          <span className="mk-row__sub">Cancelled</span>
-        ) : mine ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={pays ? false : !provider || write.busy || write.state.kind === "done"}
-            onClick={() =>
-              pays ? setCancelling(true) : void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
-                const hash = await cancelBid({ provider: provider!, review, bid, mode: relayed ? "gasless-only" : undefined });
-                await qc.invalidateQueries({ queryKey: ["bids-by-address"] });
-                return hash;
-              })
-            }
-          >
-            Cancel bid
-          </Button>
-        ) : (
-          <>
-            {/* Reviewing (and accepting) a bid received is the owner's, a web3 wallet's, until selling opens to web2. */}
-            {bid.tokenId && !expired && web3 ? (
-              <Link className="mk-link" to={shopPath("tokenBids", { contractAddress: bid.contractAddress, tokenId: bid.tokenId })}>
-                Review
-              </Link>
-            ) : null}
-            <Button size="sm" variant="outline" onClick={() => (archived ? unarchiveBid(viewer, bid.id) : archiveBid(viewer, bid.id))}>
-              {archived ? "Unarchive" : "Archive"}
+    <>
+      <ShopBidItem
+        testId="shop-bid-row"
+        name={asset === undefined ? null : name}
+        detail={asset?.issuedId ? `#${asset.issuedId}` : null}
+        image={asset?.image}
+        rarity={asset?.rarity}
+        glyph={asset?.category === "ens" ? <ShopCategoryNamesIcon /> : name.slice(0, 1)}
+        href={target}
+        Link={ActivityLink}
+        account={<AccountCell address={mine ? bid.seller : bid.bidder} />}
+        accountLabel={mine ? "To" : "From"}
+        price={price === null ? "—" : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />}
+        expires={expired ? null : distanceToNow(bid.expiresAt, { addSuffix: true })}
+        actions={
+          mine && gone ? (
+            <span>Cancelled</span>
+          ) : mine ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={pays ? false : !provider || write.busy || write.state.kind === "done"}
+              onClick={() =>
+                pays ? setCancelling(true) : void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
+                  const hash = await cancelBid({ provider: provider!, review, bid, mode: relayed ? "gasless-only" : undefined });
+                  await qc.invalidateQueries({ queryKey: ["bids-by-address"] });
+                  return hash;
+                })
+              }
+            >
+              Cancel bid
             </Button>
-          </>
-        )}
-      </div>
-      <WriteStatus state={write.state} />
-      {cancelling ? <CancelEthereumOffer bid={bid} item={{ name: `Token #${bid.tokenId}`, kind: "Offer" }} onClose={() => setCancelling(false)} /> : null}
-    </li>
+          ) : (
+            <>
+              {/* Reviewing (and accepting) a bid received is the owner's, a web3 wallet's, until selling opens to web2. */}
+              {bid.tokenId && !expired && web3 ? <ReviewButton to={shopPath("tokenBids", { contractAddress: bid.contractAddress, tokenId: bid.tokenId })} /> : null}
+              <Button size="sm" variant="secondary" onClick={() => (archived ? unarchiveBid(viewer, bid.id) : archiveBid(viewer, bid.id))}>
+                {archived ? "Unarchive" : "Archive"}
+              </Button>
+            </>
+          )
+        }
+        status={write.state.kind === "idle" ? null : <WriteStatus state={write.state} />}
+      />
+      {cancelling ? <CancelEthereumOffer bid={bid} item={{ name, kind: "Offer" }} onClose={() => setCancelling(false)} /> : null}
+    </>
   );
 }

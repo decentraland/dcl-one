@@ -2,11 +2,11 @@
 //       catalyrst-v2 ui3/src/marketplace/pages/{MkAccountPage,MkOnSaleOnRentAccountSections,MkMyBids}.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
-import { Button, EmptyState, ShopManaNotice, shopManaNoticeActionClass, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSection, ShopFilterSidebar, ShopInventoryFilters, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryButton, GeneralMarketplace, ShopOffer, ShopCategoryLandsIcon } from "@dcl/one-ui";
+import { Button, EmptyState, ShopManaNotice, shopManaNoticeActionClass, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSection, ShopFilterSidebar, ShopInventoryFilters, ShopBidList, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryButton, GeneralMarketplace, ShopOffer, ShopCategoryLandsIcon } from "@dcl/one-ui";
 import type { SortOption } from "@shop/discovery/lib/itemsGrid";
 import { CATEGORIES, SUBCAT_MAP, subCategoryLabel } from "@shop/discovery/lib/categories";
 import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
@@ -16,7 +16,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useMyStoreAccess, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { fetchImportable } from "../../seller/lib/import";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { fetchBidsByAddress, fetchMyAssets, type Bid, type MyAssetsCategory } from "@shop/market/lib/api";
+import { bidAssetKey, fetchBidAssets, fetchBidsByAddress, fetchMyAssets, type Bid, type MyAssetsCategory } from "@shop/market/lib/api";
 import { useArchivedBids } from "../store/archivedBids";
 import AssetTile from "../components/AssetTile";
 import BidRow from "../components/BidRow";
@@ -171,6 +171,16 @@ export function BidsSection({ address, bidId = null }: { address: string; bidId?
   const archived = useArchivedBids(address);
   const navigate = useNavigate();
   const query = useQuery({ queryKey: ["bids-by-address", address], queryFn: () => fetchBidsByAddress(shopClient(), address) });
+  const listed = tab === "received" ? query.data?.received : query.data?.made;
+  const assetKeys = useMemo(() => [...new Set(listed?.map(bidAssetKey))].sort(), [listed]);
+  const assets = useQuery({
+    queryKey: ["bid-assets", assetKeys],
+    queryFn: () => fetchBidAssets(shopClient(), listed ?? []),
+    enabled: assetKeys.length > 0,
+    staleTime: 5 * 60_000,
+    // A bid that leaves the list changes the key: the others keep their names meanwhile.
+    placeholderData: keepPreviousData,
+  });
   const linked = bidId && query.data ? (query.data.received.find((b) => b.id === bidId) ?? null) : null;
   useEffect(() => {
     if (linked?.tokenId) {
@@ -178,10 +188,10 @@ export function BidsSection({ address, bidId = null }: { address: string; bidId?
     }
   }, [linked, navigate]);
   const rows: Bid[] = useMemo(() => {
-    const list = tab === "received" ? (query.data?.received ?? []) : (query.data?.made ?? []);
+    const list = listed ?? [];
     if (tab === "made") return list;
     return list.filter((b) => archived.includes(b.id) === showArchived);
-  }, [query.data, tab, archived, showArchived]);
+  }, [listed, tab, archived, showArchived]);
 
   return (
     <ShopInventoryBids tab={tab} onTab={setTab} archived={showArchived} onArchived={setShowArchived} missingBid={!!bidId && !!query.data && !linked}>
@@ -193,11 +203,11 @@ export function BidsSection({ address, bidId = null }: { address: string; bidId?
       ) : rows.length === 0 ? (
         <EmptyState appearance="shop" titleAs="h2" variant="inline" title={tab === "received" ? (showArchived ? "No archived bids" : "No bids on your items yet") : "You have not placed any bids"} data-testid="shop-empty" />
       ) : (
-        <ul className="mk-list">
+        <ShopBidList label={tab === "received" ? "Bids received" : "Bids made"} accountLabel={tab === "received" ? "From" : "To"}>
           {rows.map((bid) => (
-            <BidRow key={bid.id} bid={bid} viewer={address} archived={archived.includes(bid.id)} />
+            <BidRow key={bid.id} bid={bid} asset={assets.data?.[bidAssetKey(bid)] ?? (assets.isFetching ? undefined : null)} viewer={address} archived={archived.includes(bid.id)} />
           ))}
-        </ul>
+        </ShopBidList>
       )}
     </ShopInventoryBids>
   );
