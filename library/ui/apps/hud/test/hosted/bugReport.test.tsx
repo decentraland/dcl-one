@@ -8,6 +8,8 @@ import { DebugPanelHost } from '../../features/debug/DebugPanel'
 import { requestDebugPanel } from '../../features/debug/useDebugPanel'
 import { SceneLoadingOverlay } from '../../features/session/SceneLoadingOverlay'
 import { SessionProvider } from '../../features/session/SessionContext'
+import { SystemPanel } from '../../features/sidebar/panels/SystemPanel'
+import { ToastHost } from '../../design'
 import { fakeSession } from '../harness'
 
 const native = vi.hoisted(() => ({ on: false }))
@@ -15,8 +17,9 @@ vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), isNat
 
 // The form the Report Bug entries open, against a session whose engine answers as
 // `SystemApi::SendBugReport` does: sent, refused or failed.
-function form(answer: () => Promise<BugReportResult>) {
+function form(answer: () => Promise<BugReportResult>, termsAccepted = true) {
   const session = fakeSession()
+  session.termsAccepted = () => termsAccepted
   session.sendBugReport = vi.fn(answer)
   const onClose = vi.fn()
   render(
@@ -82,12 +85,32 @@ describe('Bug report form', () => {
     expect(session.sendBugReport).toHaveBeenCalledWith({ message: 'no sound', includeSessionDetails: true, source: 'system' })
   })
 
+  it('offers no session details before the terms are accepted, and sends none', async () => {
+    const { session } = form(sent, false)
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.getByText(/^Only your description, email/)).toBeInTheDocument()
+    await userEvent.type(description(), 'no sound')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(session.sendBugReport).toHaveBeenCalledWith({ message: 'no sound', includeSessionDetails: false, source: 'system' })
+  })
+
+  it('announces each outcome in the status line that was already there', async () => {
+    form(failed)
+    const status = screen.getByRole('status')
+    await userEvent.type(description(), 'no sound')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('dialog', { name: 'Report not confirmed' })
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent(/may have arrived/)
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus()
+  })
+
   it('offers another try and the help page when sending fails', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     const { session, onClose } = form(failed)
     await userEvent.type(description(), 'no sound')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByRole('dialog', { name: 'Report not sent' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: 'Report not confirmed' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(description()).toHaveValue('no sound')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -97,7 +120,7 @@ describe('Bug report form', () => {
     expect(session.nav).not.toHaveBeenCalled()
   })
 
-  it('offers only the help page when the engine refuses, through the engine on the native host', async () => {
+  it('offers the help page and the way back to the text when the engine refuses, through the engine on the native host', async () => {
     native.on = true
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     const { session } = form(async () => ({ status: 'refused', reason: 'this build has no bug report destination' }))
@@ -105,12 +128,21 @@ describe('Bug report form', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Report not sent' }))
     expect(dialog.queryByRole('button', { name: 'Try again' })).toBeNull()
-    await userEvent.click(dialog.getByRole('button', { name: 'Help page' }))
+    await userEvent.click(dialog.getByRole('button', { name: 'Back' }))
+    expect(description()).toHaveValue('no sound')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await userEvent.click((await screen.findByRole('dialog', { name: 'Report not sent' })) && screen.getByRole('button', { name: 'Help page' }))
     // the fake session is signed out
     expect(session.nav).toHaveBeenCalledWith('support', { preAuth: true })
     expect(open).not.toHaveBeenCalled()
   })
 })
+
+async function expectSource(session: ReturnType<typeof fakeSession>, source: string): Promise<void> {
+  await userEvent.type(await screen.findByRole('textbox', { name: 'What happened?' }), 'lag')
+  await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(session.sendBugReport).toHaveBeenCalledWith(expect.objectContaining({ source }))
+}
 
 describe('Bug report popup', () => {
   function host(answer: () => Promise<BugReportResult> = sent) {
@@ -119,6 +151,7 @@ describe('Bug report popup', () => {
     render(
       <SessionProvider value={session}>
         <PopupHost />
+        <ToastHost />
       </SessionProvider>
     )
     return session
@@ -141,24 +174,38 @@ describe('Bug report popup', () => {
     act(() => openBugReport('system'))
     await userEvent.type(await screen.findByRole('textbox', { name: 'What happened?' }), 'lag')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await screen.findByRole('dialog', { name: 'Report not sent' })
+    await screen.findByRole('dialog', { name: 'Report not confirmed' })
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(await screen.findByRole('dialog', { name: 'Discard this report?' })).toBeInTheDocument()
   })
 
-  it('cannot be closed while the report is being sent', async () => {
+  function pending(): (result: BugReportResult) => void {
     let answer: (result: BugReportResult) => void = () => {}
     host(() => new Promise((resolve) => { answer = resolve }))
+    return (result) => answer(result)
+  }
+
+  async function sendAndClose(): Promise<void> {
     act(() => openBugReport('system'))
     await userEvent.type(await screen.findByRole('textbox', { name: 'What happened?' }), 'lag')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
     act(() => closeTopPopup())
-    expect(screen.getByRole('dialog', { name: 'Report a bug' })).toBeInTheDocument()
-    expect(screen.queryByRole('dialog', { name: 'Discard this report?' })).toBeNull()
+    expect(hasOpenPopup()).toBe(false)
+  }
+
+  it('closes without asking while the report is being sent, and tells the outcome in a toast', async () => {
+    const answer = pending()
+    await sendAndClose()
     await act(async () => answer({ status: 'sent', id: 'e1' }))
-    expect(screen.getByRole('dialog', { name: 'Report sent' })).toBeInTheDocument()
+    expect(screen.getByText('Bug report sent. Thanks!')).toBeInTheDocument()
+  })
+
+  it('brings the text back from the toast of a report that failed after its form closed', async () => {
+    const answer = pending()
+    await sendAndClose()
+    await act(async () => answer({ status: 'failed', reason: 'Sentry answered 503' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Open the bug report' }))
+    expect(await screen.findByRole('textbox', { name: 'What happened?' })).toHaveValue('lag')
   })
 
   it('goes to the help page from the failed screen without asking, and closes', async () => {
@@ -182,12 +229,20 @@ describe('Bug report popup', () => {
     await userEvent.click(await panel.findByRole('button', { name: 'Report a bug' }))
     expect(await screen.findByRole('dialog', { name: 'Report a bug' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog', { name: 'Debug panel' })).toBeNull()
+    await expectSource(session, 'debug')
   })
 
   it("opens from the loading screen's bug button", async () => {
-    host()
+    const session = host()
     render(<SceneLoadingOverlay scene={null} progress={10} />)
     await userEvent.click(screen.getByRole('button', { name: 'Report a bug' }))
-    expect(await screen.findByRole('dialog', { name: 'Report a bug' })).toBeInTheDocument()
+    await expectSource(session, 'loading')
+  })
+
+  it("opens from the System panel's Report Bug", async () => {
+    const session = host()
+    render(<SystemPanel onSettings={vi.fn()} onControls={vi.fn()} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Report Bug' }))
+    await expectSource(session, 'system')
   })
 })

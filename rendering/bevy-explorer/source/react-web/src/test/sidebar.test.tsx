@@ -26,14 +26,19 @@ describe('Sidebar on react-web', () => {
 })
 
 // The help page goes through this host's own `isNativeHud` (`@hud-host`), not a mocked host.
-it.each([true, false])('opens the help page through the host that can open a browser (native=%s)', (native) => {
+it.each([
+  [true, true],
+  [true, false],
+  [false, true],
+  [false, false]
+])('opens the help page through the host that can open a browser (native=%s, signed in=%s)', (native, signedIn) => {
   vi.spyOn(boot, 'isNativeHud').mockReturnValue(native)
   const open = vi.spyOn(window, 'open').mockReturnValue(null)
   const session = fakeSession()
+  session.login.authenticated = signedIn
   openHelpPage(session)
   if (native) {
-    // the fake session is signed out
-    expect(session.nav).toHaveBeenCalledWith('support', { preAuth: true })
+    expect(session.nav).toHaveBeenCalledWith('support', signedIn ? undefined : { preAuth: true })
     expect(open).not.toHaveBeenCalled()
   } else {
     expect(open).toHaveBeenCalledWith('https://decentraland.org/help/', '_blank', 'noopener')

@@ -9,6 +9,7 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
+import { BUG_REPORT_SEND_MAX_MS } from '@explorer-core/lib/bugReport'
 import type { AutoGraphicsNotice, BugReport, BugReportResult, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
@@ -1279,9 +1280,8 @@ const AUTH_PROFILE_WAIT_MS = 30_000
 export const BRIDGE_CALL_TIMEOUT_MS = 30_000
 /** A slower world access check is `failed`: Jump in shows and the world decides on arrival. */
 export const WORLD_ACCESS_TIMEOUT_MS = 8_000
-/** Longer than the engine's own send timeout (at most about 55 s for a megabyte of log), so its
- *  answer wins when it has one. */
-export const BUG_REPORT_TIMEOUT_MS = 75_000
+/** The engine's own limit on a send, and time for its answer to cross the bridge. */
+export const BUG_REPORT_TIMEOUT_MS = BUG_REPORT_SEND_MAX_MS + 10_000
 export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
@@ -1502,6 +1502,8 @@ export interface EngineSession {
   /** Sends a bug report through the engine (`SystemApi::SendBugReport`); `failed` when the engine
    *  does not answer within BUG_REPORT_TIMEOUT_MS. */
   sendBugReport: (report: BugReport) => Promise<BugReportResult>
+  /** Whether the terms are known to be accepted on this install; read it when it is needed. */
+  termsAccepted: () => boolean
   skybox: SkyboxState
   emotes: EmotesState
   backpack: BackpackState
@@ -1627,6 +1629,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const authenticated = acceptedLogin != null
   // the terms accepted on this install, as the welcome flow reported it (the engine knows otherwise)
   const termsOk = useRef(false)
+  // accepted on this page, which the config the host loaded before the launch does not show
+  const termsJustAccepted = useRef(false)
+  const previewRealm = useRef(false)
   // The Google Ads conversion, once per page load (shell/googleTag.ts dedupes per tab session).
   const inWorldReported = useRef(false)
   const storedRef = useRef<StoredLogin | null>(null)
@@ -3170,6 +3175,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
+          previewRealm.current = msg.preview === true
           {
             const world = worldOfRealmReport(msg.baseUrl ?? '', msg.realm)
             setRealmWorld(world)
@@ -3306,6 +3312,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           }
           releaseLinkRef.current()
           termsOk.current = true
+          termsJustAccepted.current = true
           setWelcome(null)
           // the profile read for the page (a new account's) still holds the name it offered: the accept
           // deployed the one the player chose, so read it again, or the Me panel keeps the offered one.
@@ -4349,6 +4356,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         reason: 'the engine did not answer'
       },
     [bridgeCall]
+  )
+  // The host's answer where it has one (the web). Elsewhere the welcome flow's, except in preview,
+  // whose engine asks for no terms whether or not they are accepted.
+  const termsAccepted = useCallback(
+    (): boolean => termsJustAccepted.current || (driverRef.current?.termsAccepted?.() ?? (termsOk.current && !previewRealm.current)),
+    []
   )
   const worldAccess = useCallback(
     async (world: string): Promise<WorldAccessVerdict> =>
@@ -6644,6 +6657,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     runDebugCommand,
     sendBugReport,
+    termsAccepted,
     skybox: {
       open: skyboxOpen,
       toggle: toggleSkybox,

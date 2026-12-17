@@ -24,7 +24,8 @@
 //   bell reports `aria-pressed` while it is open.
 // - TestOpenHelpMenu expects Mouse and Key Controls, FAQ, Contact Support and Discord. The System
 //   panel has FAQ, Report Bug, Contact Support and Discord under its Settings and Mouse / Key
-//   Controls rows. The help rows are read, not pressed: each opens a browser tab.
+//   Controls rows. The help rows are read, not pressed: Report Bug opens the bug report form and the
+//   others a browser tab.
 import assert from 'node:assert/strict'
 import { DocumentGoneError, readTarget, spec, until, type Explorer, type OpenOptions, type Selector } from '../driver/index.ts'
 
