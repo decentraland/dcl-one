@@ -2,6 +2,9 @@
 
 Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND` (default
 `127.0.0.1:5005`). Prometheus scrapes it as the `catalyst-pulse` job, one target per Pulse process.
+Before its first event a process renders 565 series in 63 families from this page, 182 of them
+`pulse_peer_rtt_seconds` (14 transport and region pairs of 13 series each), besides the shared
+`process_*` families.
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
@@ -216,7 +219,8 @@ from `services/catalyst`.
 
 ## Capacity and runtime
 
-Gauges in this section are set once per base tick, from the state at that moment.
+The queue depth, application budget, IP limiter and runtime gauges are set once per base tick, from
+the state at that moment; the recovery gauges are set at the end of each cluster pass.
 
 `pulse_transport_queue_depth{transport="webtransport",direction}` is the number of items waiting
 between the server and the WebTransport thread: `in` is the events the thread has produced and the
@@ -246,22 +250,26 @@ credential eligibility: a wallet was refused because the ledger is full, or a re
 behind its pending takeovers. Both are set at the end of each cluster pass. Retained recovery
 history is never evicted to admit a new wallet.
 
-`pulse_cluster_lookups_refused_total{reason}` counts cluster lookup requests that the server
-received and answered with nothing. `reason` is `generation_lost` (the Pulse generation was revoked),
-`reply_subject` (the request named no private reply inbox), `view_mismatch` and `no_view_page`
-(a selection view request for another generation, or with no page to serve), `fenced_generation` (a
-fenced lookup for another generation), `not_found` (nothing recorded for the wallet and session),
-`decode_failed` (the subject or payload did not decode) and `reply_too_large` (the reply would
-exceed the size limit). A lookup that is answered is counted by
+`pulse_cluster_lookups_refused_total{reason}` counts lookup requests that the server received and
+answered with nothing, for every lookup subject it serves: cluster lookups, selection view requests,
+fenced lookups and selection retirement lookups. `reason` is `generation_lost` (the Pulse generation
+was revoked), `reply_subject` (the request named no private reply inbox), `view_mismatch` and
+`no_view_page` (a selection view request for another generation, or with no page to serve),
+`fenced_generation` (a fenced lookup for another generation), `not_found` (nothing recorded for the
+wallet and session), `decode_failed` (the subject or payload did not decode) and `reply_too_large`
+(a last check of the encoded reply against the 64 KiB limit). Every reply is bounded where it is
+built, so a lookup whose reply would exceed the limit counts as `not_found`, a view page as
+`no_view_page`, and `reply_too_large` stays at 0. A lookup that is answered is counted by
 `pulse_cluster_lookup_submitted_total`, not here.
 
 `pulse_runtime_workers`, `pulse_runtime_alive_tasks` and `pulse_runtime_global_queue_depth` are the
 worker threads, live tasks and global queue length of the async runtime that runs the server.
 
 Process CPU, memory and start time come from the shared `process_*` families that every dcl-one
-service serves on Linux: `process_cpu_seconds_total`, `process_resident_memory_bytes`,
-`process_heap_bytes`, `process_virtual_memory_bytes` and `process_start_time_seconds`. Uptime is
-`time() - process_start_time_seconds`.
+service serves. On Linux and Windows these are `process_cpu_seconds_total` (with its user and system
+parts), `process_resident_memory_bytes` (the working set on Windows) and
+`process_start_time_seconds`. Linux alone adds `process_heap_bytes`, `process_virtual_memory_bytes`,
+`process_open_fds` and `process_max_fds`. Uptime is `time() - process_start_time_seconds`.
 
 ## Legacy series
 
@@ -300,16 +308,16 @@ service serves on Linux: `process_cpu_seconds_total`, `process_resident_memory_b
 | `cluster_recovery_pending_operations` | `pulse_recovery_pending_operations` | same meaning | Takeover operations not yet completed, summed over every retained record. Set at the end of each cluster pass. |
 | `cluster_recovery_capacity_blocked` | `pulse_recovery_capacity_blocked` | same meaning | 1 while a wallet was refused for capacity in the last pass or a record is blocked behind pending takeovers. `pulse_recovery_refused_total` counts the admissions refused for capacity. |
 | `nats_published_total`, `nats_publish_failed_total`, `nats_dropped_total`, `nats_superseded_total`, `nats_reconnects_total`, `nats_connected` | `pulse_` plus the same name | same meaning | |
-| `nats_assignment_requests_rejected_total` | `pulse_cluster_lookups_refused_total{reason="reply_subject"}` | replaced | A lookup request with a missing or non-inbox reply subject, as in C#. The same family counts the other reasons a lookup gets no answer. |
+| `nats_assignment_requests_rejected_total` | `pulse_cluster_lookups_refused_total{reason="reply_subject"}` | replaced | A lookup request with a missing or non-inbox reply subject, as in C#, but for every lookup subject the server serves (cluster lookups, selection view, fenced and retirement requests), where C# counted only `peer.*.cluster_assignment` requests. The same family counts the other reasons a lookup gets no answer. |
 | `nats_assignment_requests_throttled_total` | none | not carried | The Rust server has no rate limit on lookup requests. |
 | `ip_limit_whitelist_bypass_total` | `pulse_ip_limiter_whitelist_bypass_total{class}` | replaced | Split by `player` and `scene_listener`; sum over `class` for the old total. Both count a whitelisted connection admitted at its cap, while the limit is enforced. |
 | `ip_limit_tracked_ips` | `pulse_ip_limiter_tracked_ips` | same meaning | Source addresses holding at least one connection. |
 | `tick_duration_us` | `pulse_simulation_tick_duration_seconds` | replaced | Seconds, not microseconds. One sample per server base tick, timing the whole tick (relay maintenance, delivery, `run_tick` and listener grants); C# recorded one per simulation worker per tick, timing only `SimulateTick`. Buckets run from 1 millisecond to 5 seconds, where C# ran from 50 microseconds to 100 milliseconds. `pulse_simulation_tick_delay_seconds`, the lateness of the tick's start, has no C# counterpart. |
 | `tick_overruns_total` | `pulse_simulation_tick_overruns_total` | replaced | One count per server base tick whose whole tick took strictly longer than the base tick; C# counted per simulation worker, timing only `SimulateTick`, so a rate migrated from C# reads up to the worker count lower. |
 | `interest_snapshot_evicted_total` | none | not carried | The simulation keeps no accepted sequence per interest entry and reads each subject's latest snapshot in the same tick it collects interest, so no target can be evicted before it is read. |
-| `process_working_set_bytes` | `process_resident_memory_bytes` | replaced | Linux only; the shared process family. |
+| `process_working_set_bytes` | `process_resident_memory_bytes` | replaced | The shared process family: the working set on Windows, resident memory on Linux. |
 | `process_private_memory_bytes` | none | not carried | `process_heap_bytes` and `process_virtual_memory_bytes` are the nearest. |
-| `process_cpu_seconds_total` | `process_cpu_seconds_total` | same meaning | The shared family; fractional seconds, where C# truncated to whole seconds. Linux only. |
+| `process_cpu_seconds_total` | `process_cpu_seconds_total` | same meaning | The shared family; fractional seconds, where C# truncated to whole seconds. |
 | `process_uptime_seconds` | `time() - process_start_time_seconds` | replaced | Computed in the query. |
 | `dotnet_threadpool_worker_active`, `dotnet_threadpool_io_active` | `pulse_runtime_workers`, `pulse_runtime_alive_tasks`, `pulse_runtime_global_queue_depth` | replaced | The async runtime's worker threads, live tasks and global queue, not the .NET pool's active threads. The runtime has no separate IO pool. |
 | `dotnet_gc_collections_total`, `dotnet_gc_heap_size_bytes`, `dotnet_gc_allocated_bytes_total` | none | not carried | The Rust server has no garbage collector. `process_heap_bytes` is the size of the process's data segment. |
