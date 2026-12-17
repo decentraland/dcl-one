@@ -29,8 +29,8 @@ checks and merge queue rules throughout.
    passed. A green summary can omit skipped jobs and checks added after the run.
    Run missing checks against the candidate before merging.
 4. **Recheck before merging.** Fetch the two SHAs again immediately before merging.
-   If the PR head changed, verify the new head. If only the target moved, apply
-   [Target branch changes](#target-branch-changes) to the additional changes.
+   If the PR head changed, repeat steps 1–3 for the new head. If only the target
+   moved, apply [Target branch changes](#target-branch-changes) to the new commits.
    Recheck branch rules and repeat step 3's check discovery if rules or relevant
    workflows changed. If further checks are needed, let them finish and repeat
    this step. Once all checks and reviews are satisfied, a clean merge with
@@ -80,7 +80,7 @@ which checks need to run again.
 
 - **Clean merge with unrelated changes.** Reuse CI and review. Leave the branch
   untouched unless branch rules require it to be up to date. In that case,
-  update once per verification round, verify the new head and return to step 4.
+  update once per verification round, repeat steps 1–3 for the new head and return to step 4.
   If another advance blocks a manual merge, repeat step 4 against the new tip.
 - **Impact or conflict.** Identify the affected behavior and checks. Resolve
   conflicts and run fresh CI for the affected checks on the combined result.
