@@ -99,7 +99,6 @@ pub fn presenter(
         max_concurrent,
         public_url,
     );
-    presenter.spawn_reaper();
     presenter.set_room_service(rooms);
     Some(presenter)
 }

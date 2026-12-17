@@ -1,7 +1,7 @@
 //! Presentation sessions, in memory as upstream keeps them
 //! (`src/logic/presentation-manager/component.ts`): create (connect first,
 //! then render and publish), the data-channel commands, the state broadcast,
-//! stop, and the idle reaper (every 60 s, a session with no audience for
+//! stop, and the idle deadline (a session with no audience for
 //! 5 minutes stops; other bots and the RTMP ingress are no audience).
 //!
 //! The bot token is checked here before anything else: signed by this
@@ -56,7 +56,7 @@ use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
@@ -68,7 +68,6 @@ use super::wire::{
 };
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-pub const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const OVERLAY_BROADCAST_INTERVAL: Duration = Duration::from_millis(250);
 /// The PDF load, and each slide render, from when it holds a thread.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -270,8 +269,8 @@ struct Session {
     state: tokio::sync::Mutex<SessionState>,
     /// The room's metadata and participant count, as the bot reports them.
     room: watch::Receiver<RoomState>,
-    /// When the reaper last saw a participant.
-    last_active: Mutex<Instant>,
+    /// An initially empty room gets the full grace period once ready.
+    started: tokio::time::Instant,
     /// Set by the stop before it announces `presentation:stopped`; a state
     /// is published under this lock only while it is unset, so none follows
     /// the stop.
@@ -853,20 +852,53 @@ impl Presenter {
                 presenter_identity: None,
             }),
             room,
-            last_active: Mutex::new(Instant::now()),
+            started: tokio::time::Instant::now(),
             ended: tokio::sync::Mutex::new(false),
             announced: watch::Sender::new(false),
         }))
     }
 
+    /// Poll expiry alongside commands, including while rendering or sending.
+    /// Keep both futures alive until any stop in progress finishes.
+    async fn run(self: Arc<Self>, session: Arc<Session>, data: mpsc::Receiver<RoomData>) {
+        tokio::join!(
+            self.commands(&session, data),
+            self.expire_when_idle(&session)
+        );
+    }
+
+    async fn expire_when_idle(&self, session: &Session) {
+        let mut room = session.room.clone();
+        let mut stopped = session.announced.subscribe();
+        loop {
+            let empty = room.borrow_and_update().empty_since;
+            let due = empty.map(|since| since.max(session.started) + IDLE_TIMEOUT);
+            tokio::select! {
+                _ = async { let _ = stopped.wait_for(|done| *done).await; } => return,
+                changed = room.changed() => {
+                    if changed.is_err() { return; }
+                }
+                _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                    if room.borrow().empty_since == empty {
+                        tracing::info!(presentation = %session.id, "idle with no participants, stopping");
+                        self.stop(&session.id).await;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     /// One session's room, handled one packet at a time; a room change is
     /// read before the packets that follow it.
-    async fn run(self: Arc<Self>, session: Arc<Session>, mut data: mpsc::Receiver<RoomData>) {
+    async fn commands(&self, session: &Session, mut data: mpsc::Receiver<RoomData>) {
         let mut room = session.room.clone();
+        let mut stopped = session.announced.subscribe();
         let mut overlay_due: Option<tokio::time::Instant> = None;
         loop {
             let packet = tokio::select! {
                 biased;
+                _ = async { let _ = stopped.wait_for(|done| *done).await; } => break,
                 changed = room.changed() => {
                     if changed.is_err() {
                         tracing::warn!(presentation = %session.id, "bot gone");
@@ -981,43 +1013,6 @@ impl Presenter {
         self.prune_stops(&session.seat.room);
         session.bot.shutdown().await;
         tracing::info!(presentation = %id, "presentation stopped");
-    }
-
-    /// One reaper pass at `now`: a session with participants is active; one
-    /// without any for [`IDLE_TIMEOUT`] stops.
-    pub async fn reap_idle(&self, now: Instant) {
-        let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
-        for session in sessions {
-            let idle = {
-                let mut last_active = session.last_active.lock();
-                if session.room.borrow().participants > 0 {
-                    *last_active = now;
-                    false
-                } else {
-                    now.duration_since(*last_active) >= IDLE_TIMEOUT
-                }
-            };
-            if idle {
-                tracing::info!(presentation = %session.id, "idle with no participants, stopping");
-                self.stop(&session.id).await;
-            }
-        }
-    }
-
-    /// The reaper, every [`IDLE_CHECK_INTERVAL`], for the life of the process.
-    pub fn spawn_reaper(self: &Arc<Self>) {
-        let presenter = Arc::downgrade(self);
-        crate::shared::task::spawn(async move {
-            let mut tick = tokio::time::interval(IDLE_CHECK_INTERVAL);
-            tick.tick().await;
-            loop {
-                tick.tick().await;
-                let Some(presenter) = presenter.upgrade() else {
-                    break;
-                };
-                presenter.reap_idle(Instant::now()).await;
-            }
-        });
     }
 }
 

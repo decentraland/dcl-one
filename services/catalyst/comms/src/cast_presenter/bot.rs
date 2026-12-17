@@ -68,6 +68,21 @@ pub struct RoomState {
     pub metadata: String,
     /// The room's audience: no presentation bot, no RTMP ingress.
     pub participants: usize,
+    /// Record transitions at the producer. A watch receiver may miss a brief
+    /// visit between two empty-room notifications.
+    pub empty_since: Option<tokio::time::Instant>,
+}
+
+impl RoomState {
+    pub(super) fn set_participants(&mut self, count: usize) {
+        self.participants = count;
+        if count == 0 {
+            self.empty_since
+                .get_or_insert_with(tokio::time::Instant::now);
+        } else {
+            self.empty_since = None;
+        }
+    }
 }
 
 /// A failed connect: the bot refused the token, or it did not start or answer.
@@ -299,11 +314,13 @@ fn spawn_reader(
                         }
                         break;
                     };
-                    room_tx.send_replace(RoomState {
+                    let mut room = RoomState {
                         sid,
                         metadata: line.room_metadata.unwrap_or_default(),
-                        participants: line.participant_count.unwrap_or(0),
-                    });
+                        ..Default::default()
+                    };
+                    room.set_participants(line.participant_count.unwrap_or(0));
+                    room_tx.send_replace(room);
                     if let Some(tx) = ready_tx.take() {
                         let _ = tx.send(Ok(()));
                     }
@@ -351,7 +368,7 @@ fn spawn_reader(
                 }
                 ("participantCount", _) => {
                     let count = line.count.unwrap_or(0);
-                    room_tx.send_modify(|room| room.participants = count);
+                    room_tx.send_modify(|room| room.set_participants(count));
                 }
                 ("disconnected", _) => {
                     let reason = line.reason.unwrap_or_default();
