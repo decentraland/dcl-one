@@ -20,7 +20,10 @@ use std::{sync::Arc, time::Duration};
 const FRESH: i64 = 900;
 const SALE_GRACE: i64 = 60;
 const FINANCIAL_WINDOW: i64 = 24 * 60 * 60;
-const FINANCIAL: [&str; 5] = [
+const FINANCIAL: [&str; 8] = [
+    "iap_credited",
+    "iap_refunded",
+    "iap_restored",
     alerts::PACK_CREDITED,
     alerts::PACK_REVERSED,
     "dispute_won",
@@ -176,7 +179,7 @@ impl Event {
         !self.sale()
             && !matches!(
                 self.kind.as_str(),
-                "collection" | "daily_summary" | "pack_credited"
+                "collection" | "daily_summary" | "pack_credited" | "iap_credited"
             )
     }
     fn field(&self, key: &str) -> &str {

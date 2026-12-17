@@ -3,28 +3,31 @@
 // It is separate from the rest of profile editing because the choice is structural rather than a
 // field: a wallet holding claimed NAMEs picks one from a list, and anyone can instead set a
 // free-text name, which the protocol makes unique by appending four hex digits of the address.
-// (Mirrors unity-explorer's Edit Username dialog.)
+// The card is the design system's Explorer modal with no close button: CANCEL and Escape dismiss it.
 
 import { useEffect, useRef, useState } from 'react'
-import { ModalShell, Select, Tabs, TextInput, openPopup, type TabItem } from '../../design'
+import { GetNameButton, Modal, ModalActions, ModalTitle, Tabs, openPopup, type TabItem } from '../../design'
 import { useSession } from '../session/SessionContext'
 import { splitName } from '@explorer-core/lib/identity'
 import { track } from '@explorer-core/lib/analytics'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { NAME_MAX, isValidName } from '@explorer-core/features/profile/profileFields'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
+import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './NameEditModal.module.css'
+import nameArt from '../../assets/backpack/outfits-name-banner.webp'
 import { useShopLinks } from '../shop/whereShopOpens'
-import { Button } from '@dcl/one-ui'
+import { Button, Dropdown, InputExplorerNames } from '@dcl/one-ui'
 
 type Tab = 'unique' | 'custom'
 const NAME_TABS: TabItem<Tab>[] = [
   { id: 'unique', label: 'UNIQUE NAME' },
-  { id: 'custom', label: 'NON-UNIQUE USERNAME' }
+  { id: 'custom', label: 'NON-UNIQUE NAME' }
 ]
 
 export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.Element | null {
   const session = useSession()
-  // CLAIM NAME: the in-world Shop's Names where this HUD runs it; otherwise the claim page on the web, as the
+  // GET A NAME: the in-world Shop's Names where this HUD runs it; otherwise the claim page on the web, as the
   // communities modal's GET A NAME.
   const shop = useShopLinks()
   const { ownedNames, saving, saveError, save, dismissSaveError } = session.profile
@@ -89,97 +92,98 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
   const unchanged = chosen === (tab === 'unique' ? currentName : base)
   const canSave = valid && !unchanged && !saving
   if (accountChanged) return null
+  const title = <ModalTitle title={<span className={dialog.headingStart}>Edit username</span>} />
   if (profile == null) return saveError == null ? null : (
-    <ModalShell title="Edit Username" onClose={onClose} width={520} bodyClassName={styles.body}>
+    <Modal look="explorer" className={dialog.card} ariaLabel="Edit username">
+      {title}
       <p role="alert">{saveError}</p>
-    </ModalShell>
-  )
-
-  return (
-    <ModalShell
-      title="Edit Username"
-      onClose={onClose}
-      width={520}
-      bodyClassName={styles.body}
-    >
-      {hasNames && (
-        <Tabs
-          variant="underline"
-          items={NAME_TABS}
-          value={tab}
-          onChange={(id) => {
-            dismissOwnError()
-            setTab(id)
-          }}
-          aria-label="Name type"
-        />
-      )}
-
-      {tab === 'unique' ? (
-        <Select
-          aria-label="Claimed name"
-          variant="light"
-          value={picked}
-          options={ownedNames.map((n) => ({ value: n, label: n }))}
-          onChange={setPicked}
-        />
-      ) : (
-        <>
-          <div className={styles.field}>
-            <TextInput
-              aria-label="Username"
-              variant="light"
-              value={typed}
-              maxLength={NAME_MAX}
-              invalid={typed.trim() !== '' && !isValidName(typed.trim())}
-              onChange={(v) => {
-                dismissOwnError()
-                setTyped(v)
-              }}
-            />
-            {/* The protocol appends this to any non-claimed name; showing it inside the field is
-                how unity-explorer explains where it comes from. */}
-            <span className={styles.suffix}>{suffix}</span>
-          </div>
-          <div className={styles.count}>
-            {typed.trim().length}/{NAME_MAX}
-          </div>
-          {typed.trim() !== '' && !isValidName(typed.trim()) && (
-            <div className={styles.hint}>Letters and numbers only, up to {NAME_MAX} characters.</div>
-          )}
-        </>
-      )}
-
-      {ownError != null && <div className={styles.error}>{ownError}</div>}
-
-      {/* The actions live in the body rather than the shell's footer: the claim panel sits BELOW
-          them, filling the bottom of the dialog, and a footer would land under it. */}
-      <div className={styles.actions}>
-        <Button appearance="hud" variant="secondary" onClick={onClose} disabled={saving}>
+      <ModalActions className={dialog.actions}>
+        <Button variant="secondaryDark" size="lg" onClick={onClose}>
           CANCEL
         </Button>
-        <Button appearance="hud" variant="primary" onClick={() => saveName(chosen)} disabled={!canSave}>
-          {saving ? 'SAVING…' : 'SAVE'}
-        </Button>
+      </ModalActions>
+    </Modal>
+  )
+  const typedRefused = typed.trim() !== '' && !isValidName(typed.trim())
+
+  return (
+    <Modal look="explorer" className={`${dialog.card} ${styles.card}`} ariaLabel="Edit username">
+      <div className={styles.head}>
+        {title}
+        {hasNames && (
+          <Tabs
+            variant="underline"
+            items={NAME_TABS}
+            value={tab}
+            onChange={(id) => {
+              dismissOwnError()
+              setTab(id)
+            }}
+            aria-label="Name type"
+          />
+        )}
       </div>
 
-      <div className={styles.promo}>
-        <h3 className={styles.promoTitle}>
-          {hasNames ? 'Unlock more possibilities with multiple NAMEs!' : 'Claim a unique NAME for the full Decentraland experience!'}
-        </h3>
-        <p className={styles.promoBody}>
-          {hasNames
-            ? 'Each NAME adds a World to your collection and increases your overall World size limits. Plus, NAMEs are each worth 100 Voting Power!'
-            : 'A NAME comes with a World you can build and host events in, and grants DAO Voting Power too!'}
-        </p>
-        <Button appearance="hud" variant="primary" onClick={() => {
-          track('name_claim_requested')
-          shop.names()
-        }}>
-          CLAIM NAME
-        </Button>
+      <div className={styles.fields}>
+        {tab === 'unique' ? (
+          <Dropdown
+            variant="white"
+            label="Claimed name"
+            labelHidden
+            value={picked}
+            options={ownedNames.map((n) => ({ value: n, label: n }))}
+            onChange={setPicked}
+            whileOpen={registerCancelLayer}
+          />
+        ) : (
+          // The protocol appends the suffix to any non-claimed name: it stands inside the field, after the name.
+          <InputExplorerNames
+            label="Username"
+            labelHidden
+            value={typed}
+            maxLength={NAME_MAX}
+            suffix={suffix}
+            counter={`${typed.trim().length}/${NAME_MAX}`}
+            error={typedRefused ? `Letters and numbers only, up to ${NAME_MAX} characters.` : undefined}
+            onChange={(e) => {
+              dismissOwnError()
+              setTyped(e.target.value)
+            }}
+          />
+        )}
+        {ownError != null && <div className={styles.error}>{ownError}</div>}
       </div>
-    </ModalShell>
+
+      <ModalActions equal className={dialog.actions}>
+        <Button variant="secondaryDark" size="lg" onClick={onClose} disabled={saving}>
+          CANCEL
+        </Button>
+        <Button variant="primary" size="lg" onClick={() => saveName(chosen)} disabled={!canSave}>
+          {saving ? 'SAVING…' : 'SAVE'}
+        </Button>
+      </ModalActions>
+
+      {/* The banner fills the card's bottom, under the buttons: the pitch differs with what the wallet holds, the
+          destination doesn't. */}
+      <div className={styles.promo}>
+        <div className={styles.promoText}>
+          <h3 className={styles.promoTitle}>{hasNames ? 'Do more with multiple NAMEs' : 'Claim a unique NAME for the full Decentraland experience!'}</h3>
+          <p className={styles.promoBody}>
+            {hasNames
+              ? 'Each NAME adds a World to your collection and raises your total World size limit. Every NAME also gives you 100 Voting Power.'
+              : 'A NAME comes with a World you can build and host events in, and grants DAO Voting Power too!'}
+          </p>
+          <GetNameButton
+            size="lg"
+            onClick={() => {
+              track('name_claim_requested')
+              shop.names()
+            }}
+          />
+        </div>
+        <img className={styles.promoArt} src={nameArt} alt="" />
+      </div>
+    </Modal>
   )
 }
 

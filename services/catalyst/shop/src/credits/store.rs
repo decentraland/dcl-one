@@ -26,13 +26,14 @@ pub fn now() -> chrono::NaiveDateTime {
 #[derive(Clone)]
 pub struct Credits {
     pub pool: PgPool,
-    pub(crate) packs: Arc<TtlMap<(), Vec<PackRow>>>,
-    pub(crate) packs_reload: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) packs_revision: Arc<std::sync::atomic::AtomicI64>,
+    pub(crate) packs: Arc<TtlMap<(), (u64, Vec<PackRow>)>>,
+    pub(crate) packs_revision: Arc<crate::jobs::shared_cache::LazyRevision>,
     /// The chain of a configured CreditUsed index (`usage.rs`): the expiry
     /// sweep waits for the index to read past a pledge's expiry, and with
     /// none it releases no pledge.
     pub(crate) usage_chain: Option<i64>,
+    /// Only a production App Store verifier can produce live Shop activity.
+    pub(crate) apple_production: bool,
     /// The grant notification's link (`SHOP_BASE_URL`).
     pub(crate) shop_base_url: Arc<str>,
     /// Where the revenue events go (`events.rs`), attached by the node once
@@ -83,9 +84,9 @@ impl Credits {
         Self {
             pool,
             packs: Arc::new(TtlMap::new(PACKS_CACHE_TTL)),
-            packs_reload: Arc::default(),
-            packs_revision: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
+            packs_revision: Arc::default(),
             usage_chain: None,
+            apple_production: false,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.into(),
             revenue_events: Arc::default(),
             scene_evidence: Arc::default(),

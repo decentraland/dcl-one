@@ -35,6 +35,7 @@ const fn scenario(name: &'static str, run: fn(Ctx) -> ScenarioFuture) -> Scenari
             pulse_metrics: false,
             livekit: false,
             moderator: false,
+            statistics_bus: false,
             explorer: false,
             scene_listener: false,
             restart: false,

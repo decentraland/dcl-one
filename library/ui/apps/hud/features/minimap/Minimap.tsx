@@ -19,6 +19,7 @@ import { DoubleChevron, PinOutline } from './icons'
 import tipIcon from '../../assets/donate/tip.png'
 import { useDonate } from '../donate/useDonate'
 import { EngineViewport } from '../engine/EngineViewport'
+import { forgetPlaceVotes } from '../places/PlaceActions'
 import { PARCEL_METERS, atlasPx, chunksInRect, isGenesisSatelliteView, parcelTileFor, type Chunk } from '@explorer-core/features/map/atlas'
 import { MARKER_ART, PANEL_ART } from '../map/mapArt'
 import { useMapLayerData } from '../map/useMapLayerData'
@@ -359,7 +360,10 @@ export const Minimap = memo(function Minimap({
       if (run === favouriteRun.current) mark(favourite)
     }
     setPlaceFavorite(before.id, next).then(
-      (r) => settle(r.user_favorite),
+      (r) => {
+        forgetPlaceVotes(before.id)
+        settle(r.user_favorite)
+      },
       () => settle(before.user_favorite === true)
     )
   }, [currentPlace])

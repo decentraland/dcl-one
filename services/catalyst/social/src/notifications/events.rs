@@ -939,14 +939,19 @@ mod tests {
             sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
                 .bind(Uuid::new_v4()).bind(&event).bind(json!({"user":HOST,"name":format!("Round {i}"),"rejection_reason":format!("Round {i}")})).bind(now+Span::seconds(i)).execute(&pool).await.unwrap();
         }
-        for _ in 0..3 {
-            let (a, b) = tokio::join!(
-                dispatch_page(&pool, &links, now),
-                dispatch_page(&pool, &links, now)
-            );
-            a.unwrap();
-            b.unwrap();
-        }
+        // Both workers contend for the same recipient. Use the bounded delivery
+        // passes so a deferred page gets another turn after the lock is released.
+        let (a, b) = tokio::join!(run_once(&pool, &links, now), run_once(&pool, &links, now));
+        a.unwrap();
+        b.unwrap();
+        let processed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.event_notification_intents WHERE event_id=$1 AND processed_at IS NOT NULL",
+        )
+        .bind(&event)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(processed, 4, "both workers must finish all four intents");
         assert_eq!(count(&pool, &event, "event_rejected", HOST).await, 1);
         sqlx::query("UPDATE social.subscriptions SET details='{\"ignore_all_in_app\":true}' WHERE address=$1").bind(HOST).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
@@ -2144,22 +2149,52 @@ mod tests {
     }
 
     #[test]
-    fn queued_relative_defaults_use_the_asset_origin_and_keep_the_notice_link_origin() {
-        let payload = metadata(
-            &intent(
-                "event_approved",
-                json!({"name":"Legacy","image":catalyst_explore::events::posters::DEFAULT_EVENT_IMAGE}),
-            ),
-            &recipient(false, false),
-            &origins(
-                "https://web.example.org",
-                "https://assets.example.org/events/",
-            ),
+    fn queued_defaults_require_a_public_base_without_changing_notice_links() {
+        let private = origins(
+            "https://web.example.org",
+            "https://assets.example.org/events/",
         );
-        assert_eq!(
-            payload["image"],
-            "https://assets.example.org/events/assets/event-default.webp"
-        );
+        let public = Links {
+            public_base: Some("https://assets.example.org".into()),
+            ..private.clone()
+        };
+        for stored in [
+            catalyst_explore::events::posters::DEFAULT_EVENT_IMAGE,
+            "https://events.decentraland.org/images/event-default.jpg",
+            "https://decentraland.org/events/images/event-default.jpg",
+        ] {
+            let intent = intent("event_approved", json!({"name":"Legacy","image":stored}));
+            let recipient = recipient(false, false);
+            let visible = metadata(&intent, &recipient, &public);
+            assert_eq!(
+                visible["image"], "https://assets.example.org/events/assets/event-default.webp",
+                "{stored}"
+            );
+            let without_public_url = metadata(&intent, &recipient, &private);
+            assert_eq!(without_public_url["image"], "", "{stored}");
+            assert_eq!(without_public_url["link"], visible["link"]);
+
+            let render = |payload| {
+                crate::notifications::templates::render(
+                    &intent.kind,
+                    &recipient.address,
+                    payload,
+                    &crate::notifications::Settings::default().email,
+                )
+                .unwrap()
+                .unwrap()
+                .content
+            };
+            assert!(
+                render(&visible).contains(
+                    "src=\"https://assets.example.org/events/assets/event-default.webp\""
+                ),
+                "{stored}"
+            );
+            let html = render(&without_public_url);
+            assert!(!html.contains("<img"), "{stored}");
+            assert!(html.contains("Legacy"), "{stored}");
+        }
         for (stored, absolute) in [
             (
                 "/poster/a.webp",
@@ -2177,13 +2212,7 @@ mod tests {
             let payload = metadata(
                 &intent("event_approved", json!({"name":"Poster","image":stored})),
                 &recipient(false, false),
-                &Links {
-                    public_base: Some("https://assets.example.org".into()),
-                    ..origins(
-                        "https://web.example.org",
-                        "https://assets.example.org/events",
-                    )
-                },
+                &public,
             );
             assert_eq!(payload["image"], absolute, "{stored}");
         }

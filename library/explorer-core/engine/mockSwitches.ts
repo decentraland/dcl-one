@@ -30,5 +30,7 @@ export const MOCK_SWITCHES = [
   'mockreel',
   'mockphotos',
   // the engine's answer to a bug report: failed or refused
-  'mockbugreport'
+  'mockbugreport',
+  // every World's access answer: password, denied or invited
+  'mockaccess'
 ] as const

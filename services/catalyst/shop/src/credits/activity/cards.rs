@@ -221,6 +221,25 @@ fn details(s: &Settings, e: &Event) -> (String, String, String) {
                 ),
             )
         }
+        "iap_credited" => (
+            "📱 Credits purchased".into(),
+            format!("*{} Credits* added to {who}", amount("credits")),
+            "Apple App Store · Mobile".into(),
+        ),
+        "iap_refunded" => (
+            "↩️ App Store refund".into(),
+            format!(
+                "{who} · *{} Credits* recovered · {} outstanding",
+                amount("credits"),
+                amount("shortfall")
+            ),
+            "Apple App Store · Mobile".into(),
+        ),
+        "iap_restored" => (
+            "✅ App Store refund reversed".into(),
+            format!("*{} Credits* restored to {who}", amount("credits")),
+            "Apple App Store · Mobile".into(),
+        ),
         alerts::PACK_CREDITED => {
             let n = number("quantity").max(1);
             let total = amount("credits");

@@ -14,6 +14,8 @@ export type RecordOutcome = "success" | "reverted" | "dropped" | "refused";
 export type SendRecord = {
   /** The purchase it belongs to (`purchaseKey`). */
   purchase: string;
+  /** The token a trade gives, as `<contract>:<id>`: an order's is in `purchase`, and a record from before this has none. */
+  token?: string;
   step: SendStep;
   /** The confirmation it was sent under: one per confirmed intent. */
   attempt: string;
@@ -27,8 +29,12 @@ export type SendRecord = {
   fee?: string;
   /** The block it was mined in, as a decimal string: a success always has it. */
   block?: string;
+  /** The purchase's price as its review showed it, MANA wei, as a decimal string: the purchase step's, once it was sent. */
+  price?: string;
   /** When this browser learned how it ended, which can be long after it was sent: every outcome read from the chain has it. */
   settledAt?: number;
+  /** The buyer put away this step, which the network lost: no page brings it up by itself. It counts for all else. */
+  dismissed?: boolean;
 };
 
 /** An account's records. An unreadable history is never an empty one: what a send is decided on is read whole or not at all. */
@@ -67,6 +73,7 @@ function isRecord(value: unknown): value is SendRecord {
   const r = value as Record<string, unknown>;
   return (
     typeof r.purchase === "string" &&
+    (r.token === undefined || typeof r.token === "string") &&
     (r.step === "reset" || r.step === "approve" || r.step === "buy") &&
     typeof r.attempt === "string" &&
     r.attempt !== "" &&
@@ -77,8 +84,10 @@ function isRecord(value: unknown): value is SendRecord {
     typeof r.maxFee === "string" &&
     DECIMAL.test(r.maxFee) &&
     typeof r.sentAt === "number" &&
+    (r.dismissed === undefined || typeof r.dismissed === "boolean") &&
     (r.outcome === undefined || (typeof r.outcome === "string" && OUTCOMES.has(r.outcome))) &&
     (r.fee === undefined || (typeof r.fee === "string" && DECIMAL.test(r.fee))) &&
+    (r.price === undefined || (typeof r.price === "string" && DECIMAL.test(r.price))) &&
     (r.settledAt === undefined ? r.outcome === undefined || r.outcome === "refused" : typeof r.settledAt === "number") &&
     (r.block === undefined ? r.outcome !== "success" : typeof r.block === "string" && DECIMAL.test(r.block))
   );
@@ -100,8 +109,19 @@ export function liveRecords(raw: unknown, now: number): SendRecord[] {
   });
 }
 
-/** The browser's store. Only a key that isn't there is an empty history. */
+/**
+ * The browser's store. Only a key that isn't there is an empty history, and what this page has read or written stays
+ * known to it when the browser loses it: with the site's data cleared, a step on its way is still followed, and still
+ * refuses a second one beside it, until the page is closed. The next write keeps it again.
+ */
 export function localRecordStore(now: () => number = Date.now): RecordStore {
+  const seen = new Map<string, readonly SendRecord[]>();
+  const withSeen = (account: string, kept: SendRecord[]): SendRecord[] => {
+    const hashes = new Set(kept.map((r) => r.hash));
+    const all = [...kept, ...(seen.get(key(account)) ?? []).filter((r) => !hashes.has(r.hash) && young(r, now()))];
+    seen.set(key(account), all);
+    return all;
+  };
   const storage = (): Storage => {
     const found = globalThis.localStorage as Storage | undefined;
     if (!found) throw new RecordsUnreadableError();
@@ -110,21 +130,21 @@ export function localRecordStore(now: () => number = Date.now): RecordStore {
   return {
     read(account) {
       const raw = storage().getItem(key(account));
-      if (raw === null) return [];
+      if (raw === null) return withSeen(account, []);
       let kept: unknown;
       try {
         kept = JSON.parse(raw);
       } catch {
         throw new RecordsUnreadableError();
       }
-      return liveRecords(kept, now());
+      return withSeen(account, liveRecords(kept, now()));
     },
     show(account) {
       try {
         const kept: unknown = JSON.parse(storage().getItem(key(account)) ?? "[]");
-        return Array.isArray(kept) ? kept.filter((r): r is SendRecord => isRecord(r) && young(r, now())) : [];
+        return withSeen(account, Array.isArray(kept) ? kept.filter((r): r is SendRecord => isRecord(r) && young(r, now())) : []);
       } catch {
-        return [];
+        return withSeen(account, []);
       }
     },
     write(account, records) {
@@ -135,9 +155,13 @@ export function localRecordStore(now: () => number = Date.now): RecordStore {
       kept.setItem(key(account), text);
       // A storage that takes a write and keeps nothing is no record: the sender signs only over one that is there.
       if (kept.getItem(key(account)) !== text) throw new Error("This browser can't keep a record of the purchase, so nothing was sent.");
+      seen.set(key(account), [...records]);
     },
   };
 }
+
+/** The one store of this page: whoever sends and whoever shows share what it has seen. */
+export const pageRecords: RecordStore = localRecordStore();
 
 /** The records of one purchase, oldest first. */
 export function recordsOf(records: readonly SendRecord[], purchase: string): SendRecord[] {
@@ -150,10 +174,21 @@ export const unresolved = (record: SendRecord): boolean => record.outcome === un
 /** A record of a purchase on `chainId`: nonces are the chain's, so only those count together. */
 export const onChain = (record: SendRecord, chainId: EthereumChainId): boolean => record.purchase.startsWith(`${chainId}:`);
 
-/** The newest block a step of `purchase` succeeded in, from any confirmation: what is read next must be there or past it. */
-export function minedFloor(records: readonly SendRecord[], purchase: string): bigint {
+/** Keeps with the record `hash` the price its review showed. Call it holding the account's send lock. */
+export function notePrice(store: RecordStore, account: string, hash: Hex, price: bigint): void {
+  const records = store.read(account);
+  if (records.some((r) => r.hash === hash)) store.write(account, records.map((r) => (r.hash === hash ? { ...r, price: price.toString() } : r)));
+}
+
+/** Marks as dismissed the steps of `purchase` with no known end. Call it holding the account's send lock. */
+export function dismissRecords(store: RecordStore, account: string, purchase: string): void {
+  store.write(account, store.read(account).map((r) => (r.purchase === purchase && unresolved(r) ? { ...r, dismissed: true } : r)));
+}
+
+/** The newest block a step of the account succeeded in, of any purchase: what is read next must be there or past it. */
+export function minedFloor(records: readonly SendRecord[], chainId: EthereumChainId): bigint {
   return records.reduce((newest, r) => {
-    const block = r.purchase === purchase && r.outcome === "success" && r.block !== undefined ? BigInt(r.block) : 0n;
+    const block = onChain(r, chainId) && r.outcome === "success" && r.block !== undefined ? BigInt(r.block) : 0n;
     return block > newest ? block : newest;
   }, 0n);
 }

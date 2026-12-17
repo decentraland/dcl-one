@@ -25,9 +25,9 @@ tables it leaves to the node. `blobs` copies the blobs of the sources it knows
 that fills the same records.
 
 Known limitations after a cutover: MANA-denominated credits stay spendable
-on-chain until they expire but are in no node balance, and credits from Apple
-in-app purchases cannot be clawed back by a later Apple refund
-(`sources/credits-server/MAPPING.md`).
+on-chain until they expire but are in no node balance, and MANA credits from
+Apple in-app purchases cannot be clawed back by a later Apple refund (USD ones
+are charged back, `sources/credits-server/MAPPING.md`).
 
 ## Before a cutover run
 
@@ -206,8 +206,11 @@ Verify the effective set with `POST /dcl-lists/pois` against the destination.
 An empty destination serves `{"data":[]}`. The next full Places derive pass or
 daily POI reconciliation removes stale `poi` tags from enabled, locally derived
 Genesis City places, including when the Lists mirror is disabled. The `lists`
-entry on `/mirrors` tracks banned-name refreshes. Scene deployments and files
-have their own migration steps.
+entry on `/mirrors` tracks banned-name refreshes. A refresh rejects an empty
+list or any name that is empty, has surrounding whitespace or contains Unicode
+control, format or default-ignorable characters. A rejected refresh leaves
+the previous list and local overrides in effect and records the failure in
+`lastError`. Scene deployments and files have their own migration steps.
 
 ## Usage
 

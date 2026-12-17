@@ -30,8 +30,9 @@ pub struct AvatarShapeNametag {
     /// A claimed NAME: the tag carries the verified badge and no suffix. One that isn't is followed
     /// by `#` and the end of the avatar's id, as a scene avatar's is.
     pub claimed: bool,
-    /// The name's colour. Absent, the engine's own for that name: the name's hue when claimed, the
-    /// name's and the id's otherwise.
+    /// The name's colour, each channel held to 0..=1; a channel that isn't finite reads 0. Absent,
+    /// the engine's own for that name: the name's hue when claimed, the name's and the id's
+    /// otherwise.
     #[serde(default)]
     #[ts(optional)]
     pub color: Option<NameColor>,
@@ -1095,11 +1096,14 @@ pub struct PermanentPermissionItem {
 }
 
 #[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PermissionRequest {
     pub ty: PermissionType,
     pub additional: Option<String>,
     pub scene: String,
+    /// A portable experience asks: no realm rule applies to it.
+    pub is_portable: bool,
     pub id: usize,
 }
 

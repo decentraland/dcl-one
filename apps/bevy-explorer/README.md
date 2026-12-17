@@ -223,9 +223,27 @@ Start the same candidate with `--orchestrated --scene-host-sandbox require`. Wai
 `scene-host-sandbox` report, a scene tick and successful certificate verification on scene HTTPS
 and secure WebSocket requests. Record the digest, node image and kernel, runtime security
 profile, self-test report and scene results in the [scene node rollout issue](https://github.com/decentraland/dcl-one/issues/2781).
-Once the preflight passes, add `--scene-host-sandbox require` to the managed scene pod's
-`engine_args` in [pods.rs](../../services/catalyst/multiplayer/src/pods.rs). Repeat the preflight
-when the image digest, kernel, node image or runtime profile changes.
+Once the preflight passes, set `MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=true` on both replicas of
+the [multiplayer controller](../../services/catalyst/multiplayer/src/pods.rs). The setting defaults
+to false. It adds `--scene-host-sandbox require` to new engine pods. Wait for the controller
+rollout to finish, then verify the arguments and readiness of a newly hosted scene. The pod
+annotation `multiplayer.decentraland.org/scene-host-sandbox=require` records the requested mode.
+Check the supervisor's `scene host sandbox report` log for the current FIFO session
+(`incarnation`). The supervisor logs the first valid report after `starting` in each session.
+A fast engine restart can reuse the pipes and produce no new report. The logged
+`engine_start` is provisional until the credentials endpoint confirms or corrects it.
+Expect `mode=require`, `seccomp=true`, `no_new_privs=true` and `landlock` equal to
+`fullyEnforced` or `partiallyEnforced`. The supervisor's `/metrics` endpoint counts reports in
+`scene_supervisor_sandbox_reports_total`. This counter resets when the supervisor restarts.
+`landlock=other` means the supervisor received an unrecognized Landlock status. Check the
+engine version before proceeding. A missing report leaves the status unknown. Existing pods
+keep their original arguments even across container restarts.
+
+Repeat the preflight before changing the image digest, kernel, node image or runtime profile.
+Before rolling back to an engine without `--scene-host-sandbox`, set
+`MULTIPLAYER_REQUIRE_SCENE_HOST_SANDBOX=false` and wait for both controller replicas to roll
+out. Otherwise the older engine rejects the flag and new pods can crash-loop. Disabling the
+flag removes the confinement requirement for new pods. Let existing rooms drain.
 
 For timing queries, image jobs now appear under `Bevy Explorer / CI` as `APIs + Sites / build (...)`;
 non-Linux package jobs use `Headless packages / build (...)`. Linux package compilation is the
@@ -333,9 +351,11 @@ docker run -i --read-only --cap-drop ALL --security-opt no-new-privileges \
 ```
 
 Keep the container runtime's seccomp profile active. If it blocks the `landlock_*`
-or `seccomp` system calls, extend the profile to allow those calls. The engine exits with status `78`
-if the shared scene host cannot apply the required sandbox. Block cloud
-metadata endpoints and internal networks at the container's network boundary.
+or `seccomp` system calls, extend the profile to allow those calls. During scene host startup,
+the engine exits with code `78` for an explicit sandbox refusal and `1` for any other failure.
+Examples include a readiness timeout, a signal that kills the host, a host exit code other
+than `78`, or a socket or handshake error. Block cloud metadata endpoints and internal
+networks at the container's network boundary.
 See [Scene host sandbox](../../rendering/bevy-explorer/source/deploy/headless/launcher/README.md#scene-host-sandbox).
 
 For a Docker deployment, use these same container restrictions for the self-test in the
@@ -397,6 +417,25 @@ production's. Exit codes: 0 when everything was measured and no tolerance given 
 `--max-edge-delta`, `--expect-encoding`); 1 when one is exceeded; 2 when something stopped a measurement: a
 usage error, a failed fetch or render, or a picture that is missing, malformed or the wrong size.
 `--ignore p1/face` measures a picture without gating it. Its tests run with the rest of `tooling/tests`.
+
+## Wearable validator pictures
+
+`item_render`, a bin of the same feature as `avatar_render`, draws a wearable or an emote that exists only as
+local files: worn by a bare base avatar or on its own with the camera fitted to it, at several yaws, held in a
+pose or sampled along an emote, to transparent PNGs. The wearable validator runs it with `--serve --out <dir>`,
+one JSON job per stdin line and one JSON result per job on stdout; the job and result formats and the exit
+codes are in the bin's module documentation (`rendering/bevy-explorer/source/src/bin/item_render.rs`). It takes
+the base avatars from `--realm` or `DCL_PEER_BASE`, one of which is required, and reads the item's files from
+disk only. Every frame advances its clock by 1/60 s, so the same job draws the same pictures on any machine.
+
+```sh
+cd rendering/bevy-explorer/source
+cargo build --no-default-features --features=avatar_render --bin item_render
+target/debug/item_render --job job.json --out /tmp/item-render --realm <catalyst root>
+```
+
+The wearable validator's image carries it under lavapipe (`.#image-wearable-validator`,
+`infra/containers/wearable-validator.nix`).
 
 ## Headless scene metrics
 

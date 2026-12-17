@@ -35,6 +35,7 @@ pub mod controller;
 pub mod gatekeeper;
 pub mod grant;
 pub mod guards;
+mod lifecycle;
 pub mod metrics;
 pub mod mint;
 pub mod pods;

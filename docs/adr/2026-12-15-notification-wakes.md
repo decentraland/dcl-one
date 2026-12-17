@@ -8,15 +8,31 @@ a range in a durable index. They register handlers for those inputs.
 The dispatcher runs the handlers when the shared PostgreSQL listener
 receives a topic or the next deadline arrives. No process starts per event.
 
-The 23 former periodic registrations are now handlers. Each has one
-pending signal and at most one pass in flight. A single scheduler polls
-the active passes concurrently and sleeps until the next deadline or
-signal. Asynchronous network waits, handler panics and retry delays leave
+The dispatcher supports 23 handlers with wake sources and five scheduled
+handlers for Credits reminders and summaries, badge recounts, presence
+sweeps and broadcast retention. Each handler has at most one pass in
+flight. A handler with a wake source can keep one pending signal.
+A single scheduler polls active passes concurrently and sleeps until
+the next deadline or signal. Network waits, panics and retry delays leave
 other handlers runnable. All handlers share a Tokio task. Synchronous
 blocking or CPU-heavy work would stall them all, so handlers must yield
 and move blocking computation to a blocking pool. On shutdown the
 dispatcher releases idle leases immediately and releases each remaining
 lease when its pass finishes, within the server's shutdown budget.
+
+A handler that stops cooperatively during shutdown or after losing its
+lease returns an I/O error with `std::io::ErrorKind::Interrupted`. In both
+cases the dispatcher preserves the pass count, last error and failure
+count. On lease loss it also drops the guard and returns the handler to
+standby.
+
+Use `JobContext::interruptible` only for operations that are safe to drop
+and retry. A durable, deduplicated insert qualifies when the consumer
+also polls the queue. For example, if the Credits daily summary commits
+just before cancellation, the wake and progress message may be lost.
+The next alerts pass still finds the row, and retrying the insert cannot
+queue a duplicate. For an external send, finish the current effect and
+record its outcome before stopping.
 
 ## Channels and delivery
 

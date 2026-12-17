@@ -10,6 +10,7 @@ import {
   SCENE_LIGHTING_COMPONENTS,
   emptyEngineSceneState,
   findPlayerAttachments,
+  isSceneSettled,
   parseEngineSceneState,
 } from './engine-scene-state';
 
@@ -141,11 +142,16 @@ export interface ForwardEditBridgeOptions {
   /** Test seam: how a failed forward command is reported. */
   onError?: (context: string, error: unknown) => void;
   /**
-   * Gate: forward a change only when this returns true. Defaults to a settle
-   * window (see {@link SETTLE_QUIET_MS}). Tests pass `() => true` to forward
-   * immediately.
+   * Gate: forward a change only when this returns true. Defaults to a delay from
+   * bridge start (see {@link ARM_DELAY_MS}). Tests pass `() => true` to skip it.
    */
   shouldForward?: () => boolean;
+  /**
+   * Test seam: every command is held, in order, until this resolves. Asked once, at
+   * the first command. Defaults to polling the engine until its scene has settled
+   * (see {@link SCENE_SETTLED_POLL_MS}).
+   */
+  waitForScene?: () => Promise<void>;
   /**
    * Whether the scene is currently frozen (paused). Read when forwarding arms so
    * animations that loaded playing are paused to match the editor's default-frozen
@@ -187,6 +193,25 @@ export interface ForwardEditBridgeOptions {
  * arrives immediately on connect; genuine user edits come much later.
  */
 const ARM_DELAY_MS = 3000;
+
+/**
+ * How often to ask whether the engine's scene has settled. Arming says nothing about
+ * the engine: login and the realm load often outlast {@link ARM_DELAY_MS}, and until
+ * the scene exists every command is rejected "player is not in any scene". The
+ * overrides replayed on arm go out only once, so a model shown only by one (authored
+ * invisible, or drawn by its Placeholder) would stay missing until a scene reload.
+ * Commands are therefore held, in order, until the scene has settled.
+ */
+const SCENE_SETTLED_POLL_MS = 250;
+
+/**
+ * How long a scene may take to load, and then to start, before it is reported. A
+ * scene that is still starting by then gets the held commands anyway, since the
+ * engine accepts them; this is a backstop, as the engine marks a scene whose main()
+ * blocks as broken well before. With no scene they stay held: the engine would
+ * reject every one, and a realm that loads late still needs them.
+ */
+const SCENE_SETTLED_LIMIT_MS = 60_000;
 
 /** How `ensureInstantiated` found or made an entity in the engine. */
 type Instantiation = 'known' | 'created' | 'collided' | 'failed';
@@ -246,8 +271,41 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   let disposed = false;
   const baseSend =
     options.send ?? ((cmd: string, args: string[]) => consoleCommand(engineWindow, cmd, args));
-  const send = (cmd: string, args: string[]): Promise<string> =>
+  const waitForSettledScene = async (): Promise<void> => {
+    const askedAt = Date.now();
+    let startingSince: number | null = null;
+    let failed = false;
+    let reported = false;
+    while (!disposed) {
+      let problem: unknown;
+      try {
+        const stats = await baseSend('scene_stats', []);
+        if (isSceneSettled(stats)) return;
+        startingSince ??= Date.now();
+        problem = new Error(`the scene has not finished starting (${stats})`);
+      } catch (error) {
+        startingSince = null;
+        problem = error;
+        if (!failed) console.debug('[bevy] holding edits until the scene loads:', error);
+        failed = true;
+      }
+      if (disposed) return;
+      if (Date.now() - (startingSince ?? askedAt) >= SCENE_SETTLED_LIMIT_MS) {
+        if (!reported) onError('scene_stats', problem);
+        reported = true;
+        if (startingSince !== null) return;
+      }
+      await new Promise(resolve => setTimeout(resolve, SCENE_SETTLED_POLL_MS));
+    }
+  };
+  const waitForScene = options.waitForScene ?? waitForSettledScene;
+  let sceneSettled: Promise<void> | null = null;
+  const sendUnlessDisposed = (cmd: string, args: string[]): Promise<string> =>
     disposed ? Promise.resolve('') : baseSend(cmd, args);
+  const send = (cmd: string, args: string[]): Promise<string> => {
+    sceneSettled ??= waitForScene();
+    return sceneSettled.then(() => sendUnlessDisposed(cmd, args));
+  };
   const onError =
     options.onError ??
     ((ctx: string, error: unknown) => {

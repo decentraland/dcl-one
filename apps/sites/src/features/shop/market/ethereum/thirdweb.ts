@@ -77,6 +77,11 @@ export const thirdwebSigner: SignerFactory = (account, chainId) => {
   return made;
 };
 
+/** Forgets the wallets connected for any account but `account`, with the tokens they hold. Loads nothing. */
+export function forgetWalletsExcept(account: string | null): void {
+  for (const key of connected.keys()) if (account === null || !key.startsWith(`${account.toLowerCase()}:`)) connected.delete(key);
+}
+
 /** Connects the in-app wallet of `account` from `token`, through `storage` (the memory map, unless a test wraps it). */
 export async function connectInApp(
   account: string,

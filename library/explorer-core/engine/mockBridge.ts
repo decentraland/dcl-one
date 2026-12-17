@@ -1258,6 +1258,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
             sceneName: 'Genesis Plaza',
             scene: 'bafkreigenesisplazahash',
             realm: 'https://realm-provider.decentraland.org/main',
+            isPortable: false,
             additional: 'Jump to DCL Kickoff Challenge?'
           }),
         3000
@@ -1697,7 +1698,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getWorldAccess') {
-      setTimeout(() => reply({ kind: 'worldAccess', requestId: msg.requestId, access: 'allowed' }), 300)
+      // `?mockaccess=password|denied|invited`: every world answers so
+      const asked = new URLSearchParams(location.search).get('mockaccess')
+      const access = asked === 'password' || asked === 'denied' || asked === 'invited' ? asked : 'allowed'
+      setTimeout(() => reply({ kind: 'worldAccess', requestId: msg.requestId, access }), 300)
       return
     }
     if (msg.kind === 'sendBugReport') {

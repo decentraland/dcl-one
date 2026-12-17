@@ -10,6 +10,7 @@ are external. Explorer images: pipeline.
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
 | `image-profile-images` (`foundation-profile-images:nix`, in `legacyPackages`) | `catalyst profile-images`; `avatar_render` under lavapipe | `/data` (`serve`'s blobs), `/tmp`; PostgreSQL |
+| `image-wearable-validator` (`foundation-wearable-validator:nix`, in `legacyPackages`) | the wearable validator job and `item_render` under lavapipe | `/tmp`; the node's builder API and root |
 | `image-multiplayer` (`foundation-multiplayer:nix`) | `catalyst-multiplayer`: the scene pod controller and its mint endpoint (5213, `/metrics` on 5009) | none |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 | `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
@@ -17,7 +18,7 @@ are external. Explorer images: pipeline.
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
-- An API replica with `FLEET_JOBS_STANDBY=true` contends for every fleet job lease, so the jobs keep running while the primary is down. It serves no `/ws` and is not a second primary. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
+- An API replica with `FLEET_JOBS_STANDBY=true` contends for eligible fleet job leases, so the jobs keep running while the primary is down. It serves no `/ws` and is not a second primary. Use the same [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities) on every contender. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
 - `CONNECTOR_ROLE_LEASED=true` (default false) puts the primary's connector role under a job lease: a lost lease session closes every `/ws` socket until the primary has the lease again. It does not allow a second primary. See [the connector role under a lease](../../docs/adr/2026-12-11-connector-role-lease.md).
 - Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
@@ -155,6 +156,19 @@ are external. Explorer images: pipeline.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
   allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
   leases, the renderer's time limit plus a minute.
+- The wearable validator runs from its own image (`.#image-wearable-validator`,
+  `infra/containers/wearable-validator.nix`): the job (`infra/packages/wearable-validator.nix`, Node 24 with the job,
+  its rule book and their production dependencies) and the Explorer's `item_render` from the same renderer build as
+  the profile-images image (its `item` output, so neither image carries the other's renderer), under lavapipe. Its entrypoint is `tini` and its command `wearable-validator-job`;
+  `/bin/wearable-validator-self-test` checks a deployed container (services/wearable-validator/docs/deployment.md).
+  The job runs as root so it can start `item_render` as the image's unprivileged account (`ITEM_RENDER_USER`,
+  1000:1000), which parses creators' files and cannot read the job's secrets; its home, downloads and Mesa shader
+  cache are under `/tmp`, so it runs with a read-only root and a writable `/tmp`. Set `LP_NUM_THREADS` (4 by default)
+  to the container's CPU limit as for the profile-images image. `profile-images-images.yml` builds it in a job of its own
+  after that image, for linux/arm64, runs the self-test's render part in it (a fixture hat drawn on its own for both
+  body shapes, no secrets) and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY` when that variable is set; its
+  failure neither holds nor fails the profile-images image. Pair it
+  with the APIs image of the same commit: the job speaks the builder's validator routes.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
@@ -286,7 +300,7 @@ holds at once:
 | --- | --- |
 | `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 5, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
 | `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 5; it never holds the `sync` lease, so it opens no sync pool |
-| `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`) | As the primary: it can hold the `sync` lease |
+| `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`, same `FLEET_JOBS_REQUIRE` as primary) | As the primary: it can hold the `sync` lease |
 | `catalyst index` | `PG_POOL_SIZE` + 4 |
 | `catalyst pulse` with a deployment audience | 2 |
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
@@ -313,6 +327,25 @@ front of the server.
 Past the server's limit PostgreSQL refuses the new connection. The pool keeps trying for its
 acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
 A request also waits those 10 s when every connection of its own pool is in use.
+
+## Switching wallet flags to the admin API
+
+For an HTTP-only deployment, first move every producer to an already
+authorized admin service. Keep the operator bearer private. Serialize changes
+per wallet and reconcile an ambiguous response against the flag list and
+audit history before submitting another command. Repeating a POST can write
+another audit entry. Stop channel producers, drain outstanding writes and
+compare the intended wallet set with `GET /credits/admin/flags`. Then set
+`CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica. Writers require
+a configured admin bearer in that mode. To roll back, restore the leased
+`credits-wallet-flags` writer and verify its subscription before resuming
+notifications. Messages sent without a subscribed writer cannot be replayed.
+
+In API-only mode the shared `job-wakes` listener warns once per process and
+increments `credits_wallet_flags_ignored_total` for each message it receives.
+Check for increases on any serving replica. Each subscribed replica sees
+the same notifications. A quiet counter during a disconnect is inconclusive.
+The observer never applies a command or logs wallet details.
 
 ## Magic account deletion
 
@@ -467,6 +500,24 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Scene streaming keys (`/scene-stream-access`, the Admin Toolkit's "Live stream") are LiveKit Ingress RTMP endpoints: the APIs ask the external LiveKit's Ingress service for one and hand out the `url` and `stream_key` it answers. The deployment runs [LiveKit Ingress](https://github.com/livekit/ingress) beside its LiveKit server, both on one Redis: the server's config sets `redis` and `ingress.rtmp_base_url` (the public `rtmp://<host>:<port>/x` a streaming app pushes to), and the ingress config sets the same `api_key`/`api_secret` and `redis`, `ws_url` (the server's signaling URL), `rtmp_port` (public TCP) and `whip_port: -1` (the APIs create RTMP ingresses only). Without Redis, `/scene-stream-access` answers 500 (`ingress not connected (redis required)`); with Redis but no ingress process, it hands out keys that nothing listens for. The ingress refuses a stream with `server capacity exceeded` unless `cpu_cost.min_idle_ratio` of the machine's CPU (default 30%) stays idle after the stream's `rtmp_cpu_cost`. `tooling/dev.py` runs the same pair locally.
 - Run `schema apply` (empty) or `schema migrate` as a job before the new API. Never reset an existing database.
 
+**Fleet job upgrade.** A primary running with `FLEET_API_PROCESSES=1`
+keeps its configured providers, including when `NODE_POSTURE` is unset.
+Count plain API replicas as well as the primary. If the count is already
+greater than one, set the same
+[`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities)
+on every fleet job contender **before upgrading**. Also set the list before
+adding a standby, increasing the count or overlapping two versions.
+
+With job leases enabled, the following requirements apply to standbys and
+to primaries running with `FLEET_API_PROCESSES > 1`. Plain API replicas
+do not contend for these jobs.
+
+- If only one world owner source is available, declare `world-names` or
+  `world-ens`. Use `world-names` for a NAME reader without ENS, such as one
+  configured through `MARKETPLACE_NFT_INDEX_ENABLED` or `MARKETPLACE_SUBGRAPH_URL`.
+- For a collection-only Credits index with `CREDITS_USAGE_INDEX_ENABLED=true`
+  and `OPS_WRITES_ENABLED=false`, declare `credits-usage-collect`.
+
 Event poster upgrade: run `catalyst schema migrate` before deploying the API. Step `0050_explore_poster_avif` allows mirrored AVIF posters to be stored with their detected media type and preserves existing poster rows.
 
 Sign-in identity upgrade: run `catalyst schema migrate` before deploying the API. Step `0051_explore_auth_identity_request_id` adds the nullable `auth_request_id` that binds a parked identity to its deep-link request; parked identities stay unbound. Sites binds only Creator Hub sign-ins, whose pickup must then send `x-identity-verifier`.
@@ -550,9 +601,10 @@ Without them, the routes answer 503 naming them. A partial set fails startup.
 Run `catalyst schema migrate` before deploying: it creates
 `shop.transak_access_token`, the one access token the replicas share.
 
-The Sites ask whether a node sells MANA by card with an unsigned
+The Sites ask whether a node sells MANA and ETH by card with an unsigned
 `GET /shop-api/v1/transak/orders/availability`, once per tab every 10 minutes,
-from the wallets page and the LAND MANA notice. That request expects 503 on an
+from the wallets page, the LAND MANA notice and the dialog that buys a token on
+Ethereum from an email account. That request expects 503 on an
 unconfigured node and 401 on a configured one, before any Transak call. So a
 steady trickle of 503s or 401s on `/v1/transak/orders/{id}` in
 `dcl_http_requests_total` is that check, not a failure.
