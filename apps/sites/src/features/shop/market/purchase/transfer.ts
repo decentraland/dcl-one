@@ -9,8 +9,9 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { parseEvmAddress, sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { collectionV2, ERC721_ABI } from "@shop/market/lib/contracts";
-import { MetaTransactionError, sendMetaTransaction } from "../lib/metaTx";
-import { declined, isTxPending, sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { sendMetaTransaction } from "../lib/metaTx";
+import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { OutcomeUnknownError, relayRefused, watchSends } from "./outcome";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 
@@ -24,6 +25,11 @@ export function transferProblem(to: string, from: string | null): TransferProble
   return null;
 }
 
+/**
+ * Sends a token. A Polygon collection's goes through the relay, with no fee; if the relay refuses it, the wallet is asked to
+ * send it and pay the fee, unless `relayOnly`. Resolves once the network confirmed it. `OutcomeUnknownError`: it may have
+ * gone out, and nothing says whether it did.
+ */
 export async function transferItem(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
@@ -34,6 +40,8 @@ export async function transferItem(opts: {
   to: string;
   collection?: boolean;
   gasless?: boolean;
+  /** A signer that sends nothing itself: the relay's refusal is the answer. */
+  relayOnly?: boolean;
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
@@ -42,22 +50,39 @@ export async function transferItem(opts: {
   if (problem) throw new Error(problem === "sameAddress" ? "You already own this." : "Enter a valid address to send it to.");
   const to = opts.to.trim().toLowerCase() as `0x${string}`;
   const args = [from as `0x${string}`, to, BigInt(opts.tokenId)] as const;
+  const confirmed = (hash: string) => {
+    opts.onSubmitted?.(hash);
+    return waitForReceipt(opts.chainId, hash, "The transfer", opts.wait);
+  };
+
   if (isPolygon(opts.chainId) && (opts.collection ?? true) && opts.gasless !== false) {
+    let posted = false;
+    let relayed: string | null = null;
     try {
-      const hash = await sendMetaTransaction({
+      relayed = await sendMetaTransaction({
         provider: opts.provider,
         review: opts.review,
         contract: collectionV2(opts.chainId, opts.contractAddress),
         kind: "collection",
         functionData: encodeFunctionData({ abi: ERC721_ABI, functionName: "transferFrom", args }),
+        fetchImpl: (...request) => {
+          posted = true;
+          return fetch(...request);
+        },
       });
-      opts.onSubmitted?.(hash);
-      return await waitForReceipt(opts.chainId, hash, "The transfer", opts.wait);
     } catch (e) {
-      if (declined(e) || isTxPending(e) || !(e instanceof MetaTransactionError)) throw e;
+      if (posted && !relayRefused(e)) throw new OutcomeUnknownError();
+      if (!posted || opts.relayOnly) throw e;
     }
+    if (relayed) return confirmed(relayed);
   }
-  const hash = await sendCall(opts.provider, { review: opts.review, chainId: opts.chainId, to: opts.contractAddress, abi: ERC721_ABI, functionName: "transferFrom", args });
-  opts.onSubmitted?.(hash);
-  return waitForReceipt(opts.chainId, hash, "The transfer", opts.wait);
+
+  const watched = watchSends(opts.provider);
+  let hash: string;
+  try {
+    hash = await sendCall(watched.provider, { review: opts.review, chainId: opts.chainId, to: opts.contractAddress, abi: ERC721_ABI, functionName: "transferFrom", args });
+  } catch (e) {
+    throw watched.outcome(e);
+  }
+  return confirmed(hash);
 }

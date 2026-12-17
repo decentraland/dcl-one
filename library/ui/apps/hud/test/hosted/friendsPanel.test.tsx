@@ -99,14 +99,14 @@ describe('friends panel beside the bar', () => {
     expect(h.session()[slice].open).toBe(true)
   })
 
-  it('Chat, pressed while the scene left the chat open behind the Friends panel, closes both', async () => {
+  it('Chat, pressed while the chat is open behind the Friends panel, closes the panel and shows the chat', async () => {
     const h = await barWithFriends()
-    await press('Friends')
     h.driver.emit({ kind: 'chatVisibility', open: true })
+    await press('Friends')
     expect(h.session().chat.open).toBe(true)
     expect(h.session().friends.open).toBe(true)
     await press('Chat')
-    expect(h.session().chat.open).toBe(false)
+    expect(h.session().chat.open).toBe(true)
     expect(h.session().friends.open).toBe(false)
   })
 

@@ -24,7 +24,7 @@ use futures_util::future::{select, Either};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::{Reflect, Uint8Array};
 use tokio::sync::mpsc;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
     ReadableStreamDefaultReader, WebTransport, WebTransportBidirectionalStream,
@@ -52,6 +52,17 @@ const CONNECT_TIMEOUT_MS: u32 = 10_000;
 /// server tick would lose all but one, each loss costing a resync. Matches the inbound channel's
 /// capacity.
 const INCOMING_DATAGRAM_QUEUE: f64 = 1024.0;
+
+#[wasm_bindgen(module = "/src/pulse/datagram_reader.js")]
+extern "C" {
+    /// Calls `on_datagram` with each datagram until the session closes; see the JS for why the
+    /// loop is there.
+    #[wasm_bindgen(js_name = readDatagrams, catch)]
+    async fn read_each_datagram(
+        reader: &ReadableStreamDefaultReader,
+        on_datagram: &Closure<dyn Fn(Uint8Array)>,
+    ) -> Result<(), JsValue>;
+}
 
 pub(super) fn spawn(
     config: PulseTransportConfig,
@@ -313,21 +324,20 @@ async fn read_stream(
 
 /// Read inbound datagrams. Server→client datagrams are bare `ServerMessage`s (no transport header —
 /// each already carries its own body sequence), so each chunk is forwarded as-is, stamped with
-/// its read (see `read_stream`).
+/// its read (see `read_stream`). Everything the browser has queued is read in one turn of the event
+/// loop, so a client with long frames does not fall behind. The stop flag is not checked:
+/// once it is set, some task closes the session, which ends the read.
 async fn read_datagrams(
     reader: ReadableStreamDefaultReader,
     inbound: mpsc::Sender<PulseInbound>,
     stop: Arc<AtomicBool>,
     transport: Rc<WebTransport>,
 ) {
-    while !stop.load(Ordering::Relaxed) {
-        match read_chunk(&reader).await {
-            Ok(Some(chunk)) => {
-                let _ = inbound.try_send(PulseInbound::now(chunk, false));
-            }
-            Ok(None) | Err(_) => break,
-        }
-    }
+    let on_datagram = Closure::<dyn Fn(Uint8Array)>::new(move |chunk: Uint8Array| {
+        let _ = inbound.try_send(PulseInbound::now(chunk.to_vec(), false));
+    });
+    // Done or errored, the session is going away.
+    let _ = read_each_datagram(&reader, &on_datagram).await;
 
     teardown(&stop, &transport);
 }

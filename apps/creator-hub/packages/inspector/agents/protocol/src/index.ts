@@ -5,7 +5,7 @@
  *
  * A standalone, dependency-free package (`@dcl/inspector-bevy-protocol`) both
  * sides depend on via `file:` — so neither reaches into the other's source. It
- * MUST stay pure types + constants with ZERO imports: the two sides build with
+ * MUST stay types, constants and pure functions with ZERO imports: the two sides build with
  * different toolchains/SDKs, and only a dependency-free module resolves + bundles
  * cleanly in both (the same reason bevy-editor keeps its bus protocol in a
  * pure-types `@dcl-editor/contract`). Vectors are plain `{x,y,z}`, entity ids are
@@ -14,6 +14,17 @@
 
 /** The BroadcastChannel name both sides open. */
 export const EDITOR_BUS_CHANNEL = 'dcl-editor-bus';
+
+/**
+ * Whether a `/scene_stats` reply says the engine has frozen the scene. It reports
+ * `status: blocked({"frozen", "gltfs loading"})`, one set of reasons, while frozen,
+ * and `status: running` otherwise. Both sides wait on this reading: the agent after
+ * a reload, the inspector after the first load.
+ */
+export function isFrozenSceneStatus(stats: string): boolean {
+  const blocked = /status:\s*blocked\(([^)]*)\)/i.exec(stats);
+  return blocked !== null && /"frozen"/i.test(blocked[1]);
+}
 
 /** A plain position on the wire (no engine vector type). */
 export interface BusVec3 {

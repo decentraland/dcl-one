@@ -262,11 +262,12 @@ type Props = {
    * The mount failed, or a scene it was sent did. `{ contentError: true }`: the Bevy page said its engine was up
    * (`started`) and this error, not marked `fatal`, is its first answer, so the renderer works and the first scene's
    * content could not be drawn (a model that fails to load, a profile lookup that fails). `{ drawn: true }`: this iframe
-   * had answered before (drew a scene), so the error is about a later scene, not about booting. No second argument
+   * had answered before (drew a scene), so the error is about a later scene, not about booting; with `fatal: true` the
+   * page said its renderer has stopped (an engine panic, a lost GPU device) and draws nothing more. No second argument
    * otherwise: an error with no `started` before it or marked `fatal` before any answer (a failed start), the load
    * timeout.
    */
-  onError: (message: string, detail?: { contentError?: true; drawn?: true }) => void;
+  onError: (message: string, detail?: { contentError?: true; drawn?: true; fatal?: true }) => void;
   /**
    * The frame put a fresh iframe in place of its own: for a change an update cannot carry, a Unity scene that answered too
    * late, or Unity booting again. Nothing is drawn in it yet, whatever the options.
@@ -469,7 +470,8 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
             const renderer = payload?.renderer;
             callbacks.current.onLoad(renderer === "unity" || renderer === "babylon" || renderer === "bevy" ? renderer : undefined);
           } else if (contentError) callbacks.current.onError(payload?.message ?? "", { contentError: true });
-          else if (!first) callbacks.current.onError(payload?.message ?? "", { drawn: true });
+          else if (!first)
+            callbacks.current.onError(payload?.message ?? "", payload?.fatal === true ? { drawn: true, fatal: true } : { drawn: true });
           else callbacks.current.onError(payload?.message ?? "");
         }
         if (!(answersEveryReload(mount.options) && failedToStart)) push.current();

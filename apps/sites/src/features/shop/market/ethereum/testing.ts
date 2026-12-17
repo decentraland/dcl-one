@@ -6,6 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { RpcError, setRpcTransport } from "../lib/rpc";
+import { TurnTakenError, type Turn } from "./lock";
 import type { RecordStore, SendRecord } from "./records";
 import type { SignableTransaction, TransactionSigner } from "./thirdweb";
 
@@ -13,16 +14,21 @@ export type ChainCall = { to: string; data: Hex };
 
 export type FakeChain = {
   block: bigint;
+  /** When its blocks are made, in seconds. */
+  time: bigint;
   pendingNonce: number;
   minedNonce: bigint;
   baseFee: bigint;
   tip: bigint;
   ethBalance: bigint;
+  /** The account's ETH at a block, instead of `ethBalance` at any. It may throw (a failed read). */
+  ethBalanceAt?: (block: bigint) => bigint;
   /** eth_call answers by `${to}:${selector}`; a function gets the call. Missing ones fail. */
   calls: Map<string, Hex | ((call: ChainCall) => Hex)>;
   /** eth_estimateGas: a number, or a function that may throw (a revert). */
   estimate: (call: ChainCall) => bigint;
-  receipts: Map<string, { status: 0 | 1; gasUsed: bigint; price: bigint; block: bigint }>;
+  /** `price`: null when the node leaves it out of the receipt. */
+  receipts: Map<string, { status: 0 | 1; gasUsed: bigint; price: bigint | null; block: bigint }>;
   /** What eth_sendRawTransaction does with a raw transaction: answer its hash, or throw. */
   broadcast: (raw: Hex) => Hex;
   /** Every method asked, in order. */
@@ -38,6 +44,7 @@ export type FakeChain = {
 export function fakeChain(): FakeChain {
   return {
     block: 100n,
+    time: 1_800_000_000n,
     pendingNonce: 4,
     minedNonce: 4n,
     baseFee: 10_000_000_000n,
@@ -62,6 +69,9 @@ export function installChain(chain: FakeChain): () => void {
     switch (method) {
       case "eth_blockNumber":
         return hex(chain.headAnswers?.length ? chain.headAnswers.shift()! : chain.block);
+      case "eth_getBlockByNumber":
+        // Null past the newest one, as a node that is behind answers.
+        return BigInt(params[0] as string) > chain.block ? null : { number: params[0], timestamp: hex(chain.time) };
       case "eth_call": {
         const call = params[0] as ChainCall;
         const answer = chain.calls.get(`${call.to.toLowerCase()}:${call.data.slice(0, 10)}`);
@@ -71,7 +81,7 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_estimateGas":
         return hex(chain.estimate(params[0] as ChainCall));
       case "eth_getBalance":
-        return hex(chain.ethBalance);
+        return hex(chain.ethBalanceAt?.(BigInt(params[1] as string)) ?? chain.ethBalance);
       case "eth_feeHistory":
         return { baseFeePerGas: [hex(chain.baseFee), hex(chain.baseFee)] };
       case "eth_maxPriorityFeePerGas":
@@ -83,7 +93,7 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_getTransactionReceipt": {
         const receipt = chain.receipts.get((params[0] as string).toLowerCase());
         return receipt
-          ? { transactionHash: params[0], status: hex(receipt.status), blockNumber: hex(receipt.block), gasUsed: hex(receipt.gasUsed), effectiveGasPrice: hex(receipt.price) }
+          ? { transactionHash: params[0], status: hex(receipt.status), blockNumber: hex(receipt.block), gasUsed: hex(receipt.gasUsed), ...(receipt.price !== null ? { effectiveGasPrice: hex(receipt.price) } : {}) }
           : null;
       }
       case "eth_sendRawTransaction": {
@@ -146,6 +156,21 @@ export function queueLock() {
     const next = tail.then(run, run);
     tail = next.catch(() => undefined);
     return next;
+  };
+}
+
+/** A turn within this page: one holder at a time, and the next is refused. */
+export function pageTurn(): Turn {
+  const held = new Set<string>();
+  return async (account, chainId, run) => {
+    const name = `${chainId}:${account.toLowerCase()}`;
+    if (held.has(name)) throw new TurnTakenError();
+    held.add(name);
+    try {
+      return await run();
+    } finally {
+      held.delete(name);
+    }
   };
 }
 

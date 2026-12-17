@@ -16,6 +16,7 @@ import { sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { EthereumOffer } from "./EthereumOffer";
 import { LoadFailure } from "./kit";
 import { itemPrice, OfferDialog, type BidSubject } from "./OfferDialog";
 import { useIsOwner, useToken } from "./TokenAction";
@@ -43,13 +44,16 @@ function Reading({ onClose }: { onClose: () => void }) {
 }
 
 /** One dialog per bidder and asset: another account, chain or item starts over, and ends what was under way. */
-function OfferFor(props: { subject: BidSubject; isOwner: boolean; onClose: () => void }) {
+function OfferFor({ sendsOnEthereum = false, ...props }: { subject: BidSubject; isOwner: boolean; sendsOnEthereum?: boolean; onClose: () => void }) {
   const { account } = useShopWallet();
   const { target } = props.subject;
+  // An email account pays for an offer on Ethereum from its own address, and has no wallet to ask it anything.
+  if (sendsOnEthereum && "tokenId" in target)
+    return <EthereumOffer key={[account, target.chainId, target.contractAddress, target.tokenId].join(":")} {...props} subject={{ ...props.subject, target }} />;
   return <OfferDialog key={[account, target.chainId, target.contractAddress, "tokenId" in target ? `token ${target.tokenId}` : `item ${target.itemId}`].join(":")} {...props} />;
 }
 
-function TokenOffer({ contractAddress, tokenId, owned, creator, onClose }: { contractAddress: string; tokenId: string; owned: boolean; creator: string | null; onClose: () => void }) {
+function TokenOffer({ contractAddress, tokenId, owned, creator, sendsOnEthereum, onClose }: { contractAddress: string; tokenId: string; owned: boolean; creator: string | null; sendsOnEthereum: boolean; onClose: () => void }) {
   const query = useToken(contractAddress, tokenId);
   const owner = useIsOwner(query.data ?? null);
   if (query.isPending) return <Reading onClose={onClose} />;
@@ -72,14 +76,20 @@ function TokenOffer({ contractAddress, tokenId, owned, creator, onClose }: { con
     price: token.listing?.price?.kind === "mana" ? token.listing.price : null,
     href: shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId }),
   };
-  return <OfferFor subject={subject} isOwner={owned || owner} onClose={onClose} />;
+  return <OfferFor subject={subject} isOwner={owned || owner} sendsOnEthereum={sendsOnEthereum && !isPolygon(subject.target.chainId)} onClose={onClose} />;
+}
+
+/** The catalogue's item an offer is for, as the offer dialog reads it. */
+export function useOfferItem(contractAddress: string, itemId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["catalog-item", contractAddress, itemId],
+    queryFn: async () => (await shopClient().catalog.items<{ data?: CreditCatalogItem[] }>({ contractAddress, itemId, first: 1 })).data?.[0] ?? null,
+    enabled,
+  });
 }
 
 function ItemOffer({ contractAddress, itemId, onClose }: { contractAddress: string; itemId: string; onClose: () => void }) {
-  const query = useQuery({
-    queryKey: ["catalog-item", contractAddress, itemId],
-    queryFn: async () => (await shopClient().catalog.items<{ data?: CreditCatalogItem[] }>({ contractAddress, itemId, first: 1 })).data?.[0] ?? null,
-  });
+  const query = useOfferItem(contractAddress, itemId);
   if (query.isPending) return <Reading onClose={onClose} />;
   // As for a token: only a read with no answer yet is a failure to show.
   if (query.isError && !query.data) return <Unavailable message={<LoadFailure error={query.error} what="This item's details" onRetry={() => void query.refetch()} />} onClose={onClose} />;
@@ -134,7 +144,7 @@ export function OfferEntry({ contractAddress, on, owned = false, creator = null,
   // Not known yet, as while the wallet changes account: no form, so nothing under way goes on, and it opens again after.
   if (access === "pending") return <Reading onClose={onClose} />;
   return "tokenId" in on ? (
-    <TokenOffer contractAddress={contractAddress} tokenId={on.tokenId} owned={owned} creator={creator} onClose={onClose} />
+    <TokenOffer contractAddress={contractAddress} tokenId={on.tokenId} owned={owned} creator={creator} sendsOnEthereum={sendsOnEthereum} onClose={onClose} />
   ) : (
     <ItemOffer contractAddress={contractAddress} itemId={on.itemId} onClose={onClose} />
   );

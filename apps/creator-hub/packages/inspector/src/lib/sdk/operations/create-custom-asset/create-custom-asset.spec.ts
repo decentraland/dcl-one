@@ -2,10 +2,13 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import type { Entity, IEngine, Transform as TransformEngine } from '@dcl/ecs';
 import { Engine, Name as NameEngine } from '@dcl/ecs';
 import * as components from '@dcl/ecs/dist/components';
+import { ActionType, ComponentName } from '@dcl/asset-packs';
 import type { AssetData } from '../../../logic/catalog';
 import type { EditorComponents, SdkComponents } from '../../components';
 import { CoreComponents } from '../../components';
 import { createComponents, createEditorComponents } from '../../components';
+import { createEnumEntityId } from '../../enum-entity';
+import { addAsset } from '../add-asset';
 import { createCustomAsset } from '.';
 
 type CustomAssetResult = { composite: AssetData['composite']; resources: string[] };
@@ -88,6 +91,7 @@ describe('createCustomAsset', () => {
     let Material: SdkComponents['Material'];
     let Script: EditorComponents['Script'];
     let Placeholder: EditorComponents['Placeholder'];
+    let Actions: EditorComponents['Actions'];
 
     beforeEach(() => {
       const sdkComponents = createComponents(engine);
@@ -96,6 +100,7 @@ describe('createCustomAsset', () => {
       const editorComponents = createEditorComponents(engine);
       Script = editorComponents.Script;
       Placeholder = editorComponents.Placeholder;
+      Actions = editorComponents.Actions;
     });
 
     describe('GltfContainer resources', () => {
@@ -299,6 +304,151 @@ describe('createCustomAsset', () => {
 
           expect(result.resources).toContain('scene/assets/pack/models/mesh.glb');
           expect(result.resources).toContain('scene/assets/pack/scripts/main.ts');
+        });
+      });
+    });
+
+    describe('Script method actions', () => {
+      const SCRIPT_PATH = 'assets/asset-packs/clap_meter/ClapMeter.ts';
+      const CUSTOM_BASE = 'assets/custom/my_item';
+
+      const callScriptMethod = (scriptPath: string) => ({
+        name: 'Reset',
+        type: ActionType.CALL_SCRIPT_METHOD,
+        jsonPayload: JSON.stringify({ scriptPath, methodName: 'reset', params: { who: 'me' } }),
+        allowedInBasicView: true,
+      });
+
+      const createScripted = (parent: Entity | undefined, path: string, actionPath = path) => {
+        const entity = engine.addEntity();
+        Transform.create(entity, { parent, position: { x: 0, y: 0, z: 0 } });
+        Script.create(entity, { value: [{ path, priority: 0 }] });
+        Actions.create(entity, { id: 1, value: [callScriptMethod(actionPath)] });
+        return entity;
+      };
+
+      const payloadIn = (result: CustomAssetResult, entityId: Entity) =>
+        JSON.parse(
+          findComponentValue(result, ComponentName.ACTIONS, entityId).value[0].jsonPayload,
+        );
+
+      const place = (result: CustomAssetResult) =>
+        addAsset(engine)(
+          engine.RootEntity,
+          '',
+          'My Item',
+          { x: 0, y: 0, z: 0 },
+          CUSTOM_BASE,
+          createEnumEntityId(engine),
+          result.composite,
+          'my-item-id',
+          true,
+        );
+
+      const placedPaths = (entity: Entity) => ({
+        script: Script.get(entity).value[0].path,
+        action: JSON.parse(Actions.get(entity).value[0].jsonPayload).scriptPath,
+      });
+
+      describe('when the action calls a script of the same entity', () => {
+        it('should make the script path of the action portable and keep the rest of it', () => {
+          const result = createCustomAsset(engine)([createScripted(undefined, SCRIPT_PATH)]);
+
+          expect(payloadIn(result, 0 as Entity)).toEqual({
+            scriptPath: '{assetPath}/ClapMeter.ts',
+            methodName: 'reset',
+            params: { who: 'me' },
+          });
+          expect(result.resources).toEqual([SCRIPT_PATH]);
+        });
+
+        it('should point the action of a placed item at the script of that item', () => {
+          const result = createCustomAsset(engine)([createScripted(undefined, SCRIPT_PATH)]);
+
+          expect(placedPaths(place(result))).toEqual({
+            script: `${CUSTOM_BASE}/ClapMeter.ts`,
+            action: `${CUSTOM_BASE}/ClapMeter.ts`,
+          });
+        });
+      });
+
+      describe('when the script and its action are on a child entity', () => {
+        it('should point the action of the placed child at the script of that item', () => {
+          const parent = engine.addEntity();
+          Transform.create(parent, { position: { x: 0, y: 0, z: 0 } });
+          GltfContainer.create(parent, { src: 'assets/asset-packs/stage/stage.glb' });
+          createScripted(parent, SCRIPT_PATH);
+
+          const placed = place(createCustomAsset(engine)([parent]));
+          const [child] = Array.from(engine.getEntitiesWith(Transform))
+            .filter(([, transform]) => transform.parent === placed)
+            .map(([entity]) => entity);
+
+          expect(placedPaths(child)).toEqual({
+            script: `${CUSTOM_BASE}/clap_meter/ClapMeter.ts`,
+            action: `${CUSTOM_BASE}/clap_meter/ClapMeter.ts`,
+          });
+        });
+      });
+
+      describe('when several entities with scripts are saved together', () => {
+        it('should point the action of each placed entity at its own script', () => {
+          const roots = [
+            createScripted(undefined, SCRIPT_PATH),
+            createScripted(undefined, 'assets/asset-packs/chest/Chest.ts'),
+          ];
+
+          const placed = place(createCustomAsset(engine)(roots));
+          const paths = Array.from(engine.getEntitiesWith(Transform))
+            .filter(([, transform]) => transform.parent === placed)
+            .map(([entity]) => placedPaths(entity));
+
+          expect(paths).toHaveLength(2);
+          expect(paths).toEqual(
+            expect.arrayContaining(
+              ['clap_meter/ClapMeter.ts', 'chest/Chest.ts'].map(file => ({
+                script: `${CUSTOM_BASE}/${file}`,
+                action: `${CUSTOM_BASE}/${file}`,
+              })),
+            ),
+          );
+        });
+      });
+
+      describe('when the path of the script is a url', () => {
+        it('should keep the action and the script on the same path', () => {
+          const entity = createScripted(undefined, 'https://example.com/scripts/Remote.ts');
+
+          const result = createCustomAsset(engine)([entity]);
+
+          const script = findComponentValue(result, 'asset-packs::Script', 0 as Entity).value[0];
+          expect(payloadIn(result, 0 as Entity).scriptPath).toBe(script.path);
+        });
+      });
+
+      describe.each(['', '{not json', 'null', '{}'])('when the action payload is %j', payload => {
+        it('should save the item and leave the action alone', () => {
+          const entity = createScripted(undefined, SCRIPT_PATH);
+          Actions.getMutable(entity).value[0].jsonPayload = payload;
+
+          const result = createCustomAsset(engine)([entity]);
+
+          const actions = findComponentValue(result, ComponentName.ACTIONS, 0 as Entity);
+          expect(actions.value[0].jsonPayload).toBe(payload);
+          expect(result.resources).toEqual([SCRIPT_PATH]);
+        });
+      });
+
+      describe('when the script of the action is not part of the item', () => {
+        it('should leave the action alone and not add the script to the item', () => {
+          const otherScript = 'assets/scripts/Other.ts';
+          createScripted(undefined, otherScript);
+          const entity = createScripted(undefined, SCRIPT_PATH, otherScript);
+
+          const result = createCustomAsset(engine)([entity]);
+
+          expect(payloadIn(result, 0 as Entity).scriptPath).toBe(otherScript);
+          expect(result.resources).toEqual([SCRIPT_PATH]);
         });
       });
     });

@@ -95,7 +95,10 @@ suite drives these pages with every service faked; see its README.
   only the items that failed.
 - **Model findings are warnings at import.** Blocking happens at publish, behind `block-publish-on-validation-errors`.
 - **Defaults:** rarity Epic; price and beneficiary "not for sale". `removesDefaultHiding: [hands]` is written for
-  upper-body items and recomputed on save.
+  upper-body items and recomputed on save. A new wearable carries `useVertexColor: true` unless its `wearable.json`
+  says otherwise (a `null` there is off); an item saved without the flag, or with a `null` one, keeps that until its
+  creator turns the switch on
+  ([ADR](../../../../../docs/adr/2026-11-30-wearable-vertex-colour-opt-in.md)).
 - **Thumbnails are 1024×1024.** Categories with a pose (`upper_body`, `skin`) render offscreen with three.js, falling
   back to the preview screenshot. A thumbnail from the zip or picked by the creator is never regenerated.
 - **The thumbnail editor frames the item as it will be captured**: without the floor's shadow and glow (the preview's

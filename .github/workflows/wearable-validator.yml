@@ -1,0 +1,59 @@
+name: Wearable validator / CI
+on:
+  pull_request:
+    paths:
+      - library/wearable-validator/**
+      - services/wearable-validator/**
+      - .github/workflows/wearable-validator.yml
+  push:
+    branches: [main]
+    paths:
+      - library/wearable-validator/**
+      - services/wearable-validator/**
+      - .github/workflows/wearable-validator.yml
+permissions:
+  contents: read
+concurrency:
+  group: wearable-validator-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+env:
+  PNPM: corepack pnpm@12.21.0
+jobs:
+  check:
+    name: Type check and test
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: library/wearable-validator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.16.0
+      - run: $PNPM install --frozen-lockfile
+      - run: $PNPM run typecheck
+      - run: $PNPM test
+  job:
+    name: Job type check and test
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/wearable-validator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.16.0
+      - run: $PNPM install --frozen-lockfile
+      - run: $PNPM run typecheck
+      - run: $PNPM test
+      # with nothing configured every part is skipped: the entry and its imports load
+      - run: $PNPM run self-test

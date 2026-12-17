@@ -4,6 +4,7 @@
   grid-template-columns: auto 1fr;
   gap: 8px 16px;
   margin: 0;
+  text-align: left;
   font-size: var(--fs-md);
 }
 .facts dt {

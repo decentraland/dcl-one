@@ -8,14 +8,15 @@
 //!   finalises an upload once both blobs are stored (the one that marks
 //!   `ranking_published` and applies the community photo counts through
 //!   `social::communities::ranking::record_photo`), so a refused or failed
-//!   upload records none and a finalisation the repair job completes records
-//!   it then. Public and private photos alike; `timestamp` is the upload's
+//!   upload records none. Repair covers pending legacy uploads. For public and
+//!   private photos alike, `timestamp` is the upload's
 //!   `created_at` in unix seconds.
 //! - `photo-privacy-changed` ([`photo_privacy_changed`]): written in the
 //!   statement that changes a photo's visibility, only when the owner's
 //!   update changed it (a request for the visibility it already has records
 //!   nothing).
 //!
+//! Trial writers can record a terminal receipt in the publication transaction.
 //! The Credits photo-goal worker reads `photo-taken` rows with a bounded
 //! cursor and periodic reconciliation for transactions that commit late.
 //! The test-only `read_after` helper checks the outbox's ordered read shape.
@@ -114,25 +115,25 @@ pub fn photo_privacy_changed(
     })
 }
 
-/// Records one event; the caller's executor is its transaction.
+/// Use publication time for Credits eligibility. The upload transaction can
+/// start before lock waits and blob storage, even in a different season.
 pub(crate) async fn record<'e>(
     executor: impl PgExecutor<'e>,
     kind: &str,
     photo_id: Uuid,
     user_address: &str,
     payload: &Value,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO camera_reel.photo_events (kind, photo_id, user_address, payload) \
-         VALUES ($1, $2, $3, $4)",
+) -> Result<(i64, chrono::DateTime<chrono::Utc>, String), sqlx::Error> {
+    sqlx::query_as(
+        "INSERT INTO camera_reel.photo_events (kind, photo_id, user_address, payload, created_at) \
+         VALUES ($1, $2, $3, $4, statement_timestamp()) RETURNING id, created_at, user_address",
     )
     .bind(kind)
     .bind(photo_id)
     .bind(user_address.to_lowercase())
     .bind(sqlx::types::Json(payload))
-    .execute(executor)
-    .await?;
-    Ok(())
+    .fetch_one(executor)
+    .await
 }
 
 /// Up to `limit` events with an id above `after_id`, in id order. An id is
@@ -168,7 +169,7 @@ pub async fn delete_expired(
         let n = sqlx::query(
             "DELETE FROM camera_reel.photo_events WHERE id IN ( \
                  SELECT id FROM camera_reel.photo_events WHERE created_at < $1 \
-                 ORDER BY created_at LIMIT $2)",
+                 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED)",
         )
         .bind(cutoff)
         .bind(RETENTION_BATCH)
@@ -186,7 +187,7 @@ pub async fn delete_expired(
 /// The hourly retention pass, one process of the fleet at a time.
 pub fn spawn_retention_job(state: &Arc<crate::State>, jobs: &Jobs) {
     let pool = state.db.pool().clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         "camera-photo-events-retention",
         PeriodicCfg::every(RETENTION_INTERVAL)
             .with_jitter(Duration::from_secs(60))

@@ -361,9 +361,12 @@ export default function ItemDetail() {
   }, []);
 
   const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
-  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA: by the
-  // token's own row, never by the placeholder shown until it is read.
-  const sendsOnEthereum = useSendsOnEthereum(isTokenRoute ? tokenQ.data?.chainId : null);
+  // The page of a token on Ethereum counts an email account that can pay for it here as one that holds MANA, and so does
+  // an item's, whose copies on sale lead to those pages: by the token's or the item's own row (the metadata's read
+  // below), never by the placeholder shown until it is read.
+  const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
+  const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
+  const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
   const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
@@ -663,26 +666,30 @@ export default function ItemDetail() {
   const orderQuote = offer ? offerQuote(offer, "mana") : null;
   // The token an email account buys here, as the page prices it: its classic order, or the trade the node quoted.
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
+  // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
+  const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
   const onEthereum = useEthereumPay({
+    // LAND's own page (LandBranch) follows its purchases.
+    token: isTokenRoute && !tokenIsLand && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
     listing:
-      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && (legacyOrder || listingRef.tradeId)
+      sendsOnEthereum && forSale && routeTokenId && ethereumPrice !== null && ethereumPays !== null && (legacyOrder || listingRef.tradeId)
         ? {
             tradeId: legacyOrder ? null : (listingRef.tradeId ?? null),
             chainId: current.chainId,
             contractAddress,
             tokenId: routeTokenId,
-            // The order's own price is what is paid; the page shows the node's quote for it.
-            price: (legacyOrder ? BigInt(legacyOrder.price) : ethereumPrice) as ManaWei,
+            orderId: legacyOrder?.id ?? null,
+            price: ethereumPays,
             quoted: ethereumPrice,
             marketplaceAddress: legacyOrder?.marketplaceAddress,
           }
         : null,
     manaQuote: legacyOrder ? null : ethereumPrice,
-    subject: current.category === "ens" ? "This NAME" : "This item",
+    subject: "This item",
     item: {
       // The copy being bought, as the page's heading names it: no wallet window says which one.
       name: current.issuedId ? `${current.name} #${current.issuedId}` : current.name,
-      kind: current.category === "ens" ? "NAME" : current.category === "emote" ? "Emote" : "Wearable",
+      kind: current.category === "emote" ? "Emote" : "Wearable",
       image: current.thumbnail,
       rarity: knownRarity(current.rarity),
     },
@@ -1177,6 +1184,12 @@ export default function ItemDetail() {
                       </div>
                     ) : null}
                   </div>
+                  {onEthereum.underWay ? (
+                    // Nothing is on sale any more, and what this account sent for it hasn't ended.
+                    <Button size="lg" onClick={onEthereum.open} data-testid="cta-view-purchase">
+                      {pdpText("itemDetail.viewPurchase")}
+                    </Button>
+                  ) : null}
                   {pageItemId || offersResale ? (
                     <div className="shop-pdp__ctas">
                       {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}

@@ -32,6 +32,9 @@ use anyhow::Context;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
+pub use crate::chain_index::runtime::Budget;
+pub(super) use crate::chain_index::runtime::ScanRange;
+
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
 
@@ -96,6 +99,9 @@ pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
 }
 
 pub use crate::chain_index::catalogue::READY_WINDOW;
+
+/// Bound idle fold age well inside the reader's READY_WINDOW.
+const PUBLICATION_REUSE: ChronoDuration = ChronoDuration::minutes(1);
 
 /// The two chains the marketplace indexes walk; the `network` column's spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -655,15 +661,15 @@ pub struct Spent {
 impl Spent {
     /// A read that charges what it sends (a header, the block times).
     pub fn read(&mut self, requests: usize) {
-        self.charge += requests;
-        self.requests += requests;
+        self.charge = self.charge.saturating_add(requests);
+        self.requests = self.requests.saturating_add(requests);
     }
 
     /// A window: its charge, and never less than the requests it sent (a
     /// lane pays the headers it reads, an anchor included), and its requests.
     pub fn window(&mut self, w: &Window) {
-        self.charge += w.charge.max(w.requests);
-        self.requests += w.requests;
+        self.charge = self.charge.saturating_add(w.charge.max(w.requests));
+        self.requests = self.requests.saturating_add(w.requests);
     }
 
     /// Close a read below the durable cursor. If the header moved, discard
@@ -760,10 +766,7 @@ impl<'a> Backfill<'a> {
         let window = self.source.window(from, to, groups, self.chunk).await?;
         self.spent.window(&window);
         self.source.lane_read();
-        anyhow::ensure!(
-            (from..=to).contains(&window.reached),
-            "backfill ended outside its requested range"
-        );
+        ScanRange { from, to }.check_prefix(window.reached)?;
         let times = self.source.block_times(&window.logs).await?;
         self.spent.read(times.requests);
         if let Some((cursor, before)) = bracket {
@@ -777,31 +780,59 @@ impl<'a> Backfill<'a> {
     }
 }
 
+// Bind $1 indexer, $2 network, $3 owner generation, $4 chain ID in every
+// statement using this fence. A NULL chain must never admit an owner.
+macro_rules! owner_fence {
+    () => {
+        "owner_generation = $3 AND chain_id = $4 AND quarantine_reason IS NULL"
+    };
+}
+
 impl Owner {
     /// Locks the cursor row until the caller's commit and refuses unless the
     /// row still carries this generation, is bound to this chain and is not
     /// in quarantine. Take this lock before writing projection tables
     /// covered by the publication trigger.
     pub async fn check(&self, conn: &mut PgConnection) -> anyhow::Result<()> {
-        let row: Option<(i64, Option<i64>, Option<String>)> = sqlx::query_as(
-            "SELECT owner_generation, chain_id, quarantine_reason FROM shop.chain_cursor \
-             WHERE indexer = $1 AND network = $2 FOR UPDATE",
-        )
-        .bind(self.indexer)
-        .bind(self.net.db_name())
-        .fetch_optional(conn)
-        .await?;
+        self.verify(conn, true).await.map(|_| ())
+    }
+
+    // Writers hold the row lock through commit. After a missed update,
+    // FOR UPDATE waits for an in-flight takeover, then releases the lock
+    // at the end of the standalone verification statement.
+    async fn verify(&self, conn: &mut PgConnection, lock: bool) -> anyhow::Result<i64> {
+        macro_rules! select_owner {
+            ($suffix:literal) => {
+                concat!(
+                    "SELECT (",
+                    owner_fence!(),
+                    ") IS TRUE, owner_generation, chain_id, quarantine_reason, last_block ",
+                    "FROM shop.chain_cursor WHERE indexer = $1 AND network = $2",
+                    $suffix
+                )
+            };
+        }
+        const READ: &str = select_owner!("");
+        const LOCK: &str = select_owner!(" FOR UPDATE");
+        type Status = (bool, i64, Option<i64>, Option<String>, i64);
+        let row: Option<Status> = sqlx::query_as(if lock { LOCK } else { READ })
+            .bind(self.indexer)
+            .bind(self.net.db_name())
+            .bind(self.generation)
+            .bind(self.chain_id)
+            .fetch_optional(conn)
+            .await?;
         let reason = match row {
             None => "its cursor row is gone".to_string(),
-            Some((generation, _, _)) if generation != self.generation => format!(
+            Some((true, .., block)) => return Ok(block),
+            Some((_, generation, ..)) if generation != self.generation => format!(
                 "another job took it (generation {generation}; this job holds {})",
                 self.generation
             ),
-            Some((_, _, Some(why))) => format!("it is in quarantine ({why})"),
-            Some((_, chain, None)) if chain != Some(self.chain_id) => {
+            Some((_, _, _, Some(why), _)) => format!("it is in quarantine ({why})"),
+            Some((_, _, chain, None, _)) => {
                 format!("it is bound to chain {chain:?}, not {}", self.chain_id)
             }
-            Some(_) => return Ok(()),
         };
         Err(self.fenced(reason).into())
     }
@@ -969,36 +1000,29 @@ pub async fn advance(
     if updated.rows_affected() != 1 {
         return Err(sqlx::Error::RowNotFound);
     }
-    // A point past the checkpoint this window extends belongs to no proven
-    // prefix: it goes before the insert (defense in depth; the points an
-    // older binary left are cleared by the operator, DATABASE.md "Deploys").
+    // The cursor update above serializes checkpoint writers. Keep the
+    // newest CHECKPOINTS_KEPT - 1 proven points plus the incoming point.
+    // The delete and upsert share a snapshot and must touch disjoint rows.
+    // A stale point at the incoming height belongs to the upsert alone.
     sqlx::query(
-        "DELETE FROM shop.chain_checkpoint WHERE indexer = $1 AND network = $2 AND block_number > $3",
-    )
-    .bind(indexer)
-    .bind(net.db_name())
-    .bind(expected.0)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "INSERT INTO shop.chain_checkpoint (indexer, network, block_number, block_hash, block_time) \
-         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (indexer, network, block_number) \
+        "WITH pruned AS ( \
+           DELETE FROM shop.chain_checkpoint \
+           WHERE indexer = $1 AND network = $2 AND block_number <> $4 \
+             AND (block_number > $3 OR block_number <= ( \
+               SELECT block_number FROM shop.chain_checkpoint \
+               WHERE indexer = $1 AND network = $2 AND block_number <= $3 \
+               ORDER BY block_number DESC OFFSET $7 LIMIT 1)) \
+         ) \
+         INSERT INTO shop.chain_checkpoint (indexer, network, block_number, block_hash, block_time) \
+         VALUES ($1, $2, $4, $5, $6) ON CONFLICT (indexer, network, block_number) \
          DO UPDATE SET block_hash = EXCLUDED.block_hash, block_time = EXCLUDED.block_time",
     )
     .bind(indexer)
     .bind(net.db_name())
+    .bind(expected.0)
     .bind(casts::to_i64(header.number)?)
     .bind(&header.hash)
     .bind(header.timestamp)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "DELETE FROM shop.chain_checkpoint WHERE indexer = $1 AND network = $2 AND block_number < \
-           (SELECT block_number FROM shop.chain_checkpoint WHERE indexer = $1 AND network = $2 \
-            ORDER BY block_number DESC OFFSET $3 LIMIT 1)",
-    )
-    .bind(indexer)
-    .bind(net.db_name())
     .bind(CHECKPOINTS_KEPT - 1)
     .execute(&mut *conn)
     .await?;
@@ -1200,18 +1224,48 @@ pub(crate) async fn standing_publication(
 /// Records the block a completed fold covered (the next fold's `since`),
 /// on the row still at that block; a publish is [`mark_folded`]'s.
 pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE shop.chain_cursor SET fold_through = $3 WHERE indexer = $1 AND network = $2 AND last_block = $3")
-        .bind(owner.indexer)
-        .bind(owner.net.db_name())
-        .bind(block)
-        .execute(&mut *tx)
-        .await?;
-    owner.check(&mut tx).await?;
-    tx.commit().await?;
+    // This statement is the entire transaction. Check the same fence as
+    // Owner::check on the row PostgreSQL locks for the write.
+    let recorded = sqlx::query(concat!(
+        "UPDATE shop.chain_cursor SET fold_through = $5 WHERE indexer = $1 AND network = $2 AND last_block = $5 AND ",
+        owner_fence!()
+    ))
+    .bind(owner.indexer)
+    .bind(owner.net.db_name())
+    .bind(owner.generation)
+    .bind(owner.chain_id)
+    .bind(block)
+    .execute(pool)
+    .await?;
+    if recorded.rows_affected() == 0 {
+        let current = cursor_after_miss(pool, owner).await?;
+        anyhow::ensure!(
+            current != block,
+            "fold record missed the current cursor at block {block}"
+        );
+    }
     Ok(())
 }
 
+/// On a missed update distinguish a moved or ineligible cursor from a
+/// lost claim. Propagate a lost generation so the supervisor discards its
+/// cached claim. A successful conditional write already checked this fence.
+async fn cursor_after_miss(pool: &PgPool, owner: &Owner) -> anyhow::Result<i64> {
+    let mut conn = pool.acquire().await?;
+    owner.verify(&mut conn, true).await
+}
+
+macro_rules! publication_eligible {
+    () => {
+        concat!("indexer = $1 AND network = $2 AND ", owner_fence!(),
+                " AND last_block = $5 AND full_history AND last_block_hash IS NOT NULL AND fold_through = $5")
+    };
+}
+
+/// Cursor-only indexes skip `publish` and can return true by reusing an
+/// eligible publication less than a minute old without writing the row.
+/// Otherwise the transactional path works as follows.
+///
 /// Sets `folded_block` to the block a completed fold covered, only on the
 /// row still at that block, with its whole history walked and not in
 /// quarantine; and, in the same transaction, writes what `ix` derives from
@@ -1224,18 +1278,56 @@ pub async fn mark_folded(
     owner: &Owner,
     block: i64,
 ) -> anyhow::Result<bool> {
-    let mut tx = pool.begin().await?;
-    let updated = sqlx::query(
-        "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) \
-         WHERE indexer = $1 AND network = $2 AND last_block = $3 AND full_history AND last_block_hash IS NOT NULL \
-           AND fold_through = $3 AND quarantine_reason IS NULL",
-    )
+    if ix.cursor_only_publication() {
+        // Reuse only a standing publication visible to this owner in this
+        // statement's snapshot. Pending repairs and missing NFT order proof
+        // need the publication triggers even at the same height. Recheck the
+        // fence on the UPDATE itself after any concurrent row lock wait.
+        // A legacy order rebuild keeps legacy_order pending while applying,
+        // so NFT publication still renews every pass during that phase.
+        let (standing, renewed): (bool, bool) = sqlx::query_as(concat!(
+            "WITH standing AS (SELECT 1 FROM shop.chain_cursor WHERE ",
+            publication_eligible!(),
+            " AND folded_block = $5
+              AND folded_at > timezone('UTC', now()) - make_interval(secs => $6)
+              AND folded_at <= timezone('UTC', now())
+              AND NOT EXISTS (SELECT FROM shop.projection_write
+                              WHERE indexer = $1 AND network = $2 AND pending)
+              AND ($1 <> 'nft' OR EXISTS (SELECT FROM shop.projection_write
+                    WHERE indexer = $1 AND network = $2 AND projection = 'nft_order'))),
+             renewed AS (
+                UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now())
+                WHERE NOT EXISTS (SELECT FROM standing) AND ",
+            publication_eligible!(),
+            " RETURNING 1)
+             SELECT EXISTS (SELECT FROM standing), EXISTS (SELECT FROM renewed)"
+        ))
+        .bind(owner.indexer)
+        .bind(owner.net.db_name())
+        .bind(owner.generation)
+        .bind(owner.chain_id)
+        .bind(block)
+        .bind(PUBLICATION_REUSE.as_seconds_f64())
+        .fetch_one(pool)
+        .await?;
+        if renewed {
+            wake_publication(pool, owner).await;
+        } else if !standing {
+            cursor_after_miss(pool, owner).await?;
+        }
+        return Ok(standing || renewed);
+    }
+    let update = sqlx::query(concat!(
+        "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) WHERE ",
+        publication_eligible!()
+    ))
     .bind(owner.indexer)
     .bind(owner.net.db_name())
-    .bind(block)
-    .execute(&mut *tx)
-    .await?;
-    let published = updated.rows_affected() == 1;
+    .bind(owner.generation)
+    .bind(owner.chain_id)
+    .bind(block);
+    let mut tx = pool.begin().await?;
+    let published = update.execute(&mut *tx).await?.rows_affected() == 1;
     if published
         && let Some(why) = ix
             .publish(&mut tx, block)
@@ -1252,14 +1344,24 @@ pub async fn mark_folded(
         );
         return Ok(false);
     }
-    owner.check(&mut tx).await?;
+    // A successful update already checked the fence and holds the row
+    // through the catalogue hook. Only a miss can conceal a lost owner.
+    if !published {
+        owner.check(&mut tx).await?;
+    }
     tx.commit().await?;
-    // An empty range can advance evidence another projection was waiting
-    // for, or the published clock used by rentals and tip expiry.
-    if published && let Some(topic) = publication_topic(owner.indexer, owner.net) {
-        crate::jobs::notify(pool, topic).await;
+    if published {
+        wake_publication(pool, owner).await;
     }
     Ok(published)
+}
+
+async fn wake_publication(pool: &PgPool, owner: &Owner) {
+    // An empty range can advance evidence another projection was waiting
+    // for, or the published clock used by rentals and tip expiry.
+    if let Some(topic) = publication_topic(owner.indexer, owner.net) {
+        crate::jobs::notify(pool, topic).await;
+    }
 }
 
 fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
@@ -1566,7 +1668,10 @@ pub struct PassOutcome {
 
 impl PassOutcome {
     pub fn blocks(&self) -> i64 {
-        (self.indexed_to - self.from_block + 1).max(0)
+        self.indexed_to
+            .saturating_sub(self.from_block)
+            .saturating_add(1)
+            .max(0)
     }
 
     /// `blocks/s` and `rows/s` of the pass, the catch-up measure.
@@ -1756,15 +1861,22 @@ pub trait ChainIndex: Send + Sync {
         upto: i64,
         owner: &Owner,
     ) -> anyhow::Result<bool>;
+    /// Opt in to publishing with a single fenced cursor update. This skips
+    /// [`Self::publish`], so implementations that override that hook must keep
+    /// the default here. Post-commit hooks still run on either path.
+    /// Only a newly written publication wakes subscribers.
+    fn cursor_only_publication(&self) -> bool {
+        false
+    }
     /// Writes what readers take from the fold at `upto` beside the fold's
     /// own rows, inside the transaction that publishes it ([`mark_folded`]),
     /// so a reader's snapshot sees the publication and that state together,
     /// never one without the other. Runs only when the fold is published.
     /// `Some(why)` says the fold may not be published yet: the transaction is
     /// rolled back, so the standing publication and what it derived stay as
-    /// they are (nothing is withdrawn), and a later pass publishes. Every
-    /// index but the collections index (its catalogue projection) derives
-    /// nothing here.
+    /// they are (nothing is withdrawn), and a later pass publishes. A hook
+    /// like the collections catalogue must leave [`Self::cursor_only_publication`]
+    /// disabled so its writes commit or roll back with the cursor.
     async fn publish(
         &self,
         _conn: &mut PgConnection,
@@ -1784,7 +1896,7 @@ pub trait ChainIndex: Send + Sync {
     ) -> anyhow::Result<()> {
         Ok(())
     }
-    /// After the publication at `upto` committed: what the index reports of
+    /// After committing or reusing a publication at `upto`, report
     /// the committed state (a gauge), read on `pool`. It never fails the
     /// pass; the index logs what it could not read. By default nothing.
     async fn published(&self, _pool: &PgPool, _upto: i64) {}
@@ -2238,7 +2350,7 @@ pub async fn job_pass(
         settings,
         holdings,
         lease,
-        Budget::fresh(settings),
+        Budget::fresh(settings.requests_per_pass),
         cancel,
         progress,
     )
@@ -2279,25 +2391,6 @@ pub async fn job_pass_with(
     }
 }
 
-/// What a logical pass may still spend on log reads, and whether its first
-/// window (which runs even over the budget, so every pass progresses) was
-/// already read. A member of a shared walk carries it into its fallback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Budget {
-    pub remaining: usize,
-    pub first_window_used: bool,
-}
-
-impl Budget {
-    /// A pass's whole budget, `requests_per_pass`.
-    pub fn fresh(settings: &IndexSettings) -> Self {
-        Self {
-            remaining: settings.requests_per_pass.max(1),
-            first_window_used: false,
-        }
-    }
-}
-
 /// One pass of `ix` over `net`, read from `source`, as `owner` (the
 /// projection's generation, which every transaction checks before its
 /// commit):
@@ -2323,7 +2416,7 @@ pub async fn run_pass(
         ix,
         settings,
         owner,
-        Budget::fresh(settings),
+        Budget::fresh(settings.requests_per_pass),
         cancel,
         progress,
     )
@@ -2406,9 +2499,16 @@ pub(crate) async fn open(
             "chain cursor keeps its stored start block"
         );
     }
+    anyhow::ensure!(
+        cur.last_block >= -1,
+        "cursor precedes the first chain block"
+    );
     let mut out = PassOutcome {
         network: net.db_name(),
-        from_block: cur.last_block + 1,
+        from_block: cur
+            .last_block
+            .checked_add(1)
+            .context("cursor cannot advance past i64::MAX")?,
         indexed_to: cur.last_block,
         ..Default::default()
     };
@@ -2722,6 +2822,7 @@ pub(super) async fn read_window(
     finalized: &mut Option<BlockHeader>,
     checkpoint: Option<(i64, &str)>,
 ) -> anyhow::Result<VerifiedWindow> {
+    anyhow::ensure!(from <= to, "inverted scan range");
     let mut requests = 0;
     // A shortened window can ask for the same upper bound again after
     // committing a prefix. Open the next bracket with a fresh header.
@@ -2733,11 +2834,13 @@ pub(super) async fn read_window(
             read.value
         }
     };
+    anyhow::ensure!(before.number == to, "window opening header mismatch");
     let window = source
         .window(from, to, groups, chunk)
         .await
         .with_context(|| format!("eth_getLogs [{from}, {to}]"))?;
     requests += window.requests;
+    ScanRange { from, to }.check_prefix(window.reached)?;
     let times = window_times(source, &window.logs, &before)
         .await
         .context("block times")?;
@@ -2759,13 +2862,34 @@ pub(super) async fn read_window(
     let after = source.header(to).await?;
     requests += after.requests;
     anyhow::ensure!(before == after.value, "chain changed while fetching window");
+    let header = reached.unwrap_or(after.value);
+    anyhow::ensure!(
+        header.number == window.reached,
+        "window end header mismatch"
+    );
     Ok(VerifiedWindow {
         window,
         times: times.value,
-        header: reached.unwrap_or(after.value),
+        header,
         requests,
         diverged,
     })
+}
+
+/// Only a successful database commit produces a receipt. Shared readers
+/// account for each member's own routed logs and durable progress.
+pub(crate) struct CommitReceipt {
+    through: i64,
+    logs: usize,
+    rows: usize,
+}
+
+impl CommitReceipt {
+    pub(super) fn record(self, out: &mut PassOutcome) {
+        out.logs += self.logs;
+        out.rows_written += self.rows;
+        out.indexed_to = self.through;
+    }
 }
 
 /// Commits one window of `ix`: its rows and the cursor's advance from
@@ -2778,7 +2902,8 @@ pub(crate) async fn commit_window(
     header: &BlockHeader,
     logs: &[RpcLog],
     times: &HashMap<i64, i64>,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<CommitReceipt> {
+    let through = casts::to_i64(header.number)?;
     let mut tx = pool.begin().await?;
     let mut verified_sales = owner.verify_sales;
     let mut usable = std::borrow::Cow::Borrowed(logs);
@@ -2827,7 +2952,11 @@ pub(crate) async fn commit_window(
         .increment(header.number.saturating_sub(from).saturating_add(1));
     COMMITTED_LOGS.handle(labels).increment(logs.len() as u64);
     COMMITTED_ROWS.handle(labels).increment(written as u64);
-    Ok(written)
+    Ok(CommitReceipt {
+        through,
+        logs: logs.len(),
+        rows: written,
+    })
 }
 
 #[allow(
@@ -2840,7 +2969,7 @@ async fn walk(
     ix: &dyn ChainIndex,
     settings: &IndexSettings,
     owner: &Owner,
-    budget: Budget,
+    mut budget: Budget,
     cancel: Option<&tokio_util::sync::CancellationToken>,
     progress: &(dyn Fn(String) + Send + Sync),
 ) -> anyhow::Result<PassOutcome> {
@@ -2873,9 +3002,6 @@ async fn walk(
             (h.value.number, h.value.timestamp)
         }
     };
-    // What is left, not at least one: a fallback with nothing left reads
-    // nothing (`Budget::fresh` keeps a whole pass at one at least).
-    let total = budget.remaining;
     let mut chunk = settings.address_chunk.max(1);
     // The lanes read below the cursor, each window bracketed against the
     // cursor block's stored hash; one on another branch is a divergence.
@@ -2886,7 +3012,8 @@ async fn walk(
         .map(|h| casts::to_u64(cur.last_block).map(|b| (b, h)))
         .transpose()?;
     ix.begin_pass();
-    let mut reader = Backfill::new(source, total, &mut chunk, durable, cancel);
+    // A fallback must retain its remaining budget, including zero.
+    let mut reader = Backfill::new(source, budget.remaining(), &mut chunk, durable, cancel);
     let spent = match ix.lanes(pool, owner, &mut reader).await {
         Ok(()) => reader.spent,
         Err(e) if e.downcast_ref::<Diverged>().is_some() => {
@@ -2899,10 +3026,9 @@ async fn walk(
         Err(e) => return Err(e),
     };
     // The budget pays what the lanes charged; the pass reports what they sent.
-    let mut log_requests = spent.charge;
+    budget.charge(spent.charge);
     out.requests += spent.requests;
-    let mut next = casts::to_u64(cur.last_block + 1)?;
-    let mut expected = (cur.last_block, cur.last_block_hash.clone());
+    let mut expected = (cur.last_block, cur.last_block_hash);
     loop {
         // A cancelled lane can leave the cursor at the target. Pause before
         // deciding whether the pass can proceed to repairs and folding.
@@ -2910,13 +3036,13 @@ async fn walk(
             out.paused = true;
             break;
         }
-        if next > target {
+        let Some(ScanRange { from: next, to }) =
+            ScanRange::after(expected.0, target, settings.window_blocks)
+        else {
             break;
-        }
-        let to = (next + settings.window_blocks.max(1) - 1).min(target);
+        };
         let groups = ix.groups(pool, next, to, anchor).await?;
-        let need = requests_for(&groups, chunk).max(1);
-        if log_requests + need > total && (log_requests > 0 || budget.first_window_used) {
+        if !budget.admits(requests_for(&groups, chunk)) {
             out.paused = true;
             break;
         }
@@ -2937,7 +3063,7 @@ async fn walk(
         )
         .await?;
         out.requests += requests;
-        log_requests += window.charge;
+        budget.charge(window.charge);
         if mismatch {
             let at = (
                 expected.0,
@@ -2945,7 +3071,6 @@ async fn walk(
             );
             return diverged(pool, source, ix, owner, at, out, started).await;
         }
-        let reached_at = casts::to_i64(window.reached)?;
         // Accepted, not yet committed (the commit may still fail).
         source.accepted(&crate::chain_index::portal::compare::AcceptedView {
             chain_id: casts::to_u64(ix.chain_id())?,
@@ -2956,7 +3081,7 @@ async fn walk(
             logs: &window.logs,
             times: &times,
         });
-        let written = commit_window(
+        let receipt = commit_window(
             pool,
             ix,
             owner,
@@ -2968,11 +3093,8 @@ async fn walk(
         .await?;
         #[cfg(test)]
         ix.window_committed().await;
-        out.logs += window.logs.len();
-        out.rows_written += written;
-        out.indexed_to = reached_at;
-        expected = (out.indexed_to, Some(header.hash.clone()));
-        next = window.reached + 1;
+        receipt.record(&mut out);
+        expected = (out.indexed_to, Some(header.hash));
         progress(format!(
             "{} {}: indexed to {} of {} ({} requests this pass)",
             name,
@@ -2987,7 +3109,7 @@ async fn walk(
         out.elapsed_ms = casts::millis(started.elapsed());
         return Ok(out);
     }
-    let mut remaining = total.saturating_sub(log_requests);
+    let mut remaining = budget.remaining();
     if owner.verify_sales
         && let Some(hash) = expected.1.as_deref()
     {
@@ -3061,6 +3183,7 @@ async fn walk(
         settings,
         owner,
         Close {
+            batch: None,
             fold_since: cur.fold_through,
             remaining,
             safe_head,
@@ -3101,7 +3224,11 @@ async fn diverged(
     Ok(out)
 }
 
+mod post_fold;
+pub(super) use post_fold::Batch as PostFoldBatch;
+
 pub struct Close {
+    pub(super) batch: Option<std::sync::Arc<PostFoldBatch>>,
     pub fold_since: Option<i64>,
     pub remaining: usize,
     /// The safe head the pass walked toward, read before its windows. The
@@ -3124,6 +3251,10 @@ pub struct Close {
 /// nothing in a held pass. The close holds only under a standing publication
 /// within [`READY_WINDOW`]: past it the close folds, and that fold withdraws;
 /// with nothing published it folds as any pass.
+///
+/// Idle projections from the same shared walk can use one head read if
+/// each fold was durable before dispatch. Only the sender charges that
+/// read to `out.requests`. A late close dispatches its own fresh read.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -3174,19 +3305,35 @@ pub(crate) async fn close(
         .handle([ix.indexer(), net.db_name()])
         .record(started.elapsed().as_secs_f64());
     let may_publish = folded.context("folding")?;
-    record_fold(pool, owner, out.indexed_to).await?;
+    if close.fold_since == Some(out.indexed_to) {
+        // fold_since must come from the cursor snapshot that seeded indexed_to.
+        // Rewinds and divergence exit the pass before reaching this point.
+        // The fold may have repaired rows, but its progress is already
+        // durable. Fence the pass before reading the heads as usual.
+        let mut conn = pool.acquire().await?;
+        owner.verify(&mut conn, false).await?;
+    } else {
+        record_fold(pool, owner, out.indexed_to).await?;
+    }
     out.folded = true;
     // The heads are read only once the fold is recorded; on Polygon the two
     // reads go out together. A failed read ends the pass here, publishing
     // and withdrawing nothing.
-    let (latest, read_safe, _) = read_heads(
-        source,
-        net,
-        out,
-        "eth_blockNumber after the fold",
-        "Polygon finalized head after fold",
-    )
-    .await?;
+    let load = async {
+        let (latest, safe, _) = read_heads(
+            source,
+            net,
+            out,
+            "eth_blockNumber after the fold",
+            "Polygon finalized head after fold",
+        )
+        .await?;
+        Ok((latest, safe))
+    };
+    let (latest, read_safe) = match close.batch {
+        Some(batch) => batch.read(load).await?,
+        None => load.await?,
+    };
     let latest_safe = read_safe.max(close.safe_head);
     let held_short = stop.is_some_and(|s| s < latest_safe);
     let indexed = u64::try_from(out.indexed_to).ok();
