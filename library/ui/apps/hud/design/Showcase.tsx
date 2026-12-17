@@ -23,6 +23,7 @@ import {
   ContextMenu,
   ControlButton,
   Dropdown,
+  ExplorerDialog,
   GetNameButton,
   HeaderButton,
   HintsButton,
@@ -43,6 +44,7 @@ import {
   SearchField,
   Select,
   showConfirm,
+  openPopup,
   showDialog,
   showToast,
   Submenu,
@@ -280,11 +282,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <Button appearance="hud"
         variant="secondary"
         onClick={() => {
-          void showDialog({
-            title: 'Report submitted',
-            body: 'Thanks — our moderators will review this report.',
-            actions: [{ id: 'ok', label: 'OK', variant: 'primary' }]
-          })
+          openPopup((close) => (
+            <ExplorerDialog
+              title="Report submitted"
+              actions={
+                <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
+                  OK
+                </Button>
+              }
+            >
+              Thanks for your report. Our moderators will review it.
+            </ExplorerDialog>
+          ))
         }}
       >
         Alert

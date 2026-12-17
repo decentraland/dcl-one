@@ -75,4 +75,18 @@ describe('sidebar auto-hide (Unity SidebarConfigPanel)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sidebar settings' }))
     expect(screen.getByRole('menuitemcheckbox', { name: 'Hide Sidebar Automatically' })).toBeChecked()
   })
+
+  it('stays up while the notifications are open beside it', async () => {
+    vi.useFakeTimers()
+    const s = fakeSession()
+    s.notifications = { ...s.notifications, open: true }
+    await renderSettled(<Sidebar session={s} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sidebar settings' }))
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Hide Sidebar Automatically' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sidebar settings' }))
+
+    fireEvent.pointerLeave(nav())
+    act(() => vi.advanceTimersByTime(350))
+    expect(nav()).toHaveAttribute('data-hidden', 'false')
+  })
 })

@@ -131,6 +131,8 @@ npx sdk-commands scene-insights logs --execution EXECUTION_ID --from 1d
 
 `executionId` identifies a server run; `entityId` identifies the deployed scene version. A new execution can mean an idle stop/start, a rollout, or a crash. Check surrounding logs before concluding that it crashed.
 
+When lifecycle logging is enabled, use `npx sdk-commands scene-insights logs --source engine --query "[scene controller]"` to find pod starts, stops, redeployments and failures. A restart summary includes the restart count and the latest known cause, such as a memory limit. The first report can include restarts from before logging was enabled. Several restarts can share one summary. A node drain, eviction or manual deletion can remove a pod before the controller sees its final state. Delivery failures and quota limits can also leave gaps.
+
 Add `--json` for machine-readable output. The CLI returns historical logs as one JSON document; its `more: true` field means additional matches exist beyond the returned limit. Narrow the window or increase the limit. Direct API clients receive up to 1,000 rows per page and use a cursor for pagination.
 
 ## Follow Live Logs
@@ -219,11 +221,11 @@ Log and execution searches include records at the end time. An execution seen on
 | Metric series | Up to 1,500 buckets; increase `--step` for longer windows |
 | Sustained scene logging | 50 lines/second and 64 KiB/second |
 | Logging burst allowance | 500 lines and 512 KiB |
-| Daily scene log quota | Soft cap of 500,000 lines or 128 MiB per server process; resets at 00:00 UTC |
+| Daily scene log quota | Where enabled, 500,000 lines, 128 MiB of log text and 128 MiB of metadata per scene, resetting at 00:00 UTC |
 
-Daily quota counters are kept in memory. A server-process restart or a scene moving to another replica also resets its counters, so the daily quota is an approximate cap across such changes.
+On deployments with collector quotas, usage follows the scene across restarts and redeployments. Where controller logging is enabled, its records count toward the same daily limits. Reaching any limit can prevent further logs from being stored.
 
-Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Engine warning messages report drops and quota resets. Reaching the daily quota stops additional log persistence until the reset; the scene keeps running. Reduce repeated per-frame logging so useful messages fit within the budget.
+Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Check the engine logs for `Rate limit: dropped` warnings to see how many lines and bytes the supervisor discarded. The scene keeps running after reaching the daily quota. Reduce repeated per-frame logging so useful messages fit within the budget.
 
 The engine also has a separate per-tick log budget (1,000 lines by default); excess lines are discarded before export and counted in `logs.dropped`.
 

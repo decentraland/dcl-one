@@ -248,6 +248,22 @@ export function formatMana(wei: ManaWei, opts: { group?: boolean; decimals?: num
   return fraction ? `${wholeText}.${fraction}` : wholeText;
 }
 
+const SHORT_UNITS = [
+  [1_000_000_000n, "B"],
+  [1_000_000n, "M"],
+  [1_000n, "K"],
+] as const;
+
+/**
+ * A MANA balance for a tight space: whole to two decimals under 10,000 ("9,999.99"), then in thousands, millions or
+ * billions ("12.34K", "1.23M"), never rounded up. Lossy: pair it with the full amount, in a title and for a reader.
+ */
+export function formatManaShort(wei: ManaWei): string {
+  const whole = wei / WEI_PER_MANA;
+  const unit = whole < 10_000n ? undefined : SHORT_UNITS.find(([size]) => whole >= size);
+  return unit ? formatMana((wei / unit[0]) as ManaWei, { group: true, decimals: 2 }) + unit[1] : formatMana(wei, { group: true, decimals: 2 });
+}
+
 const WEI_PER_CENT_MANA = WEI_PER_MANA / 100n;
 
 /**

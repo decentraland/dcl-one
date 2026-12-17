@@ -292,9 +292,13 @@ export async function pollAcrossNameStatus(
 /** What the screen watching a registration says; the phases last very different times. */
 export type NameRegistrationStage = "preparing" | "awaiting-confirmation" | "confirming" | "registering";
 
+/**
+ * `unconfirmed`: the buyer's transaction was sent and has no receipt yet, so it can still revert and nothing is paid for
+ * certain. `pending`: it confirmed, and the NAME is on its way to being registered on Ethereum.
+ */
 export type NameRegistrationResult =
   | { status: "registered"; originTxHash: string; destinationTxHash: string | null }
-  | { status: "pending"; originTxHash: string };
+  | { status: "unconfirmed" | "pending"; originTxHash: string };
 
 /** Submits the useCredits call; the default is the buyer's own wallet on Polygon (the buyer pays gas). */
 export type UseCreditsSubmitter = (req: { chainId: ChainId; manager: string; buyer: string; args: NameUseCreditsArgs; review: ReviewToken }) => Promise<string>;
@@ -367,8 +371,9 @@ export type RegisterWithCreditsInput = {
 
 /**
  * CLAIM_NAME_WITH_CREDITS_REQUEST. Releases the reservation only while the origin transaction is
- * known unsent; returns `pending` when the origin transaction or the bridge has not finished within
- * the wait (the reservation stays, the server's reconciler settles it).
+ * known unsent; returns `unconfirmed` when the origin transaction, or `pending` when the bridge, has not
+ * finished within the wait (the reservation stays, the server's reconciler settles it). A MANA approval
+ * that has not confirmed throws `TxPendingError`: the origin transaction was never sent.
  */
 export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput): Promise<NameRegistrationResult> {
   const progress = (stage: NameRegistrationStage) => {
@@ -432,7 +437,7 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     try {
       await waitForReceipt(input.provider, originTxHash, input.wait);
     } catch (e) {
-      if (e instanceof TxPendingError) return { status: "pending", originTxHash };
+      if (e instanceof TxPendingError) return { status: "unconfirmed", originTxHash };
       throw e;
     }
     if ((input.route ?? "across") !== "across") return { status: "pending", originTxHash };
@@ -479,6 +484,9 @@ function savePending(account: string, name: string, hash: string | null) {
   }
 }
 
+/** How far a registration has got. With MANA, `clearing`: an allowance that is set but short goes to zero first. */
+export type NameBuyStage = NameRegistrationStage | "clearing" | "approving";
+
 export type RegisterWithManaInput = {
   name: string;
   /** The buyer's confirmation (`@shop/model/review`): read right before each wallet action. */
@@ -490,17 +498,21 @@ export type RegisterWithManaInput = {
   chainId?: ChainId;
   reader?: ChainReader;
   wait?: Parameters<typeof waitForReceipt>[2];
-  onProgress?(stage: NameRegistrationStage | "approving"): void;
+  onProgress?(stage: NameBuyStage): void;
 };
 
 /**
  * CLAIM_NAME_REQUEST: register with the buyer's MANA on Ethereum. Verifies the controller still
  * charges `PRICE` in MANA for the configured registrar, the NAME is free, the balance covers it, then
- * approves (only when short) and registers, and checks the registrar now names the buyer.
+ * approves (only when short, clearing first an allowance that isn't zero) and registers, and checks the registrar now
+ * names the buyer. Returns `unconfirmed` when the registration was sent and has not confirmed within the wait. A MANA approval,
+ * or its clearing, that has not confirmed throws `TxPendingError`: the registration was never sent.
  */
-export async function registerNameWithEthereumMana(input: RegisterWithManaInput): Promise<{ status: "registered"; originTxHash: string; tokenId: string }> {
+export async function registerNameWithEthereumMana(
+  input: RegisterWithManaInput,
+): Promise<{ status: "registered"; originTxHash: string; tokenId: string } | { status: "unconfirmed"; originTxHash: string }> {
   if (input.sessionKind !== "web3") throw new Error("This wallet cannot pay its own gas on Ethereum");
-  const progress = (stage: NameRegistrationStage | "approving") => {
+  const progress = (stage: NameBuyStage) => {
     try {
       input.onProgress?.(stage);
     } catch {
@@ -517,13 +529,13 @@ export async function registerNameWithEthereumMana(input: RegisterWithManaInput)
     { chainId, buyer, name: input.name, reader },
     input.review,
     async (step, call) => {
-      progress("awaiting-confirmation");
+      progress(step === "clear" ? "clearing" : "awaiting-confirmation");
       const submitted = await sendTransaction(input.provider, { ...call, chainId, from: buyer, review: input.review });
       if (step === "register") savePending(buyer, input.name, submitted);
       return submitted;
     },
-    (approval) => {
-      progress("approving");
+    (approval, step) => {
+      if (step === "approve") progress("approving");
       return waitForReceipt(input.provider, approval, input.wait);
     },
     () => pendingNameRegistration(buyer, input.name),
@@ -532,7 +544,8 @@ export async function registerNameWithEthereumMana(input: RegisterWithManaInput)
   try {
     await waitForReceipt(input.provider, hash, input.wait);
   } catch (e) {
-    if (!(e instanceof TxPendingError)) savePending(buyer, input.name, null);
+    if (e instanceof TxPendingError) return { status: "unconfirmed", originTxHash: hash };
+    savePending(buyer, input.name, null);
     throw e;
   }
   const tokenId = nameTokenIdOf(input.name);

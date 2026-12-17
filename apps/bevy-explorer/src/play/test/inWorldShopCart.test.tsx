@@ -28,6 +28,7 @@ import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { pending } from '@explorer-core/lib/analytics'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { openItemPurchase, type SceneShell } from '@dcl/one-ui/apps/shop/scenePurchase'
+import { DEFAULT_LIST_ID } from '@shop/market/lib/favorites'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { fakeProfileState } from '@hud/test/harness'
 import { PopupHost, resetPopups, ToastHost } from '@hud/design'
@@ -106,7 +107,7 @@ function answerShell(capabilities: Record<string, unknown> = { v: 1, buyer: BUYE
 
 const LOOK = [{ urn: 'urn:decentraland:off-chain:base-avatars:BaseMale', category: 'body_shape' }] as Wearable[]
 
-function renderShop(): InWorldShopProps {
+function renderShop(over: Partial<InWorldShopProps> = {}): InWorldShopProps {
   const props: InWorldShopProps = {
     shop: { open: true, toggle: vi.fn() },
     profile: fakeProfileState(),
@@ -119,7 +120,8 @@ function renderShop(): InWorldShopProps {
     nametag: vi.fn(),
     emote: vi.fn(),
     rotate: vi.fn(),
-    zoom: vi.fn()
+    zoom: vi.fn(),
+    ...over
   }
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -170,6 +172,90 @@ describe('the in-world Shop’s cart', () => {
     await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
     await userEvent.click(screen.getByRole('button', { name: 'Add to cart' }))
     await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+  })
+
+  describe("a line's heart", () => {
+    /** The Shop's reads with the buyer's favourites list, empty at first; each save waits for `answer`. */
+    function favourites(refuse = false): { picks: unknown[]; answer: () => void } {
+      serveCatalogue()
+      const catalogue = globalThis.fetch
+      const saved = new Set<string>()
+      const picks: unknown[] = []
+      let answer = (): void => undefined
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (pathname.endsWith(`/v1/lists/${DEFAULT_LIST_ID}/picks`)) return Response.json({ ok: true, data: { results: [...saved].map((itemId) => ({ itemId })), total: saved.size } })
+        if (!pathname.includes('/v1/picks/')) return catalogue(input, init)
+        const id = decodeURIComponent(pathname.split('/v1/picks/')[1]!)
+        const body = JSON.parse(String(init?.body)) as { pickedFor?: string[] }
+        picks.push([id, body])
+        await new Promise<void>((resolve) => (answer = resolve))
+        if (refuse) return new Response('', { status: 500 })
+        if (body.pickedFor) saved.add(id)
+        else saved.delete(id)
+        return Response.json({ ok: true, data: { pickedByUser: saved.has(id) } })
+      })
+      return { picks, answer: () => answer() }
+    }
+    async function openCart(): Promise<HTMLElement> {
+      answerShell()
+      // The shell holds the login: it signs the list and the hearts as the buyer.
+      const usual = shell.request.getMockImplementation()!
+      const identity = {
+        ephemeralIdentity: { address: CREATOR, publicKey: '0x04' },
+        expiration: new Date(Date.now() + 3600_000).toISOString(),
+        authChain: [
+          { type: 'SIGNER', payload: BUYER, signature: '' },
+          { type: 'ECDSA_EPHEMERAL', payload: `Ephemeral address: ${CREATOR}`, signature: '0x00' }
+        ]
+      }
+      shell.request.mockImplementation(async (method: string, params?: unknown) =>
+        method === 'identity' ? { address: BUYER, identity } : method === 'sign' ? '0x5151' : usual(method, params)
+      )
+      renderShop({ profile: fakeProfileState({ data: { address: BUYER, name: 'Mojito', hasClaimedName: true, isGuest: false } }) })
+      await addFromPanel()
+      // With the item's panel closed, only the cart asks for the saved ids.
+      await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+      await userEvent.click(cartButton())
+      return screen.findByRole('region', { name: 'Your cart' })
+    }
+    const heart = (cart: HTMLElement): HTMLElement => within(cart).getByRole('button', { name: /Golden Armor (to|from) favourites$/ })
+
+    it('saves the item to the buyer’s favourites and removes it, keeping the focus while each is sent', async () => {
+      const { picks, answer } = favourites()
+      const cart = await openCart()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      expect(heart(cart)).toHaveAccessibleName('Add Golden Armor to favourites')
+      expect(heart(cart)).toHaveAttribute('aria-pressed', 'false')
+      await userEvent.click(heart(cart))
+      // It turns at once, and takes no second press until the first is answered.
+      expect(heart(cart)).toHaveAccessibleName('Remove Golden Armor from favourites')
+      expect(heart(cart)).toHaveAttribute('aria-pressed', 'true')
+      expect(heart(cart)).toHaveAttribute('aria-disabled', 'true')
+      expect(heart(cart)).toHaveFocus()
+      await userEvent.click(heart(cart))
+      await waitFor(() => expect(picks).toEqual([[row.id, { pickedFor: [DEFAULT_LIST_ID] }]]))
+      answer()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      await userEvent.click(heart(cart))
+      await waitFor(() => expect(picks[1]).toEqual([row.id, { unpickedFrom: [DEFAULT_LIST_ID] }]))
+      answer()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      expect(heart(cart)).toHaveAccessibleName('Add Golden Armor to favourites')
+      // The line itself is untouched.
+      expect(within(cart).getByText('Your Cart (1)')).toBeInTheDocument()
+    })
+
+    it('turns back, and says so, when the save is refused', async () => {
+      const { picks, answer } = favourites(true)
+      const cart = await openCart()
+      await waitFor(() => expect(heart(cart)).not.toHaveAttribute('aria-disabled'))
+      await userEvent.click(heart(cart))
+      await waitFor(() => expect(picks).toHaveLength(1))
+      answer()
+      await waitFor(() => expect(heart(cart)).toHaveAccessibleName('Add Golden Armor to favourites'))
+      expect(await screen.findByText("Your favourites couldn't be updated. Try again in a moment.")).toBeInTheDocument()
+    })
   })
 
   it('lists the cart: how many of each, the total, and taking one out', async () => {
