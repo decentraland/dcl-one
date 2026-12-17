@@ -271,11 +271,6 @@ impl State {
                 }
             },
         );
-        if !self.email.spawn_disposable_refresh(jobs) {
-            tracing::info!(
-                "DISPOSABLE_EMAIL_DOMAINS_URL empty: no disposable-domain list is fetched"
-            );
-        }
         let store = self.store.clone();
         if self.settings.broadcast_horizon.is_some() {
             jobs.register_delivery(

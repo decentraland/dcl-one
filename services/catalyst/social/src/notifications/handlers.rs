@@ -228,7 +228,7 @@ pub async fn put_set_email(
         Some(e) if email::is_valid_email(e) => e,
         _ => return Err(ApiError::bad_request(email::INVALID_EMAIL).into()),
     };
-    let blacklisted = !email.is_empty() && state.email.is_domain_blacklisted(email);
+    let blacklisted = !email.is_empty() && state.email.check_domain(email).await?;
     match state
         .store
         .set_email(&signer, email, body.is_credits_workflow, blacklisted)
@@ -310,7 +310,7 @@ pub async fn put_confirm_email(
     if !super::signing::constant_time_eq(pending.1.as_bytes(), code.as_bytes()) {
         return Err(ApiError::bad_request("Invalid code").into());
     }
-    if state.email.is_domain_blacklisted(&pending.0) {
+    if state.email.check_domain(&pending.0).await? {
         return Err(ApiError::bad_request(email::INVALID_EMAIL).into());
     }
     if state.store.confirm_email(&address, code).await?.is_none() {

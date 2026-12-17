@@ -18,13 +18,12 @@ use super::errors::ApiError;
 use super::{signing, templates};
 use crate::explore::api::feature_flags::Snapshot;
 use crate::http::Outbound;
-use crate::jobs::{Jobs, PeriodicCfg};
 
 pub const CODE_LEN: usize = 32;
 const TURNSTILE_VERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 /// A held disposable list is fetched again after this, as upstream.
 const DISPOSABLE_REFRESH: Duration = Duration::from_secs(3600);
-/// The refresh job's tick: an empty list is retried this soon.
+/// Minimum wait before another request retries a failed fetch.
 const DISPOSABLE_RETRY: Duration = Duration::from_secs(60);
 const DISPOSABLE_TIMEOUT: Duration = Duration::from_secs(30);
 const DISPOSABLE_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -152,6 +151,7 @@ pub struct EmailSender {
     unsubscribe: Option<Unsubscribe>,
     /// The last disposable-domain list fetched; shared by every clone.
     disposable: Arc<RwLock<Disposable>>,
+    failed_fetch: Arc<tokio::sync::Mutex<Option<Instant>>>,
 }
 
 #[derive(Default)]
@@ -167,6 +167,7 @@ impl EmailSender {
             http,
             unsubscribe: None,
             disposable: Arc::default(),
+            failed_fetch: Arc::default(),
         }
     }
 
@@ -270,40 +271,42 @@ impl EmailSender {
             .is_none_or(|at| at.elapsed() >= DISPOSABLE_REFRESH)
     }
 
-    /// Every process keeps its own list: fetched at start, retried each minute while
-    /// missing, then refreshed hourly. `false` (no job) when no list URL is set.
-    pub fn spawn_disposable_refresh(&self, jobs: &Jobs) -> bool {
-        let url = self.cfg.disposable_list_url.clone();
-        if url.is_empty() {
-            return false;
-        }
-        let sender = self.clone();
-        let min = self.cfg.disposable_min_domains;
-        // Warn on the first failure, debug while it lasts, info on recovery.
-        let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        jobs.spawn_periodic(
-            "notification-disposable-domains",
-            PeriodicCfg::every(DISPOSABLE_RETRY),
-            move |_ctx| {
-                let (sender, url, failing) = (sender.clone(), url.clone(), failing.clone());
-                async move {
-                    if !sender.disposable_due() {
-                        return Ok(());
-                    }
-                    let result = sender.refresh_disposable_domains(&url, min).await;
-                    let was_failing =
-                        failing.swap(result.is_err(), std::sync::atomic::Ordering::Relaxed);
-                    match (result, was_failing) {
-                        (Ok(count), true) => tracing::info!(count, "disposable email domains recovered"),
-                        (Ok(count), false) => tracing::debug!(count, "disposable email domains refreshed"),
-                        (Err(error), false) => tracing::warn!(%error, "disposable email domains refresh failed; keeping the last list"),
-                        (Err(error), true) => tracing::debug!(%error, "disposable email domains still failing"),
-                    }
-                    Ok(())
+    /// Cold callers share the first download. During a later refresh,
+    /// concurrent callers can still check the last complete list.
+    pub(super) async fn check_domain(&self, email: &str) -> Result<bool, ApiError> {
+        let url = &self.cfg.disposable_list_url;
+        if !url.is_empty() && self.disposable_due() {
+            let mut failure = match self.failed_fetch.try_lock() {
+                Ok(guard) => guard,
+                Err(_) if self.disposable.read().fetched_at.is_some() => {
+                    return Ok(self.is_domain_blacklisted(email));
                 }
-            },
-        );
-        true
+                Err(_) => self.failed_fetch.lock().await,
+            };
+            if self.disposable_due() && failure.is_none_or(|at| at.elapsed() >= DISPOSABLE_RETRY) {
+                match self
+                    .refresh_disposable_domains(url, self.cfg.disposable_min_domains)
+                    .await
+                {
+                    Ok(_) => {
+                        if failure.take().is_some() {
+                            tracing::info!("disposable email domains recovered");
+                        }
+                    }
+                    Err(error) => {
+                        if failure.replace(Instant::now()).is_none() {
+                            tracing::warn!(%error, "disposable email domains refresh failed");
+                        }
+                    }
+                }
+            }
+            if self.disposable.read().fetched_at.is_none() {
+                return Err(ApiError::service_unavailable(
+                    "Email validation unavailable",
+                ));
+            }
+        }
+        Ok(self.is_domain_blacklisted(email))
     }
 
     /// The challenge's secret while the `turnstile-verification` flag is on; `None` turns the check off.
@@ -1148,12 +1151,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_refresh_job_runs_only_with_a_list_url() {
-        let jobs = Jobs::new();
-        assert!(
-            !sender().spawn_disposable_refresh(&jobs),
-            "no URL (island, journey): no job, no fetch"
-        );
+    async fn disposable_domains_load_on_first_use_and_share_the_result() {
+        assert!(!sender().check_domain("x@fine.org").await.unwrap());
         let list: String = (0..DISPOSABLE_MIN_DOMAINS)
             .map(|i| format!("d{i}.example\n"))
             .collect();
@@ -1165,15 +1164,38 @@ mod tests {
             },
             Outbound::for_tests(),
         );
-        assert!(s.spawn_disposable_refresh(&jobs));
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !s.is_domain_blacklisted("x@d7.example") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("fetched at start");
-        jobs.shutdown(Duration::from_secs(5)).await;
+        assert!(s.disposable_due());
+        let (a, b) = tokio::join!(
+            s.check_domain("x@d7.example"),
+            s.check_domain("x@d8.example")
+        );
+        assert!(a.unwrap() && b.unwrap());
+        assert!(!s.disposable_due());
+    }
+
+    #[tokio::test]
+    async fn disposable_failure_blocks_cold_validation_and_backs_off_with_last_good_list() {
+        let s = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: serve_list(500, String::new()).await,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        );
+        assert_eq!(
+            s.check_domain("x@fine.org").await.unwrap_err().wire().0,
+            503
+        );
+        let failed = *s.failed_fetch.lock().await;
+        assert!(failed.is_some());
+        *s.disposable.write() = Disposable {
+            domains: HashSet::from(["spam.com".to_owned()]),
+            fetched_at: Some(Instant::now() - DISPOSABLE_REFRESH),
+        };
+        assert!(s.check_domain("x@spam.com").await.unwrap());
+        assert!(!s.check_domain("x@fine.org").await.unwrap());
+        assert_eq!(*s.failed_fetch.lock().await, failed);
     }
 
     #[tokio::test]
