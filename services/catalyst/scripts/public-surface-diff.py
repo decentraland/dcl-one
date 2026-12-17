@@ -593,10 +593,10 @@ def normalize(capture, ports, used):
         used.add("the `/ws` challenge nonce")
         text = CHALLENGE.sub("dcl-<nonce>", text)
     ported = replace_ports(text, ports, used)
-    resized = len(ported) != len(text)  # the digits of a port change the length of the body
+    resized = ported != text  # a rewritten body's length is not compared, whatever the replacement's length
     text = ported
     scrubbed = scrub_text(text, used)
-    resized = resized or len(scrubbed) != len(text)
+    resized = resized or scrubbed != text
     text = scrubbed
     if resized:
         used.add("header `content-length` (when the body was rewritten)")
@@ -927,8 +927,11 @@ def capture_side(label, binary, services, args, out):
         publisher = Nats(nats_port)
         feeder = Feeder(publisher)
         feeder.start()
-        # The last change of the first phase is the discovery one: when it shows, the others have been applied.
-        wait_for(lambda: any(b'"userCount":%d' % n in request(api, "GET", "/core-status", {})["body"].replace(b" ", b"") for n in FINAL_COUNTS),
+        # The first phase has been applied once `/core-status` shows one of the final counts (the members or
+        # the discovery change) and `/islands` the final radius of the first island (the islands change).
+        radius = b'"radius":%d' % ISLANDS[0][4]
+        wait_for(lambda: any(b'"userCount":%d' % n in request(api, "GET", "/core-status", {})["body"].replace(b" ", b"") for n in FINAL_COUNTS)
+                 and radius in request(api, "GET", "/islands", {})["body"].replace(b" ", b"").replace(b".0,", b","),
                  60, "the fixed stream (is the head's bus wire the one this script sends?)")
         time.sleep(1.5)
         raw = {}
@@ -985,7 +988,8 @@ def capture_side(label, binary, services, args, out):
                 where = f"WHERE t.snapshot_id = {latest}"
             rows = services.psql(database, (
                 "SELECT coalesce(jsonb_agg(r ORDER BY r::text),'[]') FROM (SELECT to_jsonb(t) - "
-                f"ARRAY['id','snapshot_id','taken_at','created_at','updated_at','last_ping'] AS r FROM presence.{table} t {where}) q;"))
+                # `date`: daily_stats is the day before the collector's pass (UTC), so a run across midnight changes it.
+                f"ARRAY['id','snapshot_id','taken_at','created_at','updated_at','last_ping','date'] AS r FROM presence.{table} t {where}) q;"))
             raw[f"presence.{table} (rows)"] = {"status": 200, "headers": [], "body": rows.strip().encode()}
         feeder.stop.set()
         subjects = {re.sub(r"^_INBOX\..*", "_INBOX.<id>", s): n for s, n in watcher.snapshot().items()
@@ -1094,7 +1098,7 @@ def metrics_row(b, h, expect, require=False):
     """(before, after, same, note, added series) for the scrape of the base and of the head."""
     ok_b, ok_h = b[2]["status"] == 200, h[2]["status"] == 200
     if not ok_b and not ok_h and require:
-        return (f"{b[2]['status']}", f"{h[2]['status']}", False, "the scrape failed on both sides", [])
+        return (f"{b[2]['status']}", f"{h[2]['status']}", "failed", "the scrape failed on both sides", [])
     if not ok_b and not ok_h:
         return ("not captured", "not captured", "n/a",
                 f"scrape not captured ({b[2]['status']}/{h[2]['status']}); see the declared families row", [])
@@ -1137,8 +1141,6 @@ def compare_surfaces(norm, expect_metrics="", require_metrics=False):
         same, note = (b[0], b[1]) == (h[0], h[1]), ""
         if name == METRICS and b is not ABSENT and h is not ABSENT:
             before, after, same, note, metrics_added = metrics_row(b, h, expect_metrics, require_metrics)
-            if note == "the scrape failed on both sides":
-                same = "failed"
             rows.append((name, before, after, same, note))
         else:
             if b is ABSENT or h is ABSENT:
@@ -1196,8 +1198,9 @@ def main():
         ["git", "-C", str(ROOT), "merge-base", args.base_ref, head], capture_output=True, text=True, check=True).stdout.strip()
     out = Path(args.out) / f"{base[:12]}..{head[:12]}"
     out.mkdir(parents=True, exist_ok=True)
-    for label in ("base", "head", "base2"):  # a capture of an earlier run is never read as this run's
-        shutil.rmtree(out / label, ignore_errors=True)
+    # Nothing of an earlier run of the same pair (captures, tables, result) survives to be read as this run's.
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
     work = Path(args.work or ROOT / ".agent-work" / "public-surface-diff" / "work")
     work.mkdir(parents=True, exist_ok=True)
     args.linux_target = args.linux_target or str(work / "cargo-target-linux")

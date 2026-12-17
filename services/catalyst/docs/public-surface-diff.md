@@ -44,7 +44,7 @@ follow each to its public output:
 
 ## Command
 
-From the repository root, with the build environment of the machine set (`CARGO_TARGET_DIR`,
+From the repository root, with Python 3.11 or newer, the build environment of the machine set (`CARGO_TARGET_DIR`,
 `PROTOC` and the rest), a NATS server binary and Docker for the throwaway PostgreSQL:
 
 ```
@@ -66,8 +66,10 @@ python services/catalyst/scripts/public-surface-diff.py --head <head SHA> \
   all interfaces of its own namespace), and nothing connects to a deployed
   or shared environment. `serve` gets an allowlisted environment, and so does a native build (the
   tool chain, its caches and the Windows basics; no token or database URL). The head's build scripts
-  and proc macros still run on this machine in a native build: read a PR from outside the team
-  before running it, or use `--linux-container`.
+  and proc macros still run: on this machine in a native build, and in a container with network
+  access, a root `serve` and the cargo home and target shared across revisions and runs in
+  `--linux-container` mode. Neither mode is a sandbox: read a PR from outside the team before
+  running it.
 - `--expect-metrics` is a regex the new metric family names must match; a family that does not
   match makes the row differ.
 - `--no-noise-check` skips the second base run. A table made with it is not a proof: exit status 1
@@ -152,8 +154,10 @@ number), the `/ws` challenge to sign (`dcl-<nonce>`), the `content-length` of a 
 rewritten (a port or a volatile value changed its length), the scalar values of the body fields in `VOLATILE_KEYS` (clock values,
 including `lastPing`, the receipt time the statistics routes report, and snapshot ids; the replacement keeps the value's type, `<volatile:int>`), `_INBOX.*` bus subjects and, in Linux mode, the metric values and series
 named above.
-Presence tables are compared as the rows of the latest complete collector pass, without ids and
-timestamps (`last_ping` included), because the number of passes differs between runs.
+Presence tables are compared as the rows of the latest complete collector pass (a table without a
+`snapshot_id` column, such as `daily_stats`, in full), without ids, timestamps (`last_ping`
+included) and `date`, because the number of passes differs between runs and a run may cross
+midnight UTC.
 
 The base is captured twice and the two captures must match after normalizing. That catches a
 field that varies between runs and is not listed; it does not catch a rule that also hides a

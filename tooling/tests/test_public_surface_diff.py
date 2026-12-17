@@ -273,8 +273,11 @@ class Comparison(unittest.TestCase):
         second = listed([(m["wallet"], m["realm"], None, m["parcel"]) for m in psd.snapshot_state(1, "second")["members"]])
         self.assertNotEqual(second, final)  # the snapshot that ends the gap shows
         self.assertTrue(listed(psd.BOGUS_MEMBERS) - final)  # what the gap must hide would show
-        self.assertIn(psd.MEMBERS[2], psd.MEMBERS)  # the change after the snapshot restores the final state
-        self.assertEqual(psd.SECOND_MEMBER[0], psd.MEMBERS[2][0])
+        # The change after the snapshot (an upsert of MEMBERS[2]) brings the listed members back to the final state.
+        restored = {m[0]: m for m in [(m["wallet"], m["realm"], None, m["parcel"])
+                                      for m in psd.snapshot_state(1, "second")["members"]]}
+        restored[psd.MEMBERS[2][0]] = psd.MEMBERS[2]
+        self.assertEqual(listed(restored.values()), final)
 
 
 if __name__ == "__main__":
