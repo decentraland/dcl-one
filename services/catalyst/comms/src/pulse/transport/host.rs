@@ -86,11 +86,19 @@ pub struct HostTraffic {
     pub would_block: u64,
 }
 
+/// What the host's own send calls counted; the socket counts [`HostTraffic::would_block`].
+#[derive(Debug, Default)]
+struct SendCounts {
+    sent_bytes: u64,
+    sent_packets: u64,
+    rejected: u64,
+}
+
 pub struct Host {
     inner: enet::Host<ReadySocket>,
     application_global: ApplicationGlobal,
     application_peers: HashMap<PeerId, ApplicationBudget>,
-    traffic: HostTraffic,
+    sends: SendCounts,
 }
 
 struct ReadySocket {
@@ -382,16 +390,18 @@ impl Host {
             inner,
             application_global: ApplicationBudget::global(),
             application_peers: HashMap::new(),
-            traffic: HostTraffic::default(),
+            sends: SendCounts::default(),
         })
     }
 
     /// The traffic counted since the last call.
     pub fn take_traffic(&mut self) -> HostTraffic {
-        let would_block = std::mem::take(&mut self.inner.socket_mut().would_block);
+        let sends = std::mem::take(&mut self.sends);
         HostTraffic {
-            would_block,
-            ..std::mem::take(&mut self.traffic)
+            sent_bytes: sends.sent_bytes,
+            sent_packets: sends.sent_packets,
+            rejected: sends.rejected,
+            would_block: std::mem::take(&mut self.inner.socket_mut().would_block),
         }
     }
 
@@ -516,7 +526,7 @@ impl Host {
                 Ok(true)
             }
             Err(_) => {
-                self.traffic.rejected += 1;
+                self.sends.rejected += 1;
                 Ok(false)
             }
         }
@@ -566,11 +576,11 @@ impl Host {
     }
 
     fn count_sent(&mut self, bytes: usize) {
-        self.traffic.sent_bytes = self
-            .traffic
+        self.sends.sent_bytes = self
+            .sends
             .sent_bytes
             .saturating_add(crate::casts::usize_u64(bytes));
-        self.traffic.sent_packets += 1;
+        self.sends.sent_packets += 1;
     }
 
     #[cfg(test)]
