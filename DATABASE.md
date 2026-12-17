@@ -7109,9 +7109,11 @@ cannot change a reserved message or start a second delivery.
 The collection cursor and owned projection supply first completions.
 A complete receipt supplies transaction-local venue log positions and
 manager payment evidence. Network reads stay outside the source writers.
-The optional profile read seeks the active pointer and deployment for a
-single wallet and has a 150 ms deadline. Dispatch uses a linked masked
-wallet whenever decoration is absent.
+The optional profile lookup seeks the active pointer and deployment for
+the event wallet and, on a single-item sale, the asset recipient. Both
+lookups share one statement and a 150 ms deadline. A missing profile
+leaves that wallet masked and linked. The payment beneficiary does not
+identify the recipient of the item.
 
 `credits.shop_activity_input` acknowledges alert IDs separately from the
 dispatch key. Multiple retries or suppressed episodes can collapse into
