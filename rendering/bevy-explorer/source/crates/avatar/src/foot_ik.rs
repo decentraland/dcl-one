@@ -22,7 +22,7 @@ use crate::{
 /// interact with world geometry — skip foot IK for them.
 const WORLD_CAMERA_LAYER: u32 = 0;
 
-pub(super) fn is_display_only(layers: Option<&CameraLayers>) -> bool {
+fn is_display_only(layers: Option<&CameraLayers>) -> bool {
     layers.is_some_and(|l| !l.0.contains(&WORLD_CAMERA_LAYER))
 }
 
@@ -44,8 +44,6 @@ impl Plugin for FootIkPlugin {
 #[derive(Resource, serde::Serialize, serde::Deserialize)]
 pub struct FootIkConfig {
     pub enabled: bool,
-    /// Remote cutoff in metres from the primary camera. Zero keeps all distances active.
-    pub max_distance: f32,
     /// Local-space Y of the foot bone when planted on flat ground.
     /// Hardcoded guess; tune by observation.
     pub plant_y: f32,
@@ -83,7 +81,6 @@ impl Default for FootIkConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_distance: crate::remote_distance::NEAR,
             plant_y: 0.091,
             raycast_up: 0.3,
             raycast_down: 0.6,
@@ -279,7 +276,6 @@ struct LegEngState {
 /// when the rig is first cached.
 #[derive(Component, Default)]
 struct FootIkRuntime {
-    distant: bool,
     /// Animation-driven IK strength, ramped toward 1.0 while in an idle pose.
     anim_w: f32,
     /// Whether the avatar took the zero-weight early return since its last active frame.
@@ -339,7 +335,7 @@ fn read_avatar_globals(
 }
 
 fn apply_foot_ik(
-    distances: Query<&crate::remote_distance::RemoteDistance>,
+    selection: crate::remote_ik::Selection,
     config: Res<FootIkConfig>,
     time: Res<Time>,
     mut avatars: Query<
@@ -380,7 +376,11 @@ fn apply_foot_ik(
         // frame. A paused avatar's bones keep last frame's pose, which the
         // solve would compound on; resetting lets the IK ramp back in from
         // the live pose when it shows again, as after any disengagement.
-        if paused || is_display_only(layers) {
+        let state = selection
+            .get(avatar_ent)
+            .copied()
+            .unwrap_or(crate::remote_ik::RemoteIk::Active);
+        if paused || state == crate::remote_ik::RemoteIk::Hidden || is_display_only(layers) {
             *runtime = FootIkRuntime::default();
             continue;
         }
@@ -388,13 +388,8 @@ fn apply_foot_ik(
         // Animation-driven IK strength: ramp toward 1.0 while the active emote
         // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
         // declared transition_seconds. No active emote → ramp out.
-        runtime.distant = crate::remote_distance::beyond(
-            distances.get(avatar_ent).map_or(0., |d| d.0),
-            config.max_distance,
-            runtime.distant,
-        );
         let target = active_emote
-            .filter(|_| !runtime.distant)
+            .filter(|_| state == crate::remote_ik::RemoteIk::Active)
             .map(|e| if e.is_idle() { 1.0 } else { 0.0 })
             .unwrap_or(0.0);
         let cur_w = runtime.anim_w;
@@ -816,13 +811,14 @@ mod tests {
 
     fn foot_ik_test_app() -> (App, Entity, Entity) {
         let mut app = App::new();
-        app.register_required_components::<common::structs::ForeignAvatar, crate::remote_distance::RemoteDistance>()
+        app.register_required_components::<common::structs::ForeignAvatar, crate::remote_ik::RemoteIk>()
+            .insert_resource(crate::remote_ik::IkLimit(1))
             .init_resource::<FootIkConfig>()
             .init_resource::<Time>()
             .init_resource::<ScenePointers>()
             .init_resource::<LiveScenes>()
             .init_resource::<PortableScenes>()
-            .add_systems(Update, (crate::remote_distance::measure, cache_foot_ik_rig, apply_foot_ik).chain());
+            .add_systems(Update, (crate::remote_ik::rank, cache_foot_ik_rig, apply_foot_ik).chain());
 
         // Floor boxes 10 m wide around x = 0 and x = 100. The first has its top at y = 0.15 so
         // IK bends the legs; the second at y = -0.43, which the raycast hits and the legs
@@ -910,6 +906,8 @@ mod tests {
         for event in ["return", "unlimited", "rebuild"] {
             let (mut app, root, _) = foot_ik_test_app();
             app.world_mut().entity_mut(root).insert(ForeignAvatar);
+            app.world_mut()
+                .spawn((ForeignAvatar, GlobalTransform::from_xyz(18.5, 0., 0.)));
             let camera = app
                 .world_mut()
                 .spawn((PrimaryCamera::default(), GlobalTransform::default()))
@@ -930,7 +928,11 @@ mod tests {
                         .entity_mut(camera)
                         .insert(GlobalTransform::from_xyz(9., 0., 0.));
                 }
-                "unlimited" => app.world_mut().resource_mut::<FootIkConfig>().max_distance = 0.,
+                "unlimited" => {
+                    app.world_mut()
+                        .resource_mut::<crate::remote_ik::IkLimit>()
+                        .0 = 0
+                }
                 _ => {
                     app.world_mut()
                         .entity_mut(root)
@@ -951,6 +953,8 @@ mod tests {
         use common::structs::{ForeignAvatar, PrimaryCamera, PrimaryUser};
         let (mut app, root, knee) = foot_ik_test_app();
         app.world_mut().entity_mut(root).insert(ForeignAvatar);
+        app.world_mut()
+            .spawn((ForeignAvatar, GlobalTransform::from_xyz(18.5, 0., 0.)));
         let camera = app
             .world_mut()
             .spawn((PrimaryCamera::default(), GlobalTransform::default()))

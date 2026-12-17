@@ -142,11 +142,16 @@ The tool takes no wait or sleep lines. To pace a longer script, pipe in a feed s
 each line when it is due and reads stdout to decide the next one, for example counting the reply
 lines before going on. Because lines run one at a time, a feed cannot make two commands overlap.
 
-## Avatar sweep
+## Remote player IK
 
-For remote IK comparisons, use remote players with head sync and ground contact. In preview
-mode set `/ik feet max_distance 0` and `/ik head max_distance 0` for the unlimited baseline.
-Restore 10 and 25 respectively and check the values with `/ik feet` and `/ik head`.
+Use a preview session with two remote players on uneven ground. A self replica
+(`/self_replica start --offset 3`) can stand in for one player. The avatar sweep
+uses demo avatars which do not enter this ranking. Record the limit from `/ik crowd`.
+Compare `/ik crowd limit 0` (unlimited) with `/ik crowd limit 1`. Move the camera
+between the two players and check that foot placement and gaze fade between them.
+Turning in place should keep the same selection. Restore the recorded limit.
+
+## Avatar sweep
 
 `scripts/avatar-sweep.ts` measures how frame time grows with the number of avatars, to choose the
 Max Avatars cap. It is a measurement, not a scenario: it serves the web app as the suite does,

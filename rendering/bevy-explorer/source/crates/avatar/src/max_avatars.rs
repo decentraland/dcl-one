@@ -41,18 +41,19 @@ impl Plugin for MaxAvatarsPlugin {
     }
 }
 
-/// The squared distance beyond which an avatar is capped: that of the `cap`-th nearest of
-/// `distances`, counting from zero (the local player's own slot is the nearest, at zero). Nothing
-/// is capped while no more than `cap` avatars take a slot. Reorders `distances`.
-fn cutoff(distances: &mut [f32], cap: usize) -> f32 {
+/// First excluded key, or None if every player fits. Reorders the keys in place.
+/// Visibility compares squared distances. IK breaks distance ties by entity.
+pub(super) fn cutoff<T: PartialOrd + Copy>(distances: &mut [T], cap: usize) -> Option<T> {
     if distances.len() > cap {
-        *distances
-            .select_nth_unstable_by(cap, |a, b| {
-                a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Less)
-            })
-            .1
+        Some(
+            *distances
+                .select_nth_unstable_by(cap, |a, b| {
+                    a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Less)
+                })
+                .1,
+        )
     } else {
-        f32::MAX
+        None
     }
 }
 
@@ -88,7 +89,7 @@ fn cap_avatars(
             .map(|(_, at, ..)| distance(at)),
     );
     slots.extend(demos.iter().map(|(at, _)| distance(at)));
-    let cutoff = cutoff(&mut slots, config.avatar_cap());
+    let cutoff = cutoff(&mut slots, config.avatar_cap()).unwrap_or(f32::MAX);
 
     for (entity, at, _, _, _, marked) in &players {
         let capped = distance(at) >= cutoff;
@@ -120,7 +121,7 @@ mod tests {
 
     fn capped_beyond(distances: &[f32], cap: usize) -> Vec<f32> {
         let mut slots = distances.to_vec();
-        let cutoff = cutoff(&mut slots, cap);
+        let cutoff = cutoff(&mut slots, cap).unwrap_or(f32::MAX);
         let mut capped: Vec<f32> = distances.iter().copied().filter(|d| *d >= cutoff).collect();
         capped.sort_by(f32::total_cmp);
         capped

@@ -10,8 +10,8 @@
 //! wrote that frame, so without it they would compound on their own output (feet turning on a
 //! slope, fingers curling further) and the bones, and anything attached to them, would drift.
 //! Skipping them also saves a hidden avatar's foot raycasts, and the foot IK resets its state so
-//! it ramps back in from the live pose on reveal. Head IK rests its chain every frame and keeps
-//! running.
+//! it ramps back in from the live pose on reveal. Head IK rests its chain every frame and skips the
+//! solve for hidden remote players.
 //!
 //! The player, its transitions and the emote logic keep running, so the clock stays in step
 //! with other clients: when the avatar shows again its bones take the current pose.

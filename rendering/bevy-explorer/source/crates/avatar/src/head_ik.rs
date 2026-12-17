@@ -33,7 +33,6 @@ impl Plugin for HeadIkPlugin {
 
 #[derive(Component)]
 pub struct HeadIkRig {
-    distant: bool,
     /// The avatar's head bone, found via the `avatar_head` attach point's
     /// parent. The attach point is reparented onto the bone during avatar
     /// build (see `lib.rs::reparent_attach_point`).
@@ -80,8 +79,6 @@ const YAW_DISABLE_DEG: f32 = 110.0;
 #[derive(Resource, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HeadIkConfig {
     enabled: bool,
-    #[cfg(feature = "explorer")]
-    max_distance: f32,
     smooth_seconds: f32,
     pitch_limit: f32,
     yaw_limit: f32,
@@ -92,8 +89,6 @@ impl Default for HeadIkConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            #[cfg(feature = "explorer")]
-            max_distance: crate::remote_distance::MID,
             smooth_seconds: SMOOTH_TAU,
             pitch_limit: PITCH_CLAMP_DEG,
             yaw_limit: YAW_CLAMP_DEG,
@@ -174,7 +169,6 @@ fn cache_head_ik_rig(
             yaw_offset_deg: 0.0,
             pitch_deg: 0.0,
             prev_dcl_avatar_yaw: None,
-            distant: false,
         });
     }
 }
@@ -194,7 +188,7 @@ fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Trans
 }
 
 fn apply_head_ik(
-    #[cfg(feature = "explorer")] distances: Query<&crate::remote_distance::RemoteDistance>,
+    #[cfg(feature = "explorer")] selection: crate::remote_ik::Selection,
     time: Res<Time>,
     config: Res<HeadIkConfig>,
     mut avatars: Query<
@@ -231,19 +225,26 @@ fn apply_head_ik(
 
     for (avatar_entity, mut rig, head_sync, point_at, emotes) in &mut avatars {
         #[cfg(feature = "explorer")]
-        {
-            rig.distant = crate::remote_distance::beyond(
-                distances.get(avatar_entity).map_or(0., |d| d.0),
-                config.max_distance,
-                rig.distant,
-            );
-            if rig.distant && rig.yaw_offset_deg.abs() < 0.01 && rig.pitch_deg.abs() < 0.01 {
+        let fading = {
+            use crate::remote_ik::RemoteIk;
+            let state = selection
+                .get(avatar_entity)
+                .copied()
+                .unwrap_or(RemoteIk::Active);
+            if state == RemoteIk::Hidden
+                || (state == RemoteIk::Fading
+                    && rig.yaw_offset_deg.abs() < 0.01
+                    && rig.pitch_deg.abs() < 0.01)
+            {
                 rig.yaw_offset_deg = 0.0;
                 rig.pitch_deg = 0.0;
                 rig.prev_dcl_avatar_yaw = None;
                 continue;
             }
-        }
+            state == RemoteIk::Fading
+        };
+        #[cfg(not(feature = "explorer"))]
+        let fading = false;
         // Avatar body forward (DCL convention: sign-flipped Y from bevy
         // world). Used as the constraint reference and as the neutral pose
         // we blend back to when the gaze input is off or out of range.
@@ -259,7 +260,8 @@ fn apply_head_ik(
         // head's world direction unchanged. Without this the smoother lags
         // by τ behind the body and the head briefly looks past the target
         // during a fast point-at body rotation.
-        if let Some(prev) = rig.prev_dcl_avatar_yaw.filter(|_| !rig.distant) {
+        // Body turns must not keep adding yaw during a fade to neutral.
+        if let Some(prev) = rig.prev_dcl_avatar_yaw.filter(|_| !fading) {
             let body_delta = wrap_180(dcl_avatar_yaw - prev);
             rig.yaw_offset_deg = wrap_180(rig.yaw_offset_deg - body_delta);
         }
@@ -310,7 +312,7 @@ fn apply_head_ik(
         // upper body) owns the head (as unity's HeadIK gate), so it releases
         // the gaze.
         let yaw_dev = wrap_180(gaze_yaw_deg - dcl_avatar_yaw);
-        let active = !rig.distant
+        let active = !fading
             && gaze_active
             && yaw_dev.abs() <= config.yaw_reset
             && !emotes.is_some_and(|(active, masked)| is_emoting(active, masked));
@@ -379,10 +381,13 @@ mod tests {
     use common::structs::{ForeignAvatar, PrimaryCamera};
 
     #[test]
-    fn distant_gaze_resets_and_missing_camera_restores_tracking() {
+    fn capped_gaze_resets_and_missing_camera_restores_tracking() {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .add_plugins((crate::remote_distance::RemoteDistancePlugin, HeadIkPlugin));
+            .add_plugins((crate::remote_ik::RemoteIkPlugin, HeadIkPlugin))
+            .insert_resource(crate::remote_ik::IkLimit(1));
+        app.world_mut()
+            .spawn((ForeignAvatar, GlobalTransform::from_xyz(47., 0., 0.)));
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_millis(100));
@@ -410,13 +415,12 @@ mod tests {
             yaw_offset_deg: 0.,
             pitch_deg: 0.,
             prev_dcl_avatar_yaw: None,
-            distant: false,
         });
         let camera = app
             .world_mut()
             .spawn((
                 PrimaryCamera::default(),
-                GlobalTransform::from_xyz(24., 0., 0.),
+                GlobalTransform::from_xyz(23., 0., 0.),
             ))
             .id();
         app.update();
@@ -440,10 +444,14 @@ mod tests {
         app.update();
         let before_override = yaw(&app).abs();
         assert!(before_override > 0.);
-        app.world_mut().resource_mut::<HeadIkConfig>().max_distance = 0.;
+        app.world_mut()
+            .resource_mut::<crate::remote_ik::IkLimit>()
+            .0 = 0;
         app.update();
         assert!(yaw(&app).abs() > before_override);
-        app.world_mut().resource_mut::<HeadIkConfig>().max_distance = 25.;
+        app.world_mut()
+            .resource_mut::<crate::remote_ik::IkLimit>()
+            .0 = 1;
         app.update();
         assert!(yaw(&app).abs() > 0.);
         let replacement = app
@@ -456,7 +464,6 @@ mod tests {
             yaw_offset_deg: 0.,
             pitch_deg: 0.,
             prev_dcl_avatar_yaw: None,
-            distant: false,
         });
         app.update();
         assert_eq!(yaw(&app), 0.);
@@ -486,8 +493,18 @@ mod tests {
             PrimaryCamera::default(),
             GlobalTransform::from_xyz(100., 0., 0.),
         ));
-        app.world_mut().resource_mut::<HeadIkConfig>().max_distance = 0.;
+        app.world_mut()
+            .resource_mut::<crate::remote_ik::IkLimit>()
+            .0 = 0;
         app.update();
         assert!(yaw(&app).abs() > initial.abs());
+        app.world_mut().entity_mut(root).insert(Visibility::Hidden);
+        app.update();
+        assert_eq!(yaw(&app), 0.);
+        app.world_mut()
+            .entity_mut(root)
+            .insert((Visibility::Visible, InheritedVisibility::VISIBLE));
+        app.update();
+        assert!(yaw(&app).abs() > 1.);
     }
 }

@@ -274,11 +274,6 @@ not the shell page: pick the app frame in the DevTools context selector first.
 
 ## Runtime debug panel
 
-Feet IK and Head IK limit remote foot placement and gaze at 10 m and 25 m from the primary
-camera. Both corrections fade out. They resume at 9 m and 22.5 m respectively to avoid toggling
-when the camera moves slightly near a boundary. In preview mode use `/ik feet max_distance 0` and `/ik head max_distance 0` for unlimited
-range. Query `/ik feet` or `/ik head` to read the current settings. The local player stays in range.
-
 Launch the desktop client with `--debug-panel` or open the web page with `?debugPanel=1`
 to show the lower-right bug button. Click it to toggle the panel.
 In any build, open **Sidebar settings (•••) → Debug panel** or enter `/debug` in chat.
@@ -294,6 +289,13 @@ closes. Leaving the world or opening a scene's full menu closes it. Close it wit
 Sidebar entry or Cancel (Escape), which closes any popup, menu page or side panel first.
 Pulse and LiveKit rooms show one connection button. It changes from **Disconnect**
 to **Connect** when paused, and is disabled when there is no controllable connection.
+
+Remote IK shares a camera-based player limit between foot placement and gaze.
+Use `/ik crowd` to read it. In preview, set `/ik crowd limit N` or use the Remote IK
+panel. Zero allows all remote players. The nearest N visible remote players qualify,
+including those behind the camera. Players already selected keep IK for an extra
+10% of the limit before fading out. Hidden players take no slots. The local player
+always keeps IK.
 
 World and Scene Loading show where the player is and which load stage is active.
 Deployment shows the Sites build serving `/play` and the commit the page's `catalyst` service reports, which is

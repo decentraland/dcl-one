@@ -91,6 +91,7 @@ fn spawn_avatar(world: &mut World, at: Vec3, idle: bool) -> Entity {
 fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<(f32, f32)>) {
     let mut world = World::new();
     world.init_resource::<FootIkConfig>();
+    world.init_resource::<crate::remote_ik::IkLimit>();
     world.init_resource::<Time>();
     world.init_resource::<ScenePointers>();
     world.init_resource::<LiveScenes>();
@@ -100,7 +101,7 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<(f3
         .advance_by(Duration::from_millis(16));
     spawn_floor(&mut world);
     if let Some((z, _)) = camera {
-        world.register_required_components::<common::structs::ForeignAvatar, crate::remote_distance::RemoteDistance>();
+        world.register_required_components::<common::structs::ForeignAvatar, crate::remote_ik::RemoteIk>();
         world.spawn((
             common::structs::PrimaryCamera::default(),
             GlobalTransform::from_xyz(0., 0., z),
@@ -131,20 +132,20 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<(f3
         .iter()
         .all(|&avatar| world.entity(avatar).contains::<FootIkRig>()));
 
-    let mut distances = IntoSystem::into_system(crate::remote_distance::measure);
-    distances.initialize(&mut world);
+    let mut ranking = IntoSystem::into_system(crate::remote_ik::rank);
+    ranking.initialize(&mut world);
     let mut apply = IntoSystem::into_system(apply_foot_ik);
     apply.initialize(&mut world);
     for _ in 0..runs / 10 {
         if camera.is_some() {
-            distances.run((), &mut world);
+            ranking.run((), &mut world);
         }
         apply.run((), &mut world);
     }
     let start = Instant::now();
     for _ in 0..runs {
         if camera.is_some() {
-            distances.run((), &mut world);
+            ranking.run((), &mut world);
         }
         apply.run((), &mut world);
     }
@@ -162,14 +163,14 @@ fn apply_foot_ik_frames() {
 
 #[test]
 #[ignore = "benchmark"]
-fn remote_feet_by_distance() {
-    for (z, spacing) in [(0., 1.), (0., 2.), (40., 2.)] {
+fn remote_feet_by_count() {
+    for count in [100, 1000] {
         measure(
-            &format!("100 remote idle avatars, camera z={z}, spacing={spacing}"),
-            100,
+            &format!("{count} remote idle avatars"),
+            count,
             true,
             1000,
-            Some((z, spacing)),
+            Some((0., 1.)),
         );
     }
 }
