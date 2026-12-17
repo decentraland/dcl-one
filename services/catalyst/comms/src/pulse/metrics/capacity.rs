@@ -1,6 +1,6 @@
 //! Capacity signals: the round-trip time of each peer's transport connection, the depth of the
 //! transport queues and send budgets, the per-address connection limiter, tick overruns, recovery
-//! state, refused cluster lookups, interest snapshot evictions and the async runtime.
+//! state, refused cluster lookups and the async runtime.
 
 use std::time::Duration;
 
@@ -18,7 +18,6 @@ const TICK_OVERRUNS: &str = "pulse_simulation_tick_overruns_total";
 const RECOVERY_PENDING: &str = "pulse_recovery_pending_operations";
 const RECOVERY_BLOCKED: &str = "pulse_recovery_capacity_blocked";
 const LOOKUPS_REFUSED: &str = "pulse_cluster_lookups_refused_total";
-const INTEREST_EVICTIONS: &str = "pulse_interest_snapshot_evictions_total";
 const RUNTIME_WORKERS: &str = "pulse_runtime_workers";
 const RUNTIME_ALIVE_TASKS: &str = "pulse_runtime_alive_tasks";
 const RUNTIME_QUEUE_DEPTH: &str = "pulse_runtime_global_queue_depth";
@@ -215,14 +214,6 @@ pub const FAMILIES: &[Descriptor] = &[
         Some(Unit::Count),
         &["reason"],
     ),
-    Descriptor::counter(
-        INTEREST_EVICTIONS,
-        "Interest targets whose approved snapshot sequence had left the subject's ring when the \
-         observer resolved it. The server resolves each target from the board it holds for the \
-         whole tick, so no target is resolved after its snapshot could be overwritten.",
-        Some(Unit::Count),
-        &[],
-    ),
     Descriptor::gauge(
         RUNTIME_WORKERS,
         "Worker threads of the async runtime that runs the server.",
@@ -263,7 +254,6 @@ pub fn register_series() {
     for reason in LookupRefusal::ALL {
         let _ = counter!(LOOKUPS_REFUSED, "reason" => reason.label());
     }
-    let _ = counter!(INTEREST_EVICTIONS);
     runtime(0, 0, 0);
 }
 
@@ -402,7 +392,6 @@ mod tests {
             "pulse_simulation_tick_overruns_total 0".to_string(),
             "pulse_recovery_pending_operations 0".to_string(),
             "pulse_recovery_capacity_blocked 0".to_string(),
-            "pulse_interest_snapshot_evictions_total 0".to_string(),
             "pulse_runtime_workers 0".to_string(),
             "pulse_runtime_alive_tasks 0".to_string(),
             "pulse_runtime_global_queue_depth 0".to_string(),
@@ -437,7 +426,7 @@ mod tests {
         for line in &expected {
             assert!(has(&rendered, line), "`{line}` missing in `{rendered}`");
         }
-        assert_eq!(expected.len(), 8 + 2 + 4 + 2 + 8);
+        assert_eq!(expected.len(), 7 + 2 + 4 + 2 + 8);
         for family in [QUEUE_DEPTH, BUDGET_USED, TRACKED_IPS, RUNTIME_WORKERS] {
             assert!(
                 has(&rendered, &format!("# TYPE {family} gauge")),

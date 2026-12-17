@@ -254,11 +254,6 @@ fenced lookup for another generation), `not_found` (nothing recorded for the wal
 exceed the size limit). A lookup that is answered is counted by
 `pulse_cluster_lookup_submitted_total`, not here.
 
-`pulse_interest_snapshot_evictions_total` would count an interest target whose approved snapshot
-sequence had left the subject's ring before the observer resolved it. The server resolves every
-target from the snapshot board it holds for the whole tick, so the sequence cannot be overwritten in
-between and the series stays at 0.
-
 `pulse_runtime_workers`, `pulse_runtime_alive_tasks` and `pulse_runtime_global_queue_depth` are the
 worker threads, live tasks and global queue length of the async runtime that runs the server.
 
@@ -310,7 +305,7 @@ service serves on Linux: `process_cpu_seconds_total`, `process_resident_memory_b
 | `ip_limit_tracked_ips` | `pulse_ip_limiter_tracked_ips` | same meaning | Source addresses holding at least one connection. |
 | `tick_duration_us` | `pulse_simulation_tick_duration_seconds` | replaced | Seconds, not microseconds. The work of one base tick; buckets from 1 millisecond to 5 seconds. `pulse_simulation_tick_delay_seconds`, the lateness of the tick's start, has no C# counterpart. |
 | `tick_overruns_total` | `pulse_simulation_tick_overruns_total` | same meaning | A tick whose work took strictly longer than the base tick. |
-| `interest_snapshot_evicted_total` | `pulse_interest_snapshot_evictions_total` | replaced | Stays at 0: C# read an approved sequence that a later publish could overwrite; this server resolves each target from the board it holds for the whole tick. C# also retried with the latest snapshot and counted per attempt; there is no such fallback. |
+| `interest_snapshot_evicted_total` | none | not carried | The simulation keeps no accepted sequence per interest entry and reads each subject's latest snapshot in the same tick it collects interest, so no target can be evicted before it is read. |
 | `process_working_set_bytes` | `process_resident_memory_bytes` | replaced | Linux only; the shared process family. |
 | `process_private_memory_bytes` | none | not carried | `process_heap_bytes` and `process_virtual_memory_bytes` are the nearest. |
 | `process_cpu_seconds_total` | `process_cpu_seconds_total` | same meaning | The shared family; fractional seconds, where C# truncated to whole seconds. Linux only. |
