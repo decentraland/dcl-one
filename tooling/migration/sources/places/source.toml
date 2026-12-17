@@ -13,8 +13,9 @@ upstream still lists as origin = 'upstream' and writes upstream's counters
 over the zeroed ones, so imported likes would count twice. See MAPPING.md.
 
 Explicit overwrites and undeployments disable matching imports.
-Not migrated: retired places absent from the target, world-scene places as catalogue rows (they become
-explore.world_scene_place identities), worlds without an enabled scene,
+Not migrated: retired places absent from the target, world-scene places as
+catalogue rows (they become explore.world_scene_place identities), worlds
+without an enabled scene,
 categories (static on the node), place_positions (index of the positions
 array), entities_places, check_scenes_logs, tasks, world_undeployments,
 world_scene_undeployments, world_deployment_position_watermarks (upstream
@@ -23,6 +24,8 @@ ratings history (only the standing rating becomes an overlay).
 
 Deletes: place_moderation and place_ranking rows this migration wrote
 (set_by = 'migration:places') once upstream no longer holds that decision.
+The retired_place step disables earlier imports and queues cleanup in
+place_removal_pending without sending historical removal notices.
 Upstream timestamps (timestamp without time zone) are read as UTC.
 """
 
@@ -52,7 +55,7 @@ columns = [
 
 [[step]]
 name = "retired_place"
-targets = ["explore.place"]
+targets = ["explore.place", "explore.place_removal_pending"]
 extract = "retired_place.extract.sql"
 load = "retired_place.load.sql"
 key = ["id"]

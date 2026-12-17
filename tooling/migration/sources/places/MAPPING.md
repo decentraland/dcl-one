@@ -43,7 +43,7 @@ which then count twice with the imported facts. Rows upstream does not list
 | Step | Source | Target | Key | Watermark |
 | --- | --- | --- | --- | --- |
 | `place` | `places` (`world IS FALSE`, enabled or `disabled_reason` in `opt_out`, `moderation`); `worlds` with an enabled scene, as `/api/worlds` lists them; `content_ratings` (latest, only when it is still the place's rating) | `explore.place`, `explore.place_moderation`, `explore.place_ranking` | `id` | none (upstream does not bump `updated_at` on every write) |
-| `retired_place` | Explicitly overwritten or undeployed Genesis places | Disable matching prior imports in `explore.place` | `id` | none |
+| `retired_place` | Explicitly overwritten or undeployed Genesis places | Disable matching prior imports in `explore.place` and silence their new `explore.place_removal_pending` notices | `id` | none |
 | `world_scene_place` | `places` (`world IS TRUE`) | `explore.world_scene_place` (identity = place UUID) | `identity` | none |
 | `user_favorite` | `user_favorites` | `explore.user_favorites`, `explore.place_interaction_counts` | `user`, `entity_id` | `created_at` |
 | `user_like` | `user_likes` | `explore.user_likes`, `explore.place_interaction_counts` | `user`, `entity_id` | `updated_at` |
@@ -114,7 +114,9 @@ with the same ID and base parcel, unless the target has a newer deployment,
 the source lacks a timestamp for a dated target, or an operator explicitly
 enabled the place. Content-derived places and worlds stay under their own
 authority. Disabling a place queues normal removal processing, including
-revocation of grants and stream keys. Review the dry run before applying.
+revocation of grants and stream keys. The step sets `notify = false` on the
+newly queued removals in the same transaction. Older pending notices for
+the same place keep their original policy. Review the dry run before applying.
 An absent source row alone never withdraws a listing.
 
 The `place` load initializes `removal_admin_keys` empty for new rows and

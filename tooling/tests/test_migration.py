@@ -2534,7 +2534,7 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
                    CASE id WHEN 'removed' THEN 'undeployment' WHEN 'hidden' THEN 'opt_out'
                         ELSE 'overwritten' END AS disabled_reason
             FROM unnest(ARRAY['old','removed','active','world','hidden','new','content',
-                              'moved','operator','unknown','mirror']) AS id;
+                              'moved','operator','unknown','mirror','undated_source','undated_target']) AS id;
             INSERT INTO explore.place (id, base_position, deployed_at, origin, raw)
             SELECT id, CASE WHEN id = 'moved' THEN '0,0' ELSE base_position END,
                    CASE WHEN id = 'new' THEN timestamp '2026-01-03' ELSE deployed_at END,
@@ -2543,6 +2543,10 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             FROM places WHERE id <> 'unknown';
             INSERT INTO explore.place_moderation (place_id, disabled, set_by)
             VALUES ('operator', false, 'operator');
+            UPDATE places SET deployed_at = NULL WHERE id = 'undated_source';
+            UPDATE explore.place SET deployed_at = NULL WHERE id = 'undated_target';
+            INSERT INTO explore.place_removal_pending (place_id, world, base_position, positions)
+            VALUES ('old', false, '1,2', '[]');
         """)
         columns = ', '.join(f'{migrate.ident(c)} {t}' for c, t in step.columns)
         for _ in range(2):
@@ -2555,8 +2559,12 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             """)
             self.assertEqual(self.sql(db, """
                 SELECT id, raw->>'disabled_reason' FROM explore.place WHERE disabled ORDER BY id
-            """).splitlines(), ['old\toverwritten', 'removed\tundeployment'])
-            self.assertEqual(self.sql(db, "SELECT count(*) FROM explore.place").strip(), '10')
+            """).splitlines(), ['old\toverwritten', 'removed\tundeployment', 'undated_target\toverwritten'])
+            self.assertEqual(self.sql(db, """
+                SELECT place_id, notify FROM explore.place_removal_pending
+                WHERE cleaned_at IS NULL ORDER BY place_id, notify
+            """).splitlines(), ['old\tf', 'old\tt', 'removed\tf', 'undated_target\tf'])
+            self.assertEqual(self.sql(db, "SELECT count(*) FROM explore.place").strip(), '12')
 
     def test_when_a_places_world_image_names_a_copied_thumbnail_it_should_name_its_cid(self):
         tgt = self.catalyst_db('places_images')
