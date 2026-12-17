@@ -40,6 +40,7 @@ import { useResource } from "../land/useResource";
 import { metaTxProviderShim } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { chainContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { APPROVAL_STILL_PENDING } from "../market/lib/tx";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import {
   relayedUseCreditsSubmitter,
@@ -53,7 +54,7 @@ import {
   NameTakenError,
   registerNameWithEthereumMana,
   registerNameWithUsdCredits,
-  type NameRegistrationStage,
+  type NameBuyStage,
   type UseCreditsSubmitter,
 } from "./names";
 import { clearNameResume, stashNameResume } from "./resume";
@@ -67,8 +68,9 @@ import "./names.css";
 
 type Rail = "credits" | "mana" | "mixed";
 /** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
- *  (`added`); the purchase (`completing`) and how it ended. */
-type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "error";
+ *  (`added`); the purchase (`completing`) and how it ended: `pending`, paid and being registered; `unconfirmed`, sent
+ *  with no receipt yet, so it can still fail; `approval-pending`, only its MANA approval was sent. */
+type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "unconfirmed" | "approval-pending" | "error";
 
 const POLYGON_MANA: Record<number, string> = { 137: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", 80002: "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0" };
 
@@ -79,8 +81,9 @@ const MY_NAMES = "/shop/my-items?section=names";
 const NAMES_PATH = "/shop/names";
 
 /** How far the registration has got, on the Completing step's bar. The bar never fills before the step ends. */
-const STAGE_PROGRESS: Record<NameRegistrationStage | "approving", number> = {
+const STAGE_PROGRESS: Record<NameBuyStage, number> = {
   preparing: 1,
+  clearing: 1,
   "awaiting-confirmation": 2,
   approving: 2,
   confirming: 3,
@@ -202,7 +205,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [chosen, setChosen] = useState<Rail | null>(null);
   const [phase, setPhase] = useState<Phase>(creditsAdded ? "added" : "confirm");
   const [reentry, setReentry] = useState("");
-  const [stage, setStage] = useState<NameRegistrationStage | "approving">("preparing");
+  const [stage, setStage] = useState<NameBuyStage>("preparing");
   const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean } | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
@@ -402,7 +405,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase("success");
+        setPhase(out.status === "registered" ? "success" : out.status);
       } else {
         const managed = wallet.session.kind !== "web3";
         const creditsChain = creditsChainFor(landChainId());
@@ -445,13 +448,14 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase(out.status === "registered" ? "success" : "pending");
+        setPhase(out.status === "registered" ? "success" : out.status);
         readBalanceAgain();
       }
     } catch (e) {
+      // A purchase that was sent is answered as `unconfirmed`: what is thrown as still confirming is the MANA approval.
       if (e instanceof TxPendingError) {
         setTxHash(e.txHash);
-        setPhase("pending");
+        setPhase("approval-pending");
       } else {
         const closed = e instanceof NameCreditsClosedError;
         if (closed) setClosedCredits(true);
@@ -494,9 +498,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         ? "Purchase complete!"
         : phase === "pending"
           ? "Your NAME is being registered"
-          : phase === "error"
-            ? "Something went wrong"
-            : "Buy NAME";
+          : phase === "unconfirmed"
+            ? "Waiting for confirmation"
+            : phase === "error"
+              ? "Something went wrong"
+              : "Buy NAME";
 
   // The header's balance line, read from the balance and hidden while it loads (a reload after a purchase or a 402
   // included), so the dialog never shows a stale one.
@@ -731,6 +737,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             <p ref={statusRef} className={styles.statusLine} role="status" tabIndex={-1}>
               {phase === "ordering"
                 ? "Completing transaction..."
+                : stage === "clearing"
+                ? "First, clear your earlier MANA authorization in your wallet…"
                 : stage === "awaiting-confirmation"
                 ? "Confirm in your wallet to continue."
                 : stage === "approving"
@@ -747,19 +755,27 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         </div>
       ) : null}
 
-      {phase === "success" || phase === "pending" ? (
+      {phase === "success" || phase === "pending" || phase === "unconfirmed" || phase === "approval-pending" ? (
         <div className={styles.done}>
           <div className={styles.doneArt}>
             <ShopNameCardArt name={name} size="regular" />
           </div>
           {phase === "success" ? (
             <p className={styles.doneText}>Your purchase was successful! You can find your NAME in the My Items tab.</p>
+          ) : phase === "approval-pending" ? (
+            <p className={styles.doneText} role="status">
+              {APPROVAL_STILL_PENDING}
+            </p>
+          ) : phase === "unconfirmed" ? (
+            <p className={styles.doneText} role="status">
+              Your purchase was sent, and the network hasn&apos;t confirmed it yet. If it goes through, your NAME will appear in My items: check there before you buy it again.
+            </p>
           ) : (
             <p className={styles.doneText} role="status">
               <b>Your payment went through.</b> The NAME is still being registered on Ethereum and will appear in My items when it lands.
             </p>
           )}
-          {/* A wallet's own transaction, on both outcomes; a web2 account, whose purchase is relayed for it, gets no link. */}
+          {/* A wallet's own transaction, on every outcome; a web2 account, whose purchase is relayed for it, gets no link. */}
           {txHash && wallet.session.kind === "web3" ? (
             <a className={styles.txLink} href={txHref(paidWith === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
               View transaction{" "}
@@ -850,8 +866,13 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           }}
         />
       </div>
-    ) : phase === "pending" ? (
+    ) : phase === "pending" || phase === "unconfirmed" ? (
       myItems
+    ) : phase === "approval-pending" ? (
+      // No Try again: while the approval confirms, it would ask for a second one.
+      <Button size="lg" viewport="responsive" onClick={onClose}>
+        Close
+      </Button>
     ) : phase === "error" && error ? (
       error.retryUnsafe ? (
         <Button size="lg" viewport="responsive" onClick={onClose}>

@@ -33,7 +33,7 @@ import {
   rentalEndDate,
   type RentalListing,
 } from "@shop/land/rentalTerms";
-import { acceptRentalListing, type RentalTxStage } from "./rentals";
+import { acceptRentalListing, NOT_TAKEN, RentalUnavailableError, rentalsCanTake, type RentalTxStage } from "./rentals";
 import { fetchTiles, type TilesResult } from "./tiles";
 import { txOutcome, type TxOutcome } from "./txText";
 import { useLandWallet } from "./useLandWallet";
@@ -82,6 +82,7 @@ type Phase =
 
 const STAGE_TEXT: Record<RentalTxStage, string> = {
   checking: "Checking your MANA allowance…",
+  clearing: "First, clear your earlier MANA authorization in your wallet, and wait for it to confirm.",
   "awaiting-approval": "Approve MANA for the Rentals contract in your wallet.",
   approving: "Waiting for the MANA approval to confirm…",
   "awaiting-confirmation": "Confirm the rental in your wallet.",
@@ -142,6 +143,8 @@ export default function RentPage(props: RentPageProps) {
       : null,
     [wallet.account, wallet.session.kind, chainId, reader],
   );
+  // Unread, it doesn't hold the page: a rental reads it again before the wallet is asked anything.
+  const taken = useResource<boolean>(reader && rental && isRentalOpen(rental) ? (signal) => rentalsCanTake(reader, rental, signal) : null, [reader, rental?.id, wallet.revision]);
 
   if (asset.status === "loading" && !result) {
     return (
@@ -211,6 +214,14 @@ export default function RentPage(props: RentPageProps) {
 
   const open = isRentalOpen(rental);
   const partOfEstate = d.kind === "parcel" && !!d.estate;
+  // A failed read keeps the answer before it, which may be of another listing.
+  const notTaken = taken.status !== "error" && taken.data === false;
+  const unavailable =
+    d.kind === "estate" && d.parcels.length === 0
+      ? "This Estate has no parcels, so there is no land to rent."
+      : notTaken
+        ? NOT_TAKEN
+        : null;
   const isOwner = !!wallet.account && isOwnedBy({ chainId, contractAddress, tokenId, owner: result.nft.owner }, wallet.account, rental);
   const offer = rental ? rentalOffer(rental, periodIndex, wallet.session, now) : null;
   const total = rental && periodIndex !== null ? pricePerRent(rental.periods[periodIndex]!) : null;
@@ -224,7 +235,7 @@ export default function RentPage(props: RentPageProps) {
   const manaOption = view?.options.find((o) => o.method === "mana") ?? null;
   const wrongNetwork = !!wallet.provider && !wallet.onChain(chainId);
   const canRent =
-    open && !partOfEstate && !isOwner && periodIndex !== null && wallet.session.kind === "web3" && !!wallet.signer && !wrongNetwork && manaOption?.state.kind === "ready" && revalidation !== "checking";
+    open && !partOfEstate && !isOwner && !unavailable && periodIndex !== null && wallet.session.kind === "web3" && !!wallet.signer && !wrongNetwork && manaOption?.state.kind === "ready" && revalidation !== "checking";
 
   return (
     <div className="shop-landtoken shop-landtoken--rent" data-testid="land-rent-page">
@@ -250,6 +261,10 @@ export default function RentPage(props: RentPageProps) {
               ) : isOwner ? (
                 <p>
                   This is your LAND. <Link to={`${tokenHref}/manage`}>Manage its rental listing</Link>
+                </p>
+              ) : unavailable ? (
+                <p>
+                  {unavailable} <Link to={tokenHref}>See its page</Link>
                 </p>
               ) : rental ? (
                 <>
@@ -283,7 +298,7 @@ export default function RentPage(props: RentPageProps) {
               ) : null}
             </section>
 
-            {open && !partOfEstate && !isOwner && view ? (
+            {open && !partOfEstate && !isOwner && !unavailable && view ? (
               wallet.session.kind !== "web3" ? (
                 <ManaGuidance
                   guidance={view.guidance!}
@@ -389,6 +404,11 @@ export default function RentPage(props: RentPageProps) {
                           });
                           setPhase({ kind: "done", rental: out.rental, txHash: out.txHash });
                         } catch (e) {
+                          // What the page shows no longer holds: it is read again, so it doesn't offer the same rental.
+                          if (e instanceof RentalUnavailableError) {
+                            taken.reload();
+                            asset.reload();
+                          }
                           const outcome = txOutcome(e);
                           setPhase({ kind: "outcome", outcome, txHash: hash });
                         }

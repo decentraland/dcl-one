@@ -24,7 +24,8 @@ import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, rea
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
 
 /** The progress a bid placement reports, so the page can say which wallet prompt is which. */
-export type BidPhase = "approving" | "signing" | "publishing";
+/** `clearing`: an earlier MANA allowance that falls short goes to zero first, on Ethereum alone. */
+export type BidPhase = "clearing" | "approving" | "signing" | "publishing";
 
 export const DEFAULT_BID_DAYS = 30;
 /** On Ethereum ending an offer before its date costs a network fee, so it lasts less unless the buyer says otherwise. */
@@ -73,7 +74,7 @@ export async function placeBid(opts: {
   };
   if (!isPolygon(chainId)) {
     opts.onPhase?.("approving");
-    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei });
+    await ensureManaAllowance({ ...approval, provider: opts.provider, amount: opts.priceWei, onStep: (step) => opts.onPhase?.(step === "clear" ? "clearing" : "approving") });
     return publish();
   }
   const { terms } = opts;

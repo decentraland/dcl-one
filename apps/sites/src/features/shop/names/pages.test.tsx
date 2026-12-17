@@ -12,6 +12,7 @@ import { LAND_NETWORKS } from "@shop/land/contracts";
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import { NET, nameResult } from "../land/fixtures";
 import { fakeWallet, stubClient, type Answer } from "../land/testkit";
+import { APPROVAL_STILL_PENDING } from "../market/lib/tx";
 import type { ShopSigner } from "@shop/api/signer";
 import { ShopHarness, type SessionKind } from "../land/testkit-react";
 import { marketplaceOn } from "../market/testing-flags";
@@ -91,6 +92,8 @@ type Setup = {
   timing?: typeof timing;
   /** The dialog's Ethereum MANA balance answers once this settles, so a test can answer it after the Credits one. */
   ethManaGate?: Promise<void>;
+  /** What the NAMEs' controller may already take of the wallet's MANA; none unless said. */
+  allowance?: bigint;
   /** A web2 account's purchase: the host's provider is the fake wallet, and `useCredits` is relayed as `RELAYED_TX`. */
   relayed?: boolean;
   /** A web2 account's purchase signed and relayed as the dialog does it: the host's provider is the fake wallet. */
@@ -116,7 +119,7 @@ function setup(o: Setup) {
       { abi: registrarAbi, name: "available", answer: () => o.available ?? true },
       { abi: registrarAbi, name: "ownerOf", answer: () => BUYER },
       { abi: erc20Abi, name: "balanceOf", answer: (_args, to) => (to === MAINNET.mana ? (o.ethMana ?? 500n * MANA) : (o.polygonMana ?? 0n)) },
-      { abi: erc20Abi, name: "allowance", answer: () => 0n },
+      { abi: erc20Abi, name: "allowance", answer: () => o.allowance ?? 0n },
       { abi: controllerAbi, name: "PRICE", answer: () => NAME_PRICE_WEI },
       { abi: controllerAbi, name: "acceptedToken", answer: () => MAINNET.mana },
       { abi: controllerAbi, name: "registrar", answer: () => MAINNET.nameRegistrar },
@@ -520,6 +523,86 @@ describe("the NAME buy dialog", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     await screen.findByRole("dialog", { name: "Purchase complete!" });
     expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "register"]);
+  });
+
+  it("says that an earlier authorization is cleared first when it falls short, and then buys", async () => {
+    const { wallet } = setup({ session: "web3", allowance: 50n * MANA });
+    const ask = wallet.request.bind(wallet);
+    let confirm = () => {};
+    const confirmed = new Promise<void>((resolve) => (confirm = resolve));
+    wallet.request = async (req) => {
+      if (req.method === "eth_sendTransaction") await confirmed;
+      return ask(req);
+    };
+    const dialog = await open();
+    const [, mana] = await rows(dialog);
+    fireEvent.click(mana!);
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    expect(await screen.findByText("First, clear your earlier MANA authorization in your wallet…")).toHaveRole("status");
+    confirm();
+    await screen.findByRole("dialog", { name: "Purchase complete!" });
+    expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 0n], ["approve", NAME_PRICE_WEI], ["register", BUYER]]);
+  });
+
+  describe("when the wait for a transaction runs out", () => {
+    /** Buys with MANA, where only the first `mined` transactions confirm. */
+    const buyWithMana = async (allowance: bigint, mined: number) => {
+      const { wallet } = setup({ session: "web3", allowance });
+      const ask = wallet.request.bind(wallet);
+      wallet.request = async (req) => (req.method === "eth_getTransactionReceipt" && Number((req.params as string[])[0]) > mined ? null : ask(req));
+      const dialog = await open();
+      const [, mana] = await rows(dialog);
+      fireEvent.click(mana!);
+      reenter(dialog, "Nacho");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      return wallet;
+    };
+
+    it.each([
+      ["the clearing", 50n * MANA, 0, ["approve"]],
+      ["the approval after a clearing", 50n * MANA, 1, ["approve", "approve"]],
+      ["the approval", 0n, 0, ["approve"]],
+    ])("says that nothing was bought while %s is still confirming, and only closes", async (_, allowance, mined, sent) => {
+      const wallet = await buyWithMana(allowance, mined);
+      expect(await screen.findByText(APPROVAL_STILL_PENDING)).toHaveRole("status");
+      const dialog = screen.getByRole("dialog", { name: "Buy NAME" });
+      expect(dialog).not.toHaveTextContent(/went through|being registered|Waiting for confirmation/);
+      expect(within(dialog).getByRole("link", { name: TX_LINK })).toHaveAttribute("href", `https://etherscan.io/tx/0x${sent.length.toString(16).padStart(64, "0")}`);
+      expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(wallet.sent.map((t) => t.fn)).toEqual(sent);
+      // The step's own button, beside the dialog's corner one.
+      fireEvent.click(within(dialog).getByText("Close"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it("says that a registration it sent waits for confirmation, and never that it was paid", async () => {
+      const wallet = await buyWithMana(50n * MANA, 2);
+      const dialog = await screen.findByRole("dialog", { name: "Waiting for confirmation" });
+      expect(within(dialog).getByText(/the network hasn't confirmed it yet/)).toHaveRole("status");
+      expect(dialog).not.toHaveTextContent(/went through|being registered/);
+      expect(within(dialog).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\/0x0*3$/);
+      expect(within(dialog).getByRole("button", { name: "My items" })).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "approve", "register"]);
+    });
+  });
+
+  it("says that the earlier authorization was cleared when the wallet declines the new one", async () => {
+    const { wallet } = setup({ session: "web3", allowance: 50n * MANA });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => {
+      if (wallet.sent.length === 1) wallet.reject.add("eth_sendTransaction");
+      return ask(req);
+    };
+    const dialog = await open();
+    const [, mana] = await rows(dialog);
+    fireEvent.click(mana!);
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+    expect(failed).toHaveTextContent("Your earlier MANA authorization was cleared, and the new one didn't go through.");
+    expect(failed).not.toHaveTextContent("Nothing was charged");
   });
 
   // The balances answer one after the other. A balance not known yet doesn't stop its row (the purchase checks it), so
@@ -1205,6 +1288,19 @@ describe("the NAME buy dialog", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("a Credits purchase with no receipt yet waits for confirmation, and never says that it was paid", async () => {
+    const { wallet } = setup({ session: "web3", chainId: 137, extra: creditRoute().extra });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => (req.method === "eth_getTransactionReceipt" ? null : ask(req));
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const waiting = await screen.findByRole("dialog", { name: "Waiting for confirmation" });
+    expect(waiting).not.toHaveTextContent(/went through|being registered/);
+    expect(within(waiting).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/polygonscan\.com\/tx\//);
+    expect(wallet.sent.map((t) => t.fn)).toEqual(["useCredits"]);
+  });
+
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {
     // The balance answers 1,000 Credits until the purchase is authorized, then 100: below the 500-Credit price, while
     // Ethereum MANA still covers the NAME, so the rows would now pick MANA.
@@ -1229,7 +1325,10 @@ describe("the NAME buy dialog", () => {
     expect((await rows(dialog))[0]).toBeChecked();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
-    const link = await within(await screen.findByRole("dialog", { name: "Your NAME is being registered" })).findByRole("link", { name: TX_LINK });
+    const crossed = await screen.findByRole("dialog", { name: "Your NAME is being registered" });
+    // Its Polygon transaction confirmed: here the payment did go through.
+    expect(crossed).toHaveTextContent("Your payment went through.");
+    const link = await within(crossed).findByRole("link", { name: TX_LINK });
     // The reload has answered: the header shows the new balance (the figure, then its read text), and the link still
     // names the purchase's network.
     expect(await within(dialog).findByText("My Credits Balance:", { exact: false })).toHaveTextContent(/^My Credits Balance:\s*100100 Credits$/);
