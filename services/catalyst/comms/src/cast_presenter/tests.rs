@@ -2500,6 +2500,41 @@ fn signed_token(key: &str, secret: &str, identity: &str, room: &str) -> String {
     .unwrap()
 }
 
+mod load;
+
+async fn start_livekit(
+    server_bin: &str,
+    key: &str,
+    secret: &str,
+) -> (tokio::process::Child, String) {
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (port, tcp, udp) = (free(), free(), free());
+    let server = tokio::process::Command::new(server_bin)
+        .arg("--config-body")
+        .arg(format!(
+            "port: {port}\nbind_addresses: [127.0.0.1]\nrtc:\n  tcp_port: {tcp}\n  udp_port: {udp}\n  use_external_ip: false\n  node_ip: 127.0.0.1\nkeys:\n  {key}: {secret}\nlogging:\n  level: warn\n"
+        ))
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    (server, format!("ws://127.0.0.1:{port}"))
+}
+
 /// The node's presenter with the real `cast-bot` (`CAST_BOT_BIN`) and a
 /// `livekit-server` (`LIVEKIT_SERVER_BIN`) on free loopback ports: the stdio
 /// protocol end to end. Ignored by default (it needs both binaries);
@@ -2521,36 +2556,11 @@ async fn a_presentation_goes_live_on_a_real_livekit() {
         eprintln!("SKIPPED: set CAST_BOT_BIN and LIVEKIT_SERVER_BIN to run this test");
         return;
     };
-    let free = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    };
-    let (port, tcp, udp) = (free(), free(), free());
     let (key, secret) = (
         "presenterkey",
         "presentersecret-presentersecret-presentersecret",
     );
-    let mut server = tokio::process::Command::new(server_bin)
-        .arg("--config-body")
-        .arg(format!(
-            "port: {port}\nbind_addresses: [127.0.0.1]\nrtc:\n  tcp_port: {tcp}\n  udp_port: {udp}\n  use_external_ip: false\n  node_ip: 127.0.0.1\nkeys:\n  {key}: {secret}\nlogging:\n  level: warn\n"
-        ))
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let url = format!("ws://127.0.0.1:{port}");
+    let (mut server, url) = start_livekit(&server_bin, key, secret).await;
     let presenter = Presenter::new(
         Arc::new(super::bot::ProcessLauncher {
             binary: bot_bin.clone().into(),
