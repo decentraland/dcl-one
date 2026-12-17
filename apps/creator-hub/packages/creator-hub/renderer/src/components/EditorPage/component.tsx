@@ -623,13 +623,17 @@ export function EditorPage() {
 
   const handleOpenPreviewWithErrorHandling = useCallback(async () => {
     try {
-      await openPreview(settings.previewOptions);
+      await openPreview({
+        ...settings.previewOptions,
+        // Dev/QA only: never honor the dcl.dev/play toggle in a production release.
+        useDclDevPlay: IS_NON_PRODUCTION_BUILD && !!settings.useDclDevPlay,
+      });
     } catch (error: any) {
       if (isClientNotInstalledError(error)) {
         setModalState({ type: 'install-client' });
       }
     }
-  }, [openPreview, settings.previewOptions]);
+  }, [openPreview, settings.previewOptions, settings.useDclDevPlay]);
 
   // The "code elements may only become visible once running" warning describes a
   // Babylon limitation: it renders only the composite, so code-created entities are

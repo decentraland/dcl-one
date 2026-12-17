@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PREVIEW_CLIENT, type PreviewOptions } from '/shared/types/settings';
+import {
+  PREVIEW_CLIENT,
+  type PreviewOptions,
+  type PreviewStartOptions,
+} from '/shared/types/settings';
 import type { Child } from '../src/modules/bin';
 
 const mocks = vi.hoisted(() => ({
@@ -149,10 +153,17 @@ function createFakeChild() {
 const BEVY_WEB_URL =
   'https://decentraland.org/bevy-web/?preview=true&realm=http://127.0.0.1:8000&position=0,0';
 
+const DCL_DEV_PLAY_URL =
+  'https://dcl.dev/play/?preview=true&realm=http://127.0.0.1:8000&position=0,0';
+
 // Drives a Bevy web start to its ready state the way sdk-commands prints it: the
 // server-ready line and the browser URL arrive in separate stdout chunks.
-async function startBevyWeb(path: string, fake: ReturnType<typeof createFakeChild>) {
-  const promise = start(path, { ...BASE_OPTS, client: PREVIEW_CLIENT.BEVY_WEB });
+async function startBevyWeb(
+  path: string,
+  fake: ReturnType<typeof createFakeChild>,
+  opts: Partial<PreviewStartOptions> = {},
+) {
+  const promise = start(path, { ...BASE_OPTS, client: PREVIEW_CLIENT.BEVY_WEB, ...opts });
   fake.print('Preview server is now running!\n');
   await flush();
   fake.print(`Available on:\n    ${BEVY_WEB_URL}\n`);
@@ -609,6 +620,48 @@ describe('cli preview start', () => {
 
       expect(mocks.install).toHaveBeenCalledTimes(1);
       expect(getPreview(path)?.url).toBe(BEVY_WEB_URL);
+    });
+  });
+
+  describe('when starting a Bevy web preview on dcl.dev/play', () => {
+    let fake: ReturnType<typeof createFakeChild>;
+
+    beforeEach(() => {
+      fake = createFakeChild();
+      mocks.run.mockReturnValue(fake.child);
+      mocks.openExternal.mockResolvedValue(undefined);
+    });
+
+    it('should keep sdk-commands from opening its own page', async () => {
+      await startBevyWeb(path, fake, { useDclDevPlay: true });
+
+      expect(spawnedArgs()).toEqual(['start', '--bevy-web', '--no-browser']);
+    });
+
+    it('should open dcl.dev/play once, with the query sdk-commands printed', async () => {
+      await startBevyWeb(path, fake, { useDclDevPlay: true });
+
+      expect(mocks.openExternal.mock.calls).toEqual([[DCL_DEV_PLAY_URL]]);
+    });
+
+    it('should keep the preview running when the browser does not open', async () => {
+      mocks.openExternal.mockRejectedValue(new Error('no browser'));
+
+      await startBevyWeb(path, fake, { useDclDevPlay: true });
+
+      expect(mocks.install).not.toHaveBeenCalled();
+      expect(fake.child.alive()).toBe(true);
+    });
+
+    it('should follow the setting on a repeat Preview press without restarting', async () => {
+      await startBevyWeb(path, fake);
+      const opts = { ...BASE_OPTS, client: PREVIEW_CLIENT.BEVY_WEB };
+
+      await start(path, { ...opts, useDclDevPlay: true });
+      await start(path, { ...opts, useDclDevPlay: false });
+
+      expect(mocks.run).toHaveBeenCalledTimes(1);
+      expect(mocks.openExternal.mock.calls).toEqual([[DCL_DEV_PLAY_URL], [BEVY_WEB_URL]]);
     });
   });
 
