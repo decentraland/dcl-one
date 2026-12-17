@@ -24,9 +24,12 @@ describe('World storage allowance', () => {
     vi.stubGlobal('fetch', request);
 
     expect(await new Account().fetchAccountHoldings(account.owner)).toEqual(account);
-    expect(request).toHaveBeenCalledWith(`${environment.WORLDS_CONTENT_SERVER_URL}/account-holdings/${account.owner}`, {
-      method: 'POST',
-    });
+    expect(request).toHaveBeenCalledWith(
+      `${environment.WORLDS_CONTENT_SERVER_URL}/account-holdings/${account.owner}`,
+      {
+        method: 'POST',
+      },
+    );
   });
 
   it('uses the exact allowance when the displayed balance rounds up to 2,000 MANA', () => {
