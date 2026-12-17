@@ -374,9 +374,15 @@ export default function StCastWatcher({
                       aria-expanded={showSidebar}
                     >
                       <ChatIcon />
-                      {unreadCount > 0 && <span className="stcastwatcher__badge">{unreadCount}</span>}
+                      {unreadCount > 0 && (
+                        <span className="stcastwatcher__badge">{unreadCount}</span>
+                      )}
                     </button>
-                    <button type="button" className="stcastwatcher__iconbtn" aria-label="Participants">
+                    <button
+                      type="button"
+                      className="stcastwatcher__iconbtn"
+                      aria-label="Participants"
+                    >
                       <PeopleIcon />
                       {participantCount > 0 && (
                         <span className="stcastwatcher__badge">{participantCount}</span>
