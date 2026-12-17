@@ -18,7 +18,7 @@ import {
 
 const SELLER = '0x00000000000000000000000000000000000a11ce'
 const BUYER = '0x0000000000000000000000000000000000000b0b'
-const profiles = { [SELLER]: { name: 'MAMATRAX' }, [BUYER]: { name: 'Bob' } }
+const profiles = { [SELLER]: { name: 'MAMATRAX', claimed: true }, [BUYER]: { name: 'Bob', claimed: true } }
 
 const Link = ({ href, ...props }: ShopCardLinkProps) => <a href={href} {...props} />
 const routing = { Link, accountHref: (address: string) => `/shop/accounts/${address}`, profiles }
@@ -452,15 +452,27 @@ describe('ShopActivityRentals', () => {
 })
 
 describe('ShopUserCell', () => {
-  it('should link to the account by its name, its address without one, or the label it is given', () => {
+  it('should link to the account by its claimed name, its address without one, or the label it is given', () => {
     const cell = { href: `/account/${SELLER}`, Link: routing.Link, address: SELLER }
-    const { rerender } = render(<ShopUserCell {...cell} profile={{ name: 'Ada' }} />)
+    const { rerender } = render(<ShopUserCell {...cell} profile={{ name: 'Ada', claimed: true }} />)
     expect(screen.getByRole('link', { name: 'Ada' })).toHaveAttribute('href', `/account/${SELLER}`)
     rerender(<ShopUserCell {...cell} profile={null} />)
     expect(screen.getByRole('link')).toHaveTextContent(/0x.*…/)
     expect(screen.getByRole('link')).toHaveAttribute('title', SELLER)
     rerender(<ShopUserCell {...cell} profile={{ name: 'Ada' }} label="You" />)
     expect(screen.getByRole('link', { name: 'You' })).toBeInTheDocument()
+  })
+
+  it('should end a name nobody claimed with the end of its address, and no other account\'s', () => {
+    const cell = { href: '/account', Link: routing.Link }
+    render(
+      <>
+        <ShopUserCell {...cell} address={SELLER} profile={{ name: 'Ada', claimed: true }} />
+        <ShopUserCell {...cell} address={BUYER} profile={{ name: 'Ada#1234#aaaa', claimed: false }} />
+      </>
+    )
+    expect(screen.getByRole('link', { name: 'Ada' })).toHaveAttribute('title', SELLER)
+    expect(screen.getByRole('link', { name: 'Ada#0b0b' })).toHaveAttribute('title', BUYER)
   })
 })
 

@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import LandMap from "./LandMap";
 import { sampleTiles } from "./fixtures";
 import type { LandTile, Tiles } from "@shop/land/tiles";
@@ -435,7 +436,11 @@ describe("LandMap popup's owner", () => {
       }),
     );
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
-    onTestFinished(() => void vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+      localStorage.clear();
+      invalidateShopQueries();
+    });
     const tiles = landGrid();
     tiles["0,0"] = { ...tiles["0,0"]!, owner: ada };
     tiles["3,0"] = { ...tiles["3,0"]!, owner: bo };

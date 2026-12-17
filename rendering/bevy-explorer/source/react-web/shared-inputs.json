@@ -1645,6 +1645,10 @@
       "path": "library/shop/model",
       "entries": [
         {
+          "name": "address.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "address.ts",
           "kind": "regular"
         },
@@ -15509,7 +15513,7 @@
     },
     {
       "path": "library/shop/model/address.ts",
-      "sha256": "065ffd8249f16ce623d77c6e6793fdd5ccd7c90eca5b20ba2f078474b6abca51"
+      "sha256": "2d873a19f1226f471779795e901a1e2593a4f3db4777bdeb17799d3aae027133"
     },
     {
       "path": "library/shop/model/chain.ts",
@@ -19833,11 +19837,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBids.module.css",
-      "sha256": "c3d597951f592d165dd01466959b0b9f5086fe3c2e8d60d20183133842de20fb"
+      "sha256": "def145e7234e1b7ceb37b3878bd66b4fcb09d43f1acf5386d346815777ca29ee"
     },
     {
       "path": "library/ui/apps/shop/ShopBids.tsx",
-      "sha256": "46081ec624f61af7e37cf7690555df1e1308f1c61726ce3cd4509f31f78f5d35"
+      "sha256": "aedd8ca3ca6c230faa1dd405dcfa129581adb015d6c8d8ff7fb833c0b82b9edd"
     },
     {
       "path": "library/ui/apps/shop/ShopBrowseLayout.module.css",
@@ -20049,11 +20053,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
-      "sha256": "4971d37ed854f828d0395b4b3b08320c7abf2dee0eab5c2d5e51d21b1f7e9911"
+      "sha256": "9e1f7719bae823107798b99d6c8ff517567b475618932af8ab0fbeceab30d352"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "0335ff8e31a2d5234b49ba97856f02d20612489b7fe37c1afb562331b57c3095"
+      "sha256": "cbf1e72aa96f29f00ee83856d8028eaae1fe31dcddd47273e49b68fc6f751239"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
