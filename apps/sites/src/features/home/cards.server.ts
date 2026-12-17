@@ -54,7 +54,7 @@ export function whatsOnCards(
         ? `/places/place/${card.coordinates}`
         : homeEventHref(card.id),
       users: card.users,
-      usersLabel: `${card.users} online`,
+      usersLabel: card.users === undefined ? undefined : `${card.users} online`,
       jumpHref: `/play/?position=${encodeURIComponent(card.coordinates)}`,
       started,
       attendees,

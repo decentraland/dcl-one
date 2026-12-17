@@ -2046,34 +2046,48 @@ async fn lists_mirror_only_fetches_policy_and_pois_use_local_rows() {
     assert_eq!(lists_row["complete"], true);
     assert!(lists_row["lastError"].is_null());
 
-    mock.banned.lock().clear();
-    let err = lists::run_pass(&node.state, &ctx)
+    lists::set_local(&db.pool, "banned-names", "localban", true)
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("empty list"), "{err}");
-    let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
-    assert_eq!(banned, json!({"data": ["anotherbadname"]}));
-    assert_eq!(mock.hits("pois"), 1);
-    let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
-    let lists_row = report["mirrors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["mirror"] == "lists")
-        .unwrap()
-        .clone();
-    assert_eq!(
-        lists_row["complete"], false,
-        "started after the last completion"
-    );
-    assert_eq!(lists_row["passes"], 2);
-    assert!(
-        lists_row["lastError"]
-            .as_str()
+        .unwrap();
+    for names in [
+        vec![],
+        vec![""],
+        vec!["  \t"],
+        vec!["newname", " "],
+        vec![" padded"],
+        vec!["padded\u{a0}"],
+        vec!["\u{200b}"],
+        vec!["\u{2060}"],
+        vec!["\u{feff}"],
+        vec!["newname", "a\u{200b}b"],
+        vec!["a\u{0007}b"],
+        vec!["a\u{fe0f}b"],
+    ] {
+        let reason = if names.is_empty() {
+            "empty list"
+        } else {
+            "blank or malformed name"
+        };
+        *mock.banned.lock() = names.into_iter().map(String::from).collect();
+        let err = lists::run_pass(&node.state, &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(reason), "{err}");
+        let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
+        assert_eq!(banned, json!({"data": ["anotherbadname", "localban"]}));
+        let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
+        let row = report["mirrors"]
+            .as_array()
             .unwrap()
-            .contains("empty list")
-    );
+            .iter()
+            .find(|m| m["mirror"] == "lists")
+            .unwrap();
+        assert_eq!(row["complete"], false);
+        assert_eq!(row["passes"], 2);
+        assert_eq!(row["lastError"], err);
+    }
+    assert_eq!(mock.hits("pois"), 1);
 
     let mut offline = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
     offline.sources.lists.clear();
@@ -5597,6 +5611,34 @@ async fn live_upstream_passes_complete_and_the_boot_routes_answer() {
     db.teardown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn opensea_expiry_runs_on_start_then_hourly() {
+    let jobs = Jobs::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.register_expiry(
+        "opensea-cache-expiry",
+        super::opensea_expiry_schedule(),
+        move |_| {
+            tx.send(()).unwrap();
+            async { Ok(()) }
+        },
+    );
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(59 * 60)).await;
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+}
+
 #[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     // The satellite mirror is optional (no upstream, no job); this node configures it so the
@@ -5612,6 +5654,8 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     node.state.register_file_maintenance(&mut files);
     files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
+    assert_eq!(jobs.expiry_names(), ["opensea-cache-expiry"]);
+    jobs.start_expiry_dispatcher();
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
@@ -5628,7 +5672,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "explorer-satellite-mirror",
             "explorer-world-manifest",
             "explorer-world-manifest-mirror",
-            "opensea-cache-expiry",
+            "expiry-dispatch",
         ]
         .into_iter()
         .map(String::from)
@@ -6709,6 +6753,8 @@ async fn retired_onboarding_routes_are_not_mounted() {
     for (method, path) in [
         ("POST", "/onboarding/checkpoint"),
         ("GET", "/onboarding/pending-nudges?sequence=1"),
+        ("POST", "/auth-api/onboarding/checkpoint"),
+        ("GET", "/auth-api/onboarding/pending-nudges"),
     ] {
         let (status, _, _) = call(&app, method, path, Some(json!({}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");

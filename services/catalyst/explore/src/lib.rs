@@ -195,7 +195,8 @@ pub struct Settings {
     /// writes ask for the signer's voting power (`places::voting_power`);
     /// `None` asks none (every voter scores 0).
     pub snapshot_score_url: Option<String>,
-    /// `EVENTS_BASE_URL`: the events site the sitemaps point at.
+    /// `EVENTS_BASE_URL`: website base for sitemaps and Slack links.
+    /// A custom base also supplies the World-event default poster.
     pub events_base_url: String,
     /// Effective Jump base for newly authored event targets and notifications.
     pub jump_in_site_url: String,
@@ -568,11 +569,16 @@ impl ExploreState {
             let cfg = PeriodicCfg::every(Duration::from_secs(300))
                 .with_jitter(Duration::from_secs(30))
                 .with_error_backoff(Duration::from_secs(900));
-            jobs.spawn_periodic_leased("explore-nonce-sweep", cfg, move |_ctx| {
+            jobs.register_expiry("explore-nonce-sweep", cfg, move |ctx| {
                 let pool = pool.clone();
                 async move {
-                    catalyst_fed::sweep_nonces(&pool, fed::NONCES, chrono::Utc::now().timestamp())
-                        .await?;
+                    let deleted = catalyst_fed::sweep_nonces(
+                        &pool,
+                        fed::NONCES,
+                        chrono::Utc::now().timestamp(),
+                    )
+                    .await?;
+                    ctx.progress(format!("{deleted} expired nonces deleted"));
                     Ok(())
                 }
             });
@@ -589,7 +595,6 @@ impl ExploreState {
                 self.storage.clone(),
                 places::ingestion_notices::Notices::configured(&self.settings),
             );
-            places::poi::spawn_job(jobs, self.pool.clone());
         }
         if let Some(source) = self.settings.places_upstream.clone() {
             let (client, pool, interval) = (

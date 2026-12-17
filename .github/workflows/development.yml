@@ -80,7 +80,7 @@ jobs:
       - name: Select web unit coverage
         id: web-coverage
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tooling/dev-ci.py
       # These suites read files outside push.paths, so every pull request runs them.
       - name: Run the workflow tests

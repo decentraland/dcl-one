@@ -10,7 +10,7 @@
 // components/Table/{TableContainer,TableContent}/*.tsx; icons vendored from webapp/src/images into landbranch-assets/.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, CopyFeedback, Dropdown, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopActivityFooter, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
+import { Button, CopyFeedback, Dropdown, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopActivityRentals, ShopLatestSales, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate, useHref, useLinkClickHandler } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
@@ -22,7 +22,7 @@ import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } 
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
 import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
-import { dateText, epochMs, ManaName, manaText } from "../../land/format";
+import { dateText, epochMs, ManaName, manaNetwork, manaText } from "../../land/format";
 import { distanceText, estateProximity, parcelProximity, proximityIndex, type Proximity } from "@shop/land/proximity";
 import {
   canBeClaimed,
@@ -40,12 +40,12 @@ import { fetchBidsByAsset } from "@shop/market/lib/api";
 import type { Bid, Sale } from "@shop/market/lib/api";
 import type { Tiles } from "@shop/land/tiles";
 import { fetchTiles } from "../../land/tiles";
-import { sameAddress, shortAddress } from "@shop/model/address";
+import { sameAddress } from "@shop/model/address";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { shopPath } from "@shop/route-pages";
-import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import { useCreatorProfile, useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../../discovery/catalogue-document";
 
 import { useManaRate } from "../../credits/hooks";
@@ -59,6 +59,9 @@ import LandNearby from "./LandNearby";
 import LandPreview from "./LandPreview";
 import LandTokenSkeleton from "./LandTokenSkeleton";
 import LandUses from "./LandUses";
+import { AccountName } from "../../components/AccountName";
+import { accountHref, ActivityLink } from "./ItemActivity";
+import { saleType, saleWhen } from "./TradeHistory";
 import { landFootprint, nearestPlaza, nearText, roadAccessText, roadSides } from "../../land/landFacts";
 import estateTagIcon from "./landbranch-assets/estate-tag.svg";
 import plazaPinIcon from "./landbranch-assets/plaza-pin.svg";
@@ -396,7 +399,7 @@ function LandAttributes({
             {owner ? (
               <Link className="shop-landpdp__owner" to={`${SHOP_BASE}/accounts/${owner}`} title={owner}>
                 <Avatar address={owner} size={24} />
-                <ProfileName address={owner} />
+                <AccountName address={owner} />
               </Link>
             ) : (
               "In the Rentals contract"
@@ -583,18 +586,14 @@ function Description({ text }: { text: string | null }) {
   );
 }
 
+/** The face of an account, from the same read as its name (`AccountName`). */
 function Avatar({ address, size }: { address: string; size: number }) {
-  const profile = useProfile(address);
+  const { profile } = useCreatorProfile(address);
   return profile?.picture ? (
     <img className="shop-landtoken__avatar" src={profile.picture} alt="" width={size} height={size} />
   ) : (
     <span className="shop-landtoken__avatar shop-landtoken__avatar--blank" style={{ width: size, height: size }} aria-hidden />
   );
-}
-
-function ProfileName({ address }: { address: string }) {
-  const profile = useProfile(address);
-  return <>{profile?.name || shortAddress(address)}</>;
 }
 
 const HIGHLIGHT: { kind: keyof Proximity; name: string; icon: string }[] = [
@@ -793,7 +792,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
               </div>
             ) : isOwner && rental?.tenant && endDate && !ended ? (
               <div className="shop-landtoken__upper">
-                This {assetType} is rented by {shortAddress(rental.tenant)} until <strong>{dateText(endDate.getTime())}</strong>.
+                This {assetType} is rented by <AccountName address={rental.tenant} /> until <strong>{dateText(endDate.getTime())}</strong>.
               </div>
             ) : isTenant && endDate && !ended ? (
               <div className="shop-landtoken__upper">
@@ -952,7 +951,7 @@ function DetailsBox({ result, land, rental, order }: { result: NftResult; land: 
           <Info title="Owner">
             <Link className="shop-landtoken__inline-profile" to={`${SHOP_BASE}/accounts/${owner}`} title={owner}>
               <Avatar address={owner} size={20} />
-              <ProfileName address={owner} />
+              <AccountName address={owner} />
             </Link>
           </Info>
         ) : null}
@@ -1027,13 +1026,13 @@ function LinkedProfile({ address }: { address: string }) {
   return (
     <Link className="shop-landtoken__inline-profile" to={`${SHOP_BASE}/accounts/${address}`} title={address}>
       <Avatar address={address} size={24} />
-      <ProfileName address={address} />
+      <AccountName address={address} />
     </Link>
   );
 }
 
 function InlineMana({ wei, network }: { wei: string; network?: string }) {
-  const chain = network === "MATIC" || network === "polygon" ? "polygon" : "ethereum";
+  const chain = manaNetwork(network);
   return (
     <span className="shop-landtoken__inline-mana">
       <ShopManaMark size={14} network={chain} />
@@ -1043,60 +1042,7 @@ function InlineMana({ wei, network }: { wei: string; network?: string }) {
   );
 }
 
-const WEEK_MS = 7 * 86_400_000;
-const LONG_DAY = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric" });
-
-function pppText(ms: number): string {
-  const parts = LONG_DAY.formatToParts(new Date(ms));
-  const day = Number(parts.find((p) => p.type === "day")?.value ?? 0);
-  const month = parts.find((p) => p.type === "month")?.value ?? "";
-  const year = parts.find((p) => p.type === "year")?.value ?? "";
-  const ord = day % 100 >= 11 && day % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][day % 10] ?? "th");
-  return `${month} ${day}${ord}, ${year}`;
-}
-
-function eventDate(ms: number): string {
-  return Date.now() - ms > WEEK_MS ? pppText(ms) : relativeTime(ms);
-}
-
-type Column = { title: string; wide?: boolean };
-
-function HistoryTable({ title, columns, rows, page, total, perPage, onPage, testId }: { title: string; columns: Column[]; rows: ReactNode[][]; page: number; total: number; perPage: number; onPage(p: number): void; testId: string }) {
-  const pages = Math.max(1, Math.ceil(total / perPage));
-  return (
-    <div className="shop-landtoken__table" data-testid={testId}>
-      <div className="shop-landtoken__table-tabs">
-        <div className="shop-landtoken__table-title">{title}</div>
-      </div>
-      <table className="shop-landtoken__table-grid">
-        <tbody>
-          <tr>
-            {columns.map((c) => (
-              <th key={c.title} scope="col" data-wide={c.wide || undefined}>
-                <span>{c.title}</span>
-              </th>
-            ))}
-          </tr>
-          {rows.map((cells, r) => (
-            <tr key={r}>
-              {cells.map((cell, i) => (
-                <td key={columns[i]!.title} data-wide={columns[i]!.wide || undefined} style={{ width: `${100 / columns.length}%` }}>
-                  {cell}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {pages > 1 ? (
-        <ShopActivityFooter page={page - 1} total={total} pageSize={perPage} label={`${title} pages`} onPage={(p) => onPage(p + 1)} />
-      ) : null}
-    </div>
-  );
-}
-
 const SALES_PER_PAGE = 5;
-const SALE_TYPE: Record<string, string> = { order: "Listing", bid: "Bid", mint: "Mint" };
 
 /** The cache prefix of every page of one history: its query key without the page. */
 const historyPrefix = (key: readonly unknown[]) => `${JSON.stringify(key).slice(0, -1)},`;
@@ -1136,41 +1082,36 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
   const total = sales.data?.total ?? 0;
   useStayInRange(sales, rows.length, total, page, SALES_PER_PAGE, ["land-sales", contractAddress, tokenId], setPage);
   const shownPage = useShownPage(sales, page);
+  const profiles = useProfiles(rows.flatMap((sale) => [sale.seller, sale.buyer]));
   // Figma's pdp-sales-table stands under the activity for every LAND: once read, a history with no sales at all says so.
-  if (!rows.length) {
-    if (!sales.error && (!sales.data || total > 0)) return null;
-    return (
-      <div className="shop-landtoken__history">
-        <div className="shop-landtoken__table" data-testid="land-sales">
-          <div className="shop-landtoken__table-tabs">
-            <div className="shop-landtoken__table-title">Latest Sales</div>
-          </div>
-          {sales.error ? (
+  if (!rows.length && !sales.error && (!sales.data || total > 0)) return null;
+  return (
+    <div className="shop-landtoken__history" data-testid="land-sales">
+      <ShopLatestSales
+        rows={rows.map((sale) => ({
+          key: sale.id,
+          seller: sale.seller,
+          buyer: sale.buyer,
+          type: saleType(sale.type),
+          when: saleWhen(sale.timestamp),
+          mana: parseManaWei(sale.price),
+          network: manaNetwork(sale.network),
+        }))}
+        empty={
+          rows.length ? undefined : sales.error ? (
             <ActivityFailed what="sales" onRetry={sales.refetch} />
           ) : (
             <ActivityEmpty icon={<ShopManaMark size={32} network="ethereum" tip={false} />} title="No sales yet" subtitle="This LAND's sales will show here." action={null} />
-          )}
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="shop-landtoken__history">
-      <HistoryTable
-        title="Latest Sales"
-        testId="land-sales"
-        columns={[{ title: "From", wide: true }, { title: "To", wide: true }, { title: "Type" }, { title: "When" }, { title: "Price" }]}
-        rows={rows.map((sale) => [
-          <LinkedProfile key="from" address={sale.seller} />,
-          <LinkedProfile key="to" address={sale.buyer} />,
-          SALE_TYPE[sale.type] ?? sale.type,
-          eventDate(epochMs(sale.timestamp)),
-          <InlineMana key="price" wei={sale.price} network={sale.network} />,
-        ])}
-        page={shownPage}
-        total={sales.data?.total ?? rows.length}
-        perPage={SALES_PER_PAGE}
-        onPage={setPage}
+          )
+        }
+        page={shownPage - 1}
+        pageSize={SALES_PER_PAGE}
+        total={Math.max(total, (shownPage - 1) * SALES_PER_PAGE + rows.length)}
+        onPage={(p) => setPage(p + 1)}
+        failed={null}
+        Link={ActivityLink}
+        accountHref={accountHref}
+        profiles={profiles}
       />
     </div>
   );
@@ -1207,29 +1148,33 @@ function RentalHistory({
   const total = history.data?.total ?? 0;
   useStayInRange(history, rows.length, total, page, RENTALS_PER_PAGE, ["land-rental-history", contractAddress, tokenId], setPage);
   const shownPage = useShownPage(history, page);
+  const profiles = useProfiles(rows.flatMap((r) => [r.lessor, r.tenant]));
   if (!rows.length) {
     if (history.error) return failed ? <>{failed(history.refetch)}</> : null;
     return history.data && total === 0 ? <>{empty}</> : null;
   }
   return (
-    <HistoryTable
-      title="Latest rentals"
+    <ShopActivityRentals
       testId="land-rentals"
-      columns={[{ title: "Lessor" }, { title: "Tenant" }, { title: "Started at" }, { title: "Days" }, { title: "Price" }]}
       rows={rows.map((r) => {
         const chosen = r.periods.find((p) => p.maxDays === r.rentedDays) ?? r.periods[0];
-        return [
-          r.lessor ? <LinkedProfile key="lessor" address={r.lessor} /> : "-",
-          r.tenant ? <LinkedProfile key="tenant" address={r.tenant} /> : "-",
-          eventDate(r.startedAt ?? 0),
-          `${r.rentedDays ?? 0} days`,
-          chosen ? <InlineMana key="price" wei={chosen.pricePerDay} network={r.network} /> : "-",
-        ];
+        return {
+          key: r.id,
+          lessor: r.lessor ?? null,
+          tenant: r.tenant ?? null,
+          started: r.startedAt ? saleWhen(r.startedAt) : "—",
+          days: `${r.rentedDays ?? 0} days`,
+          mana: chosen ? parseManaWei(chosen.pricePerDay) : null,
+          network: manaNetwork(r.network),
+        };
       })}
-      page={shownPage}
-      total={history.data?.total ?? rows.length}
-      perPage={RENTALS_PER_PAGE}
-      onPage={setPage}
+      page={shownPage - 1}
+      pageSize={RENTALS_PER_PAGE}
+      total={Math.max(total, (shownPage - 1) * RENTALS_PER_PAGE + rows.length)}
+      onPage={(p) => setPage(p + 1)}
+      Link={ActivityLink}
+      accountHref={accountHref}
+      profiles={profiles}
     />
   );
 }

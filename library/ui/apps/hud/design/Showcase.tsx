@@ -23,12 +23,12 @@ import {
   ContextMenu,
   ControlButton,
   Dropdown,
+  ExplorerDialog,
   GetNameButton,
   HeaderButton,
   HintsButton,
   Icon,
   IconButton,
-  ExplorerDialog,
   KebabMenu,
   LogoPattern,
   Modal,
@@ -44,6 +44,7 @@ import {
   SearchField,
   Select,
   showConfirm,
+  openPopup,
   showDialog,
   showToast,
   Submenu,
@@ -281,11 +282,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <Button appearance="hud"
         variant="secondary"
         onClick={() => {
-          void showDialog({
-            title: 'Report submitted',
-            body: 'Thanks — our moderators will review this report.',
-            actions: [{ id: 'ok', label: 'OK', variant: 'primary' }]
-          })
+          openPopup((close) => (
+            <ExplorerDialog
+              title="Report submitted"
+              actions={
+                <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
+                  OK
+                </Button>
+              }
+            >
+              Thanks for your report. Our moderators will review it.
+            </ExplorerDialog>
+          ))
         }}
       >
         Alert
@@ -394,24 +402,6 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
           <Button appearance="hud">OK</Button>
         </ModalActions>
       </Modal>
-    </div>
-  ),
-
-  ExplorerDialog: () => (
-    // The card showDialog opens, drawn in place: the chat link prompts and the crash dialog wear it.
-    <div style={{ ...row, alignItems: 'flex-start' }}>
-      <ExplorerDialog
-        modal={false}
-        title="Open this link?"
-        actions={
-          <>
-            <Button appearance="hud" size="dialog" variant="dark">Cancel</Button>
-            <Button appearance="hud" size="dialog">Continue</Button>
-          </>
-        }
-      >
-        <p style={{ margin: 0 }}>You are about to open a link outside Decentraland.</p>
-      </ExplorerDialog>
     </div>
   ),
 
