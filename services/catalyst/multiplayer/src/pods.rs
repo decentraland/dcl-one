@@ -352,6 +352,8 @@ impl PodTemplate {
             },
         ];
         let mut annotations = assignment.annotations();
+        // During a node drain, let the controller stop the scene when its room empties.
+        annotations.insert("karpenter.sh/do-not-disrupt".into(), "true".into());
         if let Some(mode) = self.scene_host_sandbox {
             annotations.insert(ANNOTATION_SCENE_HOST_SANDBOX.into(), mode.into());
         }
@@ -730,6 +732,15 @@ mod tests {
             content_url: "https://node.example.org/content".into(),
             execution_id: "e".into(),
         }
+    }
+
+    #[test]
+    fn scene_pods_request_protection_from_karpenter_eviction() {
+        let pod = template().pod(&assignment());
+        assert_eq!(
+            pod.metadata.annotations.unwrap()["karpenter.sh/do-not-disrupt"],
+            "true"
+        );
     }
 
     #[test]

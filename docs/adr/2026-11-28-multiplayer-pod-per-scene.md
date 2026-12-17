@@ -248,6 +248,13 @@ to the cluster's resolver. Scene pods run
 on their own tainted node pool; the controller and the node's services never run
 there.
 
+**Node drains.** The controller sets `karpenter.sh/do-not-disrupt: "true"` on
+new scene pods so players can finish a session while the node drains. The
+controller still deletes the pod after the room has been empty for 60 seconds
+by default. A busy scene can keep the draining node provisioned until the
+NodeClaim termination deadline. At that deadline the node can shut down even
+with players connected, losing any scene state held only in memory.
+
 **Pulse.** A scene's engine listens to player positions through a grant the
 controller signs: realm, parcels, the engine's session address and an expiry.
 Pulse verifies the grant against the authoritative address, requires the
