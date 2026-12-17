@@ -217,9 +217,6 @@ impl DrainLoop {
 
 const FAILURE_KINDS: usize = SendFailure::ALL.len();
 
-/// Cumulative WebTransport counters read for their deltas: see [`wt_totals`].
-const WT_TOTALS: usize = 4 + FAILURE_KINDS;
-
 /// Events too frequent to record one by one: added per packet, recorded once per base tick.
 #[derive(Debug)]
 pub struct TrafficTallies {
@@ -258,6 +255,8 @@ const WT_SENT_PACKETS: usize = 1;
 const WT_REJECTED: usize = 2;
 const WT_UNKNOWN_PEER: usize = 3;
 const WT_HOST_STOPPED: usize = 4;
+/// Cumulative WebTransport counters read for their deltas: see [`wt_totals`].
+const WT_TOTALS: usize = WT_HOST_STOPPED + 1;
 
 fn wt_totals(host: &WtMetrics) -> [u64; WT_TOTALS] {
     let mut totals = [0; WT_TOTALS];
