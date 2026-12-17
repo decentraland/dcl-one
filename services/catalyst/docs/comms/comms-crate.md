@@ -414,8 +414,9 @@ transfer forced a snapshot). The size histograms span 256 B to the 64 MiB transf
 `rate(..._sum)` gives bytes per second.
 
 Each reader counts what it cannot use: `comms_statistics_updates_refused_total` counts
-complete updates that do not decode or are not valid (a producer on another wire, such as a
-snapshot without a member table, during a mixed deploy), and
+complete updates that do not decode or are not valid (during a mixed deploy, an old
+Pulse's heartbeat changes in the retired `Change::Peer` and `Change::Remove` forms; the gap
+each one leaves lasts until the next checkpoint), and
 `comms_statistics_member_records_dropped_total` counts member records and removals dropped
 from an accepted update. Both warn at most once every 10 s.
 

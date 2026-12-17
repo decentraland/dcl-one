@@ -151,9 +151,10 @@ pub async fn observe(
     Ok(Some(Observation {
         realm: population.genesis_realm().to_string(),
         peers: peers(&population),
-        // The islands of the Genesis members, as `/islands` lists them (placed members
-        // only). The roster is read from the same population state as `peers`; only the
-        // topology comes from the snapshot.
+        // The islands that hold a placed Genesis member, the rule `/islands` applies. The
+        // roster is read from the same population state as `peers` and only the topology
+        // from the snapshot; `/islands` reads both from one retained snapshot, so the two can
+        // differ briefly around an update.
         islands: stats::render::public_islands(&roster)
             .into_iter()
             .map(|island| {

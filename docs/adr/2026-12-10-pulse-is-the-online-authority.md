@@ -223,8 +223,8 @@ exceptions to the rule, because none of them answers who is online:
   and `scene_occupancy`; parity Events `connected_addresses` (`fill_connected`) reads
   the view too, while `/v1` events carry no `connected_addresses` and do not start
   filling it; `/core-status` `userCount` reads the view's total.
-- The `dcl_connector_peers` gauge reads the view's total (or is retired) in the pull
-  request that deletes `Snapshot.peers`, which it reads today.
+- The `dcl_connector_peers` gauge was retired with `Snapshot.peers`, which it read; the
+  online count's series are the view's `comms_population_*`.
 - `userParcels` in `/lambdas/explore/realms` reads the parcel counts of the view
   instead of heartbeat peers, in the same response as `usersCount`.
 - The Explore parity contract's rule that the mirrored headcount stands in when no
@@ -268,11 +268,15 @@ throughout, except what "Public shapes stay" lists.
   still runs the old code, counts may be stale, missing or zero, and social may mark
   players offline for a moment. Players dropping during a deploy is accepted. No
   gate, deploy order or optional member table is added to avoid that. Since the
-  heartbeat population was retired, the member table is required: a reader refuses
-  a snapshot without one and counts it (`comms_statistics_updates_refused_total`),
-  so an old `serve` beside a new Pulse, or the reverse, keeps its last state until
-  it reads `Unavailable`, and a change in the retired peer forms is refused the same
-  way.
+  heartbeat population was retired, the member table is required and the peer
+  forms are gone. An old `serve` beside a new Pulse cannot decode its snapshots
+  (they carry no `peers`), keeps its last state and reads `Unavailable`. A new
+  `serve` beside an old Pulse accepts its snapshots (they already carry the member
+  table, and the extra `peers` is ignored) but refuses each heartbeat change in the
+  retired `Change::Peer` and `Change::Remove` forms, so the next member change
+  arrives after a skipped revision and the view stays in a gap until the next
+  checkpoint. Every refused update is counted
+  (`comms_statistics_updates_refused_total`).
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients

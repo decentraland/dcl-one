@@ -66,8 +66,8 @@ fn retain_removes(removes: &mut Vec<String>, upserts: &[Member]) -> usize {
 const DROP_WARNING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Count a complete update that does not decode or is not valid (a producer on another
-/// wire, such as a snapshot without a member table), and warn at most once per interval on
-/// this reader.
+/// wire, such as an old Pulse's heartbeat change in a retired form), and warn at most once
+/// per interval on this reader.
 fn report_refused(last_warning: &mut Option<std::time::Instant>) {
     crate::metrics::declarations::STATISTICS_UPDATES_REFUSED
         .handle([])

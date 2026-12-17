@@ -159,7 +159,7 @@ pub(crate) const STATISTICS_MEMBER_RECORDS_DROPPED: CounterFamily<0> = CounterFa
 );
 pub(crate) const STATISTICS_UPDATES_REFUSED: CounterFamily<0> = CounterFamily::new(
     "comms_statistics_updates_refused_total",
-    "Complete statistics updates refused because they do not decode or are not valid, such as a snapshot without a member table.",
+    "Complete statistics updates refused because they do not decode or are not valid, such as an old producer's heartbeat change in a retired form.",
     Some(Unit::Count),
     &[],
 );
