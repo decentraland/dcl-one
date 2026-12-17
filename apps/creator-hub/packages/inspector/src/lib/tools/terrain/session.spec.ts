@@ -493,6 +493,7 @@ describe('the terrain session with model previews', () => {
       pointer('down', 24, 8);
       pointer('up', 24, 8);
       expect(session.getState().hint).toMatch(/no terrain yet/);
+      const commits = dataLayer.importAsset.mock.calls.length;
 
       await session.perform({
         type: 'previewGenerate',
@@ -500,6 +501,8 @@ describe('the terrain session with model previews', () => {
       });
       await session.perform({ type: 'applyGenerate' });
       await until(() => !session.getState().saving);
+      // the spread and the preset are one save, so one undo step
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
       expect(session.getState().layoutChanged).toBe(false);
       expect(srcsMatching(/chunks\/0_0\./)).toHaveLength(1);
       expect(srcsMatching(/chunks\/1_0\./)).toHaveLength(1);

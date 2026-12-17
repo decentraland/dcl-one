@@ -28,14 +28,14 @@ export function groundActions(shared: Shared) {
   const fitFirst = async () => {
     if (shared.state.layoutChanged && shared.field) await shared.actions.sync();
   };
-  /** Shapes the field (and paints it, when the recipe does) as `recipe` makes it. */
-  const applyRecipe = (recipe: GenerateRecipe) => {
-    if (!shared.field) return;
-    const made = generate(shared.field, recipe);
-    setHeights(shared.field, made.heights);
+  /** Shapes `field` (and paints it, when the recipe does) as `recipe` makes it. */
+  const applyRecipe = (recipe: GenerateRecipe, field = shared.field) => {
+    if (!field) return;
+    const made = generate(field, recipe);
+    setHeights(field, made.heights);
     if (made.paint) {
-      shared.field.paint.set(made.paint);
-      clampPaint(shared.field, shared.settings.layers.length);
+      field.paint.set(made.paint);
+      clampPaint(field, shared.settings.layers.length);
     }
   };
   return {
@@ -127,7 +127,7 @@ export function groundActions(shared: Shared) {
       await shared.commit({ ecs: [{ op: 'removeEntity', entity: shared.root }] });
       await shared.load();
     },
-    async sync() {
+    async sync(shape?: (field: TerrainField) => void) {
       if (!shared.field || shared.root === null) return;
       const layout = await ctx.scene.layout();
       const loaded = await shared.loadField(layout);
@@ -144,6 +144,7 @@ export function groundActions(shared: Shared) {
         }
       }
       const next = loaded.field;
+      shape?.(next);
       quantizeParcels(next, layout.parcels);
       const ecs: EcsEdit[] = [];
       const files: Record<string, Uint8Array> = shared.takePendingTextures();
@@ -259,18 +260,19 @@ export function groundActions(shared: Shared) {
       if (!shared.field || !shared.generateBackup) return;
       const { recipe, heights, paint } = shared.generateBackup;
       shared.generateBackup = null;
-      if (shared.state.layoutChanged) {
+      const synced = shared.state.layoutChanged;
+      if (synced) {
+        // One undo step: the terrain spread over the scene's parcels and generated there, saved
+        // and loaded once, so the old terrain never shows in between.
         shared.field.heights.set(heights);
         shared.field.paint.set(paint);
         shared.touchAll();
-        await shared.actions.sync();
+        await shared.actions.sync(field => applyRecipe(recipe, field));
         if (!shared.field) return;
-        applyRecipe(recipe);
       }
       const parcels = shared.field.layout.parcels.filter(p => shared.chunks.has(parcelKey(p)));
-      const saved = await shared.saveParcels(parcels);
+      if (!synced) await shared.commit(await shared.saveParcels(parcels));
       if (shared.modelPreview()) shared.modelDirty.clear();
-      await shared.commit(saved);
       shared.hideForGenerate(false);
       shared.setState({ generating: false, generatePicture: null });
       if (shared.modelPreview()) await shared.endModelPreview();

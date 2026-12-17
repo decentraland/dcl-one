@@ -1269,21 +1269,11 @@ pub fn scene_gltf_material(
     }
     let base = base_materials.get(material)?;
     let bound = SceneBound::new(bounds, oob);
-    let unfilterable = base
-        .base_color_texture
-        .as_ref()
-        .and_then(|texture| images.get(texture))
-        .is_some_and(|texture| {
-            texture.texture_descriptor.format.sample_type(None, None)
-                != Some(bevy::render::render_resource::TextureSampleType::Float {
-                    filterable: true,
-                })
-        });
-    let made = if unfilterable {
-        warn!("invalid format for base color texture, disabling");
+    let base_color_texture = filterable_base_color(images, base);
+    let made = if base_color_texture != base.base_color_texture {
         materials.add(gltf_scene_material(
             &StandardMaterial {
-                base_color_texture: None,
+                base_color_texture,
                 ..base.clone()
             },
             bound,
@@ -1293,6 +1283,25 @@ pub fn scene_gltf_material(
     };
     lookup.materials.insert(material.clone(), made.clone());
     Some((made, true))
+}
+
+/// `material`'s base colour texture, unless its format cannot be filtered: a scene material
+/// samples it filtered, so such a texture would fail the draw. Shared by a model's own materials
+/// and by a scene `Material` that takes a glTF material as its base.
+pub fn filterable_base_color(
+    images: &Assets<Image>,
+    material: &StandardMaterial,
+) -> Option<Handle<Image>> {
+    let texture = material.base_color_texture.as_ref()?;
+    let unfilterable = images.get(texture).is_some_and(|image| {
+        image.texture_descriptor.format.sample_type(None, None)
+            != Some(bevy::render::render_resource::TextureSampleType::Float { filterable: true })
+    });
+    if unfilterable {
+        warn!("invalid format for base color texture, disabling");
+        return None;
+    }
+    Some(texture.clone())
 }
 
 /// A model's root node under its container: turned half a turn about y, as every copy of a

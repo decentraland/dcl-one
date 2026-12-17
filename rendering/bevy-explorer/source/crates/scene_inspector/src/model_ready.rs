@@ -57,23 +57,21 @@ fn model_ready_cmd(
     mut pending: ResMut<PendingConsoleResponses>,
 ) {
     while let Some(Ok(cmd)) = input.take() {
-        let pushed = parse_entity_id(&cmd.entity)
+        match parse_entity_id(&cmd.entity)
             .and_then(|entity| Ok((entity, resolver.resolve_entity()?)))
-            .and_then(|(entity, scene)| {
-                waits.push(
-                    ModelWait {
-                        scene,
-                        entity,
-                        src: cmd.src,
-                    },
-                    cmd.timeout_ms,
-                    time.elapsed_secs_f64(),
-                    &mut pending,
-                    input.take_responder(),
-                )
-            });
-        if let Err(e) = pushed {
-            input.reply_failed(e);
+        {
+            Ok((entity, scene)) => waits.push(
+                ModelWait {
+                    scene,
+                    entity,
+                    src: cmd.src,
+                },
+                cmd.timeout_ms,
+                time.elapsed_secs_f64(),
+                &mut pending,
+                input.take_responder(),
+            ),
+            Err(e) => input.reply_failed(e),
         }
     }
 }

@@ -1731,6 +1731,39 @@ fn a_scene_material_leaves_out_a_base_colour_texture_it_cannot_filter() {
     assert!(texture_of(TextureFormat::R32Float).is_none());
 }
 
+/// A scene `Material` that takes a glTF material as its base and sets no texture of its own
+/// falls back on the base's texture through the same check as the model's own materials.
+#[test]
+fn a_gltf_base_for_a_scene_material_gives_no_texture_it_cannot_filter() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+
+    let mut images = Assets::<Image>::default();
+    let mut base_of = |format: TextureFormat| StandardMaterial {
+        base_color_texture: Some(images.add(Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0; 16][..format.block_copy_size(None).unwrap() as usize],
+            format,
+            RenderAssetUsages::default(),
+        ))),
+        ..Default::default()
+    };
+    let filterable = base_of(TextureFormat::Rgba8UnormSrgb);
+    let unfilterable = base_of(TextureFormat::R32Float);
+    assert_eq!(
+        filterable_base_color(&images, &filterable),
+        filterable.base_color_texture
+    );
+    assert_eq!(filterable_base_color(&images, &unfilterable), None);
+    assert_eq!(
+        filterable_base_color(&images, &StandardMaterial::default()),
+        None
+    );
+}
+
 /// A model whose node `middle` holds `gem`, which holds a mesh node, with a scene entity linked to
 /// `gem` as `GltfNode` links it.
 struct LinkedGem {

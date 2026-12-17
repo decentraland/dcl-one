@@ -383,7 +383,8 @@ export interface Shared {
   actions: {
     create(replaceGround: boolean, preset?: Preset): Promise<void>;
     remove(): Promise<void>;
-    sync(): Promise<void>;
+    /** Spreads the terrain over the scene's parcels; `shape` edits the spread field before it is saved. */
+    sync(shape?: (field: TerrainField) => void): Promise<void>;
     setEdges(edges: EdgeSettings): Promise<void>;
     listImages(): Promise<void>;
     setLayerTexture(index: number, image: LayerImage): Promise<void>;

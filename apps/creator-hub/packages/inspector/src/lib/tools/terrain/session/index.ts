@@ -173,7 +173,7 @@ export async function startTerrainSession(
         case 'remove':
           return shared.enqueue(shared.actions.remove);
         case 'sync':
-          return shared.enqueue(shared.actions.sync);
+          return shared.enqueue(() => shared.actions.sync());
         case 'setEdges':
           return shared.enqueue(() => shared.actions.setEdges(action.edges));
         case 'fill':

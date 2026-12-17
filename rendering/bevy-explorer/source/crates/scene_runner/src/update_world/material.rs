@@ -42,6 +42,7 @@ use dcl_types::interface::{ComponentPosition, CrdtType};
 use scene_material::{SceneBound, SceneMaterial};
 
 use super::{
+    gltf_container::filterable_base_color,
     mesh_renderer::{update_mesh, PendingPrimitive},
     scene_ui::UiTextureOutput,
     AddCrdtInterfaceExt,
@@ -902,7 +903,7 @@ pub fn update_materials(
                     base: StandardMaterial {
                         base_color_texture: base_color_texture
                             .map(|t| t.image)
-                            .or(base.and_then(|b| b.material.base_color_texture.clone())),
+                            .or(base.and_then(|b| filterable_base_color(&images, &b.material))),
                         emissive_texture: emissive_texture
                             .map(|t| t.image)
                             .or(base.and_then(|b| b.material.emissive_texture.clone())),

@@ -103,11 +103,12 @@ impl Plugin for EditorInstancesPlugin {
         app.add_systems(
             Update,
             (
-                realize_sets.run_if(|sets: Query<(), With<InstanceSet>>| !sets.is_empty()),
+                realize_sets
+                    .run_if(|sets: Query<&InstanceSet>| sets.iter().any(InstanceSet::may_realize)),
                 answer_set_waits.run_if(|waits: Res<Waits<String>>| !waits.is_empty()),
             )
                 .chain()
-                .after(ConsoleSet::Commands),
+                .in_set(ConsoleSet::PostCommands),
         );
         app.add_observer(forget_despawned::<InstanceSet>);
         app.add_observer(release_probe);
@@ -245,6 +246,12 @@ impl InstanceSet {
     /// The entities the set draws with.
     fn drawn(&self) -> usize {
         self.copies.len() * (1 + self.parts())
+    }
+
+    /// Whether `realize_sets` has work for it: it is loading, or its model failed and may load
+    /// again.
+    fn may_realize(&self) -> bool {
+        matches!(self.state, SetState::Loading | SetState::Failed(_, true))
     }
 
     /// Answers `state` and `wait`: `None` while loading.
@@ -480,16 +487,16 @@ fn editor_instances_cmd(
                                 (_, None) => Err(format!("no set {id}")),
                                 (Ok(timeout_ms), Some((set, _))) => match set.settled() {
                                     Some(settled) => Ok(settled),
-                                    None => match waits.push(
-                                        id.to_owned(),
-                                        timeout_ms,
-                                        time.elapsed_secs_f64(),
-                                        &mut pending,
-                                        input.take_responder(),
-                                    ) {
-                                        Ok(()) => continue,
-                                        Err(e) => Err(e),
-                                    },
+                                    None => {
+                                        waits.push(
+                                            id.to_owned(),
+                                            timeout_ms,
+                                            time.elapsed_secs_f64(),
+                                            &mut pending,
+                                            input.take_responder(),
+                                        );
+                                        continue;
+                                    }
                                 },
                             }
                         }
@@ -897,9 +904,10 @@ fn realize_sets(
             ) else {
                 continue;
             };
-            drop_probe(&mut commands, &mut spawner, &mut set);
             templates.insert(key.clone(), Arc::new(parts));
         }
+        // another set of the model may have built the template while this one's copy loaded
+        drop_probe(&mut commands, &mut spawner, &mut set);
         let template = templates[&key].clone();
         let before = set.drawn();
         finish_loading(
