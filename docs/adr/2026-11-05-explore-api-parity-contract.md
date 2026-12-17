@@ -72,8 +72,6 @@ pinned callers build. Each is a known difference, not an approval.
   and none there.
 - `GET /api/destinations` with several `categories`: the totals differ (906 against 847
   for `art` and `music`); each category alone, and `GET /api/places` with both, agree.
-- `previous_place_id`: the old events service serves it on `/api` lists; the node omits it
-  (`events/handlers.rs`; the fixtures list the key as optional).
 - An event the old service deleted stays readable as approved until the mirror's grace
   sweep marks it (`events/mirror.rs`).
 

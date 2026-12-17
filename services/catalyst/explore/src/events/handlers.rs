@@ -510,21 +510,6 @@ async fn list_with(
     list_as(state, user, access, q, body_place_ids, body_community_id).await
 }
 
-/// The `/api` shape of a list: no `previous_place_id`.
-fn api_list(data: EventListData) -> EventListData {
-    match data {
-        EventListData::Events(events) => {
-            EventListData::Events(events.into_iter().map(EventRecord::api_shape).collect())
-        }
-        EventListData::WithTotal(EventListWithTotal { events, total }) => {
-            EventListData::WithTotal(EventListWithTotal {
-                events: events.into_iter().map(EventRecord::api_shape).collect(),
-                total,
-            })
-        }
-    }
-}
-
 async fn list_as(
     state: &SharedState,
     user: Option<String>,
@@ -631,8 +616,7 @@ pub async fn get_event_list(
     let user = state.viewer(&headers, "get", uri.path()).await;
     let access = access(&state, &headers, user.as_deref()).await?;
     let q = validate_event_list_query(&pairs, json!([]))?;
-    let Json(data) = list_as(&state, user, access, &q, Vec::new(), None).await?;
-    Ok(Json(ApiData::ok(api_list(data.data))))
+    list_as(&state, user, access, &q, Vec::new(), None).await
 }
 
 /// `GET /v1/events`: dcl-one's own list, the lenient parse with its extra
@@ -677,8 +661,7 @@ pub async fn post_event_search(
         places_ids: None,
         ..q
     };
-    let Json(data) = list_as(&state, user, access, &q, body_place_ids, community_id).await?;
-    Ok(Json(ApiData::ok(api_list(data.data))))
+    list_as(&state, user, access, &q, body_place_ids, community_id).await
 }
 
 pub(crate) fn is_soft_deleted(evt: &EventRecord) -> bool {
@@ -742,7 +725,6 @@ pub(crate) async fn load_visible_event(
     };
     record
         .filter(|evt| visible_to_viewer(evt, viewer, access.allow_pending))
-        .map(EventRecord::api_shape)
         .ok_or_else(|| not_found(event_id))
 }
 
@@ -770,13 +752,7 @@ pub async fn get_attending_event_list(
         .viewer(&headers, "get", uri.path())
         .await
         .ok_or_else(|| ApiError::unauthorized("Unauthorized"))?;
-    let events = state
-        .events
-        .attending(&user)
-        .await?
-        .into_iter()
-        .map(EventRecord::api_shape)
-        .collect();
+    let events = state.events.attending(&user).await?;
     Ok(Json(ApiData::ok(events)))
 }
 
