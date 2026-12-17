@@ -720,6 +720,7 @@ dependencies = [
  "js-sys",
  "platform",
  "reqwest",
+ "rusqlite",
  "segment",
  "serde",
  "serde_json",
