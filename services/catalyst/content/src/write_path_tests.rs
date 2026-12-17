@@ -770,7 +770,10 @@ async fn signed_scene_roundtrip(positional: bool) {
     let storage = Arc::new(Storage::from_config(&tmp).await.unwrap());
     let state = Arc::new(ContentState::new(
         db.pool.clone(),
-        Settings::for_tests(),
+        Settings {
+            admin_token: crate::AdminToken::new(Some("forward-admin".into())),
+            ..Settings::for_tests()
+        },
         storage.clone(),
     ));
     state.sync.set_state(SyncState::Syncing);
@@ -858,6 +861,24 @@ async fn signed_scene_roundtrip(positional: bool) {
     let active = active_by_pointers(&router, &[&parcel]).await;
     assert_eq!(active.as_array().unwrap().len(), 1, "{active}");
     assert_eq!(active[0]["id"], entity_id);
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM content.forward_outbox WHERE entity_id = $1)",
+    )
+    .bind(&entity_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(!queued, "a local deployment must stay local");
+    let (status, _, _) = call(
+        &router,
+        Request::post(format!("/content/forwarding/{entity_id}/retry"))
+            .header("authorization", "Bearer forward-admin")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
     assert_eq!(active[0]["pointers"], json!([parcel]));
     assert_eq!(
         active[0]["content"],

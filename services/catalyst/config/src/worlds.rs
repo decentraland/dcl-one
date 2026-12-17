@@ -104,13 +104,6 @@ pub struct WorldsConfig {
     #[arg(long, env = "WORLDS_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_writes_enabled: bool,
 
-    /// A worlds content server base URL every local world publish is sent on
-    /// to, unchanged, at `<url>/entities` once it committed here (the content
-    /// lane's engine and FORWARD_* knobs). Unset forwards nothing. A public
-    /// http(s) origin with no path that is not this node, checked at startup.
-    #[arg(long, env = "WORLDS_FORWARD_UPSTREAM_URL")]
-    pub worlds_forward_upstream_url: Option<String>,
-
     /// Bearer of the worlds `/admin/*` routes and the federation refresh/veto
     /// routes (or CATALYRST_WORLDS_ADMIN_TOKEN_FILE); unset refuses them.
     #[arg(long, env = "CATALYRST_WORLDS_ADMIN_TOKEN", hide_env_values = true)]
@@ -982,10 +975,6 @@ mod tests {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         let c = cli;
         assert!(!c.worlds.worlds_writes_enabled, "worlds writes are opt-in");
-        assert!(
-            c.worlds.worlds_forward_upstream_url.is_none(),
-            "nothing is forwarded until an operator names an upstream"
-        );
         assert!(c.worlds.catalyrst_worlds_admin_token.is_none());
         assert_eq!(
             (

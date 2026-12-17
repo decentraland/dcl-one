@@ -784,19 +784,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // and store with the validator above, the LAND index (the unpublish
     // route's parcel check), the shared EIP-1654 validator and the durable
     // operator denylist (content.denylist, loaded now and reloaded every
-    // 60 s), behind CONTENT_WRITES_ENABLED. With CONTENT_FORWARD_UPSTREAM_URL
-    // every local deploy is also queued for that catalyst and sent on by the
-    // `content-forward` job (src/content/forward.rs).
-    let content_forwarder = forwarder(
-        "CONTENT_FORWARD_UPSTREAM_URL",
-        config.writes.content_forward_upstream_url.as_deref(),
-        content::forward::CONTENT_LANE,
-        &config,
-        &pool,
-        &storage,
-        &self_hosts,
-        &jobs,
-    )?;
+    // 60 s), behind CONTENT_WRITES_ENABLED.
     let deployer = content::write_deployer::WriteDeployer::new(
         pool.clone(),
         storage.clone(),
@@ -804,8 +792,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         content_validator.clone(),
     )
     .with_land_authz(Some(land.clone()))
-    .with_denylist(content.denylist.clone())
-    .with_forwarder(content_forwarder);
+    .with_denylist(content.denylist.clone());
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
     // Locally published entities are handed to the asset-bundle function
     // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
