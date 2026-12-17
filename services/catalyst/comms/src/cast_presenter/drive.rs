@@ -227,7 +227,7 @@ fn stream(
     let (tx, rx) = mpsc::channel(1);
     let active = Arc::new(active);
     let authorized = active.clone();
-    tokio::spawn(async move {
+    crate::shared::task::spawn(async move {
         let _hold = permit;
         let mut body = upstream.bytes_stream();
         let mut remaining = if ranged { RANGE_WINDOW } else { u64::MAX };
