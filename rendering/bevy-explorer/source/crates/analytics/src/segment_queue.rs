@@ -52,6 +52,13 @@ type QueueLocation = Option<std::path::PathBuf>;
 #[cfg(target_arch = "wasm32")]
 type QueueLocation = &'static str;
 
+/// Where the open queue keeps its batches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Storage {
+    Disk,
+    Memory,
+}
+
 /// The queue: opening, then open with its daemon running.
 #[derive(Resource)]
 pub(crate) struct SegmentQueue {
@@ -113,16 +120,41 @@ impl SegmentQueue {
         self.open = Some(start(opened, write_key, self.host.clone()));
         true
     }
+
+    /// The debug panel's view: where the batches are kept and how many there are; the count is
+    /// `null` while the queue is opening, closed or locked by a send.
+    pub(crate) fn status(&self) -> serde_json::Value {
+        let Some(open) = self.open.as_ref() else {
+            let storage = if self.opening.is_some() {
+                "opening"
+            } else {
+                "closed"
+            };
+            return serde_json::json!({ "storage": storage, "batches": null });
+        };
+        let storage = match open.storage {
+            Storage::Disk => "disk",
+            Storage::Memory => "memory",
+        };
+        let batches = open
+            .queue
+            .try_lock()
+            .ok()
+            .and_then(|queue| queue.count().ok());
+        serde_json::json!({ "storage": storage, "batches": batches })
+    }
 }
 
 struct Opened {
     queue: StoreQueue,
+    storage: Storage,
     #[cfg(not(target_arch = "wasm32"))]
     runtime: tokio::runtime::Handle,
 }
 
 struct OpenQueue {
     queue: SharedQueue,
+    storage: Storage,
     daemon: AnalyticsEventSendDaemon<HttpClient>,
 }
 
@@ -229,9 +261,10 @@ fn enque_all(queue: &mut HorizonQueue<StoreQueue>, batches: Vec<Message>) {
 async fn open_queue(location: QueueLocation) -> Opened {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let queue = open_store(location.as_deref());
+        let (queue, storage) = open_store(location.as_deref());
         Opened {
             queue,
+            storage,
             runtime: tokio::runtime::Handle::current(),
         }
     }
@@ -240,6 +273,7 @@ async fn open_queue(location: QueueLocation) -> Opened {
         match segment::queue::opfs::OpfsAnalyticsEventQueue::open(location, QUEUE_BATCHES).await {
             Ok(queue) => Opened {
                 queue: WebQueue::Opfs(queue),
+                storage: Storage::Disk,
             },
             Err(e) => {
                 warn!("analytics queue kept in memory: {e}");
@@ -249,6 +283,7 @@ async fn open_queue(location: QueueLocation) -> Opened {
                             QUEUE_BATCHES,
                         ),
                     ),
+                    storage: Storage::Memory,
                 }
             }
         }
@@ -258,16 +293,17 @@ async fn open_queue(location: QueueLocation) -> Opened {
 /// The SQLite queue at `path`, readable by the owner only. A file SQLite reports as damaged is
 /// moved to `<path>.corrupt` (replacing an earlier one) and a new one is opened in its place.
 #[cfg(not(target_arch = "wasm32"))]
-fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
+fn open_store(path: Option<&std::path::Path>) -> (StoreQueue, Storage) {
     use segment::queue::event_queue::{
         CombinedAnalyticsEventQueue, CombinedAnalyticsEventQueueNewResult,
         InMemoryAnalyticsEventQueue,
     };
     let Some(path) = path else {
         warn!("analytics queue kept in memory: no config directory");
-        return CombinedAnalyticsEventQueue::InMemory(InMemoryAnalyticsEventQueue::new(
-            QUEUE_BATCHES,
-        ));
+        return (
+            CombinedAnalyticsEventQueue::InMemory(InMemoryAnalyticsEventQueue::new(QUEUE_BATCHES)),
+            Storage::Memory,
+        );
     };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -278,7 +314,9 @@ fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
     let mut set_aside = false;
     loop {
         match CombinedAnalyticsEventQueue::new(path, Some(QUEUE_BATCHES)) {
-            CombinedAnalyticsEventQueueNewResult::Persistent(queue) => return queue,
+            CombinedAnalyticsEventQueueNewResult::Persistent(queue) => {
+                return (queue, Storage::Disk)
+            }
             CombinedAnalyticsEventQueueNewResult::FallbackToInMemory(queue, e) => {
                 let damaged = matches!(
                     e.sqlite_error_code(),
@@ -295,7 +333,7 @@ fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
                     }
                 }
                 warn!("analytics queue kept in memory: {e}");
-                return queue;
+                return (queue, Storage::Memory);
             }
         }
     }
@@ -359,7 +397,11 @@ fn start(opened: Opened, write_key: &str, host: String) -> OpenQueue {
     daemon.start(opened.runtime, on_failure);
     #[cfg(target_arch = "wasm32")]
     daemon.start_local(on_failure);
-    OpenQueue { queue, daemon }
+    OpenQueue {
+        queue,
+        storage: opened.storage,
+        daemon,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -584,7 +626,9 @@ mod tests {
     }
 
     fn batches_in_file(path: &std::path::Path) -> u64 {
-        open_store(Some(path)).count().unwrap()
+        let (queue, storage) = open_store(Some(path));
+        assert_eq!(storage, Storage::Disk);
+        queue.count().unwrap()
     }
 
     // The held events reach the queue in the frames after it opens, without waiting for the
@@ -641,7 +685,8 @@ mod tests {
         let garbage = b"this is not a sqlite database at all, just some garbage bytes";
         std::fs::write(&path, garbage).unwrap();
 
-        let mut queue = open_store(Some(&path));
+        let (mut queue, storage) = open_store(Some(&path));
+        assert_eq!(storage, Storage::Disk);
         queue.enque(Message::Batch(Default::default())).unwrap();
         drop(queue);
 
@@ -667,6 +712,38 @@ mod tests {
         drop(open_store(Some(&path)));
         assert_eq!(mode(&path), 0o600);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    // The debug panel shows where the batches are kept and how many wait to be sent.
+    #[test]
+    fn the_status_shows_the_storage_and_the_batches_queued() {
+        let mut queue = SegmentQueue::at(None, NO_HOST.to_owned());
+        assert_eq!(
+            queue.status(),
+            serde_json::json!({ "storage": "closed", "batches": null })
+        );
+
+        let mut store = segment::queue::event_queue::InMemoryAnalyticsEventQueue::new(10);
+        for _ in 0..3 {
+            store.enque(Message::Batch(Default::default())).unwrap();
+        }
+        let shared: SharedQueue = Arc::new(Mutex::new(HorizonQueue {
+            inner: StoreQueue::InMemory(store),
+        }));
+        queue.open = Some(OpenQueue {
+            daemon: AnalyticsEventSendDaemon::new(
+                shared.clone(),
+                None,
+                "key".to_owned(),
+                HttpClient::new(http_client(), NO_HOST.to_owned()),
+            ),
+            queue: shared,
+            storage: Storage::Memory,
+        });
+        assert_eq!(
+            queue.status(),
+            serde_json::json!({ "storage": "memory", "batches": 3 })
+        );
     }
 
     // A queued batch loses the events older than the warehouse reads before it is sent, and a
