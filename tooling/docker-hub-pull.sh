@@ -8,13 +8,14 @@ for arg in "$@"; do
   if [ -f "$arg" ]; then
     images+=($(sed -n 's|^FROM \${REGISTRY}/\([^ ]*\).*|\1|p' "$arg"))
   else
+    case "$arg" in */*|Dockerfile*) echo "not a Dockerfile or an official image: $arg" >&2; exit 1 ;; esac
     images+=("$arg")
   fi
 done
 [ ${#images[@]} -gt 0 ] || { echo "no image to pull" >&2; exit 1; }
 for registry in docker.io/library public.ecr.aws/docker/library; do
   for image in "${images[@]}"; do
-    docker pull -q "$registry/$image" > /dev/null || continue 2
+    docker pull -q "$registry/$image" > /dev/null || { echo "pull from $registry failed: $image" >&2; continue 2; }
   done
   echo "$registry"
   exit 0
