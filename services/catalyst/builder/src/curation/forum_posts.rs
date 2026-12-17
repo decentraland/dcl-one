@@ -227,7 +227,7 @@ async fn make(
     let raw = forum_text::body(
         &claim.collection,
         &state.settings.links,
-        &state.settings.builder_server_url,
+        &state.settings.builder_public_url,
     );
     let first = forum_text::remove_emojis(&title);
     if let Created::Topic(topic) = forum.create(&state.guarded, &first, &raw).await? {
@@ -363,7 +363,7 @@ async fn publish_topic(state: &State, id: Uuid, items: Option<&[Uuid]>) {
                     &old,
                     &collection,
                     &state.settings.links,
-                    &state.settings.builder_server_url,
+                    &state.settings.builder_public_url,
                     &state.now().format("%-m/%-d/%Y").to_string(),
                 );
                 forum

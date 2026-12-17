@@ -103,9 +103,10 @@ pub struct CreateConfig {
     #[arg(long, env = "FORUM_CATEGORY")]
     pub forum_category: Option<String>,
 
-    /// The public builder API base for forum item thumbnails.
-    #[arg(long, env = "BUILDER_SERVER_URL")]
-    pub builder_server_url: Option<String>,
+    /// The public base of this node's builder API, without `/v1`
+    /// (`https://<node>/builder-api`), for forum item thumbnails.
+    #[arg(long, env = "BUILDER_PUBLIC_URL")]
+    pub builder_public_url: Option<String>,
 
     /// The secret the wearable validator signs its claims, lease extensions
     /// and verdicts with (at least 32 bytes); unset, no automated review is
@@ -183,7 +184,7 @@ mod tests {
             "builder-example",
             "--forum-category",
             "12",
-            "--builder-server-url",
+            "--builder-public-url",
             "https://builder-api.example.org",
         ])
         .unwrap();
@@ -201,7 +202,7 @@ mod tests {
         );
         assert_eq!(configured.create.forum_category.as_deref(), Some("12"));
         assert_eq!(
-            configured.create.builder_server_url.as_deref(),
+            configured.create.builder_public_url.as_deref(),
             Some("https://builder-api.example.org")
         );
     }

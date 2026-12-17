@@ -209,9 +209,9 @@ pub struct RawSettings {
     pub forum_api_username: Option<String>,
     /// `FORUM_CATEGORY`: the id of the category a topic is created in.
     pub forum_category: Option<String>,
-    /// `BUILDER_SERVER_URL`: the public origin of these routes, which a
-    /// forum post's thumbnails link into.
-    pub builder_server_url: Option<String>,
+    /// `BUILDER_PUBLIC_URL`: the public base of these routes, without `/v1`,
+    /// which a forum post's thumbnails link into.
+    pub builder_public_url: Option<String>,
     /// `WEARABLE_VALIDATOR_CALLBACK_SECRET`: the secret the wearable
     /// validator signs its calls with; unset, no validation is requested
     /// and the validator routes refuse.
@@ -248,7 +248,7 @@ pub struct Settings {
     /// The curators' forum; none posts nothing and answers 503.
     pub forum: Option<curation::forum::Forum>,
     /// Where a forum post's thumbnails link to.
-    pub builder_server_url: String,
+    pub builder_public_url: String,
     /// The wearable validator's secret; none turns validation off.
     pub validator_secret: Option<validator::Secret>,
     /// Who may read the answers from another origin.
@@ -274,7 +274,7 @@ impl std::fmt::Debug for Settings {
             .field("slack", &self.slack)
             .field("links", &self.links)
             .field("forum", &self.forum)
-            .field("builder_server_url", &self.builder_server_url)
+            .field("builder_public_url", &self.builder_public_url)
             .field("validator_secret", &self.validator_secret)
             .field("cors", &self.cors)
             .field("unpublished_max_bytes", &self.unpublished_max_bytes)
@@ -427,16 +427,16 @@ impl Settings {
             )?,
             None => None,
         };
-        let builder_server_url = non_empty(&raw.builder_server_url);
-        if forum.is_some() && builder_server_url.is_none() {
+        let builder_public_url = non_empty(&raw.builder_public_url);
+        if forum.is_some() && builder_public_url.is_none() {
             bail!(
-                "FORUM_URL is set without BUILDER_SERVER_URL, the origin of the thumbnails a topic shows"
+                "FORUM_URL is set without BUILDER_PUBLIC_URL, the public base of the builder API for the thumbnails a topic shows"
             );
         }
         for (name, url) in [
             ("CREATORS_URL", &links.creators_url),
             ("BUILDER_URL", &links.builder_url),
-            ("BUILDER_SERVER_URL", &builder_server_url),
+            ("BUILDER_PUBLIC_URL", &builder_public_url),
         ] {
             if let Some(url) = url
                 && !url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
@@ -473,7 +473,7 @@ impl Settings {
             slack,
             links,
             forum,
-            builder_server_url: builder_server_url.unwrap_or_default(),
+            builder_public_url: builder_public_url.unwrap_or_default(),
             validator_secret: validator_secret.map(validator::Secret::from),
             writes_enabled: raw.writes_enabled,
             polygon_rpc_url,
@@ -1029,7 +1029,7 @@ mod router_tests {
                     forum_api_key: some("sk-example123"),
                     forum_api_username: some("builder"),
                     forum_category: some("12"),
-                    builder_server_url: some("https://builder-api.example"),
+                    builder_public_url: some("https://builder-api.example"),
                     ..RawSettings::default()
                 },
                 "FORUM_URL",
@@ -1042,7 +1042,7 @@ mod router_tests {
                     forum_category: some("12"),
                     ..RawSettings::default()
                 },
-                "BUILDER_SERVER_URL",
+                "BUILDER_PUBLIC_URL",
             ),
         ] {
             let err = Settings::parse(raw).unwrap_err().to_string();
@@ -1133,7 +1133,7 @@ mod router_tests {
             forum_api_key: Some("sk-example-forum".into()),
             forum_api_username: Some("builder".into()),
             forum_category: Some("7".into()),
-            builder_server_url: Some("https://builder-api.example".into()),
+            builder_public_url: Some("https://builder-api.example".into()),
             validator_secret: Some("sk-example-validator-0123456789abcdef".into()),
             ..RawSettings::default()
         })

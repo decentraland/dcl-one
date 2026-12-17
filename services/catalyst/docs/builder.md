@@ -400,12 +400,14 @@ step, or a bound of the review, validator or outside-service areas).
 Each secret may also be given as `<NAME>_FILE`; none is printed. Startup
 refuses a service given some of its settings without the others
 (`WAREHOUSE_CONTEXT_PREFIX`, `CREATORS_URL`, `BUILDER_URL` and
-`BUILDER_SERVER_URL` stay optional), and a `WAREHOUSE_URL`,
+`BUILDER_PUBLIC_URL` stay optional), and a `WAREHOUSE_URL`,
 `NEWSLETTER_SERVICE_URL` or `FORUM_URL` that is not a public `https://` URL,
 because each carries a token or key. It also refuses the forum without
-`BUILDER_SERVER_URL`, the origin of the thumbnails a topic shows, and a
-`NEWSLETTER_PUBLICATION_ID` other than letters, digits, `_` and `-`. `SLACK_BOT_TOKEN` is also the bot social's Slack notices
-use: set alone, it leaves the curators' notices off.
+`BUILDER_PUBLIC_URL`, the public base of this node's builder API without
+`/v1` (`https://<node>/builder-api`), which the thumbnails of a topic link
+into, and a `NEWSLETTER_PUBLICATION_ID` other than letters, digits, `_` and
+`-`. `SLACK_BOT_TOKEN` is also the bot social's Slack notices use: set
+alone, it leaves the curators' notices off.
 `SLACK_CURATION_CHANNEL` turns them on; set without the token, the node
 refuses to start.
 
@@ -413,7 +415,7 @@ refuses to start.
 | --- | --- | --- |
 | Wearable validator | `WEARABLE_VALIDATOR_CALLBACK_SECRET` (at least 32 bytes) | No validation is requested; the validator routes refuse |
 | Curators' Slack | `SLACK_CURATION_CHANNEL`, with `SLACK_BOT_TOKEN` (shared with social), `CREATORS_URL` (else `BUILDER_URL`) | No notice is posted |
-| Curators' forum | `FORUM_URL`, `FORUM_API_KEY`, `FORUM_API_USERNAME`, `FORUM_CATEGORY`, `BUILDER_SERVER_URL` | Forum posts and replies answer 503 |
+| Curators' forum | `FORUM_URL`, `FORUM_API_KEY`, `FORUM_API_USERNAME`, `FORUM_CATEGORY`, `BUILDER_PUBLIC_URL` | Forum posts and replies answer 503 |
 | Terms of service warehouse | `WAREHOUSE_URL`, `WAREHOUSE_TOKEN`, `WAREHOUSE_CONTEXT_PREFIX` | Acceptances are stored and forwarded later |
 | Newsletter service | `NEWSLETTER_SERVICE_URL`, `NEWSLETTER_PUBLICATION_ID`, `NEWSLETTER_SERVICE_API_KEY` | Subscriptions are answered `{ok:true}` and go nowhere; the node never stores one |
 | Operator routes (item status, `GET /v1/collections/curation`) | `CATALYRST_BUILDER_ADMIN_TOKEN` (at least 32 bytes), the curation console's bearer; `BUILDER_ADMIN_ADDRESSES`, the wallets whose signed requests they admit | The routes refuse every request |

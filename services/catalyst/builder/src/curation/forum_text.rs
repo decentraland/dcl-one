@@ -140,7 +140,7 @@ fn items_text(collection: &PostCollection, links: &Links, files: &str) -> String
 }
 
 /// The body of a collection's post. A thumbnail links into the item files
-/// under `files` (`BUILDER_SERVER_URL`).
+/// under `files` (`BUILDER_PUBLIC_URL`).
 pub fn body(collection: &PostCollection, links: &Links, files: &str) -> String {
     format!(
         "# {}\n\n  [View entire collection]({})\n\n  ## Wearables\n\n  {}",

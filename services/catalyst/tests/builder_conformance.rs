@@ -2684,7 +2684,7 @@ async fn replay_setup() -> Option<Replay> {
                 builder_url: None,
             },
             forum: Some(forum_settings),
-            builder_server_url: "https://builder-api.example.org".into(),
+            builder_public_url: "https://builder-api.example.org".into(),
             validator_secret: Some(VALIDATOR_SECRET.into()),
             newsletter: Some(catalyst::builder::NewsletterForward {
                 url: newsletter_api,

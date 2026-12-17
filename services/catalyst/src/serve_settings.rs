@@ -236,7 +236,7 @@ pub(super) fn builder_settings(config: &Config) -> anyhow::Result<builder::Setti
         forum_api_username: config.create.forum_api_username.clone(),
         forum_category: config.create.forum_category.clone(),
         public_url: config.node.public_url.clone(),
-        builder_server_url: config.create.builder_server_url.clone(),
+        builder_public_url: config.create.builder_public_url.clone(),
         validator_secret: config.create.wearable_validator_callback_secret.clone(),
         cors_origin: config.create.cors_origin.clone(),
         cors_method: config.create.cors_method.clone(),
