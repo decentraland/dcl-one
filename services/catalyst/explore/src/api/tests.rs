@@ -6739,6 +6739,8 @@ async fn retired_onboarding_routes_are_not_mounted() {
     for (method, path) in [
         ("POST", "/onboarding/checkpoint"),
         ("GET", "/onboarding/pending-nudges?sequence=1"),
+        ("POST", "/auth-api/onboarding/checkpoint"),
+        ("GET", "/auth-api/onboarding/pending-nudges"),
     ] {
         let (status, _, _) = call(&app, method, path, Some(json!({}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
