@@ -52,7 +52,9 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::assignment::{Assignment, GenesisRoomRealm, LABEL_MANAGED_BY, MANAGED_BY};
+use crate::assignment::{
+    ANNOTATION_FAILED_AT, Assignment, GenesisRoomRealm, LABEL_MANAGED_BY, MANAGED_BY,
+};
 use crate::config::pinned_image;
 use crate::content::{Activity, ContentClient};
 use crate::controller::Target;
@@ -400,13 +402,7 @@ impl Minter {
         Ok((one(POD_NAME_KEY)?, one(POD_UID_KEY)?))
     }
 
-    /// Every check on the pod object; the scene comes from it alone.
-    pub fn authorize(
-        &self,
-        pod: Option<&Pod>,
-        uid: &str,
-        engine_start: i32,
-    ) -> Result<Assignment, Refusal> {
+    fn managed_pod<'a>(&self, pod: Option<&'a Pod>, uid: &str) -> Result<&'a Pod, Refusal> {
         let pod = pod.ok_or(Refusal::NotAssigned)?;
         let managed = pod
             .metadata
@@ -420,6 +416,10 @@ impl Minter {
         {
             return Err(Refusal::NotAssigned);
         }
+        Ok(pod)
+    }
+
+    fn allowed_assignment(&self, pod: &Pod) -> Result<Assignment, Refusal> {
         let assignment = pods::assignment_of(pod).ok_or(Refusal::NotAssigned)?;
         if self.realms.check(&assignment.location()).is_err() {
             return Err(Refusal::NotAssigned);
@@ -435,6 +435,18 @@ impl Minter {
         if canonical.as_deref() != Some(assignment.room.as_str()) {
             return Err(Refusal::NotAssigned);
         }
+        Ok(assignment)
+    }
+
+    /// Every check on the pod object; the scene comes from it alone.
+    pub fn authorize(
+        &self,
+        pod: Option<&Pod>,
+        uid: &str,
+        engine_start: i32,
+    ) -> Result<Assignment, Refusal> {
+        let pod = self.managed_pod(pod, uid)?;
+        let assignment = self.allowed_assignment(pod)?;
         if pod.metadata.deletion_timestamp.is_some() || pods::failed_at(pod).is_some() {
             return Err(Refusal::Terminating);
         }
@@ -524,8 +536,8 @@ impl Minter {
         if request.shutdown_budget {
             // An engine event cannot authorize shutdown. Only the authenticated
             // pod's own deletion timestamp can, even across pod name reuse.
-            let pod = pod.as_ref().ok_or(Refusal::NotAssigned)?;
-            let long = shutdown_budget(pod, &uid, &self.namespace, Utc::now())?;
+            let pod = self.managed_pod(pod.as_ref(), &uid)?;
+            let long = shutdown_budget(pod, Utc::now())? && self.allowed_assignment(pod).is_ok();
             return Ok(json!({"v":1,"longShutdown":long}));
         }
         let assignment = self.authorize(pod.as_ref(), &uid, request.engine_start)?;
@@ -710,33 +722,22 @@ pub fn images_as_recorded(pod: &Pod) -> bool {
         && pods::container_image(pod, SUPERVISOR) == Some(supervisor)
 }
 
-fn shutdown_budget(
-    pod: &Pod,
-    uid: &str,
-    namespace: &str,
-    now: DateTime<Utc>,
-) -> Result<bool, Refusal> {
+fn shutdown_budget(pod: &Pod, now: DateTime<Utc>) -> Result<bool, Refusal> {
     let meta = &pod.metadata;
-    if meta.uid.as_deref() != Some(uid)
-        || meta.namespace.as_deref() != Some(namespace)
-        || meta
-            .labels
-            .as_ref()
-            .and_then(|labels| labels.get(LABEL_MANAGED_BY))
-            .map(String::as_str)
-            != Some(MANAGED_BY)
-    {
-        return Err(Refusal::NotAssigned);
-    }
     let deadline = meta
         .deletion_timestamp
         .as_ref()
         .ok_or(Refusal::NotAssigned)?;
-    // Leave room for the lookup, FIFO delivery and the engine's final flush.
-    Ok(meta
-        .deletion_grace_period_seconds
-        .is_some_and(|seconds| seconds >= 70)
-        && deadline.0.as_millisecond() - now.timestamp_millis() >= 70_000)
+    // The command write, drain, EOF wait and telemetry flush can take 72.5 seconds.
+    const REQUIRED_SECONDS: i64 = 75;
+    Ok(!meta
+        .annotations
+        .as_ref()
+        .is_some_and(|a| a.contains_key(ANNOTATION_FAILED_AT))
+        && meta
+            .deletion_grace_period_seconds
+            .is_some_and(|seconds| seconds >= REQUIRED_SECONDS)
+        && deadline.0.as_millisecond() - now.timestamp_millis() >= REQUIRED_SECONDS * 1000)
 }
 
 /// The request body, or `bad-request`.
@@ -815,27 +816,21 @@ mod tests {
 
     #[test]
     fn only_the_deleting_pod_can_confirm_a_full_shutdown_window() {
-        let now = Utc::now();
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
         let mut pod = Pod::default();
-        pod.metadata.uid = Some("uid".into());
-        pod.metadata.namespace = Some("ns".into());
-        pod.metadata.labels = Some([(LABEL_MANAGED_BY.into(), MANAGED_BY.into())].into());
-        let budget = |p: &Pod| shutdown_budget(p, "uid", "ns", now);
-        assert_eq!(budget(&pod), Err(Refusal::NotAssigned));
+        assert_eq!(shutdown_budget(&pod, now), Err(Refusal::NotAssigned));
         pod.metadata.deletion_timestamp =
             Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
-                k8s_openapi::jiff::Timestamp::from_second(now.timestamp() + 90).unwrap(),
+                k8s_openapi::jiff::Timestamp::from_second(now.timestamp() + 75).unwrap(),
             ));
-        pod.metadata.deletion_grace_period_seconds = Some(90);
-        assert_eq!(budget(&pod), Ok(true));
+        pod.metadata.deletion_grace_period_seconds = Some(75);
+        assert_eq!(shutdown_budget(&pod, now), Ok(true));
         assert_eq!(
-            shutdown_budget(&pod, "uid", "ns", now + chrono::Duration::seconds(21)),
+            shutdown_budget(&pod, now + chrono::Duration::milliseconds(1)),
             Ok(false)
         );
-        pod.metadata.deletion_grace_period_seconds = Some(15);
-        assert_eq!(budget(&pod), Ok(false));
-        pod.metadata.uid = Some("replacement".into());
-        assert_eq!(budget(&pod), Err(Refusal::NotAssigned));
+        pod.metadata.deletion_grace_period_seconds = Some(74);
+        assert_eq!(shutdown_budget(&pod, now), Ok(false));
     }
 
     #[test]

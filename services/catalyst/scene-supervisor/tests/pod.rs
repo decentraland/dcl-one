@@ -816,10 +816,16 @@ async fn termination_bounds_an_unresponsive_engine() {
     let mut pod = start(Options::default()).await;
     let mut engine = pod.engine().await;
     add_scene(&pod, &mut engine, None).await;
+    let calls = pod.calls().len();
     pod.shutdown.take().unwrap().send(()).unwrap();
     assert_eq!(
         tokio::task::block_in_place(|| engine.command()),
         json!({"type":"remove-scene", "sceneId":HASH})
+    );
+    assert_eq!(
+        pod.calls().len(),
+        calls,
+        "direct shutdown skips the budget lookup"
     );
     assert_eq!(pod.exit_code().await, exit::TERMINATED);
 }

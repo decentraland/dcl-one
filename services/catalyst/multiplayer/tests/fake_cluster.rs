@@ -794,6 +794,54 @@ async fn a_pod_mints_only_for_its_own_scene() {
 }
 
 #[tokio::test]
+async fn long_shutdown_requires_a_current_assignment_without_a_failure_stamp() {
+    let mut h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    let token = h.token_for(SCENE_A);
+    let request = json!({"v":1,"engineStart":0,"want":[],"shutdownBudget":true});
+    let short = json!({"v":1,"longShutdown":false});
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["deletionTimestamp"] =
+            json!((chrono::Utc::now() + chrono::Duration::seconds(90)).to_rfc3339());
+        pod["metadata"]["deletionGracePeriodSeconds"] = json!(90);
+    });
+    assert_eq!(
+        h.mint(&token, request.clone()).await.1,
+        json!({"v":1,"longShutdown":true})
+    );
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_FAILED_AT] =
+            json!(chrono::Utc::now().to_rfc3339());
+    });
+    assert_eq!(h.mint(&token, request.clone()).await.1, short);
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"]
+            .as_object_mut()
+            .unwrap()
+            .remove(assignment::ANNOTATION_FAILED_AT);
+    });
+    let room =
+        h.pod(SCENE_A).unwrap()["metadata"]["annotations"][assignment::ANNOTATION_ROOM].clone();
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_ROOM] =
+            json!("scene:old:bafkreiscenea")
+    });
+    assert_eq!(h.mint(&token, request.clone()).await.1, short);
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_ROOM] = room
+    });
+    assert_eq!(
+        h.mint(&token, request.clone()).await.1["longShutdown"],
+        true
+    );
+    Arc::get_mut(&mut h.minter).unwrap().realms =
+        catalyst_multiplayer::guards::Realms::new("boedo.dcl.eth", "");
+    assert_eq!(h.mint(&token, request.clone()).await.1, short);
+    h.edit_pod(SCENE_A, |pod| pod["metadata"]["uid"] = json!("replacement"));
+    assert_eq!(h.mint(&token, request).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn unpinned_terminating_and_superseded_pods_are_refused() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;

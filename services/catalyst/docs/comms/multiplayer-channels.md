@@ -244,13 +244,16 @@ within that budget. Only a confirmed write with a reason starts the extended wai
 the matching `scene-removed` acknowledgement or engine exit.
 
 Kubernetes normally signals the engine before its native sidecar. A SIGTERM causes the
-engine to emit `{"type":"shutdown-requested"}` on the control stream. Once per engine
-incarnation the supervisor checks the deletion budget through the existing authenticated
-mint endpoint. It sends `{"v":1,"engineStart":0,"want":[],"shutdownBudget":true}` with
+engine to emit `{"type":"shutdown-requested"}` on the control stream. After sending
+`add-scene`, the supervisor handles this event once per engine incarnation. It checks
+the deletion budget through the existing authenticated mint endpoint.
+It sends `{"v":1,"engineStart":0,"want":[],"shutdownBudget":true}` with
 the current restart count. The empty list is required for this request and makes older
-controllers reject it. The controller verifies the managed pod's namespace, UID and
-deletion timestamp. The response `{"v":1,"longShutdown":true}` contains no credentials.
-Both the deletion grace and the time remaining must be at least 70 seconds for a true result.
+controllers reject it. The controller verifies the pod's namespace, UID, `managed-by`
+label and deletion timestamp. The response `{"v":1,"longShutdown":true}` contains no credentials.
+Long shutdown requires an allowed realm, its canonical room and no `failed-at` stamp.
+Both the deletion grace and time remaining must be at least 75 seconds to allow for
+command delivery, the removal wait and the final telemetry flush.
 
 A positive result sends `remove-scene` with reason `shutdown`. A false result requests
 immediate removal. A refusal or lookup failure leaves the engine to handle its own signal,
@@ -259,8 +262,8 @@ A terminating renewal also checks the deletion budget. Without confirmation it r
 immediate removal, as does a signal sent directly to the supervisor.
 
 The engine waits up to two seconds after observing SIGTERM for the supervisor's
-response. If none arrives, the fallback deadline is ten seconds from that same
-observation, including time spent waiting for the lookup. The first notice fixes
+response. If none arrives, it removes the scene immediately, releasing delegations,
+grants and Credits without a closing window. The first notice fixes
 a monotonic deadline. Only players with live LiveKit transports for the closing
 scene count toward occupancy. Pulse-only participants cannot keep the scene open
 after the last such player leaves.
