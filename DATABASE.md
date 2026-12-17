@@ -8590,6 +8590,35 @@ ID alone is not a safe consumer watermark. The community photo counts are
 applied directly in the upload's finalising transaction and do not read the
 outbox.
 
+With `CREDITS_TRIAL_MODE=true`, both upload finalisation and ranking repair
+also commit a terminal Credits receipt on the same connection. Shop reads
+the season at the event's `created_at` and inserts one receipt for the
+normalised owner. The outcome is `disabled` during a season and `no-season`
+otherwise. These two SQL statements run once per published photo. They
+never advance a goal or sign a grant. Failure rolls back the event and
+ranking marker together so the existing repair path can retry. A visibility
+change creates no receipt.
+
+Keep `CREDITS_TRIAL_PHOTO_SCAN_DISABLED=false` (the default) while upgrading.
+Every replica that can publish a photo must run the new trial writer,
+including replicas that only repair pending uploads. Drain older writers and
+their transactions, then verify that this query returns zero before enabling
+the switch and restarting the trial fleet.
+
+```sql
+SELECT count(*) FROM camera_reel.photo_events e
+WHERE e.kind = 'photo-taken' AND NOT EXISTS (
+    SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id = e.photo_id
+);
+```
+
+An empty snapshot cannot rule out a later commit by an old writer. Keep the
+scan in mixed fleets. At startup a backlog, read error or three-second timeout
+keeps the scan running until the next restart. Check that `credits-photo-goals`
+is absent after a clean cutover. Before rolling a writer back, restore the
+scan on a trial writer and verify registration. Outside trials the switch
+has no effect.
+
 Invariants: rows are never updated; the leased
 `camera-photo-events-retention` handler deletes rows older than 30 days, 1000 per
 statement by `created_at` (its index), at most 100 statements an hourly pass,
