@@ -278,15 +278,15 @@ impl State {
         }
         let store = self.store.clone();
         if self.settings.broadcast_horizon.is_some() {
-            jobs.spawn_periodic_leased(
+            jobs.register_delivery(
                 "notification-broadcast-retention",
                 PeriodicCfg::every(Duration::from_secs(3600)).with_jitter(Duration::from_secs(60)),
-                move |_ctx| {
+                move |ctx| {
                     let store = store.clone();
                     async move {
-                        let pruned = store
-                            .prune_broadcasts(crate::shared::now_utc(), 100)
-                            .await?;
+                        let pruned = ctx
+                            .interruptible(store.prune_broadcasts(crate::shared::now_utc(), 100))
+                            .await??;
                         if pruned > 0 {
                             tracing::info!(pruned, "expired broadcasts pruned");
                         }
@@ -373,6 +373,33 @@ pub fn router(state: SharedState) -> Router {
 #[cfg(test)]
 mod delivery_registration_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn broadcast_retention_is_a_timed_handler_only_with_a_horizon() {
+        for broadcast_horizon in [None, Some(Duration::from_secs(86400))] {
+            let state = Arc::new(State::new(
+                PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+                Settings {
+                    broadcast_horizon,
+                    ..Default::default()
+                },
+                Outbound::for_tests(),
+                None,
+            ));
+            let jobs = Jobs::new();
+            state.spawn_jobs(&jobs);
+            let name = "notification-broadcast-retention";
+            assert_eq!(
+                jobs.delivery_names().iter().any(|n| n == name),
+                broadcast_horizon.is_some()
+            );
+            jobs.start_notification_dispatcher();
+            let tasks = jobs.report();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].name, "notification-dispatch");
+            jobs.shutdown(Duration::from_secs(1)).await;
+        }
+    }
 
     #[tokio::test]
     async fn unconfigured_email_still_registers_the_inbox_handler_for_retention() {

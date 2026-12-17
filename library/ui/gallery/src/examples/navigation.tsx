@@ -116,6 +116,7 @@ function DayBarExample() {
 function OptionMenuExample() {
   const [sort, setSort] = useState('newest')
   const [view, setView] = useState('all')
+  const [compatible, setCompatible] = useState(true)
   return (
     <OptionMenu
       onClose={() => undefined}
@@ -137,6 +138,18 @@ function OptionMenuExample() {
           ],
           value: view,
           onChange: setView
+        },
+        {
+          kind: 'toggle',
+          label: 'Show',
+          options: [
+            {
+              id: 'compatible',
+              label: 'Compatible Only',
+              checked: compatible,
+              onChange: setCompatible
+            }
+          ]
         }
       ]}
     />
@@ -980,12 +993,13 @@ export const navigationEntries: GalleryEntry[] = [
     name: 'OptionMenu',
     group: 'Navigation',
     summary:
-      'A light list of single-choice sections, the chosen option of each marked with a check.',
+      'A light list of sections: single-choice ones, the chosen option of each marked with a check, and toggle ones, each option a box of its own.',
     components: ['OptionMenu'],
     examples: [
       {
         id: 'sections',
-        title: 'Two sections; choose an option of each',
+        title:
+          'Two choice sections and a toggle section; choose an option of each and turn the box on and off',
         render: () => <OptionMenuExample />
       }
     ]

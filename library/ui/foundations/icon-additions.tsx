@@ -160,3 +160,50 @@ export const GeneralShareOutline = ({ size, ...props }: IconProps) => (
   </svg>
 )
 
+// The general/locked glyph: an outlined padlock, a place one cannot enter freely. The pinned capture predates it, so
+// there is no generated icon of this name: index.ts exports this one. It draws in currentColor like the other
+// monochrome icons.
+export const GeneralLocked = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      d="M17.8333 8.66667H16.881V6.7619C16.881 4.13333 14.7476 2 12.119 2C9.49048 2 7.35714 4.13333 7.35714 6.7619V8.66667H6.40476C5.35714 8.66667 4.5 9.52381 4.5 10.5714V20.0952C4.5 21.1429 5.35714 22 6.40476 22H17.8333C18.881 22 19.7381 21.1429 19.7381 20.0952V10.5714C19.7381 9.52381 18.881 8.66667 17.8333 8.66667ZM9.2619 6.7619C9.2619 5.18095 10.5381 3.90476 12.119 3.90476C13.7 3.90476 14.9762 5.18095 14.9762 6.7619V8.66667H9.2619V6.7619ZM16.881 20.0952H7.35714C6.83333 20.0952 6.40476 19.6667 6.40476 19.1429V11.5238C6.40476 11 6.83333 10.5714 7.35714 10.5714H16.881C17.4048 10.5714 17.8333 11 17.8333 11.5238V19.1429C17.8333 19.6667 17.4048 20.0952 16.881 20.0952Z"
+    />
+    <path
+      fill="currentColor"
+      d="M13.6667 15.3333C13.6667 16.2538 12.9205 17 12 17C11.0795 17 10.3333 16.2538 10.3333 15.3333C10.3333 14.4129 11.0795 13.6667 12 13.6667C12.9205 13.6667 13.6667 14.4129 13.6667 15.3333Z"
+    />
+  </svg>
+)
+
+// The general/private-allowed-unlocked glyph: an open padlock with a tick, a private place the player is invited to.
+// The pinned capture predates it, so there is no generated icon of this name: index.ts exports this one. It draws in
+// currentColor like the other monochrome icons.
+export const GeneralPrivateAllowedUnlocked = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      d="M17.8333 8.66667H16.881V6.7619C16.881 4.13333 14.7476 2 12.119 2C9.94762 2 8.05238 3.46667 7.50952 5.57143C7.37619 6.08571 7.68095 6.6 8.19524 6.73333C8.7 6.86667 9.22381 6.5619 9.35714 6.04762C9.68095 4.79048 10.8143 3.90476 12.119 3.90476C13.6905 3.90476 14.9762 5.19048 14.9762 6.7619V8.66667H6.40476C5.35714 8.66667 4.5 9.52381 4.5 10.5714V20.0952C4.5 21.1429 5.35714 22 6.40476 22H17.8333C18.881 22 19.7381 21.1429 19.7381 20.0952V10.5714C19.7381 9.52381 18.881 8.66667 17.8333 8.66667ZM17.8333 19.1429C17.8333 19.6667 17.4048 20.0952 16.881 20.0952H7.35714C6.83333 20.0952 6.40476 19.6667 6.40476 19.1429V11.5238C6.40476 11 6.83333 10.5714 7.35714 10.5714H16.881C17.4048 10.5714 17.8333 11 17.8333 11.5238V19.1429Z"
+    />
+    <path
+      fill="currentColor"
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M16.3287 12.8191L10.6611 18.7135L7.91016 15.9626L8.79679 15.076L10.6435 16.9227L15.4249 11.95L16.3287 12.8191Z"
+    />
+  </svg>
+)

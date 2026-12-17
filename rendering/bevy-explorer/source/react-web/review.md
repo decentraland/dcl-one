@@ -124,6 +124,11 @@ Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.t
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
+Not yet baselined: the chat link prompts (`features/chat/chatLinkPrompts.tsx`: entering a World, following
+a web link and jumping to coordinates, opened from a link in a chat message; the teleport card's loading,
+loaded and coordinates-only states). Their contract is tier-1, in `library/ui/apps/hud/test/hosted`:
+`chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
+
 Not yet baselined: the Gallery page (`features/gallery/GalleryPage.tsx`: the header's storage meter and
 storage-full mark, the grid, the loading and empty states; `?mock=1&mockphotos=<n>` sets the reel's size and
 `mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
@@ -857,6 +862,23 @@ Not yet baselined: the Auto Graphics toast (tier-1.5 visual baseline). Its contr
 `library/ui/apps/hud/test/hosted/autoGraphics.test.tsx` and `autoGraphicsHud.test.tsx`. The tier-1.5
 `panel-settings` baseline also needs refreshing for the mock's new Performance tab (its Auto Graphics row).
 
+## Notifications panel
+
+The notifications open one at a time with the rail's own panels. Expectations:
+
+- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions, Nearby Voice,
+  Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the notifications closes
+  whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide while they are open.
+- **Lobby**: opening anything over the lobby closes them, and the bell closes the profile menu
+  (`features/lobby/LobbyHome.tsx`).
+- **Drawn or closed**: in the world the panel is drawn only with the rail, so it is never open while undrawn,
+  where it would keep the UI's focus and take the scene's or the editor's input. HideUi closes it, photo mode
+  and the scene editor don't open it, and the session closes it whenever it can't be drawn
+  (`notificationsDrawable`). Opening it while HideUi hid the HUD, from a toast for example, brings the HUD
+  back. The in-world lobby keeps it under its own bell.
+- Tests: `library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx`, `sidebar.test.tsx`,
+  `sidebarAutoHide.test.tsx`, `lobby.test.tsx`.
+
 ## Rewards
 
 A reward's two notifications, on every host. Expectations:
@@ -992,6 +1014,18 @@ state but a waiting one on the local user's message and in a conversation that t
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
 
+## Chat link prompts
+
+A link in a chat message asks before it acts (`features/chat/chatLinkPrompts.tsx`): a World name before
+the realm changes, coordinates before the teleport (the card names the parcel's place, or `x,y` when there
+is no realm to ask or the lookup fails; Cancel answers while it loads) and a web link before it opens. The
+link prompt shows the parsed host whole, never cut, and the parsed URL. Its "Always allow links from this
+domain" box trusts the link's scheme and host for the rest of the session: a later link with the same
+scheme and host opens without the prompt, after the same scheme checks (https only on the native HUD,
+http and https on the web). The trust lives in memory only, is never stored, and the session's sign-out
+forgets it, so the next account is asked again. Tests:
+`library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
+
 ## User menu
 
 The menu on another player: the profile card (`features/chat/ProfileCardPresentation.tsx`, opened by
@@ -1116,10 +1150,13 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   the Shop, read from the chain on Polygon and on Ethereum. One pill at a time: Ethereum MANA, its mark in
   the text colour like Polygon's, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands
   too while no Ethereum figure was read (a read that failed or was late). A balance under a hundredth of a MANA shows no
-  pill. It is read again with the Credits, and after a NAME registered for real (not a rehearsal).
-- **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
-  buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
-  site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
+  pill. Over the lobby, 10,000 and more is drawn short ("12.34K", never rounded up), the whole of it on hover. It is read
+  again with the Credits, and after a NAME registered for real (not a rehearsal).
+- **BUY CREDITS** (the Shop header's Credits, the lobby's Credits): the host's own dialog where this session can
+  buy there (`credits.canBuy`, asked once per account, so the press itself knows): any signed-in account, also while
+  the node has card purchases paused, which the dialog then says. Elsewhere the lobby's opens the credits page of the
+  site in a new tab (`useBuyCredits`, `openCreditsPage`) and the Shop header's is no button. The mock host cannot buy,
+  so `?mock=1` opens the page.
   The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
 - **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
   (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the

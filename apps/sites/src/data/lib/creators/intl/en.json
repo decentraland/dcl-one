@@ -961,7 +961,9 @@
       "vrm_export": "Allow VRM export",
       "vrm_export_hint": "When on, collectors can export their avatar with this wearable as a VRM file for other platforms.",
       "outline": "Outline compatible",
-      "outline_hint": "When on, the avatar outline effect is drawn around this wearable."
+      "outline_hint": "When on, the avatar outline effect is drawn around this wearable.",
+      "vertex_colors": "Vertex colors",
+      "vertex_colors_hint": "When on, the colors painted on the model's vertices tint its textures. Turn it off if the wearable looks darker here than in your 3D tool."
     },
     "danger": {
       "delete": "Delete item"

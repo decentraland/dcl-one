@@ -778,6 +778,8 @@ async fn a_changes_submission_requests_the_items_whose_content_differs_from_the_
     );
     let h1 = local_hash(&node.pool, items[1]).await;
     copy_holds(&node.pool, &contract, &[(1, &h1)]).await;
+    // The route stamped its request with the database's clock, which a slow run moves past this one.
+    set_clock(Utc::now() + Duration::minutes(1));
     collection_curation(&node.pool, id, "approved").await;
     advance(Duration::minutes(1));
     assert_eq!(
