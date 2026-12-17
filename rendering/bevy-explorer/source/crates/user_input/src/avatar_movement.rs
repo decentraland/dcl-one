@@ -693,10 +693,10 @@ pub fn apply_impulses(
         }
 
         add_sent(&mut info.0.legacy_impulse, impulse.0.vector);
-        add_sent(&mut info.0.physics_impulse, impulse.0.physics_vector);
+        add_sent(&mut info.0.physics_impulse, impulse.0.vector_2);
         add(
             &mut info.0.external_velocity,
-            finite_push(impulse.0.vector) + finite_push(impulse.0.physics_vector),
+            finite_push(impulse.0.vector) + finite_push(impulse.0.vector_2),
         );
     }
 
@@ -708,10 +708,10 @@ pub fn apply_impulses(
         }
 
         add_sent(&mut info.0.legacy_force, force.0.vector);
-        add_sent(&mut info.0.physics_force, force.0.physics_vector);
+        add_sent(&mut info.0.physics_force, force.0.vector_2);
         add(
             &mut info.0.external_velocity,
-            (finite_push(force.0.vector) + finite_push(force.0.physics_vector)) * time.delta_secs(),
+            (finite_push(force.0.vector) + finite_push(force.0.vector_2)) * time.delta_secs(),
         );
     }
 }

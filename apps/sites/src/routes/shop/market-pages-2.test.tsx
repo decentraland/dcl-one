@@ -9,7 +9,7 @@ import { DEFAULT_LIST_ID, fetchListPicks, getList } from "@shop/market/lib/favor
 import { fetchCatalogByIds } from "@shop/market/lib/catalog";
 import { rarityMedia } from "@shop/discovery/lib/rarity";
 import { createFavoritesStore } from "@/features/shop/market/store/favorites";
-import { fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
+import { fakeShop, fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -179,6 +179,91 @@ describe("My favorites", () => {
     expect(JSON.parse(localStorage.getItem("shop-favorites")!)).toHaveProperty(`${BOOK.collection}-7`);
     store.toggle(item);
     expect(store.getState().items).toEqual({});
+  });
+
+  describe("a change the service refuses late", () => {
+    const item = { id: "x", key: `${BOOK.collection}-7`, name: "Jacket", thumbnail: "", contractAddress: BOOK.collection, itemId: "7", rarity: "rare", category: "wearable", chainId: 137, creator: BOOK.creator, isOnSale: true, available: 1, priceCredits: 5 };
+    /** A signed-in store, its list answering `listed`, and each press held until it is refused. */
+    async function held(listed: string[]) {
+      const refusals: (() => void)[] = [];
+      const service = { listed };
+      const list: FakeRoute = { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: () => ({ body: { ok: true, data: { results: service.listed.map((itemId) => ({ itemId, createdAt: 1 })), total: service.listed.length } } }) };
+      const pick: FakeRoute = { method: "POST", path: /^\/v1\/picks\/[^/]+$/, reply: () => new Promise<FakeReply>((resolve) => refusals.push(() => resolve({ status: 503, body: { ok: false } }))) };
+      const { client } = fakeShop([list, catalog, pick]);
+      const store = createFavoritesStore(() => client);
+      const ready = () => waitFor(() => expect(store.getState().status).toBe("ready"));
+      store.reloadFor(BOOK.buyer);
+      await ready();
+      const press = async () => {
+        const sent = refusals.length;
+        const answer = store.toggle(item)!;
+        await waitFor(() => expect(refusals).toHaveLength(sent + 1));
+        return { answer, refuse: refusals[sent]! };
+      };
+      return { store, service, ready, press, saved: () => store.isFavorite(item.key) };
+    }
+
+    it.each([
+      ["a save", [], true],
+      ["a removal", [item.key], false],
+    ] as const)("takes %s back when the list wasn't read since", async (_, listed, wanted) => {
+      const h = await held([...listed]);
+      const { answer, refuse } = await h.press();
+      expect(h.saved()).toBe(wanted);
+      refuse();
+      await expect(answer).resolves.toBe(false);
+      expect(h.saved()).toBe(!wanted);
+    });
+
+    it.each([
+      ["a save, the list now with it", [], [item.key]],
+      ["a save, the list still without it", [], []],
+      ["a removal, the list now without it", [item.key], []],
+      ["a removal, the list still with it", [item.key], [item.key]],
+    ] as const)("says it was refused, and leaves the list read since as it came: %s", async (_, before, after) => {
+      const h = await held([...before]);
+      const { answer, refuse } = await h.press();
+      h.service.listed = [...after];
+      h.store.retry();
+      await h.ready();
+      refuse();
+      await expect(answer).resolves.toBe(false);
+      expect(h.saved()).toBe(after.length > 0);
+    });
+
+    it("goes back to what the list says when it was pressed while the list loaded", async () => {
+      const h = await held([item.key]);
+      h.store.retry();
+      const { answer, refuse } = await h.press();
+      await h.ready();
+      refuse();
+      await expect(answer).resolves.toBe(false);
+      expect(h.saved()).toBe(true);
+    });
+
+    it("leaves a later press of the same heart alone", async () => {
+      const h = await held([]);
+      const first = await h.press();
+      const second = await h.press();
+      expect(h.saved()).toBe(false);
+      first.refuse();
+      await expect(first.answer).resolves.toBe(true);
+      expect(h.saved()).toBe(false);
+      second.refuse();
+      await expect(second.answer).resolves.toBe(false);
+    });
+
+    it("says nothing to the same account signed in again", async () => {
+      const h = await held([]);
+      const { answer, refuse } = await h.press();
+      h.store.reloadFor(null);
+      h.service.listed = [item.key];
+      h.store.reloadFor(BOOK.buyer);
+      await h.ready();
+      refuse();
+      await expect(answer).resolves.toBe(true);
+      expect(h.saved()).toBe(true);
+    });
   });
 });
 

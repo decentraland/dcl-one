@@ -261,6 +261,17 @@ describe("/jump/places loader", () => {
       });
     });
 
+    describe("and its player count is unknown", () => {
+      beforeEach(async () => {
+        server.loadJumpPlace.mockResolvedValue({ ...placeRow, user_count: null });
+        data = await placesLoader(args("/jump/places?position=10,20"));
+      });
+
+      it("should show no player badge, never 0", () => {
+        expect(data.card.badge).toBeUndefined();
+      });
+    });
+
     describe("and the deployer lookup fails", () => {
       beforeEach(async () => {
         server.loadParcelCreator.mockRejectedValue(new Error("down"));
@@ -436,7 +447,29 @@ describe("/jump/events loader", () => {
         data = await eventsLoader(args(`/jump/events?id=${EVENT_ID}`));
       });
 
-      it("should fall back to no occupancy", () => {
+      it("should fall back to an unknown occupancy, never 0", () => {
+        expect(data.card.badge).toEqual({ kind: "live", count: null });
+      });
+    });
+
+    describe("and its scene's count is unknown", () => {
+      beforeEach(async () => {
+        server.loadJumpPlace.mockResolvedValue({ ...placeRow, user_count: null });
+        data = await eventsLoader(args("/jump/events?position=5,-3"));
+      });
+
+      it("should show LIVE without a number", () => {
+        expect(data.card.badge).toEqual({ kind: "live", count: null });
+      });
+    });
+
+    describe("and its scene is known to be empty", () => {
+      beforeEach(async () => {
+        server.loadJumpPlace.mockResolvedValue({ ...placeRow, user_count: 0 });
+        data = await eventsLoader(args("/jump/events?position=5,-3"));
+      });
+
+      it("should show 0", () => {
         expect(data.card.badge).toEqual({ kind: "live", count: 0 });
       });
     });

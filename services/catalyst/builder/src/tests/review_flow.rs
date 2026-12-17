@@ -1138,7 +1138,8 @@ async fn the_timeline_reads_for_its_owner_manager_and_committee_and_is_absent_to
 
 /// While the third-party registry can't be read, nobody is known to manage a
 /// third-party collection: a stranger asking for its timeline gets what an
-/// absent collection gets and the committee still reads it.
+/// absent collection gets, its manager too, and the committee still reads it
+/// once it was submitted for review.
 #[tokio::test]
 async fn a_stranger_cannot_tell_a_third_party_timeline_from_an_absent_one_while_the_registry_is_down()
  {
@@ -1172,6 +1173,8 @@ async fn a_stranger_cannot_tell_a_third_party_timeline_from_an_absent_one_while_
         }
         statuses
     };
+    assert_eq!(answers(id).await, [404, 404, 200], "never submitted");
+    item_curation_at(&node.pool, id, "pending", "2025-06-01").await;
     assert_eq!(answers(id).await, [404, 200, 200]);
     registry.fail(true);
     node.state.third_parties.outdate();
@@ -1831,7 +1834,8 @@ async fn the_committee_filters_by_each_collections_newest_curation() {
 
 /// A standard collection of the owner's named `name`, created at `created`
 /// (`YYYY-MM-DD`); on chain when `chain` is `Some((approved, reviewed))`,
-/// `reviewed` meaning the chain touched it after its creation.
+/// `reviewed` meaning the chain touched it after its creation, with one
+/// minted item.
 async fn listed_collection(
     pool: &PgPool,
     name: &str,
@@ -1863,6 +1867,16 @@ async fn listed_collection(
         .bind(address(OWNER_KEY))
         .bind(approved)
         .bind(if reviewed { 2_i64 } else { 1 })
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO builder.items (id, collection_id, eth_address, name, type, blockchain_item_id, created_at, updated_at) \
+             VALUES (gen_random_uuid(), $1, $2, 'Minted', 'wearable', '0', $3::date, $3::date)",
+        )
+        .bind(id)
+        .bind(address(OWNER_KEY))
+        .bind(created)
         .execute(pool)
         .await
         .unwrap();
@@ -2054,8 +2068,8 @@ async fn the_committee_sorts_the_most_relevant_collections_first() {
             "Under review",
             "Approved",
             "Rejected",
-            "Draft"
-        ]
+        ],
+        "a draft is never listed"
     );
 }
 

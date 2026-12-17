@@ -258,3 +258,24 @@ describe("the notifications panel when the window crosses 768px while it is open
     60_000,
   );
 });
+
+describe("managing the latest notifications", () => {
+  it.each([320, 390, 1440])("keeps the last row reachable and supports read actions at %ipx", async (width) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 780, deviceScaleFactor: 1, mobile: false });
+    await page.load();
+    await page.evaluate("(location.hash = 'long', location.reload(), true)");
+    await page.until('document.querySelectorAll("dialog li").length === 50');
+    const one = 'dialog li button[aria-label^="Mark as read"]';
+    await page.press(await page.center(one));
+    await page.until('document.querySelectorAll("dialog li[data-unread]").length === 33');
+    expect(await page.evaluate(`(() => {
+      const area = document.querySelector('dialog [role="region"]');
+      area.scrollTop = area.scrollHeight;
+      return area.scrollWidth <= area.clientWidth &&
+        area.querySelector("li:last-child").getBoundingClientRect().bottom <= area.getBoundingClientRect().bottom + 1;
+    })()`)).toBe(true);
+    await page.press(await page.center("dialog header button:not([aria-label])"));
+    await page.until('document.querySelector("dialog[open]") && !document.querySelector("dialog li[data-unread]")');
+    expect(await page.evaluate('document.querySelectorAll("dialog li").length')).toBe(50);
+  }, 60_000);
+});

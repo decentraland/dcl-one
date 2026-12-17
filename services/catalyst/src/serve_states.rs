@@ -4,7 +4,9 @@ use crate::social::{
     self, badges, communities, media, messaging, notifications, profile_images, rpc as social_rpc,
 };
 use crate::{
-    comms, config::Config, content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
+    comms,
+    config::{Config, FleetRequirement},
+    content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
 };
 use anyhow::Context;
 use std::{sync::Arc, time::Duration};
@@ -48,6 +50,22 @@ pub(super) async fn ops_states(
         },
         sources.eip1654.clone(),
     ));
+    let writer = credits.settings.writes_enabled;
+    config.node.check_fleet_requirement(
+        FleetRequirement::CreditsRevocation,
+        writer && credits.revoker.is_some(),
+    )?;
+    config
+        .node
+        .check_usage_mode(credits.settings.usage.is_configured(), writer)?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::CreditsAlerts,
+        writer && credits.settings.alerts_slack_webhook.is_some(),
+    )?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::ShopActivity,
+        writer && config.shop.shop_slack_mode == "live" && credits.settings.activity.is_some(),
+    )?;
     // Before the jobs, so the first settlement is reported too.
     if let Some(analytics) = sources.analytics {
         credits.attach_revenue_events(Arc::new(super::adapters::CreditsRevenueEvents::new(
@@ -55,7 +73,6 @@ pub(super) async fn ops_states(
         )));
     }
     credits.spawn_jobs(jobs).await;
-    shop::credits::goals::spawn_job(&credits, jobs);
 
     let rpc = ops::rpc::State::new(
         ops::rpc::Settings::parse(
@@ -578,10 +595,11 @@ pub(super) async fn comms_states(
         .statistics
         .population()
         .set_genesis_realm(&worlds::node_realm_name(config));
-    // Social reads the union of Pulse islands and World presence from events and recovery.
+    // Social's online status (`archipelago.feed.topology`) and the public World routes
+    // and the Worlds status read that same view.
     gatekeeper
         .presence
-        .attach_topology(archipelago.feed.topology.clone());
+        .attach_population(archipelago.statistics.population());
     if primary && config.node.connector_role_leased {
         // No term is open until this process takes the role's lease.
         archipelago.restart.close_term();

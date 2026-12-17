@@ -139,10 +139,8 @@ pub struct EventRecord {
     #[serde(serialize_with = "json_date::serialize_opt")]
     pub deleted_at: Option<DateTime<Utc>>,
     pub deleted_reason: Option<String>,
-    /// dcl-one's own column; the `/api` answers drop it (upstream's record
-    /// never had it), the `/v1` ones keep it. The contract types it
-    /// `string | null` optional, as the web fixtures write it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Original world place identifier retained by the import for rollback.
+    /// Later edits leave it unchanged. New events return null.
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub previous_place_id: Option<String>,
     /// Present when `with_connected_users` was asked
@@ -155,13 +153,6 @@ pub struct EventRecord {
 }
 
 impl EventRecord {
-    /// The record as upstream's `/api` routes answered it: no
-    /// `previous_place_id`.
-    pub fn api_shape(mut self) -> Self {
-        self.previous_place_id = None;
-        self
-    }
-
     /// `contact`/`details` revealed, as `toPublic` does for the owner and for
     /// the admin bearer's `adminServiceProfile(event.user)`.
     fn reveal_private(&mut self, raw: &Value) {

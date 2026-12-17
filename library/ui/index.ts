@@ -76,6 +76,11 @@ export * from './components/CommunityCard/CommunityCard'
 export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'
+export {
+  EventBanner,
+  type EventBannerPagination,
+  type EventBannerProps
+} from './components/EventBanner/EventBanner'
 export * from './components/ButtonDownload/ButtonDownload'
 export * from './components/JumpInCTA/JumpInCTA'
 export * from './components/NavCreditsBalance/NavCreditsBalance'
@@ -87,6 +92,12 @@ export * from './components/BlogBanner/BlogBanner'
 export * from './components/CampaignBanner/CampaignBanner'
 export * from './components/BlogCard/BlogCard'
 export * from './components/PlaceCard/PlaceCard'
+export {
+  EventDetailPanel,
+  type EventDetailPanelAction,
+  type EventDetailPanelDate,
+  type EventDetailPanelProps
+} from './components/EventDetailPanel/EventDetailPanel'
 export {
   PlaceDetailPanel,
   type PlaceDetailPanelProps
@@ -188,7 +199,7 @@ export { ColorPicker } from './components/ColorPicker/ColorPicker'
 export type { ColorPickerProps } from './components/ColorPicker/ColorPicker'
 export { AnchoredMenu, anchoredMenuPosition } from './components/ContextMenu/AnchoredMenu'
 export type { AnchoredMenuProps } from './components/ContextMenu/AnchoredMenu'
-export { ContextMenu, Submenu } from './components/ContextMenu/ContextMenu'
+export { ContextMenu, Submenu, focusMenu } from './components/ContextMenu/ContextMenu'
 export type {
   ContextMenuItem,
   ContextMenuProps,
@@ -224,8 +235,14 @@ export { MaskIcon } from './components/MaskIcon/MaskIcon'
 export type { MaskIconProps } from './components/MaskIcon/MaskIcon'
 export { MenuDivider, MenuList, MenuPanel, MenuRow } from './components/MenuPanel/MenuPanel'
 export type { MenuPanelProps, MenuRowProps } from './components/MenuPanel/MenuPanel'
+export { CalendarDate } from './components/CalendarDate/CalendarDate'
+export type { CalendarDateProps } from './components/CalendarDate/CalendarDate'
 export { OptionMenu } from './components/OptionMenu/OptionMenu'
-export type { OptionMenuProps, OptionSection } from './components/OptionMenu/OptionMenu'
+export type {
+  OptionMenuProps,
+  OptionSection,
+  OptionToggleSection
+} from './components/OptionMenu/OptionMenu'
 export { PagedRail } from './components/PagedRail/PagedRail'
 export type { PagedRailProps } from './components/PagedRail/PagedRail'
 export { Pager } from './components/Pager/Pager'
