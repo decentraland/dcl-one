@@ -126,18 +126,26 @@ impl PlacesComponent {
 
     /// Candidate keys are selected before joining deployments and validating
     /// parcels. UUID probes use the identity primary key; favorites use the
-    /// signed viewer's membership keys, never all active scene identities.
+    /// signed viewer's membership keys. Named place lookups use the world
+    /// key before applying the scene and parent visibility checks.
     pub(super) fn scene_list_source(
         &self,
         f: &super::PlaceListFilters,
         scenes: &[String],
     ) -> super::ListSource {
         use super::query::Bind;
-        if f.only_worlds || (!f.viewer_favorites_only && scenes.is_empty()) {
+        let named = f.places_table && !f.names.is_empty();
+        if f.only_worlds || (!named && !f.viewer_favorites_only && scenes.is_empty()) {
             return super::ListSource::catalogue();
         }
         let mut binds = vec![Bind::Text(self.content_public_url.clone())];
         let mut predicates = Vec::new();
+        if named {
+            binds.push(Bind::TextArray(
+                f.names.iter().map(|name| name.to_lowercase()).collect(),
+            ));
+            predicates.push(format!("p.world_name = ANY(${})", binds.len()));
+        }
         if !scenes.is_empty() {
             binds.push(Bind::UuidArray(
                 scenes
@@ -531,6 +539,20 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{page}");
         assert_eq!(page["total"], 2);
         assert_eq!(page["data"].as_array().unwrap().len(), 1);
+        // The place list exposes the same identities as the scenes endpoint.
+        // A non-base parcel selects its scene, even in a multi-scene world.
+        let named = format!("/api/places?names={}", world.to_uppercase());
+        let (status, scenes) = get(&app, &named).await;
+        assert_eq!(status, StatusCode::OK, "{scenes}");
+        assert_eq!(scenes["total"], 2, "{scenes}");
+        let (_, parcel) = get(&app, &format!("{named}&positions=1,0")).await;
+        assert_eq!(parcel["total"], 1);
+        assert_eq!(parcel["data"][0]["id"], first);
+        let (_, missing) = get(&app, &format!("{named}&positions=99,99")).await;
+        assert_eq!(missing["total"], 0);
+        let (_, offset) = get(&app, &format!("{named}&offset=3")).await;
+        assert_eq!(offset["total"], 2);
+        assert_eq!(offset["data"], json!([]));
         // No population is attached: the headcount is unknown, `null` and never 0.
         assert!(page["data"][0]["user_count"].is_null(), "{page}");
         // Attached and empty: the scenes are known to hold nobody.
@@ -793,6 +815,9 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        let (status, hidden) = get(&app, &format!("/api/places?names={mirrored}")).await;
+        assert_eq!(status, StatusCode::OK, "{hidden}");
+        assert_eq!(hidden["total"], 0);
         let (_, hidden_status) = signed(
             &app,
             "POST",
