@@ -3,6 +3,7 @@ import "@/features/shop/test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
@@ -77,6 +78,30 @@ const nfts = (rows = OWNED_WEARABLES): FakeRoute => ({
     return { body: { data, total: data.length } };
   },
 });
+/** Tokens as a list of bids reads them, by id. */
+const tokensById = (rows: ReturnType<typeof nftRow>[]): FakeRoute => ({
+  method: "GET",
+  path: /^\/v1\/nfts$/,
+  reply: ({ url }) => {
+    const data = rows.filter((r) => url.searchParams.getAll("id").includes(`${r.nft.contractAddress.toLowerCase()}-${r.nft.tokenId}`));
+    return { body: { data, total: data.length } };
+  },
+});
+/** The profiles read answers with these names, for one test. */
+function profilesNamed(names: Record<string, string>) {
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (!String(url).includes("/profiles")) return before(url, init);
+    const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+    return new Response(JSON.stringify(ids.filter((id) => names[id]).map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: names[id], hasClaimedName: true, avatar: {} }] }))));
+  }) as typeof fetch;
+  onTestFinished(() => {
+    globalThis.fetch = before;
+    localStorage.clear();
+    invalidateShopQueries();
+  });
+}
+
 /** Send offer, which says the amount once there is one. */
 const SEND = /^(Send offer|Offer [\d.,]+ MANA)$/;
 /** One token as the API reads it: an owner's own lookup finds it only for that owner. */
@@ -336,24 +361,85 @@ describe("My items", () => {
 
   it("bids: received ones can be reviewed or archived locally; made ones cancelled", async () => {
     const wallet = fakeWallet();
-    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address }));
-    const received = RECEIVED_BIDS.map((b) => ({ ...b, seller: wallet.address }));
+    const [bidder, seller] = [`0x${"6b".repeat(20)}`, `0x${"7c".repeat(20)}`];
+    profilesNamed({ [bidder]: "Ada", [seller]: "Bo" });
+    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address, seller }));
+    const received = RECEIVED_BIDS.map((b) => ({ ...b, seller: wallet.address, bidder }));
     mountShop({
       path: "/shop/my-items?section=bids",
       who: "web3",
       wallet,
       routes: [
         importable(0),
+        tokensById([nftRow({ tokenId: RECEIVED_BIDS[0]!.tokenId!, name: "Neon Jacket", contract: RECEIVED_BIDS[0]!.contractAddress })]),
         { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => ({ body: { ok: true, data: { results: url.searchParams.get("bidder") ? made : received, total: 2, page: 0, pages: 1, limit: 1000 } } }) },
       ],
     });
     const rows = await screen.findAllByTestId("shop-bid-row");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]!).getByText("8")).toBeInTheDocument();
+    // What it is on and who it is from, each a link.
+    expect(await within(rows[0]!).findByRole("link", { name: "Neon Jacket" })).toHaveAttribute("href", `/shop/token/${RECEIVED_BIDS[0]!.contractAddress}/${RECEIVED_BIDS[0]!.tokenId}`);
+    expect(await within(rows[0]!).findByRole("link", { name: "Ada" })).toBeInTheDocument();
+    expect(within(rows[0]!).getByRole("link", { name: "Review" })).toHaveAttribute("href", `/shop/token/${RECEIVED_BIDS[0]!.contractAddress}/${RECEIVED_BIDS[0]!.tokenId}/bids`);
     fireEvent.click(within(rows[0]!).getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(screen.getAllByTestId("shop-bid-row")).toHaveLength(1));
     fireEvent.click(screen.getByRole("tab", { name: "Made" }));
     expect(await screen.findByRole("button", { name: "Cancel bid" })).toBeInTheDocument();
+    expect(await within(screen.getByTestId("shop-bid-row")).findByRole("link", { name: "Bo" })).toBeInTheDocument();
+    // A token the server doesn't know keeps its number.
+    expect(await within(screen.getByTestId("shop-bid-row")).findByRole("link", { name: "Token #77" })).toBeInTheDocument();
+  });
+});
+
+describe("bids on the same contract and number of two chains", () => {
+  it("never shows one's item for the other while its own is read", async () => {
+    const wallet = fakeWallet();
+    const contract = RECEIVED_BIDS[0]!.contractAddress;
+    const polygon = nftRow({ tokenId: "123", name: "On Polygon", contract, chainId: 137 });
+    polygon.nft.image = "https://images.test/polygon.png";
+    const ethereum = nftRow({ tokenId: "123", name: "On Ethereum", contract, chainId: 1 });
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    let reads = 0;
+    mountShop({
+      path: "/shop/my-items?section=bids",
+      who: "web3",
+      wallet,
+      routes: [
+        importable(0),
+        {
+          method: "GET",
+          path: /^\/v1\/nfts$/,
+          reply: async () => {
+            if (++reads > 1) await held;
+            // The id says no chain: both come back.
+            return { body: { data: [polygon, ethereum], total: 2 } };
+          },
+        },
+        {
+          method: "GET",
+          path: /^\/v1\/bids$/,
+          reply: ({ url }) => {
+            const bid = url.searchParams.get("bidder")
+              ? { ...MADE_BIDS[0]!, bidder: wallet.address, contractAddress: contract, tokenId: "123", chainId: 1, network: "ETHEREUM" }
+              : { ...RECEIVED_BIDS[0]!, seller: wallet.address, tokenId: "123" };
+            return { body: { ok: true, data: { results: [bid], total: 1, page: 0, pages: 1, limit: 1000 } } };
+          },
+        },
+      ],
+    });
+    expect(await screen.findByRole("link", { name: "On Polygon" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Made" }));
+    const made = await screen.findByTestId("shop-bid-row");
+    await waitFor(() => expect(reads).toBe(2));
+    expect(made).not.toHaveTextContent("On Polygon");
+    expect(made.querySelector('img[src*="polygon.png"]')).toBeNull();
+    release();
+    expect(await screen.findByRole("link", { name: "On Ethereum" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Received" }));
+    expect(await screen.findByRole("link", { name: "On Polygon" })).toBeInTheDocument();
+    expect(screen.queryByText("On Ethereum")).toBeNull();
   });
 });
 
@@ -1383,6 +1469,31 @@ describe("Accept a bid", () => {
     expect(await within(confirm).findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
     await waitFor(() => expect(reads()).toBe(before + 1));
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+  });
+
+  it.each([
+    ["by name", "Ada", "Ada"],
+    // A right-to-left override and a piece of another address: it stays inside its own element.
+    ["by a name that turns the text around", "\u202eAda 0xbad", "\u202eAda 0xbad"],
+    ["by address without a name", null, "0x5a5a…5a5a"],
+  ])("says who gets the token %s, and their whole address apart from it", async (_, name, shown) => {
+    const bidder = `0x${"5a".repeat(20)}`;
+    profilesNamed(name ? { [bidder]: name } : {});
+    const { row } = await offersWith({ bidder });
+    // The table's own cell: the face and the name, as a link to their page.
+    const from = within(row).getByTestId("shop-token-bid");
+    await waitFor(() => expect(from.lastElementChild?.textContent).toBe(shown));
+    expect(from).toHaveAttribute("href", `/shop/accounts/${bidder}`);
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const address = within(confirm).getByTestId("shop-accept-bidder");
+    expect(address.textContent).toBe(bidder);
+    expect(address).toHaveAttribute("dir", "ltr");
+    const who = within(confirm).getByTitle(bidder);
+    expect([who.tagName, who.textContent]).toEqual(["BDI", shown]);
+    expect(address).not.toContainElement(who);
+    // The rest of the warning is outside the name's element.
+    expect([who.previousSibling?.textContent, who.nextSibling?.textContent].join("|")).toBe(" goes to | and you receive the MANA. This cannot be undone.");
   });
 
   it("says nothing of an approval for a legacy offer, which needs none", async () => {

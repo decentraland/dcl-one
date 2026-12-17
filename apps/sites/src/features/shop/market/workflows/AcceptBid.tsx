@@ -17,12 +17,13 @@ import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
+import { AccountCell, AccountName } from "../../components/AccountName";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { acceptablePrice, acceptBid, bidPrice, cancelBid, isBidExpired, isBidTrade, OfferClosedError, OfferMismatchError } from "../purchase/bids";
-import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
+import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { ConfirmValueModal, distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
 import emptyBids from "./empty-bids.png";
@@ -75,7 +76,14 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
               You are about to accept a bid on <b>{token.name}</b> for <ManaAmount wei={price} network={network} />.
             </p>
             <p className="shop-ta-confirm__hint">
-              {token.name} goes to {shortAddr(bid.bidder)} and you receive the MANA. This cannot be undone.
+              {token.name} goes to <AccountName address={bid.bidder} /> and you receive the MANA. This cannot be undone.
+            </p>
+            {/* Anyone can pick a name, so who gets the token is also said by their whole address, on a line no name can change. */}
+            <p className="shop-ta-confirm__hint">
+              Buyer&apos;s address:{" "}
+              <span className="shop-ta-confirm__address" dir="ltr" data-testid="shop-accept-bidder">
+                {bid.bidder}
+              </span>
             </p>
             {token.isOnSale ? <p className="shop-ta-confirm__hint">Your open listing for this item stops working once it is sold.</p> : null}
             {token.openRentalId ? <p className="shop-ta-confirm__hint">This LAND has an open rental listing; accepting ends it.</p> : null}
@@ -225,11 +233,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
     {
       id: "from",
       header: "From",
-      cell: (bid) => (
-        <Link className="shop-bids__from" to={shopPath("account", { address: bid.bidder })} title={bid.bidder} data-testid="shop-token-bid">
-          {isMine(bid) ? "You" : shortAddr(bid.bidder)}
-        </Link>
-      ),
+      cell: (bid) => <AccountCell address={bid.bidder} you={isMine(bid)} testId="shop-token-bid" />,
       rowHeader: true,
     },
     // A phone keeps who offers and how much.

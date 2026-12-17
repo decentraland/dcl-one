@@ -1,0 +1,219 @@
+/* Figma offers-row with the item in front. The list is its own container: beside My Items' filters it is far narrower than
+   the window. */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+  container-type: inline-size;
+}
+
+.header,
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.1fr) 208px;
+  align-items: center;
+  column-gap: var(--dcl-space-16);
+}
+
+/* table-header-cell: label/xs-caps in text/secondary, over the rows' columns. */
+.header {
+  padding: var(--dcl-space-8) var(--dcl-space-16) 0 var(--dcl-space-8);
+  font-size: var(--dcl-font-size-label-xs-caps);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--dcl-text-secondary);
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  box-sizing: border-box;
+  padding: var(--dcl-space-8) var(--dcl-space-16) var(--dcl-space-8) var(--dcl-space-8);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-40);
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-12);
+  min-width: 0;
+}
+
+.thumb {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: var(--dcl-radius-sm);
+  background-color: var(--dcl-transparencies-white-10);
+  overflow: hidden;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.detail {
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
+  font-weight: 400;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md-strong);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name:hover {
+  text-decoration: underline;
+}
+
+.name:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+  border-radius: var(--dcl-radius-xs, 6px);
+}
+
+.placeholder {
+  width: 60%;
+  height: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-sm);
+}
+
+.account,
+.price {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  min-width: 0;
+}
+
+/* A long figure takes another line: it never runs over the next column nor loses a digit. */
+.price span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.cardOnly {
+  display: none;
+}
+
+.expires {
+  color: var(--dcl-text-secondary);
+  font-weight: 400;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--dcl-space-8);
+}
+
+.status {
+  grid-column: 1 / -1;
+  padding: var(--dcl-space-8) 0 0 var(--dcl-space-8);
+  font-weight: 400;
+}
+
+.status:empty {
+  display: none;
+}
+
+/* A card: the item and the price, who it is from and until when, and the actions across it. */
+@container (max-width: 800px) {
+  .header {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .row {
+    grid-template-areas:
+      'item item price'
+      'account expires expires'
+      'actions actions actions';
+    grid-template-columns: minmax(0, 1fr) auto fit-content(50%);
+    row-gap: var(--dcl-space-12);
+    padding: var(--dcl-space-12);
+  }
+
+  .item {
+    grid-area: item;
+  }
+
+  .price {
+    grid-area: price;
+    justify-content: flex-end;
+  }
+
+  .account {
+    grid-area: account;
+  }
+
+  .expires {
+    grid-area: expires;
+    text-align: end;
+  }
+
+  .actions {
+    grid-area: actions;
+  }
+
+  .status {
+    padding: 0;
+  }
+
+  .cardOnly {
+    display: inline;
+    color: var(--dcl-text-secondary);
+    font-weight: 400;
+  }
+}
+
+/* A phone's card: its actions share the width. */
+@container (max-width: 480px) {
+  .actions > * {
+    flex: 1;
+  }
+}
