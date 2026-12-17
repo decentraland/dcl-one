@@ -255,6 +255,7 @@ fn hover_text(
             normal: None,
             face: None,
             ty: PointerTargetType::World,
+            screen_space: false,
         };
         process(cand.entity, ActionCandidateMode::Proximity, &synthetic);
     }
@@ -394,6 +395,7 @@ mod test {
             normal: None,
             face: None,
             ty: PointerTargetType::World,
+            screen_space: false,
         }
     }
 

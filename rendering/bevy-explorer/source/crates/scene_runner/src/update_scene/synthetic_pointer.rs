@@ -223,6 +223,7 @@ mod tests {
             normal: None,
             face: None,
             ty: PointerTargetType::World,
+            screen_space: false,
         }
     }
     #[test]

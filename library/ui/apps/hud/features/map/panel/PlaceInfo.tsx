@@ -24,11 +24,13 @@ import type { PlaceView } from '@explorer-core/features/map/navmap'
 import { eventSchedule, eventShareLinks, placeShareLinks } from '@explorer-core/features/map/shareLinks'
 import tipIcon from '../../../assets/donate/tip.png'
 import { useDonate } from '../../donate/useDonate'
+import { forgetPlaceVotes } from '../../places/PlaceActions'
 import { CAT_ICONS, PANEL_ART } from '../mapArt'
-import { ShareMenu, useShareMenu } from './ShareMenu'
+import { ShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
+import { pressedWith, releasePointerFocus, useMenuOpener } from '../../../lib/pressedWith'
 import styles from './MapPanel.module.css'
-import { MaskIcon } from '@dcl/one-ui'
+import { Button, CardActionButton, MaskIcon } from '@dcl/one-ui'
 
 type Tab = 'overview' | 'photos' | 'events'
 
@@ -47,15 +49,13 @@ function ActionButton({ label, on, icon, iconOn, disabled, size, flipped, onClic
   onClick: () => void
 }): React.JSX.Element {
   return (
-    <button type="button" className={`${styles.action} ${on ? styles.actionOn : ''}`.trim()} aria-label={label} aria-pressed={on} disabled={disabled} onClick={onClick}>
-      <MaskIcon className={flipped && on ? styles.flipped : undefined} src={on && iconOn != null ? iconOn : icon} size={size} />
-    </button>
+    <CardActionButton className={`${styles.action} ${on ? styles.actionOn : ''}`.trim()} aria-label={label} aria-pressed={on} disabled={disabled} onClick={onClick} icon={<MaskIcon className={flipped && on ? styles.flipped : undefined} src={on && iconOn != null ? iconOn : icon} size={size} />} />
   )
 }
 
-function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; placeUsers: number; referrer: string | undefined; onOpen: () => void }): React.JSX.Element {
+function EventRow({ event, placeUsers, referrer, onOpen, onJumpIn }: { event: EventData; placeUsers: number | null; referrer: string | undefined; onOpen: () => void; onJumpIn: () => void }): React.JSX.Element {
   const [attending, setAttending] = useState(event.attending === true)
-  const share = useShareMenu()
+  const share = useMenuOpener()
   const reminds = useRef(0)
   const remind = (): void => {
     const run = ++reminds.current
@@ -74,8 +74,12 @@ function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; p
           <span className={styles.liveBadge}>
             <MaskIcon src={PANEL_ART.live} size={14} />
             LIVE
-            <MaskIcon src={PANEL_ART.players} size={12} />
-            {placeUsers}
+            {placeUsers != null && (
+              <>
+                <MaskIcon src={PANEL_ART.players} size={12} />
+                {placeUsers}
+              </>
+            )}
           </span>
         )}
       </span>
@@ -87,15 +91,20 @@ function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; p
           {event.total_attendees ?? 0}
         </span>
         <span className={styles.eventButtons}>
-          <button type="button" className={styles.remind} aria-pressed={attending} onClick={remind}>
-            <MaskIcon src={attending ? PANEL_ART.reminderOn : PANEL_ART.reminderOff} size={24} />
-            remind me
-          </button>
-          <span className={styles.shareAnchor}>
-            <button type="button" className={styles.eventShare} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press}>
-              <MaskIcon src={PANEL_ART.share} size={22} />
+          {event.live === true ? (
+            <button type="button" className={`${styles.remind} ${styles.eventJumpIn}`} onClick={onJumpIn}>
+              jump in
+              <MaskIcon src={PANEL_ART.jumpIn} size={20} />
             </button>
-            {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} openedWith={share.openedWith} onClose={share.close} />}
+          ) : (
+            <button type="button" className={styles.remind} aria-pressed={attending} onClick={remind}>
+              <MaskIcon src={attending ? PANEL_ART.reminderOn : PANEL_ART.reminderOff} size={24} />
+              remind me
+            </button>
+          )}
+          <span className={styles.shareAnchor}>
+            <CardActionButton className={styles.eventShare} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={22} />} />
+            {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} menu={share} />}
           </span>
         </span>
       </span>
@@ -104,7 +113,7 @@ function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; p
   )
 }
 
-function EventsTab({ place, referrer, onOpenEvent }: { place: DiscoverPlace; referrer: string | undefined; onOpenEvent: (event: EventData) => void }): React.JSX.Element {
+function EventsTab({ place, referrer, onOpenEvent, onJumpInEvent }: { place: DiscoverPlace; referrer: string | undefined; onOpenEvent: (event: EventData) => void; onJumpInEvent: (event: EventData) => void }): React.JSX.Element {
   const [events, setEvents] = useState<EventData[] | null>(null)
   useEffect(() => {
     let live = true
@@ -136,7 +145,7 @@ function EventsTab({ place, referrer, onOpenEvent }: { place: DiscoverPlace; ref
   return (
     <ul className={styles.eventList}>
       {events.map((e) => (
-        <EventRow key={e.id} event={e} placeUsers={place.user_count ?? 0} referrer={referrer} onOpen={() => onOpenEvent(e)} />
+        <EventRow key={e.id} event={e} placeUsers={place.user_count ?? null} referrer={referrer} onOpen={() => onOpenEvent(e)} onJumpIn={() => onJumpInEvent(e)} />
       ))}
     </ul>
   )
@@ -211,14 +220,16 @@ export interface PlaceInfoProps {
   onStopNavigation: () => void
   onJumpIn: () => void
   onOpenEvent: (event: EventData) => void
+  /** Travel to a live event listed on the events tab. */
+  onJumpInEvent: (event: EventData) => void
   onOpenPhoto: (photos: PlacePhoto[], index: number) => void
 }
 
-export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, onHome, onStartNavigation, onStopNavigation, onJumpIn, onOpenEvent, onOpenPhoto }: PlaceInfoProps): React.JSX.Element {
+export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, onHome, onStartNavigation, onStopNavigation, onJumpIn, onOpenEvent, onJumpInEvent, onOpenPhoto }: PlaceInfoProps): React.JSX.Element {
   const { place, origin, liveEvent } = view
   const [tab, setTab] = useState<Tab>('overview')
   const [photoCount, setPhotoCount] = useState<number | null>(null)
-  const share = useShareMenu()
+  const share = useMenuOpener()
   const [imageFailed, setImageFailed] = useState(false)
   // the latest place, for a write that lands after another has changed it
   const current = useRef(place)
@@ -245,6 +256,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
     onPlaceChange({ ...before, user_like: like === true, user_dislike: like === false })
     setPlaceLike(before.id, like)
       .then((r) => {
+        forgetPlaceVotes(before.id)
         heldVote.current = { user_like: r.user_like, user_dislike: r.user_dislike }
         if (run === votes.current) onPlaceChange({ ...current.current, ...r, like_rate: likeRateOf(r.likes, r.dislikes) })
       })
@@ -259,6 +271,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
     const run = ++favourites.current
     setPlaceFavorite(before.id, next)
       .then((r) => {
+        forgetPlaceVotes(before.id)
         heldFavourite.current = r.user_favorite
         if (run === favourites.current) onPlaceChange({ ...current.current, ...r })
       })
@@ -292,31 +305,27 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
           created by <b>{place.contact_name}</b>
         </p>
         <div className={styles.stats}>
-          <span className={styles.statsDot} />
-          <MaskIcon src={PANEL_ART.players} size={22} />
-          <span>{place.user_count ?? 0}</span>
+          {place.user_count != null && (
+            <>
+              <span className={styles.statsDot} />
+              <MaskIcon src={PANEL_ART.players} size={22} />
+              <span>{place.user_count}</span>
+            </>
+          )}
           <MaskIcon className={styles.statsLike} src={PANEL_ART.likeOutline} size={20} />
           <span>{((likeRate(place) ?? 0) * 100).toFixed(0)}%</span>
         </div>
         <div className={styles.primary}>
           {!world &&
             (navigating ? (
-              <button
-                type="button"
-                className={`${styles.primaryButton} ${styles.exitNavigation}`}
-                onClick={onStopNavigation}
-              >
+              <Button appearance="hud" size="bare" radius="md" variant="navigateExit" className={`${styles.primaryButton} ${styles.navigation}`} onClick={onStopNavigation}>
                 exit navigation
-              </button>
+              </Button>
             ) : (
-              <button
-                type="button"
-                className={`${styles.primaryButton} ${styles.startNavigation}`}
-                onClick={onStartNavigation}
-              >
+              <Button appearance="hud" size="bare" radius="md" variant="navigate" className={`${styles.primaryButton} ${styles.navigation} ${styles.startNavigation}`} onClick={onStartNavigation}>
                 <MaskIcon src={PANEL_ART.navigation} size={19} />
                 start navigation
-              </button>
+              </Button>
             ))}
           <button type="button" className={`${styles.primaryButton} ${styles.jumpIn}`} onClick={onJumpIn}>
             JUMP IN
@@ -337,20 +346,21 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
           />
           {onHome != null && <ActionButton label="Set as Home" on={isHome} icon={PANEL_ART.homeOutline} iconOn={PANEL_ART.homeSolid} size={26} onClick={onHome} />}
           {donate.visible && (
-            <button type="button" className={styles.action} aria-label="Donate" onClick={(e) => donate.open(e.detail === 0 ? 'keyboard' : 'pointer')}>
+            <button type="button" className={styles.action} aria-label="Donate" onClick={(e) => donate.open(pressedWith(e))}>
               <MaskIcon src={tipIcon} size={26} />
             </button>
           )}
           <span className={styles.shareAnchor}>
-            <button type="button" className={styles.action} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press}>
-              <MaskIcon src={PANEL_ART.share} size={24} />
-            </button>
-            {share.openedWith != null && <ShareMenu links={placeShareLinks(place, referrer)} openedWith={share.openedWith} onClose={share.close} />}
+            <CardActionButton className={styles.action} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={24} />} />
+            {share.openedWith != null && <ShareMenu links={placeShareLinks(place, referrer)} menu={share} />}
           </span>
         </div>
         <div className={styles.tabs} role="tablist">
           {(['overview', 'photos', 'events'] as const).map((t) => (
-            <button key={t} type="button" role="tab" aria-selected={tab === t} className={`${styles.tab} ${tab === t ? styles.tabOn : ''}`.trim()} onClick={() => selectTab(t)}>
+            <button key={t} type="button" role="tab" aria-selected={tab === t} className={`${styles.tab} ${tab === t ? styles.tabOn : ''}`.trim()} onClick={(e) => {
+                releasePointerFocus(e)
+                selectTab(t)
+              }}>
               {t === 'photos' && photoCount != null ? `photos (${photoCount})` : t}
             </button>
           ))}
@@ -375,23 +385,29 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
                 </p>
               </div>
             </div>
-            {categories.length > 0 && <h3 className={styles.label}>APPEARS ON</h3>}
-            <ul className={styles.tags}>
-              {categories.map((c) => (
-                <li key={c} className={styles.tag}>
-                  {APPEARS_ICONS[c.toLowerCase()] != null && <img src={APPEARS_ICONS[c.toLowerCase()]} alt="" />}
-                  {c}
-                </li>
-              ))}
-            </ul>
-            <h3 className={`${styles.label} ${styles.descriptionLabel}`}>DESCRIPTION</h3>
-            <p className={styles.description}>
-              <TextWithLinks text={description} />
-            </p>
+            <div className={styles.overviewSection}>
+              <h3 className={styles.label}>DESCRIPTION</h3>
+              <p className={styles.description}>
+                <TextWithLinks text={description} />
+              </p>
+            </div>
+            {categories.length > 0 && (
+              <div className={styles.overviewSection}>
+                <h3 className={styles.label}>APPEARS ON</h3>
+                <ul className={styles.tags}>
+                  {categories.map((c) => (
+                    <li key={c} className={styles.tag}>
+                      {APPEARS_ICONS[c.toLowerCase()] != null && <img src={APPEARS_ICONS[c.toLowerCase()]} alt="" />}
+                      {c}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
         {tab === 'photos' && <PhotosTab placeId={place.id} onCount={setPhotoCount} onOpen={onOpenPhoto} />}
-        {tab === 'events' && <EventsTab place={place} referrer={referrer} onOpenEvent={onOpenEvent} />}
+        {tab === 'events' && <EventsTab place={place} referrer={referrer} onOpenEvent={onOpenEvent} onJumpInEvent={onJumpInEvent} />}
       </div>
     </div>
   )

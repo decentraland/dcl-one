@@ -1,0 +1,381 @@
+/* The Credits page: the hero with its packs, the buyer's recent orders, the questions, and what a checkout ended on.
+   Figma: "Stock up on Credits" and its Buy Credits states (SHOP WEB DCL1). The packs, the buttons and the messages are
+   the shared library's; these rules only place them. Every one hangs off .shop-credits, this page's root. */
+
+.shop-credits {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  padding-bottom: 80px;
+  color: var(--dcl-text-primary);
+}
+
+.shop-credits p {
+  margin: 0;
+}
+
+.shop-credits__hero {
+  box-sizing: border-box;
+  padding: 96px var(--shop-gutter, 54px) 128px;
+  background: var(--dcl-transparencies-black-20);
+}
+
+.shop-credits__panel {
+  position: relative;
+}
+
+.shop-credits__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 52px;
+}
+
+.shop-credits__inner[data-hidden] {
+  visibility: hidden;
+}
+
+.shop-credits__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  text-align: center;
+}
+
+.shop-credits__title {
+  margin: 0;
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.shop-credits__sub {
+  display: inline;
+  color: var(--dcl-text-secondary);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.shop-credits__learn {
+  margin-inline-start: var(--dcl-space-8);
+  color: var(--dcl-text-link);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.shop-credits__note {
+  padding: 10px 16px;
+  border-radius: var(--dcl-radius-sm);
+  background: var(--dcl-transparencies-black-40);
+  color: var(--dcl-text-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.shop-credits__grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 352px));
+  justify-content: center;
+  gap: 24px;
+  width: 100%;
+}
+
+.shop-credits__pack {
+  display: grid;
+  cursor: pointer;
+}
+
+.shop-credits__skeleton {
+  height: 436px;
+  border-radius: var(--dcl-radius-lg);
+}
+
+.shop-credits__redirect {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 24px;
+  text-align: center;
+}
+
+@keyframes shop-credits-pulse {
+  50% {
+    transform: scale(0.88);
+    opacity: 0.7;
+  }
+}
+
+.shop-credits__logo {
+  animation: shop-credits-pulse 1.2s ease-in-out infinite;
+}
+
+.shop-credits__orders,
+.shop-credits__faq {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: calc(1480px + 2 * var(--shop-gutter, 54px));
+  margin: 56px auto 0;
+  padding: 0 var(--shop-gutter, 54px);
+}
+
+.shop-credits__orders {
+  display: grid;
+  gap: 12px;
+}
+
+.shop-credits__orders h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.shop-credits__orders ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shop-credits__orders li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 12px 24px;
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-40);
+  font-size: 14px;
+}
+
+.shop-credits__pill {
+  padding: 2px 8px;
+  border-radius: var(--dcl-radius-full);
+  background: var(--dcl-transparencies-white-10);
+  font-size: 12px;
+}
+
+.shop-credits__pill[data-status="SETTLED"] {
+  color: var(--dcl-feedback-success);
+}
+
+.shop-credits__pill[data-status="FAILED"] {
+  color: var(--dcl-feedback-error);
+}
+
+.shop-credits__pill[data-status="PENDING"],
+.shop-credits__pill[data-status="UNFINISHED"] {
+  color: var(--dcl-feedback-warning);
+}
+
+.shop-credits__link {
+  color: inherit;
+  font-size: 14px;
+}
+
+.shop-credits__faq:focus {
+  outline: none;
+}
+
+.shop-credits-faq__title {
+  margin: 0 0 var(--dcl-space-32);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.shop-credits-faq__item {
+  border-bottom: 1px solid var(--dcl-transparencies-white-10);
+}
+
+.shop-credits-faq__question {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 24px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.shop-credits-faq__question::-webkit-details-marker {
+  display: none;
+}
+
+.shop-credits-faq__question:focus-visible {
+  border-radius: var(--dcl-radius-sm);
+  outline: 2px solid var(--dcl-text-primary);
+  outline-offset: -2px;
+}
+
+.shop-credits-faq__chevron {
+  flex: none;
+  transition: transform 160ms ease;
+}
+
+.shop-credits-faq__item[open] .shop-credits-faq__chevron {
+  transform: rotate(90deg);
+}
+
+.shop-credits-faq__answer {
+  padding: 0 24px 24px;
+  color: var(--dcl-text-primary);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.shop-credits__processing,
+.shop-credits__outcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 32px;
+  box-sizing: border-box;
+  min-height: min(62vh, 620px);
+  padding: 48px 16px;
+}
+
+/* The buttons sit outside the message, which is announced: as far from it as an empty state's own. */
+.shop-credits__outcome {
+  --es-pad: 0 20px;
+  gap: 16px;
+}
+
+.shop-credits__outcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.shop-credits__processing-body {
+  display: grid;
+  gap: 8px;
+  width: min(456px, 60vw);
+  text-align: center;
+}
+
+.shop-credits__success {
+  display: grid;
+  gap: 36px;
+  width: 100%;
+  max-width: 871px;
+}
+
+/* What was added, as the design's cart card: the pack's thumbnail fills the start of a dark row. */
+.shop-credits__granted {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  overflow: hidden;
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-40);
+}
+
+.shop-credits__granted-art {
+  position: relative;
+  flex: none;
+  width: 138px;
+  height: 140px;
+  margin-right: var(--dcl-space-12);
+}
+
+.shop-credits__granted-mark {
+  flex: none;
+}
+
+.shop-credits__granted p {
+  margin: 0;
+}
+
+.shop-credits__granted strong {
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.shop-credits__granted p span {
+  font-size: 14px;
+}
+
+.shop-credits__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1100px) {
+  .shop-credits__grid {
+    grid-template-columns: repeat(2, minmax(0, 352px));
+    row-gap: 40px;
+  }
+}
+
+@media (max-width: 767px) {
+  .shop-credits {
+    padding-bottom: 56px;
+  }
+  .shop-credits__hero {
+    padding: 48px 16px 40px;
+  }
+  .shop-credits__inner {
+    gap: 32px;
+  }
+  .shop-credits__title {
+    font-size: 32px;
+  }
+  .shop-credits__grid {
+    grid-template-columns: minmax(0, 358px);
+    gap: 20px;
+  }
+  .shop-credits__skeleton {
+    height: 88px;
+  }
+  .shop-credits__orders,
+  .shop-credits__faq {
+    margin-top: 32px;
+    padding: 0 16px;
+  }
+  .shop-credits-faq__title {
+    font-size: 24px;
+  }
+  .shop-credits-faq__question {
+    gap: 16px;
+    padding: 16px 8px;
+  }
+  .shop-credits-faq__answer {
+    padding: 0 8px 16px;
+  }
+  .shop-credits__actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .shop-credits__success {
+    gap: 24px;
+  }
+  .shop-credits__granted-art {
+    width: 104px;
+    height: 106px;
+    margin-right: var(--dcl-space-4);
+  }
+  .shop-credits__granted p span {
+    display: block;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shop-credits__logo {
+    animation: none;
+  }
+  .shop-credits-faq__chevron {
+    transition: none;
+  }
+}

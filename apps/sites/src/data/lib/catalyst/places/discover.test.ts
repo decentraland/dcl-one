@@ -222,6 +222,15 @@ describe("when choosing Live Now", () => {
     });
   });
 
+  describe("and a minimum head count is set while counts are unknown", () => {
+    it("should keep a place whose count is unknown, which is not known to be under it, after the counted ones", () => {
+      const busy = destination({ id: "busy", user_count: 5 });
+      const unknown = destination({ id: "unknown", user_count: null });
+      const quiet = destination({ id: "quiet", user_count: 1 });
+      expect(selectLiveRail([unknown, quiet, busy], 2).map((row) => row.id)).toEqual(["busy", "unknown"]);
+    });
+  });
+
   describe("and a head count is negative", () => {
     it("should exclude it", () => {
       expect(selectLiveRail([destination({ user_count: -1 })])).toEqual([]);
@@ -282,8 +291,8 @@ describe("when reading Live Now's head count from the dapps-places-live-min-user
 });
 
 describe("when crediting a place", () => {
-  describe("and it has a deployer and an owner", () => {
-    it("should prefer the deployer, lowercased", () => {
+  describe("and it has a creator and an owner", () => {
+    it("should prefer the creator, lowercased", () => {
       expect(
         placeCreatorAddress({
           creator_address: "0x00000000000000000000000000000000000000BB",

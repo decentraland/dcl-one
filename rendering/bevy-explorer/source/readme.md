@@ -65,13 +65,12 @@ just wasm     # builds the wasm into deploy/web/engine/pkg, then serves react-we
 
 With Nix, `nix develop .#wasm` from the repository root replaces the two installs: the shell carries the pinned nightly with the wasm target, `just`, `wasm-pack`, `wasm-bindgen` at the `Cargo.lock` version, `wasm-opt`, node, pnpm and protoc.
 
-`just wasm` is the whole loop: `just ts-bindings` (the HUD imports the generated types), `wasm-pack build` on the pinned nightly for the engine and for the scene runtime (`crates/dcl_scene_wasm`, into `pkg-scene`), re-bundle the sandbox worker (it inlines the wasm glue, so it must be rebuilt with the wasm), a frozen pnpm install in `react-web` and in `react-web/bridge-scene`, then `pnpm run dev`.
+`just wasm` is the whole loop: `just ts-bindings` (the HUD imports the generated types), `wasm-pack build` on the pinned nightly for the engine and for the scene runtime (`crates/dcl_scene_wasm`, into `pkg-scene`), re-bundle the sandbox worker (it inlines the wasm glue, so it must be rebuilt with the wasm), a frozen pnpm install in `react-web`, `react-web/bridge-scene` and `movement-scene`, then `pnpm run dev`, which starts both scenes' live previews beside vite (`react-web/vite.config.ts`; `BRIDGE_SCENE_PREVIEW=0` leaves them to you). The page runs the bridge scene's as its system scene and the movement scene's as its default portable; builds ship both scenes' exports instead, with no switch between them.
 
 Useful URLs once the dev server is up:
 
-- `http://localhost:5173/` — real engine + live bridge-scene preview on :8100
+- `http://localhost:5173/` — real engine + the live bridge-scene preview on :8100 and movement-scene preview on :8101
 - `http://localhost:5173/?mock=1` — full HUD on a fake bridge, **no engine build needed**
-- `http://localhost:5173/?bundled=1` — engine loads the exported static bridge scene, i.e. exactly what ships
 
 Requires a WebGPU-capable browser. Deployment topology (versioned CDN base, same-origin rules, COEP service worker) is documented in [`react-web/README.md`](react-web/README.md).
 
@@ -98,7 +97,7 @@ In `nix develop .#explorer` on x86_64 Linux, skip `just setup-cef` and the expor
 just native-release --realm https://realm-provider-ea.decentraland.org/main --position 52,-52
 ```
 
-`--base-domain` retargets the backend hosts (auth, comms, places, worlds, social, ...) at another deployment's domain. `renderer-artifacts` (sdk6 adaption layer) and `builder-items` (inspector asset catalog) stay on decentraland.org — they have no other deployment:
+`--base-domain` retargets the backend hosts (auth, comms, places, worlds, social, ...) at another deployment's domain. `builder-items` (inspector asset catalog) stays on decentraland.org — it has no other deployment:
 
 ```bash
 just native-release --base-domain interconnected.online --position 0,0
@@ -119,6 +118,7 @@ Doing it by hand instead of via `just`:
 cd react-web && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
 (cd bridge-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && corepack pnpm@12.21.0 --filter @dcl/hashing build)
 corepack pnpm@12.21.0 run bundle:native && cd ..
+(cd movement-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && corepack pnpm@12.21.0 run export-native)
 cargo build --release --package dcl_deno_ipc     # scene runtime sidecar
 cargo build --release                            # decentra-bevy + decentra-bevy-cef
 cargo run --release
@@ -152,7 +152,7 @@ cargo build --release --bin headless --no-default-features --features headless,l
 
 `cargo run --release --bin decentra-bevy -- --help` lists every flag with its description.
 
-The launch parameters shared with the web build — realm, spawn parcel, ui scene, portables, preview, editor, content server, pulse server, imposter source, base domain, fps logging, gpu bytes per frame — are declared once, in `crates/system_api_types/src/launch_options.rs`: each field is the native `--flag`, the `engine_run` options key and the entry-url query param, and the react page's parameter table is generated from it. Which of those a link may set without a warning is the page's own policy (`react-web/src/lib/launchGate.ts`). Native-only flags (rendering, imposters, debug, the `--builtin-*` ui pieces) live on `DecentralandArguments` in `src/lib.rs`.
+The launch parameters shared with the web build — realm, spawn parcel, ui scene, portables, preview, editor, content server, pulse server, imposter source, base domain, fps logging, gpu bytes per frame — are declared once, in `crates/system_api_types/src/launch_options.rs`: each field is the native `--flag`, the `engine_run` options key and the entry-url query param, and the react page's parameter table is generated from it. Which of those a link may set without a warning is the page's own policy (`react-web/src/lib/launchGate.ts`), less the exact values the player told the gate to always allow (`library/explorer-core/lib/launchAllowed.ts`). The realm is one of them: a realm that is not Decentraland's or the deployment's own stops on the launch gate, on web before the engine loads and natively with the world held on the home realm (`crates/common/src/trusted_realm.rs`, `library/explorer-core/lib/trustedRealm.ts`; [Running](../docs/guidelines/running.md#native)). Native-only flags (rendering, imposters, debug, the `--builtin-*` ui pieces) live on `DecentralandArguments` in `src/lib.rs`.
 
 ### Bevy variants (prototype)
 
@@ -162,13 +162,14 @@ Precedence: `--bevy-variants-url` / `?bevyVariants=`, then an `abgen_cdn` servic
 
 With a base url:
 
-- For each scene, wearable and emote entity it loads, the explorer fetches `{base}/bevy/manifest/{entityId}.json` once per session; a scene's is requested with its entity file. Manifests and variants are fetched in one attempt with short timeouts, since the original is the retry. A 404 means no variants for that entity. The entity's files wait for the manifest for at most two seconds from the request; after that they load their originals, and a manifest that arrives later serves only the files read after it. The manifest maps each original content CID to the list of paths of its variants, `bevy/{prefix}/{name}`, and a prefix's first letter is the variant's class (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB). The `files` map is required; the manifest's `v` is abgen's and does not decide whether the manifest is accepted, and fields the explorer does not know are ignored. It names no hash for a variant: abgen keeps a path's bytes fixed for the life of its generation, so the explorer trusts a variant by its path from the configured service and rejects only what fails to decode.
+- For each scene, wearable and emote entity it loads, the explorer fetches `{base}/bevy/manifest/{entityId}.json` once per session; a scene's is requested with its entity file. Manifests and variants are fetched in one attempt with short timeouts, since the original is the retry. A 404 means no variants for that entity. The entity's files wait for the manifest for at most two seconds from the request; after that they load their originals, and a manifest that arrives later serves only the files read after it. The manifest maps each original content CID to the list of paths of its variants, `bevy/{prefix}/{name}`, and a prefix's first letter is the variant's class (`t` a BC KTX2 texture, `m` a `glb-br` model, `g` a GLB, `a` a one-channel Ogg Vorbis audio clip). The `files` map is required; the manifest's `v` is abgen's and does not decide whether the manifest is accepted, and fields the explorer does not know are ignored. It names no hash for a variant: abgen keeps a path's bytes fixed for the life of its generation, so the explorer trusts a variant by its path from the configured service and rejects only what fails to decode.
 - Nothing in preview mode asks for a manifest, including wearables and emotes, nor do `b64-` entity ids or entities served from a loopback or `file://` content server.
 - When a content file `.png`, `.jpg`, `.jpeg`, `.webp` or `.ktx2`, or one without an extension, has a texture variant and the GPU supports BC textures, the file is read from `{base}/{path}` instead. The bytes are cached under a digest of that url, never under the original's hash.
 - The reader hands the KTX2 to the image loaders as it is, after checking that its header names a BC format (BC1, BC5 or BC7). The loaders for `.png`, `.jpg`, `.jpeg`, `.webp`, `.ktx2` and paths without an extension unwrap it into a DDS with a DX10 header, inside the asset load: each level is zstd-decoded, and its size must be exactly the block bytes its dimensions need. Dimensions above 8192, a level 0 that is not whole 4×4 blocks, more levels than the mip chain, sRGB or other formats, and any other supercompression are rejected. The asset keeps its original path, and the texture is sRGB or linear as it is requested.
 - On web, a `.glb` file with a `glb-br` variant is read from `{base}/{path}.br`, the Brotli copy of the original file, which the browser decodes. The bytes must hash to the original file's own content id (they are the original byte for byte), then go to the glTF loader of the original path; anything else falls back to the original. The native explorer loads original models for now.
+- On web, an `.mp3` or `.ogg` content file with an `ogg-mono` variant is read from `{base}/{path}`: the clip downmixed to one channel at its sample rate, as Ogg Vorbis, which the web audio host plays anyway (it averages left and right), so the engine decodes half the samples and the download is smaller. The reader checks only the `OggS` header and hands the bytes to the audio loader of the original path, which probes the container from them; a stream that fails to decode reloads the clip from the original. A loop can become shorter or longer because abgen trims MP3 padding and the decoder retains Ogg padding. Measured loop durations changed by −49 to +22 ms compared with the originals. `.wav` and `.flac` files decode to exactly their own frames and loop seamlessly, so they read their originals. Native plays both channels and reads the original. A clip requested by content hash (`$scene_content`) reads the original.
 - When a `.glb` file has a `glb` variant and the GPU supports BC textures, the file is read from `{base}/{path}` and cached as served; on web the service sends its Brotli copy, when there is one, to a browser that accepts it. Its embedded images are BC KTX2 files of the texture variants' format. The reader checks only that the file starts with the GLB magic and hands it to the glTF loader as it is. The loader decodes each embedded KTX2 through the same KTX2 transcoder as a texture variant, which unwraps it to a DDS as above, so textures stay BC in memory, sRGB or linear as each material uses them. Images left in their own format (PNG, JPEG) load as usual. A KTX2 that does not unwrap fails the GLB's load, and a GLB that fails to load from the variant is reloaded from the original. The asset keeps its original path.
-- Any failure falls back to the original for that file: no variant of a supported class, a failed fetch, a KTX2 that does not unwrap, or an image or GLB that fails to load from the variant. A failed variant is not tried again that session, and its cached copy is dropped. Five consecutive failed requests to the service turn variants off for the session.
+- Any failure falls back to the original for that file: no variant of a supported class, a failed fetch, a KTX2 that does not unwrap, or an image, GLB or audio clip that fails to load from the variant. A failed variant is not tried again that session, and its cached copy is dropped. Five consecutive failed requests to the service turn variants off for the session.
 - Image processing skips assets loaded from a variant, so their bytes are never re-encoded or written over the original's cache entry.
 - The runtime debug panel's "Optimized variants" section, and the `/bevy_variants` console command, show the base url, what set it (a launch option, an `abgen_cdn` override, or the endpoint flag and its variant with the fallback's source), whether it is waiting for the flag, the formats taken, each scene's manifest state, how many variants were served in all and per format, and fallbacks per format and recent ones with their reasons.
 
@@ -309,7 +310,7 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/home_state` (the signed-in account's home and the home that applies at startup;
   `/home_clear` takes that account's home back), `/entity_screen_position <entity>
   [--bounds]` (pixels, `normalized` and `screen`), `/photo_mode [on|off]` (the camera reel's in-world camera: its state, or open or
-  close it) and `/take_photo` (a photo, captured and uploaded; the reply is the state, a refusal
+  close it; `--position`, `--look-at` and `--fov` place it, replying once it is there) and `/take_photo` (a photo, captured and uploaded; the reply is the state, a refusal
   names why), plus the older `/player_position`, `/get_user_data`, `/connected_players`, `/time`
   and the scene commands.
 - Frames: `/screenshot` alone replies the frame as raw base64 PNG at full size; with
@@ -355,6 +356,11 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   reserve, the waits' lateness and the scenes whose relays wake) and `/scene_loop_mode
   <both|relay|deadline|legacy>` switches its mode without a reload
   ([scheduling](../docs/guidelines/scheduling.md)).
+- `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, what it lowered: shadows, render
+  scale, bloom, and the messages raised); `/auto_graphics_notice` raises a sample message (shadows off,
+  70%) without changing any setting. The HUD shows each as a toast with a Dismiss and a `Settings` button
+  (named `Open graphics settings`, opening Settings on the Performance tab), closing itself after 15 s, only while
+  the player is in the world with the HUD's chrome up; a message arriving at any other time is dropped.
 - The HUD, by role and accessible name (`library/explorer-core/lib/hudAutomation.ts`): `/hud_list [role]`,
   `/hud_read`, `/hud_click`, `/hud_fill` (`{"name", "text"}`), `/hud_wait` (`"state"`: `visible`,
   `hidden`, `enabled`, `actionable`, `ready`; `"timeout"` ms). A selector is the name or JSON
@@ -378,9 +384,18 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   ([Smart wearables and portables](#smart-wearables-and-portables)); a portable experience's map
   pins: `/map_pins_state`.
 - Scene pointer: `/hover_entity <entity>` and `/click_entity <entity>` hover and click a scene
-  entity by id through the pointer pipeline, on native and web alike, and answer with the hit, the
-  hover entries, the scene's pointer events and a diagnosis (`docs/guidelines/running.md`). A hover
-  lasts at most 1800 frames (`--frames`) and is never cut short by `--timeout-frames`.
+  entity by id through the pointer pipeline, on native and web alike (`--button` presses any scene
+  input action by its lowercase SDK name: `pointer`, `primary`, `jump`, `action_3`, ...), and
+  answer with the hit, the hover entries, the scene's pointer events and a diagnosis
+  (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
+  short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
+  pointer target in the debug overlay and replies JSON with what the pointer targets now: its
+  `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
+- Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client] [--all-scenes]`
+  reads the scene's (or every loaded scene's with `--all-scenes`) log lines after a header
+  `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as `--since` to get only newer
+  lines, `--client` adds the engine's warnings and errors (plus info with `--all-scenes`) as
+  `[client:<target>]` (`docs/guidelines/running.md`).
 - Scenes: `/teleport x y [realm] --wait [--timeout-seconds S]` and `/reload --current --wait`
   answer once the parcel's scene runs, shows its content (past tick 5, nothing blocking it) and a
   frame with it was presented (`settled`, `sceneState`, `ticksWaited`, `renderedFrames`,
@@ -402,9 +417,62 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   the finished clips reported to scenes; and up to 32 `clips`, each with its `scene` (the base
   parcel), `entity`, `clip`, `state`, `weight`, `speed`, `seekSeconds`, `durationSeconds` and
   `looping`).
-- Movement: `/movement_state` reads the locomotion settings, the last movement step and the
-  height over the ground.
-- The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
+- Movement: `/movement_state` reads the locomotion settings, the last movement step, the
+  height over the ground and whether walking is toggled on.
+  `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
+  [--avatar-target x y z] [--wait [--timeout-seconds S]]` moves the player as a scene's
+  `movePlayerTo` does, aiming the camera and turning the avatar the same way; with `--wait` it
+  replies JSON (`position`, `parcel`, `settled`, `settleMs`, `warning`) once the player has landed and is still,
+  which does not mean the scene there is ready (`/teleport --wait` waits for that).
+  `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
+  a scene holds the camera.
+- How remote avatars play: `/remote_playback show` replies the settings every remote avatar plays
+  by as one line of JSON, with `changed` (the keys that differ from the defaults) and `avatars`;
+  `/remote_playback <key> <value>` sets one for every remote avatar from the next frame on, the self
+  replica's ghost among them, and replies as `show`; `/remote_playback reset` restores the defaults,
+  the shipped playback. The keys: `measured-delay`, `delay-ms`, `delay-deviations`,
+  `delay-margin-ms`, `dilation`, `rate-min`, `rate-max`, `rate-change`,
+  `landing`, `jump-ahead-ms`, `edges two-piece|shared|old|linear`, `spring`, `extrapolation`,
+  `extrapolation-ms`, `snap-m`, `offscreen-snap`, `closing-share` and `closing-floor`; a value
+  out of its range is refused, changing nothing. The debug panel's
+  "Multiplayer snapshot interpolation" section sets the same keys.
+- What other players see of the player (preview only, as `/noclip`): `/self_replica start
+  [--offset <m>] [--seed <n>]` shows a ghost of the player, drawn `--offset`
+  metres east of where it plays (0 by default: on the player). It plays what this client sends
+  other players, sent back through a model of the network between two clients (the Pulse
+  server's ticks and teleports included) and the receive path of remote avatars, on a clock of
+  its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
+  `self_replica start` as the holder. It records the player and the ghost frame by frame on one
+  clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
+  most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one
+  `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected
+  clip and clip weights, and the ghost's playback delay, playhead, the time the player sent what
+  it plays (`tSent`), rate, hard resets and extrapolation; a `net` line when the conditions
+  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `footer` on stop).
+  `/self_replica status` replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and
+  `/self_replica stop` removes the ghost.
+  `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
+  nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
+  uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
+  [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit]` sets that model's conditions,
+  and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
+  (`n5-livekit-late`, `n5-pulse-late`), its bad networks `n7` to `n10` and `weak-sender`, the
+  non-reordering twins (`n1-nr`, `n2-nr`, `n4-nr`,
+  `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`) or `custom`, with any parameter changed.
+  `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
+  it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles
+  keep the rig's uniform jitter, whose independent draws reorder sends and so lose the ones the
+  sequenced Pulse channel then finds stale: use them to compare with the rig's cells, and the
+  `-nr` twins (the same spread, no reordering but N2's own reorder share) to watch the playback
+  under delay and jitter alone. Without arguments it replies the current conditions. The
+  recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
+  `/net_impair` is preview only too, and so is the debug panel's "Self replica" section.
+  `local-harness/replication/self-replica.mjs` plays scripted movements under these conditions
+  and tabulates the recordings; its
+  README, "Reproducing the measurements", covers it, the replication rig's table and live
+  sessions by hand.
+- The preview-only commands (`/jump`, `/speed`, `/move_player_to`, `/self_replica`,
+  `/net_impair`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC
 server on `127.0.0.1` that runs console commands from outside the process, off unless started with

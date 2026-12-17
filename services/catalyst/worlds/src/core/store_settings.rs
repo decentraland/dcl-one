@@ -129,6 +129,40 @@ pub async fn update_world_settings(
     thumbnail: Option<(&catalyst_storage::Storage, bytes::Bytes)>,
 ) -> Result<(WorldSettingsRow, Option<String>), ApiError> {
     let mut tx = pool.begin().await?;
+    if input.realm_name_override_provided
+        && let Some(name) = input.realm_name_override.as_deref()
+    {
+        // Serialize claims from different World rows. Each contender must
+        // see the previous contender's commit after obtaining the label lock.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        let label = crate::queries::realm_label_key(name);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("world-realm-override:{label}"))
+            .execute(&mut *tx)
+            .await?;
+        let taken: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM worlds.worlds w
+                 WHERE w.realm_name_override IS NOT NULL
+                   AND lower(btrim(w.realm_name_override) COLLATE "C") = $1
+                   AND w.name <> $2
+               ) AND NOT EXISTS (
+                 SELECT 1 FROM worlds.worlds w
+                 WHERE w.name = $2 AND lower(btrim(w.realm_name_override) COLLATE "C") = $1
+               )"#,
+        )
+        .bind(&label)
+        .bind(world.key())
+        .fetch_one(&mut *tx)
+        .await?;
+        if taken {
+            return Err(ApiError::bad_request(format!(
+                "Invalid realm_name_override: \"{name}\" is already assigned to another world."
+            )));
+        }
+    }
     if let Some((storage, bytes)) = thumbnail {
         let hash = crate::auth::hash_bytes_v1(&bytes);
         catalyst_storage::gc::store_for_row(&mut tx, storage, &hash, bytes)
@@ -258,19 +292,55 @@ pub async fn update_world_settings(
 
     crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     tx.commit().await?;
+    crate::jobs::shared_cache::hint(pool, "world-index-reload");
     Ok((settings_from_row(&row), old_spawn))
 }
 
+/// The parcels `GET /world/{name}/manifest` lists; its `total` still counts
+/// every occupied parcel.
+const MANIFEST_PARCELS_LIMIT: i64 = 500;
+
+/// The manifest of a world's scenes; `None` when none stands.
 pub async fn world_manifest(
     pool: &PgPool,
     world: &WorldName,
 ) -> Result<Option<WorldManifest>, ApiError> {
-    const PARCELS_LIMIT: i64 = 500;
+    let manifest = read_manifest(pool, world, MANIFEST_PARCELS_LIMIT, false, &[]).await?;
+    Ok((manifest.total > 0).then_some(manifest))
+}
+
+/// [`world_manifest`] for the Registry route: only the world's local scenes
+/// (no `mirror_source`), without those whose entity id is in `excluded`, and
+/// every occupied parcel, since a client asks for the scenes at exactly the
+/// parcels it is given. A world with no such scene has no parcel and a `total`
+/// of 0.
+/// Registry reads must use `registry_manifest` to keep ownership and parcels on one snapshot.
+pub async fn local_world_manifest(
+    pool: &PgPool,
+    world: &WorldName,
+    excluded: &[String],
+) -> Result<WorldManifest, ApiError> {
+    read_manifest(pool, world, i64::MAX, true, excluded).await
+}
+
+/// The ONE manifest query: the distinct parcels of the world's scenes in
+/// numeric x then y order (the first `limit`), their count and the world's
+/// stored spawn. `local_only` leaves out mirrored scenes; `excluded` scene
+/// entity ids.
+async fn read_manifest<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    world: &WorldName,
+    limit: i64,
+    local_only: bool,
+    excluded: &[String],
+) -> Result<WorldManifest, ApiError> {
     let (total, parcels, spawn_coordinates): (i64, Vec<String>, Option<String>) = sqlx::query_as(
         r#"WITH parcels AS MATERIALIZED (
                SELECT DISTINCT p AS parcel
                FROM worlds.world_scenes ws, unnest(ws.parcels) AS p
                WHERE ws.world_name = $1 AND p IS NOT NULL
+                 AND (NOT $3 OR ws.mirror_source IS NULL)
+                 AND ws.entity_id <> ALL($4)
            )
            SELECT (SELECT count(*) FROM parcels),
                   ARRAY(SELECT parcel FROM parcels
@@ -279,15 +349,63 @@ pub async fn world_manifest(
                   (SELECT spawn_coordinates FROM worlds.worlds WHERE name = $1 LIMIT 1)"#,
     )
     .bind(world.key())
-    .bind(PARCELS_LIMIT)
-    .fetch_one(pool)
+    .bind(limit)
+    .bind(local_only)
+    .bind(excluded)
+    .fetch_one(executor)
     .await?;
-    if total == 0 {
-        return Ok(None);
-    }
-    Ok(Some(WorldManifest {
+    Ok(WorldManifest {
         parcels,
         spawn_coordinates,
         total,
-    }))
+    })
+}
+
+/// A world this node holds as its own (a `worlds.worlds` row without
+/// `mirror_source`): whether an operator blocked it and the entity ids of its
+/// local scenes. `None` for a world not held here or held only as a mirrored
+/// copy.
+/// Registry reads must use `registry_manifest` to keep ownership and parcels on one snapshot.
+pub async fn held_world(
+    pool: &PgPool,
+    world: &WorldName,
+) -> Result<Option<(bool, Vec<String>)>, ApiError> {
+    held_world_on(pool, world).await
+}
+
+async fn held_world_on<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    world: &WorldName,
+) -> Result<Option<(bool, Vec<String>)>, ApiError> {
+    Ok(sqlx::query_as(
+        "SELECT w.blocked_since IS NOT NULL, \
+                ARRAY(SELECT s.entity_id FROM worlds.world_scenes s \
+                      WHERE s.world_name = w.name AND s.mirror_source IS NULL) \
+         FROM worlds.worlds w WHERE w.name = $1 AND w.mirror_source IS NULL",
+    )
+    .bind(world.key())
+    .fetch_optional(executor)
+    .await?)
+}
+
+/// Read ownership, moderation candidates and parcels at one catalogue revision.
+/// A deployment committed after we inspect the scene IDs belongs to the next read.
+pub(crate) async fn registry_manifest(
+    pool: &PgPool,
+    world: &WorldName,
+    excluded: impl Fn(&str) -> bool,
+) -> Result<Option<WorldManifest>, ApiError> {
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await?;
+    let manifest = match held_world_on(&mut *tx, world).await? {
+        None => None,
+        Some((true, _)) => Some(WorldManifest::default()),
+        Some((false, scenes)) => {
+            let denied: Vec<_> = scenes.into_iter().filter(|id| excluded(id)).collect();
+            Some(read_manifest(&mut *tx, world, i64::MAX, true, &denied).await?)
+        }
+    };
+    tx.commit().await?;
+    Ok(manifest)
 }

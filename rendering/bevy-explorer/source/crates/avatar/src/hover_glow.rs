@@ -2,8 +2,8 @@
 //! shared highlight pass (`scene_material::highlight`), fading in and out over a tenth of a second.
 //! The glow is a `Propagate<Highlight>` on the player container, which the highlight plugin's
 //! hierarchy propagation carries to the avatar's meshes, a rebuilt avatar's new ones included. A
-//! mesh that never glows carries `PropagateOver<Highlight>`; the nametag and the ghost stop the
-//! glow with `PropagateStop<Highlight>`.
+//! mesh that never glows carries `PropagateOver<Highlight>`; the nametag, the ghost and an
+//! emote's props stop the glow with `PropagateStop<Highlight>`.
 //!
 //! Only the explorer (`colliders`) drives the glow; the renderer alone still marks the meshes.
 
@@ -61,14 +61,6 @@ fn glow_highlight(alpha: f32) -> Highlight {
         ),
         width: AVATAR_GLOW_WIDTH,
     }
-}
-
-/// The glow follows the opaque draw: opaque and alpha-tested meshes take it, blended ones never.
-pub(crate) fn can_glow(alpha_mode: AlphaMode) -> bool {
-    matches!(
-        alpha_mode,
-        AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage
-    )
 }
 
 /// Marks whether `mesh` takes part in its avatar's glow. The avatar build calls it for every mesh
@@ -202,12 +194,12 @@ mod tests {
 
     #[test]
     fn only_opaque_and_alpha_tested_materials_glow() {
-        assert!(can_glow(AlphaMode::Opaque));
-        assert!(can_glow(AlphaMode::Mask(0.5)));
-        assert!(can_glow(AlphaMode::AlphaToCoverage));
-        assert!(!can_glow(AlphaMode::Blend));
-        assert!(!can_glow(AlphaMode::Premultiplied));
-        assert!(!can_glow(AlphaMode::Add));
+        assert!(crate::drawn_opaque(AlphaMode::Opaque));
+        assert!(crate::drawn_opaque(AlphaMode::Mask(0.5)));
+        assert!(crate::drawn_opaque(AlphaMode::AlphaToCoverage));
+        assert!(!crate::drawn_opaque(AlphaMode::Blend));
+        assert!(!crate::drawn_opaque(AlphaMode::Premultiplied));
+        assert!(!crate::drawn_opaque(AlphaMode::Add));
     }
 
     fn app() -> App {
@@ -258,7 +250,7 @@ mod tests {
         let avatar = app.world_mut().spawn(ChildOf(container)).id();
         let meshes = [AlphaMode::Opaque, AlphaMode::Mask(0.5), AlphaMode::Blend].map(|mode| {
             let mesh = app.world_mut().spawn(ChildOf(avatar)).id();
-            mark(app, mesh, can_glow(mode));
+            mark(app, mesh, crate::drawn_opaque(mode));
             mesh
         });
         (avatar, meshes)

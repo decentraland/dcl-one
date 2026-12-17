@@ -2,9 +2,10 @@
 // (shell/shop/overlay): what each step says and offers, and where the keyboard goes.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { ShopPurchaseDialog, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
+import { ShopConfirm, ShopPurchaseDialog, shopStepLeave, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
 import { ARM_MS } from '@dcl/one-ui/apps/hud/design'
 import { createShopOverlay } from '../shell/shop/overlay'
+import { createTopUpOverlay } from '../shell/credits/overlay'
 
 const item = { name: 'Golden Armor', creator: 'Aurora', rarity: 'epic', credits: 500 }
 const name = { kind: 'name' as const, name: 'Mojito', creator: '', rarity: '', credits: 94 }
@@ -28,6 +29,52 @@ function show(view: ShopPurchaseStep) {
 }
 
 describe('the purchase dialog', () => {
+  it('a mainnet NAME: Choose your payment method with Ethereum MANA at its fixed price, then BUY NAME', () => {
+    vi.useFakeTimers()
+    const wei = 10n ** 18n
+    const handlers = show({ step: 'method', items: [name], credits: { price: 94, balance: 700, pays: true }, mana: { price: 100n * wei, balance: 250n * wei, pays: true, network: 'ethereum' } })
+    expect(screen.getByRole('heading', { name: 'Choose your payment method' })).toBeVisible()
+    expect(screen.getByText('Ethereum MANA')).toBeVisible()
+    // A fixed price: no rate to Credits.
+    expect(screen.queryByText(/1 Credit =/)).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: /Ethereum MANA/ }))
+    act(() => void vi.advanceTimersByTime(ARM_MS))
+    fireEvent.click(screen.getByRole('button', { name: 'Buy name' }))
+    expect(handlers.onPay).toHaveBeenCalledWith('mana')
+    vi.useRealTimers()
+  })
+
+  it('a mainnet NAME on its way: its phase, step, spinner and own words, its links, and CLOSE alone', () => {
+    const hash = '0x' + 'ab'.repeat(32)
+    const handlers = { onClose: vi.fn(), onCheckAgain: vi.fn() }
+    render(<ShopPurchaseDialog view={{ step: 'namePending', nameTransaction: { step: 'approve', hash, name: 'Mojito', buyer: '0x' + '11'.repeat(20), total: 2 } }} txUrl={h => `https://etherscan.io/tx/${h}`} {...handlers} />)
+    expect(screen.getByRole('heading', { name: 'Approving MANA' })).toBeVisible()
+    expect(screen.getByText('Step 1 of 2')).toBeVisible()
+    expect(screen.getByRole('status', { name: 'Approving MANA' })).toBeInTheDocument()
+    expect(screen.getByText(/takes about 15 minutes/)).toBeVisible()
+    expect(screen.queryByText(/0x1111/)).toBeNull()
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+    expect(handlers.onCheckAgain).toHaveBeenCalledOnce()
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Check now', 'Close'])
+  })
+
+  it('a mainnet NAME approved: CANCEL ends this checkout, CONTINUE registers it', () => {
+    vi.useFakeTimers()
+    const onEndCheckout = vi.fn()
+    const handlers = { onClose: vi.fn(), onConfirm: vi.fn(), onEndCheckout }
+    render(<ShopPurchaseDialog view={{ step: 'nameApproved', name: 'Mojito', buyer: '0x' + '11'.repeat(20) }} {...handlers} />)
+    expect(screen.getByRole('heading', { name: 'MANA approved' })).toBeVisible()
+    expect(screen.getByText(/the 100 MANA payment and the network fee in ETH/)).toBeVisible()
+    act(() => void vi.advanceTimersByTime(ARM_MS))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(onEndCheckout).toHaveBeenCalledOnce()
+    expect(handlers.onConfirm).toHaveBeenCalledOnce()
+    expect(handlers.onClose).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
   it('Buy Item: the balance, the item and its price, then CANCEL or BUY ITEM', () => {
     vi.useFakeTimers()
     const h = show({ step: 'confirm', items: [item], balance: 700 })
@@ -312,6 +359,19 @@ describe('the purchase dialog', () => {
     expect(h.onSignIn).toHaveBeenCalled()
   })
 
+  it('draws the design’s illustration above Sign in to buy, Purchase in progress and the Error modal, hidden from screen readers', () => {
+    const drawn = (title: string) =>
+      screen.getByRole('dialog', { name: title }).querySelector<HTMLImageElement>('[aria-hidden="true"] > img')?.getAttribute('src') ?? ''
+    show({ step: 'signIn' })
+    expect(drawn('Sign in to buy')).toMatch(/illustration-sign-in\.png$/)
+    cleanup()
+    show({ step: 'pending' })
+    expect(drawn('Purchase in progress')).toMatch(/illustration-pending\.png$/)
+    cleanup()
+    show({ step: 'failed', message: 'You declined the signature.', retry: true })
+    expect(drawn('Oops! Something went wrong')).toMatch(/illustration-error-cross\.png$/)
+  })
+
   describe('Buy Item with its payment options', () => {
     const MANA = 10n ** 18n
     const credits = { price: 500, balance: 700, pays: true }
@@ -323,15 +383,16 @@ describe('the purchase dialog', () => {
 
     afterEach(() => vi.useRealTimers())
 
-    it('shows the balance, the item, an option per currency with what it pays, the Credits picked first, and BUY pays with the one picked', () => {
+    it('shows the item, an option per currency with the balance and what it pays, the Credits picked first, and BUY pays with the one picked', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits, mana })
       const dialog = screen.getByRole('dialog', { name: 'Buy Item' })
-      expect(dialog.textContent).toContain('Your Balance:7007,000')
-      expect(dialog.textContent).toContain('Golden Armor')
+      // One item's card over the options: the balance and the price are the options', said once.
+      expect(dialog.textContent).not.toContain('Your Balance')
+      expect(within(screen.getByRole('group', { name: 'Golden Armor' })).queryByText('Price')).toBeNull()
       expect(screen.getByRole('radiogroup', { name: 'Payment method' })).toBeInTheDocument()
       expect(option(/^Credits/)).toBe('CreditsCredits Balance:700500')
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,0001 Credit = 10 MANA')
+      expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,000')
       // A single item has no total under its options.
       expect(dialog.textContent).not.toContain('Total:')
       expect(box(/^Credits/).checked).toBe(true)
@@ -364,6 +425,8 @@ describe('the purchase dialog', () => {
     it('adds a cart’s total under its options, in the currency picked', () => {
       show({ step: 'method', items: [item, item], credits: { ...credits, price: 1000 }, mana: { ...mana, price: 10000n * MANA, balance: 20000n * MANA } })
       const dialog = screen.getByRole('dialog', { name: 'Buy 2 Items' })
+      // A cart's list keeps the balance in the header.
+      expect(dialog.textContent).toContain('Your Balance:70020,000')
       expect(dialog.textContent).toContain('Total: 2 Items1,000')
       fireEvent.click(box(/^MANA/))
       expect(dialog.textContent).toContain('Total: 2 Items10,000')
@@ -404,7 +467,7 @@ describe('the purchase dialog', () => {
         expect(box(/^Credits/).checked).toBe(true)
         expect(box(/^MANA/).checked).toBe(true)
         expect(option(/^Credits/)).toBe('CreditsCredits Balance:2020')
-        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,4003001 Credit = 10 MANA')
+        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,400300')
         arm()
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('split')
@@ -432,7 +495,7 @@ describe('the purchase dialog', () => {
         fireEvent.click(box(/^MANA/))
         fireEvent.click(box(/^Credits/))
         expect(box(/^MANA/).checked).toBe(true)
-        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,4005001 Credit = 10 MANA')
+        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,400500')
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('mana')
       })
@@ -515,7 +578,7 @@ describe('the purchase dialog', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits, mana: { ...mana, balance: 3n * MANA, pays: false } })
       expect(box(/^MANA/).disabled).toBe(true)
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:35,0001 Credit = 10 MANA')
+      expect(option(/^MANA/)).toBe('MANAMANA Balance:35,000')
       expect(box(/^Credits/).checked).toBe(true)
       arm()
       fireEvent.click(buy())
@@ -576,6 +639,68 @@ describe('the purchase dialog', () => {
     })
   })
 
+  describe('one wearable or emote (the Preview layout)', () => {
+    afterEach(cleanup)
+    const hat = { ...item, name: "Santa's Hat", rarity: 'mythic', creatorFace: 'https://img.test/face.png', thumbnail: 'https://img.test/hat.png' }
+    const option = (name: RegExp) => (screen.getByRole('radio', { name }) as HTMLInputElement).closest('label')?.textContent
+
+    it('shows its card: the name, the rarity, the creator and the price, with an X that closes', () => {
+      const h = show({ step: 'confirm', items: [hat], balance: 700 })
+      const card = screen.getByRole('group', { name: "Santa's Hat" })
+      expect(card).toHaveAttribute('data-rarity', 'mythic')
+      expect(within(card).getByText('mythic')).toBeVisible()
+      expect(within(card).getByText('Creator')).toBeVisible()
+      expect(within(card).getByText('Aurora')).toBeVisible()
+      expect(within(card).getByText('Price')).toBeVisible()
+      expect(within(card).getByTitle('500 Credits')).toHaveTextContent('500')
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(h.onClose).toHaveBeenCalledOnce()
+    })
+
+    it('stands the avatar beside the card when there is one', () => {
+      render(<ShopPurchaseDialog view={{ step: 'confirm', items: [hat], balance: 700 }} onClose={vi.fn()} onConfirm={vi.fn()} avatar={<div data-testid="avatar" />} />)
+      const avatar = screen.getByTestId('avatar')
+      expect(avatar.parentElement?.nextElementSibling).toBe(screen.getByRole('group', { name: "Santa's Hat" }))
+    })
+
+    it('leaves a MANA-only item’s price to its MANA option on the payment step, and the balance to the options', () => {
+      const MANA = 10n ** 18n
+      show({ step: 'method', items: [{ ...hat, credits: 0 }], credits: { price: 0, balance: 700, pays: false }, mana: { price: 12n * MANA, balance: 40n * MANA, pays: true } })
+      const card = screen.getByRole('group', { name: "Santa's Hat" })
+      expect(within(card).queryByText('Price')).toBeNull()
+      expect(within(card).queryByTitle('12 MANA')).toBeNull()
+      expect(option(/^MANA/)).toContain('MANA Balance:40')
+      expect(screen.getByRole('dialog', { name: 'Buy Item' }).textContent).not.toContain('Your Balance')
+    })
+
+    it('shows Insufficient Funds with the card too: its price and the balance, or, where MANA is offered, the options', () => {
+      show({ step: 'insufficient', items: [hat], balance: 4, need: 9 })
+      expect(screen.getByRole('group', { name: "Santa's Hat" })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Close' })).toBeVisible()
+      expect(within(screen.getByRole('group', { name: "Santa's Hat" })).getByText('Price')).toBeVisible()
+      expect(screen.getByRole('dialog', { name: 'Insufficient Funds' }).textContent).toContain('Your Balance:4')
+      cleanup()
+      const MANA = 10n ** 18n
+      show({ step: 'insufficient', items: [hat], balance: 4, need: 496, mana: { price: 50n * MANA, balance: 15n * MANA } })
+      expect(within(screen.getByRole('group', { name: "Santa's Hat" })).queryByText('Price')).toBeNull()
+      expect(screen.getByRole('dialog', { name: 'Insufficient Funds' }).textContent).not.toContain('Your Balance')
+      expect(option(/^Credits/)).toContain('Credits Balance:4')
+      expect(option(/^MANA/)).toContain('MANA Balance:15')
+    })
+
+    it('keeps a cart, and a NAME, in the list, without the X', () => {
+      show({ step: 'confirm', items: [hat, { ...item, name: 'Boots' }], balance: 700 })
+      expect(screen.getByText("Santa's Hat")).toBeVisible()
+      expect(screen.getByText('Boots')).toBeVisible()
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+      cleanup()
+      show({ step: 'confirm', items: [name], balance: 700 })
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+    })
+  })
+
   describe('Authorize MANA', () => {
     const view = { step: 'authorize' as const, venue: 'the Marketplace', network: 'Polygon', required: 12n * 10n ** 18n + 5n * 10n ** 17n }
 
@@ -627,6 +752,20 @@ describe('the purchase dialog', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(h.onAuthorize).toHaveBeenCalledTimes(1)
     })
+
+    it('with nothing it could send again (the relay off), says why and offers CLOSE alone', () => {
+      const message = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+      const h = show({ ...view, state: 'failed', retry: false, message })
+      expect(screen.getByRole('alert').textContent).toBe(message)
+      const buttons = within(screen.getByRole('dialog', { name: 'Authorize MANA' })).getAllByRole('button')
+      expect(buttons.map((b) => b.textContent)).toEqual(['Close'])
+      fireEvent.click(buttons[0]!)
+      expect(h.onClose).toHaveBeenCalledTimes(1)
+      expect(h.onAuthorize).not.toHaveBeenCalled()
+      // The step's way out is named the same where it is read for the wallet's prompt over it.
+      expect(shopStepLeave({ step: 'authorize', retry: false })).toBe('Close')
+      expect(shopStepLeave({ step: 'authorize' })).toBe('Cancel')
+    })
   })
 
   describe('a purchase still being confirmed', () => {
@@ -668,6 +807,12 @@ describe('the purchase dialog', () => {
     })
   })
 })
+
+/** The shell dialog's scrim and stage, the page around the panel a press outside lands on. */
+function shellLayers(): [HTMLElement, HTMLElement] {
+  const scrim = document.querySelector<HTMLElement>('dialog [aria-hidden="true"]')!
+  return [scrim, scrim.nextElementSibling as HTMLElement]
+}
 
 describe('the purchase dialog over the app', () => {
   afterEach(() => {
@@ -730,6 +875,62 @@ describe('the purchase dialog over the app', () => {
     expect(app.inert).toBe(false)
   })
 
+  it('closes on a press outside the dialog, as Escape does, and not on one inside it', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const onClose = vi.fn()
+    await act(async () => ui.show({ step: 'insufficient', items: [item], balance: 0, need: 20 }, { onClose, onBuyCredits: vi.fn() }))
+    // Inside the shell's dialog, the panel is a named group
+    const dialog = screen.getByRole('group', { name: 'Insufficient Funds' })
+    fireEvent.pointerDown(dialog)
+    fireEvent.click(dialog)
+    expect(onClose).not.toHaveBeenCalled()
+    const stage = dialog.parentElement as HTMLElement
+    expect(shellLayers()[1]).toBe(stage)
+    // A drag between the dialog and the page, either way, clicks their common parent (the stage), but isn't outside
+    fireEvent.pointerDown(dialog)
+    fireEvent.pointerUp(stage)
+    fireEvent.click(stage)
+    fireEvent.pointerDown(stage)
+    fireEvent.pointerUp(dialog)
+    fireEvent.click(stage)
+    // A press the browser cancelled, neither
+    fireEvent.pointerDown(stage)
+    fireEvent.pointerCancel(stage)
+    fireEvent.click(stage)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.pointerDown(stage)
+    fireEvent.pointerUp(stage)
+    fireEvent.click(stage)
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a press outside from closing a purchase that is processing', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const onClose = vi.fn()
+    await act(async () => ui.show({ step: 'processing', balance: 20 }, { onClose }))
+    for (const layer of shellLayers()) {
+      fireEvent.pointerDown(layer)
+      fireEvent.pointerUp(layer)
+      fireEvent.click(layer)
+    }
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('keeps a press outside from closing Buy Credits while its payment is being created, which Escape still closes', async () => {
+    const ui = createTopUpOverlay(vi.fn())
+    const onClose = vi.fn()
+    await act(async () => ui.show({ step: 'creating', pack: { id: 'pack_5', usd: 5.99, credits: 40, artUrl: 'https://img.test/pack5.webp' } }, { onClose }))
+    const layers = shellLayers()
+    for (const layer of layers) {
+      fireEvent.pointerDown(layer)
+      fireEvent.pointerUp(layer)
+      fireEvent.click(layer)
+    }
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(layers[1], { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
   it('keeps Escape from closing a purchase that is processing', async () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
@@ -768,8 +969,8 @@ describe('the purchase dialog over the app', () => {
       fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
       visited.add(document.activeElement)
     }
-    // A radio group is one stop, its picked radio (the arrow keys move within it).
-    expect(visited).toEqual(new Set([credits, cancel, screen.getByRole('button', { name: 'Buy item' })]))
+    // A radio group is one stop, its picked radio (the arrow keys move within it); the one item's view has the X too.
+    expect(visited).toEqual(new Set([credits, cancel, screen.getByRole('button', { name: 'Buy item' }), screen.getByRole('button', { name: 'Close' })]))
   })
 
   it('skips an option that can’t pay, and a held BUY, when tabbing', async () => {
@@ -784,7 +985,7 @@ describe('the purchase dialog over the app', () => {
       fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
       visited.add(document.activeElement)
     }
-    expect(visited).toEqual(new Set([cancel]))
+    expect(visited).toEqual(new Set([cancel, screen.getByRole('button', { name: 'Close' })]))
   })
 
   it('lets Escape cancel Authorize MANA while it confirms', async () => {
@@ -796,17 +997,73 @@ describe('the purchase dialog over the app', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('takes Authorize MANA to CLOSE alone when nothing could go again, the focus on CLOSE, and Escape there closes it', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const onClose = vi.fn()
+    const onAuthorize = vi.fn()
+    const step = { step: 'authorize' as const, venue: 'the Marketplace', network: 'Polygon', required: 10n ** 18n }
+    await act(async () => ui.show({ ...step, state: 'waiting' }, { onClose, onAuthorize }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    const message = "Fee-free transactions aren't available right now, so nothing was sent and your purchase hasn't been submitted."
+    await act(async () => ui.show({ ...step, state: 'failed', retry: false, message }, { onClose, onAuthorize }))
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(within(screen.getByRole('dialog')).getAllByRole('button')).toEqual([close])
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onAuthorize).not.toHaveBeenCalled()
+  })
+
   it('keeps Tab within the dialog', async () => {
     const ui = createShopOverlay(vi.fn())
     await act(async () => ui.show({ step: 'confirm', items: [item], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
     const buy = screen.getByRole('button', { name: 'Buy item' })
     const cancel = screen.getByRole('button', { name: 'Cancel' })
+    const close = screen.getByRole('button', { name: 'Close' })
+    // The first focus is CANCEL, though the X comes first: it is the X at the card's corner, then the CTAs.
     expect(document.activeElement).toBe(cancel)
     fireEvent.keyDown(cancel, { key: 'Tab' })
     expect(document.activeElement).toBe(buy)
     fireEvent.keyDown(buy, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Tab' })
     expect(document.activeElement).toBe(cancel)
     fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(buy)
+  })
+})
+
+describe('the Shop confirm (Explorer modal)', () => {
+  afterEach(cleanup)
+
+  it('puts two choices in the CTA row, the last primary, and answers with the one pressed', () => {
+    const onChoose = vi.fn()
+    render(<ShopConfirm title="You will be redirected to the web Shop" choices={[{ id: 'cancel', label: 'CANCEL' }, { id: 'confirm', label: 'CONTINUE' }]} onChoose={onChoose}>Continuing will open the link in your browser.</ShopConfirm>)
+    const dialog = screen.getByRole('dialog', { name: 'You will be redirected to the web Shop' })
+    expect(within(dialog).getAllByRole('button').map((b) => b.textContent)).toEqual(['CANCEL', 'CONTINUE'])
+    expect(within(dialog).getByRole('button', { name: 'CONTINUE' })).toHaveAttribute('data-variant', 'primary')
+    expect(within(dialog).getByRole('button', { name: 'CANCEL' })).toHaveAttribute('data-variant', 'dark')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+    expect(onChoose).toHaveBeenCalledWith('confirm')
+  })
+
+  it('stands three choices in a column, the primary on top and the first one last, so each label fits its button', () => {
+    const onChoose = vi.fn()
+    render(
+      <ShopConfirm
+        title="You will be redirected to the web Shop"
+        choices={[{ id: 'cancel', label: 'CANCEL' }, { id: 'check', label: 'CHECK EARLIER REQUEST' }, { id: 'confirm', label: 'CONTINUE' }]}
+        onChoose={onChoose}
+      />
+    )
+    const buttons = within(screen.getByRole('dialog')).getAllByRole('button')
+    expect(buttons.map((b) => b.textContent)).toEqual(['CONTINUE', 'CHECK EARLIER REQUEST', 'CANCEL'])
+    // the column holds them all, inside the CTA row's one cell
+    expect(new Set(buttons.map((b) => b.parentElement)).size).toBe(1)
+    expect(buttons[0]!.parentElement!.className).toMatch(/column/)
+    fireEvent.click(buttons[1]!)
+    expect(onChoose).toHaveBeenCalledWith('check')
   })
 })

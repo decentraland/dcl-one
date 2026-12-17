@@ -1,5 +1,5 @@
 import { createElement, type ReactNode } from 'react'
-import { showConfirm, showToast } from '../../design'
+import { showConfirm, showToast, topPopupOrder } from '../../design'
 import { DownloadedToast } from './DownloadedToast'
 import checkIcon from '../../assets/lobby/checkmark-icn-thin.png'
 import warningIcon from '../../assets/startup/warning.png'
@@ -16,7 +16,18 @@ export const REEL_MESSAGES = {
   downloaded: 'Photo successfully downloaded',
   linkCopied: 'Link copied!',
   failure: 'There was an error while trying to process your request. Please try again!',
-  confirmDelete: 'Are you sure you want to permanently delete this photo?'
+  confirmDelete: 'Are you sure you want to permanently delete this photo?',
+  confirmDeleteMany: (n: number) => `Are you sure you want to permanently delete ${n} photos?`,
+  deletedMany: (n: number) => `${n} photos successfully deleted`,
+  deleting: (done: number, of: number) => `Deleting ${done} of ${of}`,
+  deleteFailed: (n: number) => (n === 1 ? "1 photo couldn't be deleted." : `${n} photos couldn't be deleted.`),
+  downloading: (done: number, of: number) => `Downloading ${done} of ${of}`,
+  downloadedMany: (n: number) => `${n} photos successfully downloaded`,
+  downloadedSome: (n: number, skipped: number) => `${n} photos downloaded, ${skipped} skipped`,
+  downloadedNone: 'None of the photos could be downloaded.',
+  confirmLargeZip: (n: number) => `Download ${n} photos?`,
+  largeZipBody: 'A download this large is built in memory first and can take a while.',
+  loadAllFailed: "Couldn't load all your photos. Please try again!"
 } as const
 
 const TOAST_MS = 3000
@@ -25,10 +36,46 @@ const NATIVE_DOWNLOAD_TIMEOUT_MS = 30_000
 
 export type OpenExternalUrl = (url: string) => Promise<boolean>
 
+export function reelToastIcon(tone: 'default' | 'error'): ReactNode {
+  return tone === 'error' ? createElement(MaskIcon, { src: warningIcon, size: 24 }) : createElement(MaskIcon, { src: checkIcon, width: 24, height: 14 })
+}
+
+/** Where a notice's centre goes on the canvas: `y` from the screen's top edge, `dx` from its middle. */
+export type ReelToastPlace = { y: number; dx?: number }
+/** The Gallery page's notices sit on the middle of its header band. */
+export const GALLERY_TOAST_PLACE: ReelToastPlace = { y: 104 }
+/** The opened photo's notices sit 44px under the top of the photo, on the photo's middle. */
+export const viewerToastPlace = (infoPanelOpen: boolean): ReelToastPlace => ({ y: 44, dx: infoPanelOpen ? -INFO_PANEL_WIDTH / 2 : 0 })
+// The info panel's width: `.panel` in PhotoDetail.module.css.
+const INFO_PANEL_WIDTH = 480
+
+// The surfaces showing the camera reel, each with the popup it is (0 for a page under every popup). A notice goes
+// to the place of the one on top; when what is on top names none (a passport or a dialog over the Gallery or
+// over an opened photo, the lobby's Gallery) it joins the stack at the top of the screen.
+const places: { place: ReelToastPlace; popup: number }[] = []
+
+/**
+ * Shows the camera reel's notices at `place` until the returned function is called, while the surface is on top:
+ * `popup` is its place in the popup order (`topPopupOrder()` as it opened), 0 for a page.
+ */
+export function placeReelToasts(place: ReelToastPlace, popup = 0): () => void {
+  const entry = { place, popup }
+  places.push(entry)
+  return () => {
+    const i = places.indexOf(entry)
+    if (i >= 0) places.splice(i, 1)
+  }
+}
+
+/** Where a camera reel notice shown now goes; undefined for the stack at the top of the screen. */
+export function reelToastPlace(): ReelToastPlace | undefined {
+  const top = topPopupOrder()
+  for (let i = places.length - 1; i >= 0; i--) if (places[i].popup === top) return places[i].place
+  return undefined
+}
+
 export function reelToast(content: ReactNode, tone: 'default' | 'error' = 'default'): void {
-  const icon =
-    tone === 'error' ? createElement(MaskIcon, { src: warningIcon, size: 24 }) : createElement(MaskIcon, { src: checkIcon, width: 24, height: 14 })
-  showToast(content, { duration: TOAST_MS, tone, key: TOAST_KEY, icon })
+  showToast(content, { duration: TOAST_MS, tone, key: TOAST_KEY, icon: reelToastIcon(tone), at: reelToastPlace() })
 }
 
 /** A web page outside the HUD: the engine opens it on native, where the HUD has no tabs. */
@@ -74,34 +121,50 @@ export function reelFileName(url: string): string {
   }
 }
 
-/** Fetched first: a cross-origin link's `download` is ignored, so the browser would open the image
- *  instead of saving it. On native the engine saves the file, so the toast waits for its report.
- *  Resolves whether it was saved. */
+const PHOTO_FETCH_TIMEOUT_MS = 60_000
+
+/** The photo's bytes. Fetched rather than linked: a cross-origin link's `download` is ignored, so the
+ *  browser would open the image instead of saving it. */
+export async function fetchReelBlob(url: string): Promise<Blob> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(PHOTO_FETCH_TIMEOUT_MS) })
+  if (!res.ok) {
+    // Release the unread error body rather than leave the connection holding it.
+    await res.body?.cancel()
+    throw new Error(`HTTP ${res.status}`)
+  }
+  return res.blob()
+}
+
+/** Gives a blob to the browser's download. On native the engine saves the file, so this waits for
+ *  its report; throws when it did not. `dir` is the folder it saved to, on native. */
+export async function saveBlob(
+  blob: Blob,
+  name: string,
+  { nativeTimeoutMs = NATIVE_DOWNLOAD_TIMEOUT_MS, revokeAfterMs = 1000 }: { nativeTimeoutMs?: number; revokeAfterMs?: number } = {}
+): Promise<{ dir?: string }> {
+  const href = URL.createObjectURL(blob)
+  const saved = cefDownloadOutcome(href, nativeTimeoutMs)
+  const a = document.createElement('a')
+  a.href = href
+  a.download = name
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  if (saved == null) {
+    setTimeout(() => URL.revokeObjectURL(href), revokeAfterMs)
+    return {}
+  }
+  const { ok, dir } = await saved
+  URL.revokeObjectURL(href)
+  if (!ok) throw new Error('the engine did not save the file')
+  return { dir }
+}
+
+/** Resolves whether it was saved. */
 export async function downloadReel(url: string): Promise<boolean> {
   try {
-    const res = await fetch(url)
-    if (!res.ok) {
-      // Release the unread error body rather than leave the connection holding it.
-      await res.body?.cancel()
-      throw new Error(`HTTP ${res.status}`)
-    }
-    const href = URL.createObjectURL(await res.blob())
-    const saved = cefDownloadOutcome(href, NATIVE_DOWNLOAD_TIMEOUT_MS)
-    const a = document.createElement('a')
-    a.href = href
-    a.download = reelFileName(url)
-    a.rel = 'noopener'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    if (saved == null) {
-      setTimeout(() => URL.revokeObjectURL(href), 1000)
-      reelToast(REEL_MESSAGES.downloaded)
-      return true
-    }
-    const { ok, dir } = await saved
-    URL.revokeObjectURL(href)
-    if (!ok) throw new Error('the engine did not save the file')
+    const { dir } = await saveBlob(await fetchReelBlob(url), reelFileName(url))
     reelToast(dir == null ? REEL_MESSAGES.downloaded : createElement(DownloadedToast, { message: REEL_MESSAGES.downloaded, dir }))
     return true
   } catch (e) {
@@ -111,8 +174,23 @@ export async function downloadReel(url: string): Promise<boolean> {
   }
 }
 
-export function confirmReelDelete(): Promise<boolean> {
-  return showConfirm({ title: REEL_MESSAGES.confirmDelete, cancelLabel: 'CANCEL', confirmLabel: 'DELETE' })
+/** A file name always ends in an extension, so an image saved from a link like `/800` still opens: the
+ *  image's own type when it has one a photo can be, else `.jpg`. */
+export function withImageExtension(name: string, type: string): string {
+  if (/\.[A-Za-z0-9]{1,5}$/.test(name)) return name
+  const ext = { 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' }[type.split(';')[0].trim().toLowerCase()]
+  return name + (ext ?? '.jpg')
+}
+
+/** `decentraland-photos-YYYY-MM-DD.zip`, for the local date. */
+export function reelZipName(now = new Date()): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `decentraland-photos-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.zip`
+}
+
+export function confirmReelDelete(count = 1): Promise<boolean> {
+  const title = count > 1 ? REEL_MESSAGES.confirmDeleteMany(count) : REEL_MESSAGES.confirmDelete
+  return showConfirm({ title, cancelLabel: 'CANCEL', confirmLabel: 'DELETE' })
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']

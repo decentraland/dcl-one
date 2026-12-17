@@ -26,19 +26,43 @@ describe('fetchCollections', () => {
 
     const [address, baseUrl, path] = signedFetchMock.mock.calls[0] as [string, string, string]
     expect(address).toBe(ADDRESS)
-    expect(baseUrl).toBe('https://builder-api.decentraland.zone/v1')
+    expect(baseUrl).toBe('http://localhost:3000/builder-api/v1')
     // page+limit are ALWAYS sent — without both, builder-server answers a bare array.
     expect(path).toBe(`/${ADDRESS}/collections?q=hat&page=1&limit=20`)
     expect(result.total).toBe(1)
     expect(result.results[0]).toMatchObject({ id: 'a1b2', name: 'Pirate Hats', itemCount: 3 })
+    expect(result.isLinkedUnavailable).toBe(false)
+  })
+
+  it('tells that the linked collections are missing and reports each outage once', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const page = { results: [remoteCollection], total: 1, page: 1, pages: 1, limit: 20 }
+    const isUnavailable = async (isDown: boolean) => {
+      signedFetchMock.mockResolvedValueOnce(
+        jsonResponse({ ok: true, data: page, ...(isDown && { third_parties_unavailable: true }) })
+      )
+      return (await fetchCollections(ADDRESS, {})).isLinkedUnavailable
+    }
+
+    expect(await isUnavailable(true)).toBe(true)
+    expect(await isUnavailable(true)).toBe(true)
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith(expect.stringContaining('error in linked-collections'))
+
+    expect(await isUnavailable(false)).toBe(false)
+    expect(await isUnavailable(true)).toBe(true)
+    expect(report).toHaveBeenCalledTimes(2)
+    report.mockRestore()
   })
 })
 
 describe('fetchCollectionItemPreviews', () => {
-  it('fetches the first items and resolves their content-addressed thumbnail URLs', async () => {
+  it('should fetch the first items with their thumbnail hash and whether each is published', async () => {
     signedFetchMock.mockResolvedValue(
       okResponse({
-        results: [{ id: 'i1', name: 'Hat', thumbnail: 'thumbnail.png', contents: { 'thumbnail.png': 'Qmhash' } }]
+        results: [
+          { id: 'i1', name: 'Hat', thumbnail: 'thumbnail.png', contents: { 'thumbnail.png': 'Qmhash' }, is_published: false }
+        ]
       })
     )
 
@@ -47,7 +71,7 @@ describe('fetchCollectionItemPreviews', () => {
     const [, , path] = signedFetchMock.mock.calls[0] as [string, string, string]
     expect(path).toBe('/collections/a1b2/items?page=1&limit=4')
     expect(previews).toEqual([
-      { id: 'i1', name: 'Hat', thumbnailUrl: 'https://builder-api.decentraland.zone/v1/storage/contents/Qmhash' }
+      { id: 'i1', name: 'Hat', thumbnailHash: 'Qmhash', isPublished: false }
     ])
   })
 

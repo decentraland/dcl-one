@@ -54,6 +54,11 @@ A difference not listed here is a gap, not a decision.
   node's `SERVE_METRICS_BIND` endpoint in production. The
   `worlds_allowance_read_failures_total` counter increments once per
   terminal chain lookup failure.
+- **Access-log monitoring.** World joins and leaves feed a best-effort, in-memory
+  queue on each serving node. The counter `worlds_access_log_rows_dropped_total`
+  counts a rejected enqueue under `reason="queue_closed"` and each discarded row
+  of a failed database batch under `reason="insert_error"`. Abrupt process
+  termination can lose queued rows before the node reports them.
 - **Legacy content keys.** The worlds `/contents/{key}` route also accepts a
   64-hex sha256 key and serves the blob whose raw-leaf CIDv1 has that
   digest, which covers files of one chunk (256 KiB) or less. The mirror and
@@ -182,23 +187,34 @@ A difference not listed here is a gap, not a decision.
   to the stored owner. The owner-gated permission edits answer the same
   503 (upstream: 500). Publishes of one world are serialized, so a publish
   by a new holder always sees the owner it replaces.
-- **Capacity check fails closed.** When the live occupancy of a world cannot
-  be recovered, the comms mint answers 503 instead of counting zero
-  participants and admitting the user.
-- **Presence from LiveKit.** `/live-data` and
-  `/wallet/{wallet}/connected-world` read the occupancy recovered from
-  LiveKit every 30 seconds. A webhook can bring the next observation on
-  its receiving replica forward to about 5 seconds. Both endpoints answer
-  503 with `Retry-After` before the first complete observation and after
-  90 seconds without one. A fresh observation can report zero occupants
-  or a 404 for a disconnected wallet. `/live-data` sets `lastUpdated` to
-  the latest complete observation and reports lobby counts in world-name
-  order and excludes the `authoritative-server` participant.
-  Connected-world includes scene rooms and ENS worlds. It reports the latest
-  world the wallet joined and picks the first normalized name in alphabetical
-  order for a tie. The public projection accepts legacy scene room names
-  when they match exactly one current catalogue entry. Admission and social
-  presence continue to use canonical room names.
+- **Capacity check fails closed.** World player token mints, including
+  `/get-scene-adapter` for a World scene, reserve capacity across replicas.
+  The lobby and the combined scene rooms have separate budgets. Full scope,
+  unavailable occupancy and reservation store failures return 503. A wallet
+  or request source at its pending-grant quota gets 429. Either response
+  includes `Retry-After: 1`. See the
+  [World capacity decision](../../../docs/adr/2026-12-03-world-player-capacity.md).
+- **World scene retries.** Bevy Explorer treats both 429 and 503 as transient
+  during room admission. It waits for the longer of its own backoff and the
+  server retry interval. Unity Explorer retries room connection failures on
+  its five-second loop. Both clients return a failed password preflight to
+  the prompt for a manual retry.
+  [Bevy room recovery](../../../rendering/bevy-explorer/source/crates/comms/src/room_connection.rs) ·
+  [Unity room recovery](https://github.com/decentraland/unity-explorer/blob/4c85b8603e969aad463b5779db73272242c17505/Explorer/Assets/DCL/Multiplayer/Connections/Rooms/Connective/ConnectiveRoom.cs#L181-L206).
+- **Presence from Pulse.** `/live-data`, `/wallet/{wallet}/connected-world`
+  and the comms block of `/worlds/status` read the World realms of the
+  population view (`comms::population`): a World's players are the
+  wallets with a native Pulse session whose realm is that World. A wallet
+  counts once, matched without case; Cast, bots, `authoritative-server`
+  and voice-only participants are not members. `/live-data` sets
+  `lastUpdated` to the time Pulse took the members and lists Worlds in name
+  order. `connected-world` answers 404 for a wallet that is not in a World.
+  When the view is unavailable (nothing applied for more than 30 seconds, or
+  Pulse has not yet taken its first member pass), the count is unknown, never zero: `/live-data` and `connected-world`
+  keep their upstream shapes and answer 503 with `Retry-After`, and
+  the `/worlds/status` comms block reports `rooms` and `users` as `null`.
+  World admission and capacity still read LiveKit occupancy and SQL
+  grants.
 - **Scene room names.** A scene room is `w1:<base36 byte length of the world
   key>:<world key><scene id>`, with the scene id's case preserved. The
   prefix is fixed; there is no `SCENE_ROOM_PREFIX` or `COMMS_ROOM_PREFIX`
@@ -362,9 +378,14 @@ A difference not listed here is a gap, not a decision.
   /64), not `cf-connecting-ip`. Deploys and settings uploads share one
   per-source budget (`MAX_CONCURRENT_UPLOADS_PER_SOURCE`,
   `MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`, the latter defaulting to one
-  maximum-size upload).
+  maximum-size upload). Each process applies its share of both among
+  `FLEET_API_PROCESSES`, the bytes never below one maximum-size upload, so
+  the default byte budget is not divided.
 - **Per-world limits** come from `MAX_PARCELS`, `MAX_FILE_COUNT` and the
-  `worlds.world_limit_overrides` table; there is no `WHITELIST_URL`. Only a
+  `worlds.world_limit_overrides` table; there is no `WHITELIST_URL`.
+  `MAX_PARCELS` defaults to 90,000 parcels per scene. Explicit settings and
+  per-world parcel overrides can set a smaller allowance; coordinate bounds,
+  upload limits and storage allowances still apply. Only a
   row with a size takes the world out of its owner's storage allowance; a
   row that sets parcels alone leaves the allowance in force. As upstream, an
   ENS world's size cap is `ENS_MAX_SIZE` whatever its override row says.

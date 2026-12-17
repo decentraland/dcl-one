@@ -66,9 +66,16 @@ impl Projection {
         let cluster = configured.cluster.clone();
         let gatekeeper = Arc::new(configured.with_cluster_for_test(cluster).unwrap());
         let jobs = catalyst::jobs::Jobs::new();
-        let state = catalyst::comms::archipelago::build_state(config(), gatekeeper, &jobs)
-            .await
-            .unwrap();
+        let state = catalyst::comms::archipelago::build_state(
+            config(),
+            gatekeeper,
+            std::sync::Arc::new(
+                catalyst::comms::interfaces::test_support::RecordedLogins::default(),
+            ),
+            &jobs,
+        )
+        .await
+        .unwrap();
         assert!(state.control_v4.is_available());
         state.gatekeeper.start_island_feed(&jobs, state.clone());
         let social = Arc::new(catalyst::social::rpc::State::new(
@@ -81,6 +88,10 @@ impl Projection {
             .gatekeeper
             .presence
             .attach_topology(state.feed.topology.clone());
+        state
+            .gatekeeper
+            .presence
+            .attach_population(state.statistics.population());
         social.start_topology(&jobs, state.feed.topology.clone());
         let files = std::env::temp_dir().join(format!(
             "catalyst-public-projections-{}",
@@ -131,6 +142,7 @@ impl Projection {
             feature_flags: String::new(),
             registry: String::new(),
             ab_cdn: String::new(),
+            satellite_maps: String::new(),
         };
         let mut settings = catalyst::explore::api::Settings::for_tests(sources);
         settings.mirrors_enabled = false;
@@ -158,6 +170,7 @@ impl Projection {
             discovery_interval_ms: 100,
             server_name: "projection-pulse".into(),
             commit_hash: "fixture-pin".into(),
+            statistics_only: false,
         });
         world.enable_control_positions("projection-test");
         eprintln!(
@@ -188,6 +201,26 @@ impl Projection {
             .unwrap();
         assert_eq!(response.status(), 200, "{path}");
         response.json().await.unwrap()
+    }
+
+    /// `/live-data` once the population view has an answer: it reads Pulse members only,
+    /// never the LiveKit rosters this fixture serves.
+    async fn live_data(&mut self) -> Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                self.world.pass_with_members();
+                let response =
+                    reqwest::get(format!("http://127.0.0.1:{}/live-data", self.port)).await;
+                if let Ok(response) = response
+                    && response.status() == 200
+                {
+                    return response.json::<Value>().await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the population view answers")
     }
 
     async fn advertised(&self, healthy: bool, count: u64, parcels: usize) {
@@ -244,11 +277,11 @@ impl Projection {
                             x: 1.0, y: 2.0, z: 3.0 }),
                         desired_room: Some("shared-realm".into()), sample_sequence: None,
                     })))).await.unwrap();
-                self.world.pass();
+                self.world.pass_with_members();
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }).await.expect("signed heartbeat -> configured control NATS -> real Pulse -> social");
-        self.world.pass();
+        self.world.pass_with_members();
     }
 
     async fn island(&mut self, socket: &mut WsStream) -> IslandChangedMessage {
@@ -258,7 +291,7 @@ impl Projection {
         loop {
             tokio::select! {
                 island = &mut receiving => return island,
-                _ = tick.tick() => self.world.pass(),
+                _ = tick.tick() => self.world.pass_with_members(),
             }
         }
     }
@@ -298,9 +331,13 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
         .recover_complete(&fixture.state.gatekeeper)
         .await
         .unwrap();
-    assert_eq!(fixture.get("/live-data").await["data"]["totalUsers"], 1);
-    // The established hot-scenes endpoint counts positional connector peers,
-    // independently of LiveKit world/scene occupancy and Pulse transport choice.
+    assert_eq!(
+        fixture.live_data().await["data"]["totalUsers"],
+        0,
+        "a World lobby roster in LiveKit does not count: only native Pulse members do"
+    );
+    // A client that only speaks the legacy socket has no native Pulse session, so no
+    // statistics route lists it, whatever LiveKit occupancy and its heartbeats say.
     sqlx::query("INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) VALUES ('0x0000000000000000000000000000000000000001', 'v3', 'scene', 'projection-genesis', $1, timezone('UTC', now()), ARRAY['0,0'], timezone('UTC', now()), '[]'::json)")
         .bind(json!({"v":{"scene":{"base":"0,0","parcels":["0,0"]},"display":{"title":"Genesis"}}}))
         .execute(&fixture.db.pool).await.unwrap();
@@ -308,21 +345,25 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
         .execute(&fixture.db.pool).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while fixture.state.statistics.snapshot().peers.is_empty() {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
     .expect("complete statistics publication follows authenticated observation");
-    let hot = fixture.get("/hot-scenes").await;
-    assert_eq!(hot[0]["id"], "projection-genesis");
-    assert_eq!(hot[0]["usersTotalCount"], 1);
+    assert_eq!(fixture.get("/hot-scenes").await, json!([]));
+    assert_eq!(fixture.get("/peers").await["peers"], json!([]));
     let islands = fixture.get("/islands").await;
-    assert!(islands["islands"].as_array().unwrap().iter().any(|i| {
-        catalyst::comms::rooms::island_room_name(i["id"].as_str().unwrap()) == island.island_id
-    }));
-    let peer = fixture.get(&format!("/peers/{address}")).await;
-    assert!(peer.to_string().contains(&address));
+    assert!(
+        !islands["islands"].as_array().unwrap().iter().any(|i| {
+            catalyst::comms::rooms::island_room_name(i["id"].as_str().unwrap()) == island.island_id
+        }),
+        "an island with no listed member is not public"
+    );
+    let peer = reqwest::get(format!("http://127.0.0.1:{}/peers/{address}", fixture.port))
+        .await
+        .unwrap();
+    assert_eq!(peer.status(), 404, "a socket-only wallet is not a member");
     wait_for(|| fixture.state.statistics.core_status().0).await;
     assert_eq!(
         fixture.state.statistics.core_status().1,
@@ -330,12 +371,12 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
         "discovery advertises native board load; bridge-only topology has no native transport peer"
     );
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
-    fixture.advertised(true, 0, 1).await;
+    fixture.advertised(true, 0, 0).await;
     // Close drains the configured owner/session rather than manufacturing a board removal.
     socket.close(None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(12), async {
         while fixture.social.ctx.is_online(&address) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -349,7 +390,7 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     // Stop sending heartbeats while keeping the authenticated socket open.
     tokio::time::timeout(Duration::from_secs(15), async {
         while fixture.social.ctx.is_online(&address) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -410,10 +451,10 @@ async fn baseline_livekit_only_client_has_expected_online_projection() {
             .unwrap(),
         1
     );
-    let live = fixture.get("/live-data").await;
+    let live = fixture.live_data().await;
     assert_eq!(
-        live["data"]["totalUsers"], 1,
-        "shared scene does not widen lobby public occupancy"
+        live["data"]["totalUsers"], 0,
+        "a LiveKit roster is not a member: only native Pulse sessions count"
     );
     assert_eq!(
         fixture
@@ -421,9 +462,8 @@ async fn baseline_livekit_only_client_has_expected_online_projection() {
             .gatekeeper
             .presence
             .get_peer_world("0x00000000000000000000000000000000000000aa")
-            .unwrap()
-            .as_deref(),
-        Some("foo.dcl.eth")
+            .unwrap(),
+        None
     );
     drop(socket);
     fixture.finish().await;
@@ -445,7 +485,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     fixture.world.place(0, wallet, session);
     tokio::time::timeout(Duration::from_secs(8), async {
         while !fixture.social.ctx.is_online(wallet) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -455,7 +495,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     let empty_started = tokio::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(3), async {
         while fixture.social.ctx.is_online(wallet) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -466,7 +506,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
         while !catalyst::comms::stats::render::public_islands(&fixture.state.statistics.snapshot())
             .is_empty()
         {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -474,7 +514,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     .expect("complete statistical topology eventually publishes empty");
     assert_eq!(fixture.get("/islands").await["islands"], json!([]));
     fixture.world.place(0, wallet, session);
-    fixture.world.pass();
+    fixture.world.pass_with_members();
     assert!(
         catalyst::shared::test_wait::until(async || fixture.social.ctx.is_online(wallet)).await
     );
@@ -524,7 +564,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     assert_eq!(
         fixture.get("/core-status").await["userCount"],
         1,
-        "discovery is independent of receipt expiry"
+        "the route reports the population's total: the last member pass published this native member"
     );
     assert_eq!(
         fixture
@@ -539,9 +579,11 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
         observed,
         "discovery/topology never renew LiveKit source age"
     );
-    let live = fixture.get("/live-data").await;
-    assert_eq!(live["data"]["totalUsers"], 1);
-    assert_eq!(live["lastUpdated"], observed);
+    let live = fixture.live_data().await;
+    assert_eq!(
+        live["data"]["totalUsers"], 0,
+        "the native member stands in a realm that is no World"
+    );
     fixture.finish().await;
 }
 
@@ -557,7 +599,7 @@ async fn advertised_counts_follow_produced_native_discovery() {
     );
     tokio::time::timeout(Duration::from_secs(8), async {
         while fixture.state.statistics.core_status() != (true, 1) {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -569,7 +611,7 @@ async fn advertised_counts_follow_produced_native_discovery() {
         while fixture.state.statistics.core_status() != (true, 0)
             || !fixture.state.statistics.parcel_counts().is_empty()
         {
-            fixture.world.pass();
+            fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })

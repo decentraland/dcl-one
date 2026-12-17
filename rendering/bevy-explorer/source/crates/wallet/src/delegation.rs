@@ -96,8 +96,9 @@ fn delegated_meta(meta: &str, body_hash: Option<String>) -> Result<String, serde
 
 /// Sign a request with a delegation: the signed-fetch chain of its ephemeral `wallet` over
 /// `method` and the URI's path, with the delegation's `meta` (plus `hashPayload` for a body), and
-/// its claim as `x-authoritative-scope`. Storage and Credits requests are both signed here.
-pub async fn sign_delegated(
+/// its claim as `x-authoritative-scope`. Storage and Credits requests are both signed here, through
+/// [`StorageDelegation::sign`] and [`CreditsDelegation::sign`].
+async fn sign_delegated(
     method: &str,
     uri: &http::Uri,
     wallet: &Wallet,
@@ -185,6 +186,24 @@ impl StorageDelegation {
 
     pub fn is_expired(&self, now_millis: i64) -> bool {
         now_millis >= self.expiration
+    }
+
+    /// Sign a world-storage request with this delegation (see `sign_delegated`).
+    pub async fn sign(
+        &self,
+        method: &str,
+        uri: &http::Uri,
+        body_hash: Option<String>,
+    ) -> Result<Vec<(String, String)>, anyhow::Error> {
+        sign_delegated(
+            method,
+            uri,
+            &self.wallet,
+            &self.meta,
+            body_hash,
+            &self.scope_header,
+        )
+        .await
     }
 }
 
@@ -309,7 +328,7 @@ impl CreditsDelegation {
         now_millis >= self.expiration
     }
 
-    /// Sign a request to credits-server with this delegation (see [`sign_delegated`]).
+    /// Sign a request to credits-server with this delegation (see `sign_delegated`).
     pub async fn sign(
         &self,
         method: &str,
@@ -384,18 +403,18 @@ impl CreditsDelegations {
 
     /// Open the scene's slot for a newly accepted add-scene, replacing any earlier assignment.
     /// A delegation that does not check out leaves the slot open but empty, to be filled by a
-    /// renewal for this assignment.
+    /// renewal for this assignment. Returns whether a delegation was stored: false when none came.
     pub fn assign(
         &mut self,
         scene: &str,
         assignment: String,
         encoded: Option<&str>,
-    ) -> Result<(), CreditsRefusal> {
+    ) -> Result<bool, CreditsRefusal> {
         let delegation = encoded.map(|encoded| Self::checked(scene, encoded));
         let (delegation, result) = match delegation {
-            Some(Ok(delegation)) => (Some(delegation), Ok(())),
+            Some(Ok(delegation)) => (Some(delegation), Ok(true)),
             Some(Err(refusal)) => (None, Err(refusal)),
-            None => (None, Ok(())),
+            None => (None, Ok(false)),
         };
         self.slots.insert(
             scene.to_owned(),
@@ -408,13 +427,14 @@ impl CreditsDelegations {
     }
 
     /// Store a renewal for the scene's current assignment. Its claim must name the scene, and the
-    /// world and parcel of the delegation already held, if any.
+    /// world and parcel of the delegation already held, if any. Returns whether it was stored:
+    /// false when the delegation held expires later, as one renewal overtaken by another does.
     pub fn renew(
         &mut self,
         scene: &str,
         assignment: &str,
         encoded: &str,
-    ) -> Result<(), CreditsRefusal> {
+    ) -> Result<bool, CreditsRefusal> {
         let Some(slot) = self
             .slots
             .get_mut(scene)
@@ -429,14 +449,14 @@ impl CreditsDelegations {
             return Err(CreditsRefusal::WrongScene);
         }
         // renewals can arrive out of order: keep whichever expires later
-        if slot
+        let later = slot
             .delegation
             .as_ref()
-            .is_none_or(|current| delegation.expiration >= current.expiration)
-        {
+            .is_none_or(|current| delegation.expiration >= current.expiration);
+        if later {
             slot.delegation = Some(delegation);
         }
-        Ok(())
+        Ok(later)
     }
 
     /// End the scene's Credits assignment. Returns whether it had one.
@@ -474,28 +494,6 @@ impl CreditsDelegations {
                 .then_some((scene.as_str(), slot.assignment.as_str()))
         })
     }
-}
-
-/// True when a signed fetch to `uri` must be signed with a storage delegation: exact-match
-/// world-storage hosts, or the resolved storage service (host and port; an explicit override
-/// chooses them). https only either way — the claim must never go out in cleartext, so an http
-/// storage override is simply never signed for.
-pub fn is_storage_request(uri: &http::Uri) -> bool {
-    fn https_origin(u: &http::Uri) -> Option<(String, u16)> {
-        if u.scheme_str() != Some("https") {
-            return None;
-        }
-        Some((u.host()?.to_lowercase(), u.port_u16().unwrap_or(443)))
-    }
-    let Some((host, port)) = https_origin(uri) else {
-        return false;
-    };
-    STORAGE_HOSTS.contains(&host.as_str())
-        || common::base_domain::service(common::base_domain::Service::Storage)
-            .parse::<http::Uri>()
-            .ok()
-            .and_then(|storage| https_origin(&storage))
-            == Some((host, port))
 }
 
 #[cfg(test)]
@@ -555,45 +553,6 @@ mod test {
         };
         assert!(delegations.get("bafkreitest").is_some());
         assert!(delegations.get("bafkreiother").is_none());
-    }
-
-    #[test]
-    fn storage_host_matching() {
-        assert!(is_storage_request(
-            &"https://storage.decentraland.org/values/x".parse().unwrap()
-        ));
-        assert!(!is_storage_request(
-            &"http://storage.decentraland.org/values/x".parse().unwrap()
-        ));
-        assert!(!is_storage_request(
-            &"https://storage.decentraland.org.evil.com/values"
-                .parse()
-                .unwrap()
-        ));
-    }
-
-    // NOTE: latches the process-wide storage override — the only test in this crate that may.
-    #[test]
-    fn storage_override_matching() {
-        common::base_domain::set_services([(
-            common::base_domain::Service::Storage,
-            "https://storage.example:8443/",
-        )])
-        .unwrap();
-        assert!(is_storage_request(
-            &"https://storage.example:8443/values/x".parse().unwrap()
-        ));
-        // the known hosts stay signed for alongside an override
-        assert!(is_storage_request(
-            &"https://storage.decentraland.org/values/x".parse().unwrap()
-        ));
-        // port is part of the origin (default 443 when implicit), and https is not negotiable
-        assert!(!is_storage_request(
-            &"https://storage.example/values/x".parse().unwrap()
-        ));
-        assert!(!is_storage_request(
-            &"http://storage.example:8443/values/x".parse().unwrap()
-        ));
     }
 
     // throwaway key 1, whose address is 0x7e5f…5bdf
@@ -837,8 +796,9 @@ mod test {
         delegations
             .assign("bafkreiplaza", "a1".into(), Some(&earlier))
             .unwrap();
-        delegations.renew("bafkreiplaza", "a1", &later).unwrap();
-        delegations.renew("bafkreiplaza", "a1", &earlier).unwrap();
+        assert_eq!(delegations.renew("bafkreiplaza", "a1", &later), Ok(true));
+        // the overtaken renewal is not stored, and says so
+        assert_eq!(delegations.renew("bafkreiplaza", "a1", &earlier), Ok(false));
         let expiry = 1_893_456_000_000;
         assert!(delegations.valid_for("bafkreiplaza", expiry).is_some());
     }

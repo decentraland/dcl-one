@@ -112,9 +112,14 @@ pub fn allow_policy() -> Arc<dyn AccessPolicy> {
 
 /// The connector takes its dependencies from this gatekeeper, as production does.
 pub async fn build(settings: Settings, gatekeeper: SharedState) -> AppState {
-    archipelago::build_state(settings, gatekeeper, &catalyst::jobs::Jobs::new())
-        .await
-        .expect("state")
+    archipelago::build_state(
+        settings,
+        gatekeeper,
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        &catalyst::jobs::Jobs::new(),
+    )
+    .await
+    .expect("state")
 }
 
 pub async fn state_with(settings: Settings, pool: PgPool, mut gatekeeper: SharedState) -> AppState {
@@ -237,6 +242,8 @@ pub async fn snapshot(
         );
     }
 }
+/// A heartbeat peer of the statistics snapshot, which the connector's `/stats/health`
+/// diagnostics still count; no statistics route lists it.
 pub async fn heartbeat(
     state: &AppState,
     address: String,
@@ -258,6 +265,29 @@ pub async fn heartbeat(
     })
     .await;
 }
+/// One native Pulse member, as Pulse's statistics stream carries it: what the statistics routes
+/// list. `wallet` is a lower-case wallet; the parcel follows from `position`.
+#[allow(clippy::cast_possible_truncation, reason = "test positions are small")]
+pub async fn member(state: &AppState, wallet: &str, realm: &str, position: [f32; 3]) {
+    snapshot(state, |snapshot| {
+        let member = catalyst::comms::protocol::bus::statistics::Member {
+            wallet: wallet.into(),
+            realm: Some(realm.into()),
+            position: position.map(f64::from),
+            parcel: Some((
+                (f64::from(position[0]) / 16.).floor() as i32,
+                (f64::from(position[2]) / 16.).floor() as i32,
+            )),
+            updated_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        if let Some(held) = snapshot.members.iter_mut().find(|m| &*m.wallet == wallet) {
+            *held = member;
+        } else {
+            snapshot.members.push(member);
+        }
+    })
+    .await;
+}
 pub fn peer(
     state: &AppState,
     address: &str,
@@ -270,9 +300,10 @@ pub fn peer(
         .find(|peer| peer.address == address)
         .cloned()
 }
-pub async fn disconnect(state: &AppState, address: &str) {
+/// The member's session ended: Pulse drops it from the next snapshot.
+pub async fn member_leaves(state: &AppState, wallet: &str) {
     snapshot(state, |snapshot| {
-        snapshot.peers.retain(|peer| peer.address != address)
+        snapshot.members.retain(|member| &*member.wallet != wallet)
     })
     .await;
 }

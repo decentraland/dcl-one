@@ -9,6 +9,7 @@ import {
 } from '/shared/types/recording';
 import { handle, handleSync } from './handle';
 import * as electron from './electron';
+import { relaunch } from './app-args-handle';
 import * as updater from './updater';
 import * as inspector from './inspector';
 import * as bevyRealm from './bevy-realm';
@@ -28,6 +29,7 @@ import * as ai from './ai';
 import * as aiSharing from './ai-sharing';
 import * as aiCli from './ai-cli';
 import * as aiWindow from './ai-window';
+import { openProjectFile } from './ai-open-file';
 import * as consoleWindow from './console-window';
 import * as mcpDiscovery from './mcp-discovery';
 import {
@@ -51,6 +53,7 @@ interface InitIpcOptions {
 export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   // electron
   handleSync('electron.getEnvOverride', () => electron.getEnvOverride());
+  handleSync('electron.isEnvFromArgument', () => electron.isEnvFromArgument());
   handle('electron.getAppVersion', () => electron.getAppVersion());
   handle('electron.getUserDataPath', () => electron.getUserDataPath());
   handle('electron.getDefaultScenesPath', () => electron.getDefaultScenesPathForUser());
@@ -60,6 +63,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('electron.showOpenDialog', (_event, opts) => electron.showOpenDialog(opts));
   handle('electron.showSaveDialog', (_event, opts) => electron.showSaveDialog(opts));
   handle('electron.openExternal', (_event, url) => electron.openExternal(url));
+  handle('electron.relaunch', () => relaunch());
   handle('electron.fetchAuthIdentity', (_event, url, id, verifier) =>
     electron.fetchAuthIdentity(url, id, verifier),
   );
@@ -166,6 +170,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
 
   // npm
   handle('npm.install', (_event, path, packages) => npm.install(path, packages));
+  handle('npm.updateUnguardedProtocol', (_event, path) => npm.updateUnguardedProtocol(path));
   handle('npm.getOutdatedDeps', (_event, path, packages) => npm.getOutdatedDeps(path, packages));
   handle('npm.getContextFiles', (_event, path) => npm.getContextFiles(path));
   handle('skills.getProjectStatus', (_event, path) => skills.getProjectSkillsStatus(path));
@@ -224,6 +229,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('ai.revertTurn', (_event, count) => revertTurn(count));
   // The details an agent outside the Hub connects with; null while outside access is off.
   handle('ai.getMcpServerInfo', () => getExternalMcpInfo());
+  handle('ai.openProjectFile', (_event, link) => openProjectFile(link));
   // The editor window reports which scene it has open, so the MCP server targets it and,
   // while outside access is on, Claude Code in that folder finds it (mcp-discovery).
   handle('ai.sceneOpened', (_event, path) => mcpDiscovery.sceneOpened(path));

@@ -57,8 +57,13 @@ pub enum RendererResponse {
         count: usize,
         explicit_ids: Option<Vec<u32>>,
     },
+    /// Note where the scene's script time goes over the next `millis` of its time. Replies with
+    /// [`SceneResponse::Profile`], once the scene has ticked past them.
+    Profile { millis: u32 },
 }
 
+/// Maximum open reply channels for one scene in the native host and web relay.
+pub const MAX_SCENE_IPC_CHANNELS: usize = 4096;
 /// Ceiling on the RpcCalls a scene may enqueue in one tick. RpcCalls are drained into the
 /// outbound `SceneResponse` at the crdt_send flush, so an unbounded count means an unbounded
 /// frame (and unbounded engine-side work for side-effectful calls) — none of it requiring
@@ -77,11 +82,16 @@ impl RpcCalls {
     /// propagates to its caller (`push(..)?`), so a scene spamming RPCs sees its own call fail
     /// rather than growing an unbounded outbound frame.
     pub fn push(&mut self, call: RpcCall) -> Result<(), anyhow::Error> {
-        if self.0.len() >= MAX_RPC_CALLS_PER_TICK {
+        if self.is_full() {
             anyhow::bail!("exceeded the per-tick RPC call limit ({MAX_RPC_CALLS_PER_TICK})");
         }
         self.0.push(call);
         Ok(())
+    }
+
+    /// True once this tick's queue is at `MAX_RPC_CALLS_PER_TICK`, so `push` would fail.
+    pub fn is_full(&self) -> bool {
+        self.0.len() >= MAX_RPC_CALLS_PER_TICK
     }
 }
 
@@ -263,6 +273,26 @@ pub enum SceneResponse {
     /// Advisory periodic snapshot of the scene's cumulative resource counters. Dropped
     /// (never blocks) when the channel is full.
     Stats(SceneResourceCounters),
+    /// Response to [`RendererResponse::Profile`], or why there is none to give.
+    Profile(Result<SceneProfile, String>),
+}
+
+/// Where a scene's script time went, as the guest it runs in noted it
+/// (`scene-runtime/js-guest/src/profile.rs`). Times are milliseconds.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct SceneProfile {
+    /// the updates the scene completed while it was noted
+    pub ticks: u32,
+    /// the time the guest counted
+    pub counted_ms: f64,
+    /// of that, the time under no stack that was kept
+    pub unplaced_ms: f64,
+    /// how many times the stack was noted
+    pub samples: u32,
+    /// the time under each stack. A stack is text as the guest's interpreter writes one, a
+    /// frame to a line, the running function first: `at <function> (<file>:<line>:<column>)`,
+    /// or `at <function> (<why it has no place>)`
+    pub stacks: Vec<(f64, String)>,
 }
 
 /// Cumulative per-scene resource counters, incremented by the scene-side ops and flushed
@@ -284,6 +314,9 @@ pub struct SceneResourceCounters {
     pub ws_opened: u64,
     pub comms_msgs_out: u64,
     pub comms_bytes_out: u64,
+    /// Outbound messages dropped: binary sends over the size limit, and binary sends or topic
+    /// publishes past the per-tick send budget or with the tick's RPC queue full.
+    pub comms_msgs_dropped: u64,
     pub log_lines: u64,
     pub log_bytes: u64,
     pub log_dropped: u64,
@@ -295,6 +328,8 @@ pub struct SceneResourceCounters {
     pub heap_used: u64,
     pub heap_limit: u64,
     pub external_memory: u64,
+    /// Bytes of ArrayBuffers the scene allocated, counted against its budget.
+    pub array_buffers: u64,
     pub crdt_store_bytes: u64,
     pub crdt_entities: u64,
     pub crdt_components: u64,

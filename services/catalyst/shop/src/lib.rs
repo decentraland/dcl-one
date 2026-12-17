@@ -1,4 +1,4 @@
-//! Shop: the unified Shop that absorbs the Marketplace, the credits checkout
+//! Shop: the unified Shop that absorbs the Marketplace, the credits program
 //! and treasury (SHOP.md, "One implementation"). One module tree, one
 //! canonical router ([`router`], nested at `/shop-api`), the legacy prefixes
 //! (`/marketplace-api`, `/credits`, `/transactions-api`, `/signatures-api`,
@@ -9,9 +9,9 @@
 //! | module | what it holds | tables |
 //! | --- | --- | --- |
 //! | [`market`] | the marketplace-server surface (catalog, items, nfts, orders, bids, sales, trades, lists, picks, moderation, federation), the mirrors, the chain indexes, the subgraph readers, and the Catalyst lambdas that share its state | `shop.*` (schemas/30_shop.sql) |
-//! | [`coupons`] | creator discount coupons (`/v1/coupons`) and the CouponManager state reader, over the market's state | `shop.coupons`, `shop.coupon_state` |
-//! | [`credits`] | the credits program: wallets, ledger, packs, Stripe, the cart checkout, authorizations, the CreditUsed index | `credits.*` (the accounting namespace, schemas/60_ops.sql) |
-//! | [`checkout`] | the broker, escrow and NAME custody settlement the node executes itself, over `crate::evm`'s signers | `shop.broker_purchases`, `shop.escrow_actions`, `shop.name_transfers`, `shop.usage_grants` |
+//! | [`coupons`] | creator discount coupons (`/v1/coupons`) and the CouponManager state reader, over the market's state | `shop.coupons`, `shop.coupon_state`, `shop.coupon_refresh_failure` |
+//! | [`credits`] | the credits program: wallets, ledger, packs, Stripe, authorizations, the CreditUsed index | `credits.*` (the accounting namespace, schemas/60_ops.sql) |
+//! | [`checkout`] | the NAME custody settlement the node executes itself, over `crate::evm`'s signers | `shop.broker_purchases`, `shop.name_transfers` |
 //! | [`treasury`] | what the relayer account holds and receives (the MANA payment readers and verifier) | none yet |
 //! | [`outfits`] | the curated shoppable looks of shop-server (authoring behind the creator allowlist, thumbnails in the blob store) | `shop.outfits`, `shop.outfit_thumbnails` |
 //! | [`subscriptions`] | the "notify me when available" waitlist of shop-server (signed subscriptions, the availability watcher, the delivery outbox) | `shop.item_notify_requests`, `shop.item_notify_outbox`, `shop.item_availability_watch` |
@@ -35,8 +35,6 @@
 
 // The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
-#[cfg(test)]
-pub(crate) use catalyst_comms as comms;
 pub(crate) use catalyst_config::config;
 pub(crate) use catalyst_content as content;
 pub(crate) use catalyst_db as db;
@@ -122,6 +120,8 @@ pub struct States {
     pub signatures: Arc<rentals::State>,
     /// The MANA purchase quotes, actions and executions (`mana`).
     pub mana: Arc<mana::State>,
+    /// The campaign banners' images in the blob store (`campaigns::images`).
+    pub campaign_images: Arc<campaigns::images::ImageState>,
 }
 
 /// The canonical `/shop-api` tree ([`paths`]; `library/shop/api/endpoints.ts`
@@ -144,12 +144,13 @@ pub fn router(states: States) -> Router {
         .merge(mana::shop_router(states.mana))
         .merge(outfits::shop_router(states.outfits))
         .merge(subscriptions::shop_router(states.subscriptions))
+        .merge(campaigns::images::shop_router(states.campaign_images))
         .merge(pending_router())
 }
 
 /// `503` with the lambdas envelope, `Retry-After` and `source` naming what
 /// is missing, as every deferred market route answers (`market::unavailable`).
-fn pending(source: &'static str) -> MethodRouter {
+fn pending<S: Clone + Send + Sync + 'static>(source: &'static str) -> MethodRouter<S> {
     any(move || async move {
         market::unavailable(
             market::Source::Deferred(source),
@@ -158,24 +159,12 @@ fn pending(source: &'static str) -> MethodRouter {
     })
 }
 
-/// The canonical paths the Shop UI codes against whose handlers are still
-/// to be written, one source label per feature: pack order
-/// resume/cancel, batch authorization and submission reporting, the NAME
-/// credit route and IAP. Mounted after the served routes, so a path a
-/// handler owns is never shadowed.
+/// Routes reserved for the credit program.
 pub fn pending_router() -> Router {
-    Router::new()
-        .route(
-            "/v2/credit-program/seasons",
-            pending("shop-credits-program"),
-        )
-        .route(
-            "/v1/credit-authorizations/publication",
-            pending("shop-credit-authorizations"),
-        )
-        .route("/v1/iap/quote", pending("shop-credits-iap"))
-        .route("/v1/iap/register", pending("shop-credits-iap"))
-        .route("/v1/iap/verify", pending("shop-credits-iap"))
+    Router::new().route(
+        "/v2/credit-program/seasons",
+        pending("shop-credits-program"),
+    )
 }
 
 #[cfg(test)]
@@ -191,7 +180,7 @@ mod router_tests {
         let res = app
             .oneshot(
                 Request::builder()
-                    .uri("/shop-api/v1/iap/quote")
+                    .uri("/shop-api/v2/credit-program/seasons")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -205,7 +194,7 @@ mod router_tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(body["source"], "shop-credits-iap");
+        assert_eq!(body["source"], "shop-credits-program");
         assert_eq!(body["error"], "Service Unavailable");
         assert!(
             body.get("configure").is_none(),

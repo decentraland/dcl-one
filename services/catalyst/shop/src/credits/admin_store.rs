@@ -1,16 +1,15 @@
 //! The operator's money and catalogue writes and their listings: grants
 //! (also the path every purchase grant takes, `kind` = `purchase`), revokes,
-//! the claim block, the pack catalogue, the purchase/checkout/ledger pages,
-//! the force-fulfil re-arm and the escrow-lease lookups over
-//! `shop.usage_grants` (the old side pool, a local table now). Every
+//! the claim block, the pack catalogue and the purchase/ledger pages. Every
 //! mutation writes its `ops.admin_audit` row in the same transaction.
 
 use serde_json::Value as JsonValue;
 use sqlx::Row;
 
 use super::errors::ApiError;
-use super::store::{AuditEntry, Credits, now};
+use super::store::{AuditEntry, Credits};
 use super::wallet::{GrantOutcome, LEDGER_SPLIT_INSERT_WITH_AUDIT};
+use crate::jobs::Fence;
 
 #[derive(Debug, Clone)]
 pub struct GrantReplayRow {
@@ -44,30 +43,6 @@ pub struct PurchaseAdminRow {
     pub created_at: chrono::NaiveDateTime,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct OutboxLineRow {
-    pub id: i64,
-    pub item_id: String,
-    pub urn: String,
-    pub token_id: Option<String>,
-    pub unit_price_credits: String,
-    pub mode: String,
-    pub status: String,
-    pub attempts: i32,
-    pub last_error: Option<String>,
-    pub external_ref: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CheckoutAdminRow {
-    pub id: i64,
-    pub address: String,
-    pub total_credits: String,
-    pub status: String,
-    pub created_at: chrono::NaiveDateTime,
-    pub lines: Vec<OutboxLineRow>,
-}
-
 #[derive(Debug, Clone)]
 pub struct LedgerEntryRow {
     pub id: i64,
@@ -84,16 +59,6 @@ pub struct WalletFlagRow {
     pub ip: Option<String>,
     pub linked_addresses: Vec<String>,
     pub flagged_at: chrono::NaiveDateTime,
-}
-
-#[derive(Debug, Clone)]
-pub struct UsageGrantRow {
-    pub grantee_address: String,
-    pub urn: String,
-    pub token_id: Option<String>,
-    pub collection: Option<String>,
-    pub status: String,
-    pub unlock_at: chrono::NaiveDateTime,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -132,8 +97,6 @@ fn with_fields(detail: &JsonValue, fields: &[(&str, JsonValue)]) -> JsonValue {
 
 const CREDITS_GRANT_NS: uuid::Uuid =
     uuid::Uuid::from_u128(0x8d2f_41c7_5a90_4e3b_b7d6_0c1e_9a4f_62d8);
-/// The old processor's `${CDN_URL}credits/notification-icon.png`.
-pub(crate) const CREDITS_NOTIFICATION_ICON_PATH: &str = "credits/notification-icon.png";
 
 /// The credits-server USD `ON_DEMAND_CREDITS_GRANTED` event as the old
 /// parser stored it, keyed on the grant's audit row.
@@ -144,7 +107,6 @@ struct GrantNotice<'a> {
     pub usd_cents: Option<i64>,
     pub studio_name: Option<&'a str>,
     pub shop_base_url: &'a str,
-    pub cdn_url: &'a str,
 }
 
 fn credits_granted_notification(
@@ -157,7 +119,6 @@ fn credits_granted_notification(
         usd_cents,
         studio_name,
         shop_base_url,
-        cdn_url,
     } = notice;
     let credits = amount
         .parse::<serde_json::Number>()
@@ -170,8 +131,6 @@ fn credits_granted_notification(
     if let Some(studio) = studio {
         metadata["studioName"] = studio.into();
     }
-    metadata["image"] =
-        crate::shared::notifications::cdn_asset(cdn_url, CREDITS_NOTIFICATION_ICON_PATH).into();
     let amount = format!("{} Credits", en_us_amount(amount));
     let (title, description) = match studio {
         Some(studio) => (
@@ -251,8 +210,12 @@ impl Credits {
         grant: GrantRequest<'_>,
     ) -> Result<GrantOutcome, ApiError> {
         let mut tx = self.pool.begin().await?;
+        let notify = grant.kind == "grant";
         let outcome = self.admin_grant_credits_in_tx(&mut tx, grant).await?;
         tx.commit().await?;
+        if notify && !outcome.replayed {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         Ok(outcome)
     }
 
@@ -275,6 +238,17 @@ impl Credits {
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         grant: GrantRequest<'_>,
+    ) -> Result<(GrantOutcome, Option<i64>), ApiError> {
+        self.credit_split_in_tx(tx, grant, "0").await
+    }
+
+    /// The earned part is the exact amount removed from that bucket by the
+    /// refund being undone. Ordinary grants and purchases are entirely paid.
+    pub(super) async fn credit_split_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        grant: GrantRequest<'_>,
+        earned: &str,
     ) -> Result<(GrantOutcome, Option<i64>), ApiError> {
         let GrantRequest {
             address,
@@ -342,14 +316,15 @@ impl Credits {
         }
 
         let row = sqlx::query(
-            "INSERT INTO credits.wallets (address, available, has_started_program, updated_at) \
-             VALUES ($1, $2::numeric, FALSE, timezone('UTC', now())) \
+            "INSERT INTO credits.wallets (address, available, earned_available, has_started_program, updated_at) \
+             VALUES ($1, $2::numeric,$3::numeric, FALSE, timezone('UTC', now())) \
              ON CONFLICT (address) DO UPDATE \
-                 SET available = credits.wallets.available + $2::numeric, updated_at = timezone('UTC', now()) \
+                 SET available = credits.wallets.available + $2::numeric, earned_available = credits.wallets.earned_available + $3::numeric, updated_at = timezone('UTC', now()) \
              RETURNING available::text AS available",
         )
         .bind(address)
         .bind(amount)
+        .bind(earned)
         .fetch_one(&mut **tx)
         .await?;
         let available: String = row.get("available");
@@ -368,14 +343,16 @@ impl Credits {
                  VALUES ($5, 'credits', 'grant', $1, $6, 'ok') RETURNING id \
              ), l AS ( \
                  INSERT INTO credits.ledger (address, kind, amount, bucket, captcha_ok, admin_audit_id) \
-                 SELECT $1, $3, $2::numeric, 'paid', FALSE, a.id FROM a RETURNING id \
+                 SELECT $1, $3, v.amount, v.bucket, FALSE, a.id FROM a,
+                    (VALUES ('paid'::text,$2::numeric-$8::numeric),('earned'::text,$8::numeric)) v(bucket,amount)
+                  WHERE v.amount > 0 RETURNING id \
              ), i AS ( \
                  UPDATE credits.idempotency \
                  SET available = $4::numeric, applied = $2::numeric \
                  WHERE scope = 'grant' AND idempotency_key = $7 \
              ) \
              SELECT a.id, CASE WHEN c = trunc(c) AND c < 9e18 THEN c::int8 END, l.id \
-             FROM a, l, (SELECT $2::numeric * 10 AS c) cents",
+             FROM a, l, (SELECT $2::numeric * 10 AS c) cents ORDER BY l.id LIMIT 1",
         )
         .bind(address)
         .bind(amount)
@@ -384,6 +361,7 @@ impl Credits {
         .bind(actor)
         .bind(&detail)
         .bind(idempotency_key)
+        .bind(earned)
         .fetch_one(&mut **tx)
         .await?;
 
@@ -398,9 +376,12 @@ impl Credits {
                 usd_cents,
                 studio_name,
                 shop_base_url: &self.shop_base_url,
-                cdn_url: &self.notifications_cdn_url,
             });
-            crate::shared::notifications::insert_notifications(&mut **tx, &[notification]).await?;
+            crate::shared::notifications::insert_notifications_without_wake(
+                &mut **tx,
+                &[notification],
+            )
+            .await?;
         }
 
         Ok((
@@ -514,6 +495,13 @@ impl Credits {
         .bind(blocked)
         .execute(&mut *tx)
         .await?;
+        // The operator now owns the block: a reversed App Store refund no longer lifts it.
+        sqlx::query(
+            "UPDATE credits.iap_transactions SET raised_block = false WHERE address = $1 AND raised_block",
+        )
+        .bind(address)
+        .execute(&mut *tx)
+        .await?;
         if !blocked {
             sqlx::query("DELETE FROM credits.wallet_flags WHERE address = $1")
                 .bind(address)
@@ -553,6 +541,21 @@ impl Credits {
         actor: &str,
         detail: &JsonValue,
     ) -> Result<(), ApiError> {
+        self.admin_flag_wallets_fenced(addresses, source, ip, actor, detail, None)
+            .await
+    }
+
+    /// [`Self::admin_flag_wallets`] for a leased job, committed only while
+    /// `fence` is the lease's latest claim; a refused flag is a conflict.
+    pub async fn admin_flag_wallets_fenced(
+        &self,
+        addresses: &[String],
+        source: &str,
+        ip: Option<&str>,
+        actor: &str,
+        detail: &JsonValue,
+        fence: Option<&Fence>,
+    ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO credits.wallet_flags (address, source, ip, linked_addresses) \
@@ -578,6 +581,7 @@ impl Credits {
             )
             .await?;
         }
+        check_fence(fence, &mut tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -588,6 +592,19 @@ impl Credits {
         address: &str,
         actor: &str,
         detail: &JsonValue,
+    ) -> Result<bool, ApiError> {
+        self.admin_unflag_wallet_fenced(address, actor, detail, None)
+            .await
+    }
+
+    /// [`Self::admin_unflag_wallet`] for a leased job, as
+    /// [`Self::admin_flag_wallets_fenced`].
+    pub async fn admin_unflag_wallet_fenced(
+        &self,
+        address: &str,
+        actor: &str,
+        detail: &JsonValue,
+        fence: Option<&Fence>,
     ) -> Result<bool, ApiError> {
         let mut tx = self.pool.begin().await?;
         let deleted = sqlx::query("DELETE FROM credits.wallet_flags WHERE address = $1")
@@ -606,6 +623,7 @@ impl Credits {
             },
         )
         .await?;
+        check_fence(fence, &mut tx).await?;
         tx.commit().await?;
         Ok(deleted)
     }
@@ -700,6 +718,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
+        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(pack)
     }
 
@@ -748,6 +767,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
+        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(pack)
     }
 
@@ -778,6 +798,7 @@ impl Credits {
         .await?;
         tx.commit().await?;
         self.invalidate_packs();
+        crate::jobs::shared_cache::hint(&self.pool, super::packs::PACKS_RELOAD_TOPIC);
         Ok(())
     }
 
@@ -819,57 +840,6 @@ impl Credits {
             .collect())
     }
 
-    /// The checkouts page with the outbox lines folded in (one statement).
-    pub async fn admin_list_checkouts(
-        &self,
-        address: Option<&str>,
-        status: Option<&str>,
-        limit: i64,
-        offset: i64,
-    ) -> Result<Vec<CheckoutAdminRow>, ApiError> {
-        let rows = sqlx::query(
-            "SELECT c.id, c.address, c.total_credits::text AS total_credits, c.status, c.created_at, l.lines \
-             FROM credits.checkouts c \
-             LEFT JOIN LATERAL ( \
-                 SELECT json_agg(json_build_object( \
-                            'id', o.id, 'item_id', o.item_id, 'urn', o.urn, \
-                            'token_id', o.token_id, \
-                            'unit_price_credits', o.unit_price_credits::text, \
-                            'mode', o.mode, 'status', o.status, 'attempts', o.attempts, \
-                            'last_error', o.last_error, 'external_ref', o.external_ref) \
-                        ORDER BY o.id) AS lines \
-                 FROM credits.fulfillment_outbox o WHERE o.checkout_id = c.id \
-             ) l ON TRUE \
-             WHERE ($1::text IS NULL OR c.address = $1) \
-               AND ($2::text IS NULL OR c.status = $2) \
-             ORDER BY c.id DESC LIMIT $3 OFFSET $4",
-        )
-        .bind(address)
-        .bind(status)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await?;
-
-        rows.into_iter()
-            .map(|r| {
-                let lines: Vec<OutboxLineRow> = match r.get::<Option<JsonValue>, _>("lines") {
-                    Some(v) => serde_json::from_value(v)
-                        .map_err(|e| ApiError::Internal(format!("outbox lines decode: {e}")))?,
-                    None => Vec::new(),
-                };
-                Ok(CheckoutAdminRow {
-                    id: r.get("id"),
-                    address: r.get("address"),
-                    total_credits: r.get("total_credits"),
-                    status: r.get("status"),
-                    created_at: r.get("created_at"),
-                    lines,
-                })
-            })
-            .collect()
-    }
-
     pub async fn admin_list_ledger(
         &self,
         address: &str,
@@ -898,171 +868,6 @@ impl Credits {
             })
             .collect())
     }
-
-    pub async fn admin_audit_op(
-        &self,
-        action: &str,
-        target: Option<&str>,
-        actor: &str,
-        detail: &JsonValue,
-    ) -> Result<i64, ApiError> {
-        Self::audit(
-            &self.pool,
-            AuditEntry {
-                action,
-                actor,
-                target,
-                detail,
-            },
-        )
-        .await
-    }
-
-    pub async fn admin_force_fulfill(&self, checkout_id: i64) -> Result<u64, ApiError> {
-        let mut tx = self.pool.begin().await?;
-        let exists = sqlx::query("SELECT status FROM credits.checkouts WHERE id = $1 FOR UPDATE")
-            .bind(checkout_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let Some(row) = exists else {
-            tx.rollback().await?;
-            return Err(ApiError::not_found("checkout not found"));
-        };
-        let status: String = row.get("status");
-        if status != "fulfilling" {
-            tx.rollback().await?;
-            return Err(ApiError::conflict(
-                "checkout is not in a re-armable 'fulfilling' state",
-            ));
-        }
-
-        let res = sqlx::query(
-            "UPDATE credits.fulfillment_outbox \
-             SET status = 'pending', attempts = 0, last_error = NULL, updated_at = timezone('UTC', now()) \
-             WHERE checkout_id = $1 AND status <> 'confirmed'",
-        )
-        .bind(checkout_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("UPDATE credits.checkouts SET status = 'fulfilling', updated_at = timezone('UTC', now()) WHERE id = $1")
-            .bind(checkout_id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        self.kick_fulfillment();
-        Ok(res.rows_affected())
-    }
-
-    pub async fn find_confirmed_line_by_ref(
-        &self,
-        escrow_ref: &str,
-    ) -> Result<Option<(i64, String, String)>, ApiError> {
-        let row = sqlx::query(
-            "SELECT c.id AS checkout_id, c.address AS address, o.unit_price_credits::text AS amount \
-             FROM credits.fulfillment_outbox o \
-             JOIN credits.checkouts c ON c.id = o.checkout_id \
-             WHERE o.external_ref = $1 AND o.status = 'confirmed' \
-             ORDER BY o.id DESC LIMIT 1",
-        )
-        .bind(escrow_ref)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| {
-            (
-                r.get::<i64, _>("checkout_id"),
-                r.get::<String, _>("address"),
-                r.get::<String, _>("amount"),
-            )
-        }))
-    }
-
-    pub async fn revoke_usage_grant(&self, escrow_ref: &str) -> Result<u64, ApiError> {
-        let res = sqlx::query("UPDATE shop.usage_grants SET status = 'revoked' WHERE escrow_ref = $1 AND status = 'active'")
-            .bind(escrow_ref)
-            .execute(&self.pool)
-            .await?;
-        Ok(res.rows_affected())
-    }
-
-    pub async fn fetch_usage_grant(
-        &self,
-        escrow_ref: &str,
-    ) -> Result<Option<UsageGrantRow>, ApiError> {
-        let row = sqlx::query(
-            "SELECT grantee_address, urn, token_id, collection, status, unlock_at \
-             FROM shop.usage_grants WHERE escrow_ref = $1 \
-             ORDER BY id DESC LIMIT 1",
-        )
-        .bind(escrow_ref)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| UsageGrantRow {
-            grantee_address: r.get("grantee_address"),
-            urn: r.get("urn"),
-            token_id: r.get("token_id"),
-            collection: r.get("collection"),
-            status: r.get("status"),
-            unlock_at: r.get("unlock_at"),
-        }))
-    }
-
-    pub async fn mark_usage_grant_released(&self, escrow_ref: &str) -> Result<u64, ApiError> {
-        // Fenced on the admin release (`admin:release:{escrow_ref}`) still
-        // standing, as the release worker's mark is.
-        let res = sqlx::query(
-            "UPDATE shop.usage_grants SET status = 'released' WHERE escrow_ref = $1 AND status = 'active' \
-             AND EXISTS (SELECT 1 FROM shop.escrow_actions \
-                         WHERE idempotency_key = 'admin:release:' || $1 AND status IN ('sent', 'confirmed'))",
-        )
-            .bind(escrow_ref)
-            .execute(&self.pool)
-            .await?;
-        Ok(res.rows_affected())
-    }
-
-    /// The escrow lease the confirmed line represents, idempotent on
-    /// `(escrow_ref, urn, token_id)`; a failure is logged, never fatal (the
-    /// line is confirmed on-chain; the reconciler's escrow pass lists the gap).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one argument per shop.usage_grants column the checkout line supplies"
-    )]
-    pub(crate) async fn write_usage_grant(
-        &self,
-        buyer: &str,
-        urn: &str,
-        token_id: Option<&str>,
-        category: &str,
-        collection: &str,
-        escrow_ref: &str,
-        lock_days: i32,
-    ) {
-        let res = sqlx::query(
-            "INSERT INTO shop.usage_grants \
-                 (grantee_address, urn, token_id, category, collection, escrow_ref, unlock_at, status) \
-             VALUES (lower($1), $2, $3, $4, $5, $6, $7 + make_interval(days => $8), 'active') \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(buyer)
-        .bind(urn)
-        .bind(token_id)
-        .bind(category)
-        .bind(collection)
-        .bind(escrow_ref)
-        .bind(now())
-        .bind(lock_days)
-        .execute(&self.pool)
-        .await;
-
-        match res {
-            Ok(_) => {
-                tracing::info!(buyer = %buyer.to_lowercase(), urn = %urn, escrow_ref = %escrow_ref, "usage_grant written (escrow lease active)")
-            }
-            Err(e) => {
-                tracing::error!(error = %e, urn = %urn, escrow_ref = %escrow_ref, "usage_grant write FAILED (line is confirmed; the reconciler's escrow pass lists it)")
-            }
-        }
-    }
 }
 
 fn map_pack_admin(r: sqlx::postgres::PgRow) -> PackAdminRow {
@@ -1075,4 +880,15 @@ fn map_pack_admin(r: sqlx::postgres::PgRow) -> PackAdminRow {
         active: r.get("active"),
         sort_order: r.get("sort_order"),
     }
+}
+
+/// The fence check of a leased job's write, as the last statement before its
+/// commit; a pass whose lease another process took gets a conflict.
+async fn check_fence(fence: Option<&Fence>, tx: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+    crate::jobs::check_fence(fence, tx)
+        .await
+        .map_err(|refused| match refused {
+            crate::jobs::FenceError::Database(e) => ApiError::from(e),
+            fenced => ApiError::conflict(fenced.to_string()),
+        })
 }

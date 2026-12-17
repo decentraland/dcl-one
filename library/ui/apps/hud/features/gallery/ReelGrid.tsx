@@ -6,14 +6,10 @@ import { photoTime } from '../session/useEngineSession'
 import { useOptionalSession } from '../session/SessionContext'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { copyReelLink, downloadReel, shareReelToX } from './reelActions'
-import { pressedWith, releasePointerFocus, type PressedWith } from '../../lib/pressedWith'
-import menuVerticalIcon from '../../assets/camera-reel/menu-vertical.png'
-import shareIcon from '../../assets/camera-reel/share-x.png'
-import linkIcon from '../../assets/camera-reel/copy-link.png'
-import downloadIcon from '../../assets/camera-reel/download.png'
-import deleteIcon from '../../assets/camera-reel/delete.png'
+import { track } from '@explorer-core/lib/analytics'
+import { releasePointerFocus, useMenuOpener, type PressedWith } from '../../lib/pressedWith'
 import styles from './ReelGrid.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, Checkbox, MenusDelete, MenusDownload, MenusLink, MenusX, Photo, ScrollThumb } from '@dcl/one-ui'
 
 export interface ReelGridLayout {
   columns: number
@@ -27,7 +23,12 @@ export interface ReelGridLayout {
   paddingBottom: number
   paddingLeft: number
   monthSpacing: number
-  optionButtonHeight: number
+  /** The scroller fades out over this many px at its top and bottom. */
+  edgeFade?: number
+  /** Draw the scroll handle down the right edge, in place of the browser's scrollbar: the white pill, or
+   *  with `dark` the dark 12px one, which `thumbClassName` places. */
+  scrollThumb?: boolean | 'dark'
+  thumbClassName?: string
 }
 
 export interface ReelGridMenu {
@@ -42,7 +43,8 @@ const GAP = 4
 const HEADER_SPACING = 20
 const HEADER_HEIGHT = 22
 const OVERSCAN = 600
-const OPTION_BUTTON_CENTRE_Y = 33
+const MENU_WIDTH = 186
+const MENU_ICON = 20
 
 type Row =
   | { kind: 'padding'; top: number; height: number }
@@ -51,6 +53,15 @@ type Row =
 
 function reelMonthLabel(dateTime: string): string {
   return new Date(photoTime(dateTime)).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+}
+
+// Made once: every tile's label goes through it on each render.
+const PICK_TIME = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+
+/** The tile's checkbox names the photo by when it was taken, so a screen reader can tell them apart. */
+export function reelPickLabel(dateTime: string): string {
+  const time = photoTime(dateTime)
+  return time ? `Select photo from ${PICK_TIME.format(time)}` : 'Select photo'
 }
 
 type RowInit = Row extends infer R ? (R extends Row ? Omit<R, 'top'> : never) : never
@@ -91,6 +102,7 @@ export function ReelGrid({
   onOpen,
   onVisibleIndex,
   onRetry,
+  selection,
   'aria-label': ariaLabel
 }: {
   photos: GalleryPhoto[]
@@ -101,6 +113,9 @@ export function ReelGrid({
   onVisibleIndex: (index: number) => void
   /** Set when the next page failed: the grid ends with a row that asks for it again. */
   onRetry?: () => void
+  /** Selection mode (the player's own gallery): each thumbnail is a checkbox, and neither opens nor
+   *  offers its menu. */
+  selection?: { picked: ReadonlySet<string>; onToggle: (photo: GalleryPhoto) => void }
   'aria-label'?: string
 }): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -135,71 +150,85 @@ export function ReelGrid({
     if (view.measured) onVisibleIndex(lastOnScreen)
   }, [view.measured, lastOnScreen, photos.length, onVisibleIndex])
 
-  const [menuFor, setMenuFor] = useState<{ photo: GalleryPhoto; anchor: { x: number; y: number }; trigger: HTMLElement; openedWith: PressedWith } | null>(null)
+  const photoMenu = useMenuOpener<{ photo: GalleryPhoto; anchor: { x: number; y: number }; trigger: HTMLElement }>()
+  const menuFor = photoMenu.target
+  const closeMenu = photoMenu.close
   const openPhoto = menuFor != null ? photos.find((p) => p.id === menuFor.photo.id) : undefined
+  const selecting = selection != null
   useEffect(() => {
-    if (menuFor != null && openPhoto == null) setMenuFor(null)
-  }, [menuFor, openPhoto])
+    if (menuFor != null && (openPhoto == null || selecting)) closeMenu()
+  }, [menuFor, openPhoto, selecting, closeMenu])
 
   return (
-    <div
-      ref={scrollRef}
-      className={styles.scroll}
-      aria-label={ariaLabel}
-      onScroll={(e) => {
-        const el = e.currentTarget
-        setView((v) => (v.top === el.scrollTop ? v : { ...v, top: el.scrollTop }))
-        // The menu is placed once, at its ⋮: a scroll would leave it floating over another photo, or
-        // over none once the row unmounts.
-        if (menuFor != null) setMenuFor(null)
-      }}
-    >
-      <div className={styles.canvas} style={{ height }}>
-        {visible.map((r) => {
-          if (r.kind === 'padding') return null
-          if (r.kind === 'header') {
+    <div className={styles.grid}>
+      <div
+        ref={scrollRef}
+        className={[styles.scroll, layout.edgeFade != null && styles.fade, layout.scrollThumb && styles.bare].filter(Boolean).join(' ')}
+        style={layout.edgeFade != null ? ({ '--edge-fade': `${layout.edgeFade}px` } as React.CSSProperties) : undefined}
+        aria-label={ariaLabel}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          setView((v) => (v.top === el.scrollTop ? v : { ...v, top: el.scrollTop }))
+          // The menu is placed once, at its ⋮: a scroll would leave it floating over another photo, or
+          // over none once the row unmounts.
+          if (menuFor != null) closeMenu()
+        }}
+      >
+        <div className={styles.canvas} style={{ height }}>
+          {visible.map((r) => {
+            if (r.kind === 'padding') return null
+            if (r.kind === 'header') {
+              return (
+                <h2 key={`h${r.top}`} className={styles.month} style={{ top: r.top, left: layout.paddingLeft }}>
+                  {r.label}
+                </h2>
+              )
+            }
             return (
-              <h2 key={`h${r.top}`} className={styles.month} style={{ top: r.top, left: layout.paddingLeft }}>
-                {r.label}
-              </h2>
+              <div key={photos[r.start].id} className={styles.row} style={{ top: r.top, left: layout.paddingLeft, gap: GAP }}>
+                {photos.slice(r.start, r.start + r.count).map((photo, i) => (
+                  <Thumbnail
+                    key={photo.id}
+                    photo={photo}
+                    width={tileWidth}
+                    height={tileHeight}
+                    hasMenu={menu != null && !selecting}
+                    selected={selection?.picked.has(photo.id)}
+                    onToggle={selection != null ? () => selection.onToggle(photo) : undefined}
+                    menuOpen={menuFor?.photo.id === photo.id}
+                    onOpen={() => onOpen(r.start + i)}
+                    onMenu={(event) => {
+                      if (menuFor?.photo.id === photo.id) {
+                        releasePointerFocus(event)
+                        closeMenu()
+                        return
+                      }
+                      const trigger = event.currentTarget
+                      const box = trigger.getBoundingClientRect()
+                      photoMenu.press(event, { photo, trigger, anchor: { x: box.left + box.width / 2, y: box.top + box.height / 2 } })
+                    }}
+                  />
+                ))}
+              </div>
             )
-          }
-          return (
-            <div key={photos[r.start].id} className={styles.row} style={{ top: r.top, left: layout.paddingLeft, gap: GAP }}>
-              {photos.slice(r.start, r.start + r.count).map((photo, i) => (
-                <Thumbnail
-                  key={photo.id}
-                  photo={photo}
-                  width={tileWidth}
-                  height={tileHeight}
-                  optionButtonHeight={layout.optionButtonHeight}
-                  hasMenu={menu != null}
-                  menuOpen={menuFor?.photo.id === photo.id}
-                  onOpen={() => onOpen(r.start + i)}
-                  onMenu={(trigger, openedWith) => {
-                    if (menuFor?.photo.id === photo.id) {
-                      setMenuFor(null)
-                      return
-                    }
-                    const box = trigger.getBoundingClientRect()
-                    setMenuFor({ photo, trigger, openedWith, anchor: { x: box.left + box.width / 2, y: box.top + box.height / 2 } })
-                  }}
-                />
-              ))}
-            </div>
-          )
-        })}
-      </div>
-      {onRetry != null && (
-        <div className={styles.retry} role="status" style={{ paddingLeft: layout.paddingLeft }}>
-          <span>Couldn't load more photos.</span>
-          <Button appearance="hud" variant="secondary" size="sm" onClick={onRetry}>
-            RETRY
-          </Button>
+          })}
         </div>
-      )}
-      {menu != null && menuFor != null && openPhoto != null && (
-        <ReelMenu key={openPhoto.id} photo={openPhoto} anchor={menuFor.anchor} trigger={menuFor.trigger} openedWith={menuFor.openedWith} menu={menu} onClose={() => setMenuFor(null)} />
+        {onRetry != null && (
+          <div className={styles.retry} role="status" style={{ paddingLeft: layout.paddingLeft }}>
+            <span>Couldn't load more photos.</span>
+            <Button appearance="hud" variant="secondary" size="sm" onClick={onRetry}>
+              RETRY
+            </Button>
+          </div>
+        )}
+        {menu != null && !selecting && menuFor != null && openPhoto != null && (
+          <ReelMenu key={openPhoto.id} photo={openPhoto} anchor={menuFor.anchor} trigger={menuFor.trigger} openedWith={photoMenu.openedWith ?? 'pointer'} menu={menu} onClose={closeMenu} />
+        )}
+      </div>
+      {layout.scrollThumb === 'dark' ? (
+        <ScrollThumb target={scrollRef} tone="dark" size="md" className={layout.thumbClassName} />
+      ) : (
+        layout.scrollThumb && <ScrollThumb target={scrollRef} tone="solid" className={styles.thumb} />
       )}
     </div>
   )
@@ -209,8 +238,9 @@ function Thumbnail({
   photo,
   width,
   height,
-  optionButtonHeight,
   hasMenu,
+  selected,
+  onToggle,
   menuOpen,
   onOpen,
   onMenu
@@ -218,50 +248,44 @@ function Thumbnail({
   photo: GalleryPhoto
   width: number
   height: number
-  optionButtonHeight: number
   hasMenu: boolean
+  /** Whether the photo is picked, in selection mode (`onToggle` is set). */
+  selected?: boolean
+  onToggle?: () => void
   menuOpen: boolean
   onOpen: () => void
-  onMenu: (trigger: HTMLElement, openedWith: PressedWith) => void
+  onMenu: (event: React.MouseEvent<HTMLElement>) => void
 }): React.JSX.Element {
-  const [loaded, setLoaded] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const ready = loaded && !failed
+  const src = photo.thumbnailUrl ?? photo.url
+  if (onToggle != null) {
+    // Selection mode: the tile is the checkbox's target, so the photo opens nothing and has no menu. A
+    // photo whose thumbnail failed can still be picked: it is the full image that is downloaded, and
+    // the photo that is deleted.
+    return (
+      <label className={styles.pickTile} style={{ width, height }}>
+        <Photo appearance="hud" src={src} label="Photo" style={{ width, height }} selected={selected} />
+        <Checkbox appearance="hud" className={styles.pick} aria-label={reelPickLabel(photo.dateTime)} checked={selected === true} onCheckedChange={onToggle} />
+      </label>
+    )
+  }
   return (
-    <div
-      className={`${styles.tile} ${ready ? styles.ready : ''} ${menuOpen ? styles.active : ''}`.trim()}
+    <Photo
+      appearance="hud"
+      src={src}
+      label="Open photo"
       style={{ width, height }}
-    >
-      <button type="button" className={styles.open} aria-label="Open photo" disabled={!ready} onClick={onOpen}>
-        {!loaded && !failed && <span className={styles.loading} aria-hidden="true" />}
-        <img
-          className={styles.image}
-          src={photo.thumbnailUrl ?? photo.url}
-          alt=""
-          draggable={false}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-        />
-      </button>
-      <span className={styles.outline} aria-hidden="true" />
-      {hasMenu && ready && (
-        <button
-          type="button"
-          className={styles.options}
-          style={{ height: optionButtonHeight, top: OPTION_BUTTON_CENTRE_Y - optionButtonHeight / 2 }}
-          aria-label="Photo options"
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={(e) => {
-            const trigger = e.currentTarget
-            releasePointerFocus(e)
-            onMenu(trigger, pressedWith(e))
-          }}
-        >
-          <MaskIcon src={menuVerticalIcon} size={24} className={styles.optionsIcon} />
-        </button>
-      )}
-    </div>
+      waitForImage
+      onOpen={onOpen}
+      menu={
+        hasMenu
+          ? {
+              label: 'Photo options',
+              expanded: menuOpen,
+              onClick: onMenu
+            }
+          : undefined
+      }
+    />
   )
 }
 
@@ -283,11 +307,10 @@ function ReelMenu({
   const [choice, setChoice] = useState<{ isPublic: boolean; turn: number } | null>(null)
   const choiceTurn = useRef(0)
   const openExternalUrl = useOptionalSession()?.openExternalUrl
-  const icon = (src: string): React.JSX.Element => <MaskIcon src={src} size={18} />
   const items: ContextMenuItem[] = [
     {
       kind: 'toggle',
-      label: 'Set as Public',
+      label: 'Make public',
       checked: choice?.isPublic ?? photo.isPublic === true,
       onChange: (next) => {
         const turn = ++choiceTurn.current
@@ -296,13 +319,26 @@ function ReelMenu({
       }
     },
     { kind: 'separator' },
-    { label: 'Share on X', icon: icon(shareIcon), onClick: () => shareReelToX(photo.id, openExternalUrl) },
-    { label: 'Copy Link', icon: icon(linkIcon), onClick: () => copyReelLink(photo.id) },
-    { label: 'Download', icon: icon(downloadIcon), onClick: () => void downloadReel(photo.url) }
+    {
+      label: 'Share on X',
+      icon: <MenusX size={MENU_ICON} />,
+      onClick: () => {
+        shareReelToX(photo.id, openExternalUrl)
+        track('share_photo')
+      }
+    },
+    { label: 'Copy link', icon: <MenusLink size={MENU_ICON} />, onClick: () => copyReelLink(photo.id) },
+    {
+      label: 'Download',
+      icon: <MenusDownload size={MENU_ICON} />,
+      onClick: () => void downloadReel(photo.url).then((saved) => {
+        if (saved) track('download_photo')
+      })
+    }
   ]
   if (menu.showDelete && menu.onDelete != null) {
     const onDelete = menu.onDelete
-    items.push({ label: 'Delete', icon: icon(deleteIcon), onClick: () => onDelete(photo) })
+    items.push({ label: 'Delete', icon: <MenusDelete size={MENU_ICON} />, onClick: () => onDelete(photo) })
   }
-  return <AnchoredMenu anchor={anchor} items={items} onClose={onClose} ignore={trigger} openedWith={openedWith} aria-label="Photo options" />
+  return <AnchoredMenu anchor={anchor} items={items} onClose={onClose} ignore={trigger} openedWith={openedWith} width={MENU_WIDTH} aria-label="Photo options" />
 }

@@ -6,7 +6,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length <= 500", "data.length >= 1", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -33,7 +32,7 @@
         "src/migrations/1780099200000_add-deleted-state-to-events.ts:8-35"
       ]
     },
-    "notes": "Anonymous: profile.user is '' (ProfileSettingsModel.getDefault), so the filter adds `e.approved IS TRUE`, `e.rejected IS FALSE`, both deleted flags FALSE and `next_finish_at > now()`; limit defaults to 500 (getEventList.ts:171-174). Seeded approved, attended and recurrent events qualify; pending, rejected, deleted and past do not. Key set = every column of `events` (SELECT e.*; migrations listed) minus `textsearch` (set undefined by EventModel.build so JSON drops it) minus contact/details (omitted by toPublic when the requester is not the creator), plus build()'s scene_name/coordinates and toPublic()'s attending/position/live. `previous_place_id` is a rollback column the 1772150400000 migration adds and never drops, so upstream serves it; it is optional here so dcl-one need not reproduce the artifact."
+    "notes": "Anonymous: profile.user is '' (ProfileSettingsModel.getDefault), so the filter adds `e.approved IS TRUE`, `e.rejected IS FALSE`, both deleted flags FALSE and `next_finish_at > now()`; limit defaults to 500 (getEventList.ts:171-174). Seeded approved, attended and recurrent events qualify; pending, rejected, deleted and past do not. Key set = every column of `events` (SELECT e.*; migrations listed) minus `textsearch` (set undefined by EventModel.build so JSON drops it) minus contact/details (omitted by toPublic when the requester is not the creator), plus build()'s scene_name/coordinates and toPublic()'s attending/position/live. `previous_place_id` is a rollback column the 1772150400000 migration adds and never drops, so upstream serves it even when its value is null."
   },
   {
     "id": "events.get_events.limit_not_uint", "area": "events",
@@ -96,7 +95,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length <= 500", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -196,7 +194,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -221,7 +218,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "every item.live == true", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -245,7 +241,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.live == false", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -337,7 +332,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.x == 10", "every item.y == 10", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -440,7 +434,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.x == 10", "every item.y == 10", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -538,7 +531,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": ["data.length >= 1", "every item.attending == true", "every item.approved == true"]
       }
     },
@@ -613,7 +605,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record_owner",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
           "doc: owner list spans approved, pending and rejected (model.ts:184-185 replaces the rejected filter)",
@@ -758,7 +749,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "every item.world == true", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -892,7 +882,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -959,11 +948,10 @@
           "recurrent_weekday_mask", "recurrent_month_mask", "recurrent_interval", "recurrent_count",
           "recurrent_until", "recurrent_dates", "total_attendees", "latest_attendees", "categories",
           "schedules", "approved_by", "rejected_by", "rejection_reason", "deleted_by_user",
-          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id",
+          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id", "previous_place_id",
           "community_id", "featured_item", "scene_name", "coordinates", "attending", "position", "live",
           "connected_addresses"
         ],
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -1007,7 +995,6 @@
       "status": 201, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length <= 500", "data.length >= 1", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -1146,7 +1133,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "object", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.id == '{event_id}'", "data.approved == true", "data.rejected == false",
           "data.attending == false"
@@ -1170,7 +1156,7 @@
         "src/migrations/1780099200000_add-deleted-state-to-events.ts:8-35"
       ]
     },
-    "notes": "getEventWithOptions returns {...toPublic(event, profile), attending}; attending is false without a user. Key set = every column of `events` (SELECT e.*; migrations listed) minus `textsearch` (set undefined by EventModel.build so JSON drops it) minus contact/details (omitted by toPublic when the requester is not the creator), plus build()'s scene_name/coordinates and toPublic()'s attending/position/live. `previous_place_id` is a rollback column the 1772150400000 migration adds and never drops, so upstream serves it; it is optional here so dcl-one need not reproduce the artifact."
+    "notes": "getEventWithOptions returns {...toPublic(event, profile), attending}; attending is false without a user. Key set = every column of `events` (SELECT e.*; migrations listed) minus `textsearch` (set undefined by EventModel.build so JSON drops it) minus contact/details (omitted by toPublic when the requester is not the creator), plus build()'s scene_name/coordinates and toPublic()'s attending/position/live. `previous_place_id` is a rollback column the 1772150400000 migration adds and never drops, so upstream serves it even when its value is null."
   },
   {
     "id": "events.get_event.pending_anonymous", "area": "events",
@@ -1223,7 +1209,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "object", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": ["data.id == '{event_id}'", "data.deleted_by_user == true", "data.approved == true"]
       }
     },
@@ -1248,7 +1233,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "object", "item_keys": "events.$defs.event_record_owner",
-        "optional_keys": ["previous_place_id"],
         "invariants": ["data.id == '{event_id}'", "data.approved == false", "data.rejected == false"]
       }
     },
@@ -1836,8 +1820,8 @@
     "request": {"method": "GET", "path": "/api/profile/nobody/face.png"},
     "expected": {
       "status": 302, "body": null, "body_match": "shape",
-      "shape": {"invariants": ["body contains 'https://decentraland.org/images/male.png'"]},
-      "headers": {"location": "https://decentraland.org/images/male.png", "cache-control": "max-age=86400"}
+      "shape": {"invariants": ["body contains '/profile-images/event-avatars/default.png'"]},
+      "headers": {"location": "/profile-images/event-avatars/default.png", "cache-control": "max-age=86400"}
     },
     "source": {
       "kind": "source", "repo": "decentraland/events@b60d5bbd",
@@ -1846,15 +1830,15 @@
         "decentraland-gatsby@9.0.1 dist/utils/loader/profile.js:12-23"
       ]
     },
-    "notes": "A user that is not an Ethereum address skips Catalyst and gets createDefaultProfile, whose snapshots.face256 is the DEFAULT_AVATAR; redirectTo sets Cache-Control max-age=86400 and res.redirect(302, url). For a real address the target comes from the Catalyst profile (external) and is not derivable."
+    "notes": "A user that is not an Ethereum address skips Catalyst and gets createDefaultProfile, whose snapshots.face256 is the DEFAULT_AVATAR; redirectTo sets Cache-Control max-age=86400 and res.redirect(302, url). The original DEFAULT_AVATAR was https://decentraland.org/images/male.png. The node redirects to its bundled PNG."
   },
   {
     "id": "events.profile_body.not_an_address", "area": "events",
     "request": {"method": "GET", "path": "/api/profile/nobody/body.png"},
     "expected": {
       "status": 302, "body": null, "body_match": "shape",
-      "shape": {"invariants": ["body contains 'https://decentraland.org/images/male.png'"]},
-      "headers": {"location": "https://decentraland.org/images/male.png", "cache-control": "max-age=86400"}
+      "shape": {"invariants": ["body contains '/profile-images/event-avatars/default.png'"]},
+      "headers": {"location": "/profile-images/event-avatars/default.png", "cache-control": "max-age=86400"}
     },
     "source": {
       "kind": "source", "repo": "decentraland/events@b60d5bbd",
@@ -1863,7 +1847,7 @@
         "decentraland-gatsby@9.0.1 dist/utils/loader/profile.js:12-23"
       ]
     },
-    "notes": "The default profile's snapshots.body is '' which fails isURL, so redirectTo falls back to DEFAULT_AVATAR."
+    "notes": "The default profile's snapshots.body is '' which fails isURL, so redirectTo falls back to DEFAULT_AVATAR. The node keeps the redirect and replaces https://decentraland.org/images/male.png with its bundled PNG."
   },
   {
     "id": "events.status.envelope", "area": "events", "request": {"method": "GET", "path": "/api/status"},
@@ -1883,5 +1867,36 @@
       ]
     },
     "notes": "status() is mounted without an extra handler, so data is exactly {image, version, timestamp}; image/version come from the IMAGE env (`events:<ts>` default). dcl-one's accepted answer: the router's `status` handler (`explore/src/lib.rs`) adds `catalogue`, `configured_mirrors` and `mirrors`, the node's mirror state (ADR 2026-11-05, 'Supersets kept')."
+  },
+  {
+    "id": "events.get_moderation.ok", "area": "events",
+    "request": {"method": "GET", "path": "/api/events/moderation", "auth": "bearer:events-admin"},
+    "expected": {
+      "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
+      "shape": {
+        "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
+        "invariants": ["data.length == 2", "every item.approved == false"]
+      }
+    },
+    "source": {"kind": "accepted", "refs": ["services/catalyst/explore/src/events/handlers.rs:766-789"]},
+    "notes": "dcl-one-only admin moderation queue; lists pending and rejected seeded events."
+  },
+  {
+    "id": "events.get_moderation.no_auth", "area": "events",
+    "request": {"method": "GET", "path": "/api/events/moderation"},
+    "expected": {
+      "status": 403, "content_type": "application/json",
+      "body": {"ok": false, "error": "Invalid admin credentials", "code": "forbidden"}, "body_match": "exact"
+    },
+    "source": {"kind": "accepted", "refs": ["services/catalyst/explore/src/events/handlers.rs:771-779"]}
+  },
+  {
+    "id": "events.get_moderation.unconfigured", "area": "events",
+    "request": {"method": "GET", "path": "/api/events/moderation", "auth": "bearer:unconfigured"},
+    "expected": {
+      "status": 403, "content_type": "application/json",
+      "body": {"ok": false, "error": "Admin token not configured", "code": "forbidden"}, "body_match": "exact"
+    },
+    "source": {"kind": "accepted", "refs": ["services/catalyst/explore/src/events/handlers.rs:771-779"]}
   }
 ]

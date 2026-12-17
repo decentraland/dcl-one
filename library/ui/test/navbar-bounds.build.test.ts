@@ -67,16 +67,7 @@ beforeAll(async () => {
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-  session = await openSession(
-    await findBrowser([
-      process.env.BROWSER_PATH,
-      process.env.CHROME_PATH,
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/usr/bin/google-chrome',
-      '/usr/bin/chromium-browser',
-      '/usr/bin/chromium'
-    ])
-  )
+  session = await openSession(await findBrowser())
   await session.send('Page.enable')
 }, 300_000)
 afterAll(() => releaseHarness({ session, server, scratch }))
@@ -143,9 +134,71 @@ async function bounds(selector: string, vertical = true): Promise<Bounds> {
 }
 describe('when native public NavBar bounds are measured independently of captured Review selection', () => {
   it('should cover every native auth, surface and balance mode plus app composition', () => {
-    expect(nativeNavBarCases).toHaveLength(18)
-    expect(new Set(nativeNavBarCases.map((value) => value.id)).size).toBe(18)
+    expect(nativeNavBarCases).toHaveLength(19)
+    expect(new Set(nativeNavBarCases.map((value) => value.id)).size).toBe(19)
   })
+  for (const [width, height, logo, desktop] of [
+    [390, 72, 48, false],
+    [1024, 92, 60, true],
+    [1920, 92, 60, true]
+  ] as const) {
+    it(`should size the signed-out bar and expose navigation at ${width}px`, async () => {
+      await openCase('out-solid-0', width)
+      expect(
+        await evaluate(`(() => {
+          const bar = document.querySelector('#native-bounds-root > div > nav')
+          const logo = bar.querySelector('a').getBoundingClientRect()
+          const tab = bar.querySelector('ul > li:first-child > :is(a,button)').getBoundingClientRect()
+          const menu = bar.querySelector('[aria-label="Open menu"]')
+          return {
+            height: bar.offsetHeight, logo: logo.width,
+            tabClear: tab.width > 0 && tab.left > logo.right, menu: menu.offsetWidth > 0
+          }
+        })()`)
+      ).toEqual({ height, logo, tabClear: desktop, menu: !desktop })
+    }, 60_000)
+  }
+  it('should leave a gap before notifications when only Credits are shown on mobile', async () => {
+    await openCase('in-solid-1', 390)
+    expect(
+      await evaluate(`(() => {
+        const credits = document.querySelector('[data-balance="credits"]')
+        const bell = document.querySelector('button[aria-label^="Notifications"]')
+        return bell.getBoundingClientRect().left - credits.getBoundingClientRect().right
+      })()`)
+    ).toBeGreaterThan(0)
+  }, 60_000)
+  it('should separate both MANA balances from each other on mobile', async () => {
+    await openCase('in-solid-3', 390)
+    expect(
+      await evaluate(`(() => {
+        const mana = document.querySelector('[data-balance="mana"]')
+        const polygon = document.querySelector('[data-balance="polygonMana"]')
+        return {
+          visible: [mana, polygon].every(el => el.checkVisibility({ visibilityProperty: true })),
+          separated: polygon.getBoundingClientRect().left > mana.getBoundingClientRect().right
+        }
+      })()`)
+    ).toEqual({ visible: true, separated: true })
+  }, 60_000)
+  for (const width of [1024, 1280])
+    it(`should keep seven compact links clear of the wordmark and join action at ${width}px`, async () => {
+      await openCase('out-compact', width)
+      const result = await evaluate<{ count: number; overlaps: string[] }>(
+        `(() => {
+          const links = [...document.querySelectorAll('#native-bounds-root > div > nav a')]
+            .filter(link => link.getBoundingClientRect().width > 0);
+          return {
+            count: links.length,
+            overlaps: links.slice(1).filter((link, i) =>
+              links[i].getBoundingClientRect().right > link.getBoundingClientRect().left + 1
+            ).map(link => link.textContent)
+          };
+        })()`
+      )
+      expect(result.count).toBe(10)
+      expect(result.overlaps).toEqual([])
+    }, 60_000)
   for (const width of [390, 768, 1024, 1440])
     it.each(nativeNavBarCases)(
       'should keep $id closed-header descendants inside their root at ' + width + 'px',
@@ -320,6 +373,22 @@ describe('when the public Sites navigation runs with browser input', () => {
     expect(await evaluate('document.activeElement?.textContent')).toBe('Discover')
   })
 
+  it('should keep the next tab in place while a dropdown opens on hover', async () => {
+    await openCase('out-solid-0', 1024, true)
+    const nextLeft = () =>
+      evaluate(
+        'document.querySelector("nav ul > li:nth-child(2) > button").getBoundingClientRect().left'
+      )
+    const before = await nextLeft()
+    const point = await evaluate<{ x: number; y: number }>(`(() => {
+      const box = document.querySelector('nav ul button').getBoundingClientRect()
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    })()`)
+    await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+    expect(await evaluate('document.querySelector("nav ul button").ariaExpanded')).toBe('true')
+    expect(await nextLeft()).toBe(before)
+  })
+
   it('should show desktop pressed colors while holding the mouse and highlight the current item', async () => {
     await openCase('out-solid-0', 1440, true)
     for (const selector of [
@@ -418,7 +487,7 @@ describe('when the public Sites navigation runs with browser input', () => {
         ).toEqual({
           left: 0,
           right: 485,
-          top: 64,
+          top: 72,
           bottom: 926,
           opacity: reduced ? 1 : 0,
           animations: reduced ? 0 : 1

@@ -1,0 +1,55 @@
+@layer dcl.components {
+  .root {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-12);
+    width: 100%;
+  }
+
+  .btn {
+    width: 100%;
+  }
+
+  /* The label, then the price 12px after it. */
+  .btn > :first-child > [data-button-label] {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0 var(--dcl-space-12);
+  }
+
+  .price {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+  }
+
+  .price > svg {
+    flex: none;
+  }
+
+  /* The coin leaves room round itself in its box, where MANA's mark fills its own: 24px draws it as large as that 20px
+     one, and the margins give both the same space to the figure and the label. */
+  .creditsMark {
+    margin: -2px;
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .note {
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+    font-family: 'Inter', sans-serif;
+    font-size: var(--dcl-font-size-body-xs);
+    line-height: 1.4;
+    text-align: center;
+  }
+}

@@ -207,6 +207,46 @@ impl T {
     }
 }
 
+#[tokio::test]
+async fn timed_badge_handlers_keep_independent_eligibility() {
+    use std::sync::Arc;
+
+    use crate::badges;
+
+    for enabled in [false, true] {
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        let settings = badges::Settings {
+            processor: badges::jobs::ProcessorSettings {
+                enabled,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = Arc::new(badges::State::new(pool.clone(), settings));
+        badges::jobs::spawn(&state, &jobs);
+        // Expiry and pruning run even without occupancy checks.
+        super::spawn_jobs(
+            pool,
+            String::new(),
+            Arc::new(Seen(None)),
+            Settings {
+                sweeper_enabled: false,
+                ..Default::default()
+            },
+            &jobs,
+        );
+        let handlers = jobs.delivery_names();
+        assert_eq!(handlers.iter().any(|n| n == "badges-recount"), enabled);
+        assert!(handlers.iter().any(|n| n == "badges-presence"));
+        assert!(handlers.iter().any(|n| n == "badges-presence-sweep"));
+        jobs.start_notification_dispatcher();
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, "notification-dispatch");
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 struct Seen(Option<(i64, HashSet<String>)>);
 impl Occupancy for Seen {
     fn occupants(&self, _: &str, _: Option<&str>) -> Option<(i64, HashSet<String>)> {
@@ -1189,6 +1229,68 @@ async fn connections_past_the_maximum_age_are_forgotten_and_old_facts_pruned() {
 }
 
 #[tokio::test]
+async fn interrupting_the_sweeper_rolls_back_earlier_prune_batches() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let Some(t) = T::new().await else { return };
+    sqlx::query(
+        "INSERT INTO social.presence_applied_events (event_id, applied_at) VALUES ('old', 0)",
+    )
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    // Block the second table after the sweep has deleted the first table's row.
+    let mut blocker = t.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE social.presence_pending_leaves IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    super::spawn_jobs(
+        t.pool.clone(),
+        String::new(),
+        Arc::new(Seen(None)),
+        t.settings,
+        &jobs,
+    );
+    jobs.start_notification_dispatcher();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND relation = 'social.presence_pending_leaves'::regclass)",
+        )
+        .fetch_one(&t.pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    blocker.rollback().await.unwrap();
+    let report = jobs
+        .delivery_reports()
+        .into_iter()
+        .find(|report| report.name == "badges-presence-sweep")
+        .unwrap();
+    assert_eq!(report.passes, 0);
+    assert!(report.last_error.is_none());
+    // Wait for SQLx's deferred rollback before checking the committed state.
+    let mut check = t.pool.begin().await.unwrap();
+    super::engine::lock_flow(&mut check).await.unwrap();
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT event_id FROM social.presence_applied_events")
+            .fetch_all(&mut *check)
+            .await
+            .unwrap();
+    assert_eq!(keys, ["old"]);
+}
+
+#[tokio::test]
 async fn the_prune_continues_until_a_short_batch_up_to_its_bound() {
     let Some(mut t) = T::new().await else { return };
     t.settings.prune_batch = 1;
@@ -1288,7 +1390,12 @@ async fn the_sink_stores_each_webhook_event_once_before_it_is_acknowledged() {
         room_event(ALICE, "EV_a"),
         room_event("authoritative-server", "EV_b"),
     ] {
-        sink.store_room_event(&event).await.unwrap();
+        sink.store_room_event(
+            &event,
+            crate::comms::gatekeeper::events::RoomEventReceiver::Badges,
+        )
+        .await
+        .unwrap();
     }
     let rows: Vec<(String, String, String, String)> =
         sqlx::query_as("SELECT event_id, kind, room_type, session_id FROM social.presence_events")
@@ -1310,9 +1417,12 @@ async fn a_failed_insert_fails_the_webhook() {
         .unwrap();
     let sink = super::EventSink::new(pool, Settings::default());
     assert!(
-        sink.store_room_event(&room_event(ALICE, "EV_a"))
-            .await
-            .is_err(),
+        sink.store_room_event(
+            &room_event(ALICE, "EV_a"),
+            crate::comms::gatekeeper::events::RoomEventReceiver::Badges
+        )
+        .await
+        .is_err(),
         "LiveKit delivers it again"
     );
 }
@@ -1339,7 +1449,12 @@ async fn the_sink_stores_only_events_in_places_a_badge_could_count() {
         scene("EV_redeployed", SCENE_REDEPLOYED),
         scene("EV_other", OTHER_SCENE),
     ] {
-        sink.store_room_event(&event).await.unwrap();
+        sink.store_room_event(
+            &event,
+            crate::comms::gatekeeper::events::RoomEventReceiver::Badges,
+        )
+        .await
+        .unwrap();
     }
     assert_eq!(stored_events(&t.pool).await, ["EV_redeployed", "EV_scene"]);
 }
@@ -1373,7 +1488,12 @@ async fn a_reconnect_credits_the_old_session_when_its_leave_follows_the_new_join
         event("EV_late_leave", false, "PA_late", b + 700 * SEC),
         event("EV_late_join", true, "PA_late", b + 600 * SEC),
     ] {
-        sink.store_room_event(&e).await.unwrap();
+        sink.store_room_event(
+            &e,
+            crate::comms::gatekeeper::events::RoomEventReceiver::Badges,
+        )
+        .await
+        .unwrap();
     }
     t.deliver(&[]).await;
     let (steps, doc, completed) = t.progress("stay", ALICE).await.unwrap();
@@ -1430,7 +1550,12 @@ async fn the_sink_keeps_events_of_a_scene_redeployed_after_its_snapshot() {
         // a scene this node has not synced yet: the engine decides
         scene("EV_unsynced", "bafkreinotsyncedyetfffffffffffffffff"),
     ] {
-        sink.store_room_event(&event).await.unwrap();
+        sink.store_room_event(
+            &event,
+            crate::comms::gatekeeper::events::RoomEventReceiver::Badges,
+        )
+        .await
+        .unwrap();
     }
     let stored: Vec<String> = sqlx::query_scalar(
         "SELECT event_id FROM social.presence_events WHERE event_id <> 'EV_before' ORDER BY event_id",

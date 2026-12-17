@@ -24,8 +24,8 @@
 //! the request (chain as asked, lowercased contract, token id digits): an
 //! answer is fresh for 30 days (`proxy_cache_valid 200 30d`), a stale row is
 //! re-resolved on the next request and served when that fails
-//! (`proxy_cache_use_stale`), and a row unread past twice that window is
-//! deleted by the hourly expiry job (`inactive=30d` bounded the old cache).
+//! (`proxy_cache_use_stale`), and a row not resolved for twice that window is
+//! deleted by the expiry handler on acquisition and hourly thereafter.
 //! When the resolver has no answer (or fails) the request goes to
 //! `OPENSEA_FALLBACK_URL` (`opensea.decentraland.org`, the old
 //! `@dcl_opensea` location): its 200 is cached like a resolved one, its 404
@@ -671,7 +671,8 @@ pub async fn expire(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
     for _ in 0..EXPIRY_MAX_BATCHES {
         let n = sqlx::query(
             "DELETE FROM explore.opensea_nft WHERE ctid IN
-                 (SELECT ctid FROM explore.opensea_nft WHERE resolved_at < $1 LIMIT $2)",
+                 (SELECT ctid FROM explore.opensea_nft WHERE resolved_at < $1 LIMIT $2 FOR UPDATE SKIP LOCKED)
+               AND resolved_at < $1",
         )
         .bind(cutoff)
         .bind(EXPIRY_BATCH)
@@ -1035,5 +1036,40 @@ mod tests {
             Settings::pick_rpc(Some("https://eth.example.org/KEY"), "RPC_UPSTREAM_MAINNET"),
             "https://eth.example.org/KEY"
         );
+    }
+
+    #[tokio::test]
+    async fn local_estate_reads_description_from_the_grid_and_maps_empty_to_null() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let tile: crate::api::map::tiles::Tile = serde_json::from_value(json!({
+            "id": "1,1", "x": 1, "y": 1, "type": "owned", "top": false, "left": false,
+            "topLeft": false, "updatedAt": 0, "estateId": "500", "name": "Kept"
+        }))
+        .unwrap();
+        let tiles: std::collections::HashMap<String, crate::api::map::tiles::Tile> =
+            [("1,1".to_string(), tile)].into();
+        let descriptions: std::collections::HashMap<String, String> =
+            [("500".to_string(), "Estate description".to_string())].into();
+        state
+            .map
+            .set(crate::api::map::Grid::from_tiles_with_estates(
+                tiles.clone(),
+                descriptions,
+                1,
+                chrono::Utc::now().naive_utc(),
+            ));
+        let req =
+            NftRequest::parse("ethereum", &state.settings.estate_contract_address, "500").unwrap();
+        let found = local(&state, &req).await.unwrap().unwrap();
+        assert_eq!(found.name, json!("Kept"));
+        assert_eq!(found.description, json!("Estate description"));
+
+        state.map.set(crate::api::map::Grid::from_tiles(
+            tiles,
+            2,
+            chrono::Utc::now().naive_utc(),
+        ));
+        let found = local(&state, &req).await.unwrap().unwrap();
+        assert_eq!(found.description, Value::Null);
     }
 }

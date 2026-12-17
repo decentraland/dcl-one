@@ -46,6 +46,15 @@ fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+#[test]
+fn wallet_flags_count_every_ignored_message() {
+    let (recorder, handle) = recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    super::wallet_flags::observe_stray();
+    super::wallet_flags::observe_stray();
+    assert_eq!(value(&handle, "credits_wallet_flags_ignored_total"), 2.0);
+}
+
 fn paid_session(session: &str, pi: &str, cents: i64, currency: &str) -> String {
     json!({ "id": unique("evt_metrics"), "type": "checkout.session.completed", "data": { "object": {
         "id": session, "payment_status": "paid", "amount_total": cents, "currency": currency, "payment_intent": pi,
@@ -350,16 +359,15 @@ async fn every_pledge_transition_is_counted() {
     assert_eq!(retired.retired, 2);
     assert_eq!(value(&handle, &pledge("retired")), 2.0);
 
-    // Past their expiry, with no CreditUsed index to wait for.
+    // Past their expiry, and the CreditUsed index has read past it.
     sqlx::query("UPDATE credits.authorizations SET expires_at = timezone('UTC', now()) - interval '1 minute' WHERE id = ANY($1)")
         .bind(vec![ids[0].to_string(), ids[2].to_string()])
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(
-        state.credits.expire_stale_authorizations().await.unwrap(),
-        2
-    );
+    super::usage_tests::index_folded_past_now(&pool).await;
+    let indexed = state.credits.clone().with_usage_index(137);
+    assert_eq!(indexed.expire_stale_authorizations().await.unwrap(), 2);
     assert_eq!(value(&handle, &pledge("released")), 1.0);
     assert_eq!(value(&handle, &pledge("expired")), 1.0);
     sqlx::query("UPDATE credits.authorizations SET expires_at = timezone('UTC', now()) - interval '1 minute' WHERE id = ANY($1)")
@@ -367,7 +375,7 @@ async fn every_pledge_transition_is_counted() {
         .execute(&pool)
         .await
         .unwrap();
-    state.outbox_worker().run_once().await.unwrap();
+    super::maintenance::run_once(&indexed).await.unwrap();
     assert_eq!(value(&handle, &pledge("released")), 2.0);
     assert_eq!(value(&handle, &pledge("expired")), 2.0);
     assert_eq!(auth_status(&pool, &ids[3]).await, "expired");
@@ -568,6 +576,7 @@ fn the_families_register_and_render() {
     metrics::revocations(1, 2, 3);
     metrics::usage_index(true, Some(12.5));
     metrics::settlement("remainder", false);
+    metrics::settlement(crate::credits::settlement::SPENT_ELSEWHERE, false);
     let rendered = handle.render();
     for line in [
         "credits_revocations_total{status=\"sent\"} 1",
@@ -576,6 +585,7 @@ fn the_families_register_and_render() {
         "credits_usage_index_ready 1",
         "credits_usage_index_lag_seconds 12.5",
         "credits_settlements_total{kind=\"remainder\",recovered=\"false\"} 1",
+        "credits_settlements_total{kind=\"spent_elsewhere\",recovered=\"false\"} 1",
         "# HELP credits_revocations_total",
     ] {
         assert!(rendered.contains(line), "missing {line}:\n{rendered}");
@@ -649,11 +659,11 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         Outbound::for_tests(),
         settings,
         std::sync::Arc::new(super::tests::FakeMarket::default()),
-        std::sync::Arc::new(super::tests::MockBroker::configured()),
+        std::sync::Arc::new(super::tests::MockPayments::default()),
         None,
     ));
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
-    state.spawn_jobs(&jobs);
+    state.spawn_jobs(&jobs).await;
     wait_for(&handle, "credits_usage_index_ready", 1.0).await;
     assert!(value(&handle, "credits_usage_index_lag_seconds") >= 60.0);
     jobs.shutdown(std::time::Duration::from_secs(5)).await;

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import styles from './Chip.module.css'
 
 export type ChipProps = {
@@ -9,9 +9,18 @@ export type ChipProps = {
   selected?: boolean
   /**
    * `light` is an off-white box, 42px high, for a breadcrumb of filters. `dark` is a translucent
-   * 40px pill for a row of categories over a dark page.
+   * 40px pill for a row of categories over a dark page. `filter` is Figma's filter-chip: an active
+   * filter in a web results bar, a small translucent pill in sentence case, removed whole. `pill` is
+   * Figma's pill-icon-text (product=explorer, md): a 40px pill with a 24px icon before a button/md
+   * label, orange while selected.
    */
-  variant?: 'light' | 'dark'
+  variant?: 'light' | 'dark' | 'filter' | 'pill'
+  /**
+   * `plain` draws the `dark` pill's label as it is written, at 18px, with 14px a side: a row of
+   * categories with no icons. `caps`, the default, is the small capitals. The other variants keep
+   * their own label whatever this says.
+   */
+  labelStyle?: 'caps' | 'plain'
   onClick?: () => void
   /** Adds a clear button after the label. Its outline and glyph are drawn for a `selected` chip. */
   onClear?: () => void
@@ -19,6 +28,23 @@ export type ChipProps = {
   clearLabel?: string
   /** The clear button's glyph, 10px. A cross by default. */
   clearIcon?: ReactNode
+  /** The whole chip is one removal action, without a separate category toggle. */
+  clearOnly?: boolean
+  /**
+   * `campaign` draws the label in a campaign's gradient, as TabsBar's campaign tab does: `accentColors`, or the rainbow.
+   * `holidays` rings a selected chip in a candy cane's moving stripes.
+   */
+  accent?: 'campaign' | 'holidays'
+  /** The campaign's two colours (`#rrggbb`); anything else gives the rainbow. */
+  accentColors?: readonly [string, string]
+}
+
+const HEX = /^#[0-9a-f]{6}$/i
+
+function campaignGradient(accent: ChipProps['accent'], colors: ChipProps['accentColors']): CSSProperties | undefined {
+  const [from, to] = colors ?? []
+  if (accent !== 'campaign' || !from || !to || !HEX.test(from) || !HEX.test(to)) return undefined
+  return { '--chip-campaign-gradient': `linear-gradient(90deg, ${from}, ${to}, ${from})` } as CSSProperties
 }
 
 const cross = (
@@ -36,16 +62,30 @@ export function Chip({
   icon,
   selected = false,
   variant = 'light',
+  labelStyle = 'caps',
   onClick,
   onClear,
   clearLabel = 'Clear',
-  clearIcon = cross
+  clearOnly = false,
+  clearIcon = cross,
+  accent,
+  accentColors
 }: ChipProps) {
-  const classes = [styles.root, variant === 'dark' && styles.dark, selected && styles.selected]
+  const classes = [styles.root, variant === 'dark' && styles.dark, variant === 'filter' && styles.filter, variant === 'pill' && styles.pill, variant === 'dark' && labelStyle === 'plain' && styles.plain, selected && styles.selected, accent === 'campaign' && styles.campaign, accent === 'holidays' && styles.holidays]
     .filter(Boolean)
     .join(' ')
+  const style = campaignGradient(accent, accentColors)
+  if (clearOnly) {
+    return (
+      <button type="button" className={`${classes} ${styles.clearOnly}`} style={style} onClick={onClear} aria-label={clearLabel} data-accent={accent}>
+        {icon}
+        <span className={styles.label}>{label}</span>
+        {clearIcon}
+      </button>
+    )
+  }
   return (
-    <span className={classes}>
+    <span className={classes} style={style} data-accent={accent}>
       <button type="button" className={styles.main} aria-pressed={selected} onClick={onClick}>
         {icon}
         <span className={styles.label}>{label}</span>

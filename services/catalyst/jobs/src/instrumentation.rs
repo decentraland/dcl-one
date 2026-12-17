@@ -11,6 +11,18 @@ const LEASES: GaugeFamily<0> = GaugeFamily::new(
     None,
     &[],
 );
+const SESSION_FAULTS: CounterFamily<1> = CounterFamily::new(
+    "dcl_job_lease_session_faults_total",
+    "Times the lease session was found on another backend or without a lock it took.",
+    None,
+    &["reason"],
+);
+const CACHE_FALLBACKS: CounterFamily<0> = CounterFamily::new(
+    "dcl_shared_cache_fallback_batches_total",
+    "Failed shared cache batches that requested independent reader checks.",
+    None,
+    &[],
+);
 const RUNS: CounterFamily<2> = CounterFamily::new(
     "dcl_job_runs_total",
     "Periodic job passes by outcome.",
@@ -37,13 +49,32 @@ const SUCCESS: GaugeFamily<1> = GaugeFamily::new(
     &["worker"],
 );
 
+const FAILURE: GaugeFamily<1> = GaugeFamily::new(
+    "dcl_job_last_failure_timestamp_seconds",
+    "Unix timestamp of the last error or panic in a periodic pass.",
+    Some(Unit::Seconds),
+    &["worker"],
+);
+
 pub const FAMILIES: &[Descriptor] = &[
     LEASES.descriptor,
+    SESSION_FAULTS.descriptor,
+    CACHE_FALLBACKS.descriptor,
     RUNS.descriptor,
     DURATION.descriptor,
     ACTIVE.descriptor,
     SUCCESS.descriptor,
+    FAILURE.descriptor,
 ];
+
+pub(super) fn cache_fallback() {
+    CACHE_FALLBACKS.handle([]).increment(1);
+}
+
+/// `reason`: `backend_changed` or `lock_missing`.
+pub(super) fn session_fault(reason: &'static str) {
+    SESSION_FAULTS.handle([reason]).increment(1);
+}
 
 /// Stored with the acquisition so release, session loss and shutdown all update the gauge.
 pub(super) struct HeldLease(Gauge);
@@ -93,10 +124,14 @@ impl Pass<'_> {
         self.0.duration.record(elapsed.as_secs_f64());
         RUNS.handle_owned([self.0.name.clone(), outcome.into()])
             .increment(1);
-        if outcome == "success"
-            && let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH)
-        {
-            self.0.success.set(now.as_secs_f64());
+        if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
+            match outcome {
+                "success" => self.0.success.set(now.as_secs_f64()),
+                "error" | "panic" => FAILURE
+                    .handle_owned([self.0.name.clone()])
+                    .set(now.as_secs_f64()),
+                _ => {}
+            }
         }
     }
 }
@@ -140,6 +175,7 @@ mod tests {
         assert!(body.contains("dcl_job_runs_total{worker=\"mirror\",outcome=\"success\"} 1"));
         assert!(body.contains("dcl_job_runs_total{worker=\"mirror\",outcome=\"error\"} 1"));
         assert!(body.contains("dcl_job_duration_seconds_sum{worker=\"mirror\"} 3"));
+        assert!(body.contains(r#"dcl_job_last_failure_timestamp_seconds{worker="mirror"}"#));
         assert!(body.contains("dcl_job_last_success_timestamp_seconds{worker=\"mirror\"}"));
     }
 }
