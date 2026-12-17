@@ -48,6 +48,9 @@ pub enum Event {
     SceneLive {
         scene: String,
     },
+    SceneRemoved {
+        scene: String,
+    },
     SceneBroken {
         scene: String,
     },
@@ -115,6 +118,7 @@ impl Event {
                 }
             }
             "scene-live" => Event::SceneLive { scene: scene()? },
+            "scene-removed" => Event::SceneRemoved { scene: scene()? },
             "scene-broken" => Event::SceneBroken { scene: scene()? },
             "scene-failed" => Event::SceneFailed {
                 scene: scene()?,
@@ -217,7 +221,11 @@ pub enum Command {
         pulse_grant: Option<Grant>,
     },
     #[serde(rename_all = "camelCase")]
-    RemoveScene { scene_id: String },
+    RemoveScene {
+        scene_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
+    },
     #[serde(rename_all = "camelCase")]
     StorageDelegationResponse {
         scene_id: String,

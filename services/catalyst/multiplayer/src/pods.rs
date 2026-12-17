@@ -380,7 +380,7 @@ impl PodTemplate {
                 host_ipc: Some(false),
                 // The engine restarts even after exit 0: a supervisor restart closes its stdin.
                 restart_policy: Some("Always".into()),
-                termination_grace_period_seconds: Some(15),
+                termination_grace_period_seconds: Some(90),
                 node_selector: (!self.node_selector.is_empty()).then(|| self.node_selector.clone()),
                 tolerations: (!self.tolerations.is_empty()).then(|| {
                     self.tolerations
@@ -624,7 +624,19 @@ impl Pods {
         uid: Option<&str>,
         resource_version: Option<&str>,
     ) -> kube::Result<bool> {
+        self.delete_with_grace(name, uid, resource_version, None)
+            .await
+    }
+
+    pub(crate) async fn delete_with_grace(
+        &self,
+        name: &str,
+        uid: Option<&str>,
+        resource_version: Option<&str>,
+        grace_period_seconds: Option<u32>,
+    ) -> kube::Result<bool> {
         let params = DeleteParams {
+            grace_period_seconds,
             preconditions: Some(kube::api::Preconditions {
                 uid: uid.map(str::to_owned),
                 resource_version: resource_version.map(str::to_owned),
@@ -751,6 +763,7 @@ mod tests {
                 .contains_key(ANNOTATION_SCENE_HOST_SANDBOX)
         );
         let spec = pod.spec.unwrap();
+        assert_eq!(spec.termination_grace_period_seconds, Some(90));
         let mut expected = default.spec.unwrap();
         let command = expected.containers[0].command.as_mut().unwrap();
         command.extend(["--scene-host-sandbox".to_owned(), "require".to_owned()]);

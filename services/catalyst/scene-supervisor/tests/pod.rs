@@ -348,6 +348,7 @@ async fn start(options: Options) -> Pod {
             grant: Duration::from_secs(60),
             add_retry: Duration::from_millis(50),
             drain: Duration::from_millis(500),
+            closing: Duration::from_millis(1200),
         },
         readiness: readiness.clone(),
     };
@@ -709,6 +710,60 @@ async fn superseded_removes_the_scene_and_exits_cleanly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_planned_close_holds_stdin_without_renewing_until_removal() {
+    for (refusal, reason, code) in [
+        ("superseded", "redeploy", exit::SUPERSEDED),
+        ("terminating", "shutdown", exit::TERMINATED),
+    ] {
+        let pod = start(Options {
+            respond: Arc::new(move |request, n| {
+                if n == 0 {
+                    grant_all(request, n)
+                } else {
+                    error(StatusCode::CONFLICT, refusal)
+                }
+            }),
+            ..Default::default()
+        })
+        .await;
+        let mut engine = pod.engine().await;
+        add_scene(&pod, &mut engine, Some(ADDRESS)).await;
+        engine.ctl(json!({"type":"scene-live", "scene":HASH}));
+        eventually("live scene", || pod.readiness.get()).await;
+        engine.ctl(json!({"type":"pulse-grant-rejected", "scene":HASH}));
+        assert_eq!(
+            tokio::task::block_in_place(|| engine.command()),
+            json!({"type":"remove-scene", "sceneId": HASH, "reason":reason})
+        );
+        assert!(!pod.readiness.get());
+        engine.ctl(json!({"type":"scene-removed", "scene":"another"}));
+        engine.ctl(json!({"type":"storage-delegation-request", "scene":HASH}));
+        engine.ctl(json!({"type":"scene-room-disconnected", "scene":HASH}));
+        // Outlast the ordinary drain. Neither a cached answer nor a new adapter can escape.
+        assert!(matches!(
+            engine.commands.recv_timeout(Duration::from_millis(600)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(pod.calls().len(), 2);
+        engine.ctl(json!({"type":"scene-removed", "scene":HASH}));
+        assert_eq!(pod.exit_code().await, code);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn termination_bounds_an_unresponsive_engine() {
+    let mut pod = start(Options::default()).await;
+    let mut engine = pod.engine().await;
+    add_scene(&pod, &mut engine, None).await;
+    pod.shutdown.take().unwrap().send(()).unwrap();
+    assert_eq!(
+        tokio::task::block_in_place(|| engine.command()),
+        json!({"type":"remove-scene", "sceneId":HASH, "reason":"shutdown"})
+    );
+    assert_eq!(pod.exit_code().await, exit::TERMINATED);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fatal_refusals_exit_78() {
     for (respond, calls) in [
         (
@@ -883,6 +938,9 @@ echo '@bevy-ctl {{"type":"starting"}}'
 read -r add
 printf '%s\n' "$add" >"$SCENE_CONTROL_DIR/received"
 echo '@bevy-ctl {{"type":"scene-live","scene":"{HASH}"}}'
+read -r remove || exit 2
+printf '%s\n' "$remove" >"$SCENE_CONTROL_DIR/removal"
+echo '@bevy-ctl {{"type":"scene-removed","scene":"{HASH}"}}'
 read -r rest || exit 0
 exit 3"#
     );
@@ -900,7 +958,13 @@ exit 3"#
         serde_json::from_str(&std::fs::read_to_string(pod.dir.join("received")).unwrap()).unwrap();
     assert_eq!(received["type"], "add-scene");
     assert_eq!(received["sceneId"], HASH);
+    let removal = pod.dir.join("removal");
     assert_eq!(pod.stop().await.0, exit::TERMINATED);
+    let command: Value = serde_json::from_str(&std::fs::read_to_string(removal).unwrap()).unwrap();
+    assert_eq!(
+        command,
+        json!({"type":"remove-scene", "sceneId":HASH, "reason":"shutdown"})
+    );
     // the supervisor's exit is EOF on the engine's stdin
     let status = tokio::time::timeout(WAIT, child.wait())
         .await

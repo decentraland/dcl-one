@@ -1024,7 +1024,14 @@ impl Controller {
     ) -> bool {
         // A snapshot delete must match the resource version. Only the first replica
         // to begin graceful deletion may report the stop, even while the UID survives.
-        match self.pods.delete(name, uid, resource_version).await {
+        // Keep cleanup and failure recovery prompt. Supersession shares the
+        // empty-room stamp but players can still be in the old room.
+        let grace = matches!(reason, "empty" | "failed" | "completed" | "malformed").then_some(15);
+        match self
+            .pods
+            .delete_with_grace(name, uid, resource_version, grace)
+            .await
+        {
             Err(kube::Error::Api(e)) if e.code == 409 && resource_version.is_some() => {
                 tracing::debug!(pod = name, "scene pod changed or stopped elsewhere");
                 // A join may instead have cleared the empty stamp. Keep that live pod.

@@ -68,6 +68,8 @@ pub enum MintError {
     /// `409 superseded`: send `remove-scene` and exit 0.
     #[error("the scene's entity is no longer active")]
     Superseded,
+    #[error("the pod is terminating")]
+    Terminating,
 }
 
 /// Timings; the defaults are the contract's.
@@ -318,9 +320,8 @@ impl MintClient {
                 Attempt::StaleEngine(expected)
             }
             (409, "superseded") => Attempt::Fail(MintError::Superseded),
-            // `terminating` includes a pod held for the failure cooldown: exiting 78 again is
-            // what the contract asks, and the kubelet's back-off spaces the retries
-            (403, "not-assigned" | "image-not-pinned") | (409, "terminating") => {
+            (409, "terminating") => Attempt::Fail(MintError::Terminating),
+            (403, "not-assigned" | "image-not-pinned") => {
                 Attempt::Fail(MintError::Fatal(format!("{status} {code}")))
             }
             (429 | 503, _) if status == 429 || retry_after.is_some() => {

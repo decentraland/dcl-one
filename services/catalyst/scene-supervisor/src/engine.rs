@@ -591,6 +591,7 @@ mod tests {
         let commands = Commands::new(tx);
         let command = Command::RemoveScene {
             scene_id: "h".into(),
+            reason: None,
         };
         let sends = protocol::LogGate::PER_MINUTE * 3;
         dcl_metrics::with_local_recorder(&recorder, || {

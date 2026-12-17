@@ -212,6 +212,7 @@ fn gen_sdk_components() -> Result<()> {
         "VideoTracksActiveStreamsData",
         // the Pulse scene-listener grant, as the orchestrator's control channel carries it
         "SceneListenerGrant",
+        "ServerClosing",
     ];
 
     for component in serde_components {

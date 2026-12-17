@@ -497,7 +497,7 @@ fn crdt_payloads_cross_the_ipc_as_binary_values() {
     };
     let frame = rmp_encode(&EngineToScene::SceneUpdate(
         7,
-        RendererResponse::Ok(store, census, 0.0),
+        RendererResponse::Ok(store, census, 0.0, None),
     ))
     .unwrap();
     assert_eq!(

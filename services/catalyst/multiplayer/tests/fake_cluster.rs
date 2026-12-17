@@ -90,6 +90,7 @@ struct World {
     stall_claim_response: bool,
     export_attempts: usize,
     delete_conflicts: usize,
+    delete_grace: Option<u64>,
 }
 
 type Interleaved = Box<dyn FnOnce(&mut World) + Send>;
@@ -168,6 +169,7 @@ async fn delete_pod(
 ) -> Response {
     let options: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let mut w = w.lock();
+    w.delete_grace = options["gracePeriodSeconds"].as_u64();
     let interleaved = w.before_delete.take();
     if let Some(run) = interleaved {
         run(&mut w);
@@ -905,6 +907,7 @@ async fn an_emptied_room_s_pod_stops_after_the_grace_period() {
     });
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "stopped after the grace period");
+    assert_eq!(h.world.lock().delete_grace, Some(15));
 
     // Restarts never fail a pod; a failed one is stopped and its scene cools down.
     h.controller.handle_event(&join(SCENE_B)).await;
@@ -1445,6 +1448,27 @@ async fn a_cooldown_of_zero_replaces_in_the_same_pass() {
     fail(&h, SCENE_A, "failed");
     h.controller.reconcile().await.unwrap();
     assert_ne!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], uid);
+    assert_eq!(h.world.lock().delete_grace, Some(15));
+}
+
+#[tokio::test]
+async fn completed_and_malformed_pods_keep_the_short_cleanup_grace() {
+    for reason in ["completed", "malformed"] {
+        let h = harness().await;
+        h.controller.handle_event(&join(SCENE_A)).await;
+        h.edit_pod(SCENE_A, |pod| {
+            if reason == "completed" {
+                pod["status"]["phase"] = json!("Succeeded");
+            } else {
+                pod["metadata"]["annotations"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("multiplayer.decentraland.org/urn");
+            }
+        });
+        h.controller.reconcile().await.unwrap();
+        assert_eq!(h.world.lock().delete_grace, Some(15), "{reason}");
+    }
 }
 
 #[tokio::test]
@@ -1810,6 +1834,7 @@ async fn a_superseded_scene_drains_and_its_replacement_starts() {
         "[scene controller] Scene pod stopped after a redeployment."
     );
     assert!(h.pod(SCENE_A).is_none());
+    assert_eq!(h.world.lock().delete_grace, None);
 }
 
 #[tokio::test]
