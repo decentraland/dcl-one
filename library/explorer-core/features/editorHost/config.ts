@@ -17,9 +17,9 @@ export const RELEASED_EDITOR = {
  *  player's identity, so production checks it against a hash and ignores `?editor-tag`. Printed by
  *  the editor repo's `node packages/web/scripts/pin.mjs <version> <host...>`; a new version is a PR here. */
 export const PINNED_EDITOR = {
-  base: 'https://cdn.jsdelivr.net/npm/@dcl-regenesislabs/web-editor@0.3.27/',
-  editorJsIntegrity: 'sha384-u1wBe2wxlnt7eJwk0SGrXXwLQjxtqTd3IKj/G8rQQsHilTzfJ/MOsZ07t3SzwpXw',
-  editorSceneEntity: 'bafkreiggnrw7rgpjgljpbnvnppvxysckstguvp4s7zf65nfsm34vsenit4',
+  base: 'https://cdn.jsdelivr.net/npm/@dcl-regenesislabs/web-editor@0.3.29/',
+  editorJsIntegrity: 'sha384-jhn5stetQeGM7UdRctvID9lGXDk1b5Ti05KlN2bljPnygAHlIUzTnED5NNizDEtk',
+  editorSceneEntity: 'bafkreig2pfi6yenv3muwpmrma4ga3ik7q7a2zr3bbqxnxriywjxdq3pspq',
   hosts: ['decentraland.org']
 } as (EditorPin & { hosts: string[] }) | null
 
