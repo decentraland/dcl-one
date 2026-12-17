@@ -618,6 +618,14 @@ export function mockAccount(): 'empty' | null {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockaccount') === 'empty' ? 'empty' : null
 }
+/** `?mock=1&mockcommunity=empty|loading`: a community card's tabs with nothing in them (no
+ *  announcements, places, photos, join requests, invites or bans), or with reads that never answer,
+ *  for the empty and loading states. */
+export function mockCommunityTabs(): 'empty' | 'loading' | null {
+  const q = new URLSearchParams(location.search)
+  const tabs = q.get('mockcommunity')
+  return q.get('mock') === '1' && (tabs === 'empty' || tabs === 'loading') ? tabs : null
+}
 /** `?mock=1&mockplayers=none`: a place with nobody else in it, as a private world is: an empty
  *  nearby roster, nobody talking, and no chat lines but the system's. */
 export function mockAlone(): boolean {
@@ -1796,8 +1804,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(sendInvites, 400)
       return
     }
+    if (mockCommunityTabs() === 'loading' && (msg.kind === 'getCommunityMemberSection' || msg.kind === 'getCommunityMembers' || msg.kind === 'getCommunityPosts' || msg.kind === 'getCommunityPhotos' || msg.kind === 'getCommunityDetail')) return
     if (msg.kind === 'getCommunityMemberSection') {
-      const all = mockSection(msg.section, msg.id)
+      const all = mockCommunityTabs() === 'empty' ? [] : mockSection(msg.section, msg.id)
       const from = (msg.page - 1) * COMMUNITY_MEMBERS_PAGE
       setTimeout(() => reply({ kind: 'communityMemberSection', id: msg.id, section: msg.section, page: msg.page, members: all.slice(from, from + COMMUNITY_MEMBERS_PAGE), total: all.length }), 300)
       return
@@ -1959,7 +1968,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getCommunityPosts') {
-      const all = postsOf(msg.id)
+      const all = mockCommunityTabs() === 'empty' ? [] : postsOf(msg.id)
       const from = (msg.page - 1) * MOCK_POSTS_PAGE
       reply({ kind: 'communityPosts', id: msg.id, page: msg.page, posts: all.slice(from, from + MOCK_POSTS_PAGE), total: all.length })
       return
@@ -2001,7 +2010,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'getCommunityPhotos') {
       // 40 photos a day apart, so the tab pages; none for the community the mock user owns, whose
       // tab shows the owner's empty text
-      const all = msg.id === 'c8' ? [] : Array.from({ length: 40 }, (_, i) => ({
+      const all = msg.id === 'c8' || mockCommunityTabs() === 'empty' ? [] : Array.from({ length: 40 }, (_, i) => ({
         id: `ph${i}`,
         url: `https://picsum.photos/seed/dclph${i}/1200/800`,
         thumbnailUrl: `https://picsum.photos/seed/dclph${i}/300/300`,
@@ -2017,7 +2026,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         id: msg.id,
         // the mock user owns the first, so an owner or moderator can delete it from the card; Toxic
         // Events, where the mock user is a member, has none, so its tab shows the members' empty text
-        places: msg.id === 'c5' ? [] : [
+        places: msg.id === 'c5' || mockCommunityTabs() === 'empty' ? [] : [
           {
             id: 'pl1',
             title: 'Music Festival Main Stage',

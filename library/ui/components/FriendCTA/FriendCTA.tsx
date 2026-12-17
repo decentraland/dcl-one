@@ -34,6 +34,11 @@ export type FriendCTAProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'chil
    * beside the button. Without it 170px is a minimum.
    */
   fixedWidth?: boolean
+  /**
+   * Figma's `button-friend`, the button of a row in a list: held at 140px with 12px corners. A text over 12
+   * characters is drawn at 11px so that it fits beside its icon. It replaces `fixedWidth`.
+   */
+  compact?: boolean
   labels?: Partial<FriendCTALabels>
   ref?: Ref<HTMLButtonElement>
 }
@@ -65,6 +70,9 @@ const LOOKS: Record<FriendCTAStatus, Look> = {
   blocked: { state: 'blocked', action: 'unblock', icon: MenusBlock }
 }
 
+/** The longest text a `compact` button draws at the label's own size beside a 20px icon. */
+const COMPACT_TEXT = 12
+
 const ICON = { size: 20, 'aria-hidden': true, focusable: false } as const
 
 /**
@@ -78,6 +86,7 @@ export function FriendCTA({
   loading = false,
   viewport = 'desktop',
   fixedWidth = false,
+  compact = false,
   labels,
   className,
   disabled,
@@ -102,7 +111,8 @@ export function FriendCTA({
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-status={status}
       data-viewport={viewport}
-      data-fixed-width={fixedWidth || undefined}
+      data-fixed-width={(fixedWidth && !compact) || undefined}
+      data-compact={compact || undefined}
       data-loading={loading || undefined}
       data-armed={armed || undefined}
       onPointerDown={(event) => {
@@ -140,9 +150,18 @@ export function FriendCTA({
         </>
       )}
       <span className={styles.labels}>
-        {look.state && <span className={styles.stateText}>{text[look.state]}</span>}
+        {look.state && (
+          <span className={styles.stateText} data-long={text[look.state].length > COMPACT_TEXT || undefined}>
+            {text[look.state]}
+          </span>
+        )}
         {look.state && ' '}
-        <span className={look.state ? styles.actionText : undefined}>{text[look.action]}</span>
+        <span
+          className={look.state ? styles.actionText : undefined}
+          data-long={text[look.action].length > COMPACT_TEXT || undefined}
+        >
+          {text[look.action]}
+        </span>
       </span>
     </button>
   )

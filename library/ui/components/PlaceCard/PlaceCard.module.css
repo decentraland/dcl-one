@@ -162,6 +162,54 @@
     background-image: var(--cover, none);
   }
 
+  /* Figma's `add` state: the card's footprint as a button, Transparencies/White 10 under a 4px rim of the same
+     inside its edge, a 60px icon 16px over a label/md-caps label. A host may set --dcl-place-add-fill,
+     --dcl-place-add-fill-hover and --dcl-place-add-rim for a surface that blends differently. */
+  .add {
+    box-sizing: border-box;
+    align-items: center;
+    justify-content: center;
+    gap: var(--dcl-space-16);
+    margin: 0;
+    padding: var(--dcl-space-16);
+    border: 4px solid var(--dcl-place-add-rim, var(--dcl-transparencies-white-10));
+    background-color: var(--dcl-place-add-fill, var(--dcl-transparencies-white-10));
+    color: var(--dcl-neutrals-snow);
+    font-family: inherit;
+  }
+
+  .add:focus-visible {
+    outline: 2px solid var(--dcl-primary-primary);
+    outline-offset: 2px;
+  }
+
+  @media (hover: hover) {
+    .add:hover {
+      background-color: var(--dcl-place-add-fill-hover, var(--dcl-transparencies-white-20));
+    }
+  }
+
+  .addIcon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 60px;
+    height: 60px;
+  }
+
+  .addIcon > :is(svg, img) {
+    max-width: 100%;
+    max-height: 100%;
+  }
+
+  .addLabel {
+    font-size: var(--dcl-font-size-label-md-caps);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+  }
+
   .skeleton,
   .liveSkeleton {
     display: block;

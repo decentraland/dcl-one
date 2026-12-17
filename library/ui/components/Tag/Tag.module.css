@@ -364,6 +364,24 @@
     font-weight: 400;
   }
 
+  .root[data-variant='label'][data-emphasis='secondaryOnBrand'] {
+    color: var(--dcl-neutrals-gray);
+    font-weight: 400;
+  }
+
+  /* Figma's `tag` at xs: 22px high at every width, radius/xs, body/xs text 8px from its ends, a 14px icon. After the
+     width rule above, which it overrides. */
+  .root[data-variant='label'][data-size='xs'] {
+    min-height: 22px;
+    border-radius: var(--dcl-radius-xs);
+    font-size: var(--dcl-font-size-body-xs);
+  }
+
+  .root[data-variant='label'][data-size='xs'] .itemIcon {
+    width: 14px;
+    height: 14px;
+  }
+
   .root[data-tone='updates'] {
     background: var(--dcl-brand-orange);
     color: var(--dcl-neutrals-black);

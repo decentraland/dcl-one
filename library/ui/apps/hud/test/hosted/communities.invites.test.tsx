@@ -199,14 +199,14 @@ describe("the community card's invite and Members sections", () => {
     expect(p.onLoadSection).toHaveBeenCalledWith('requests')
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     const tabs = within(screen.getByRole('tablist', { name: 'Member sections' })).getAllByRole('tab')
-    expect(tabs.map((t) => t.textContent)).toEqual(['MEMBERS', 'JOIN REQUESTS2', 'INVITED', 'BANNED'])
+    expect(tabs.map((t) => t.textContent)).toEqual(['MEMBERS', 'JOIN REQUESTS2', 'INVITES', 'BANNED'])
   })
 
   it('a public community has no Join Requests section; a member sees no sections at all', async () => {
     renderCard(community({ id: 'c8', role: 'moderator' }))
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     expect(screen.queryByRole('tab', { name: /JOIN REQUESTS/ })).toBeNull()
-    expect(screen.getByRole('tab', { name: 'INVITED' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'INVITES' })).toBeInTheDocument()
   })
 
   it('accepts and rejects a join request, cancels an invite and unbans, each from its section', async () => {
@@ -220,7 +220,7 @@ describe("the community card's invite and Members sections", () => {
     expect(p.onLoadSection).toHaveBeenCalledWith('requests')
     await userEvent.click(screen.getByRole('button', { name: 'ACCEPT' }))
     expect(p.onManageRequest).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'rq1' }), 'accepted')
-    await userEvent.click(screen.getByRole('tab', { name: 'INVITED' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'INVITES' }))
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(p.onManageRequest).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'rq2' }), 'cancelled')
     await userEvent.click(screen.getByRole('tab', { name: 'BANNED' }))
@@ -234,7 +234,7 @@ describe("the community card's invite and Members sections", () => {
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     await userEvent.click(screen.getByRole('tab', { name: 'BANNED' }))
     expect(screen.getByText('There was an error loading this list. Please try again.')).toBeInTheDocument()
-    expect(screen.queryByText('No Banned Accounts')).toBeNull()
+    expect(screen.queryByText('No Banned accounts')).toBeNull()
     p.onLoadSection.mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
     expect(p.onLoadSection).toHaveBeenCalledWith('banned')
@@ -244,7 +244,7 @@ describe("the community card's invite and Members sections", () => {
     renderCard(community({ id: 'c8', role: 'owner', privacy: 'private' }), { banned: section('banned', []) })
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     await userEvent.click(screen.getByRole('tab', { name: 'BANNED' }))
-    expect(screen.getByText('No Banned Accounts')).toBeInTheDocument()
+    expect(screen.getByText('No Banned accounts')).toBeInTheDocument()
     expect(screen.getByText("Banned accounts won't be able to find your Community.")).toBeInTheDocument()
   })
 })

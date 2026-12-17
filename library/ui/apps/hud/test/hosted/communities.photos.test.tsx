@@ -63,12 +63,18 @@ describe('community card places', () => {
     renderCard('member')
     await openTab('PLACES')
     expect(screen.getByText(NO_PLACES)).toBeInTheDocument()
-    expect(NO_PLACES).toBe('No Places linked to this Community yet.')
+    expect(NO_PLACES).toBe('No Places linked to this Community yet')
     document.body.innerHTML = ''
     renderCard('owner')
     await openTab('PLACES')
     expect(screen.queryByText(NO_PLACES)).toBeNull()
     expect(screen.getByRole('button', { name: /ADD PLACE/ })).toBeInTheDocument()
+  })
+
+  it('shows three loading cards while the places are read', async () => {
+    render(<CommunityModal community={community('member')} detail={null} events={NO_EVENTS} onJoin={vi.fn()} onRequestToJoin={vi.fn()} onCancelRequest={vi.fn()} onLeave={vi.fn()} onOpenChat={vi.fn()} onClose={vi.fn()} />)
+    await openTab('PLACES')
+    expect(screen.getAllByRole('progressbar', { name: 'Loading' })).toHaveLength(3)
   })
 
   it("shows the place's creator under its title, from the places service's row", async () => {
@@ -114,11 +120,21 @@ describe('community card places', () => {
 })
 
 describe('community card photos', () => {
+  it("draws each photo as the shared HUD tile, opened by the tile's button", async () => {
+    const s = renderCard('member', { photos: held([photo(1), photo(2)]) })
+    await openTab('PHOTOS')
+    const open = screen.getByRole('button', { name: 'Open photo 2' })
+    expect(open.closest('[data-appearance="hud"]')).not.toBeNull()
+    expect(open.querySelector('img')).toHaveAttribute('src', 'https://img/2-t.png')
+    await userEvent.click(open)
+    expect(s.onOpenPhoto).toHaveBeenCalledWith(1)
+  })
+
   it('says there are no photos, and nothing more to a member', async () => {
     renderCard('member', { photos: held([]) })
     await openTab('PHOTOS')
     expect(screen.getByText(NO_PHOTOS)).toBeInTheDocument()
-    expect(NO_PHOTOS).toBe('No photos here yet!')
+    expect(NO_PHOTOS).toBe('No Photos to display')
     expect(screen.queryByText(/Public photos taken at LANDs or Worlds/)).toBeNull()
   })
 

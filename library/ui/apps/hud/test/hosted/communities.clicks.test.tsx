@@ -712,11 +712,11 @@ describe('community card places', () => {
     renderCard('owner', [])
     await openPlaces()
     expect(screen.getByRole('button', { name: /ADD PLACE/ })).toBeInTheDocument()
-    expect(screen.queryByText('No Places linked to this Community yet.')).toBeNull()
+    expect(screen.queryByText('No Places linked to this Community yet')).toBeNull()
     cleanup()
     renderCard('member', [])
     await openPlaces()
-    expect(screen.getByText('No Places linked to this Community yet.')).toBeInTheDocument()
+    expect(screen.getByText('No Places linked to this Community yet')).toBeInTheDocument()
   })
 
   it('offers delete only on the places the user owns', async () => {
@@ -1505,10 +1505,10 @@ describe('community card members look', () => {
     renderSections({})
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     const strip = screen.getByRole('tablist', { name: 'Member sections' })
-    expect(within(strip).getAllByRole('tab').map((t) => t.textContent)).toEqual(['MEMBERS', 'JOIN REQUESTS', 'INVITED', 'BANNED'])
+    expect(within(strip).getAllByRole('tab').map((t) => t.textContent)).toEqual(['MEMBERS', 'JOIN REQUESTS', 'INVITES', 'BANNED'])
   })
 
-  it('shows placeholder rows while a section loads, and its picture when it is empty', async () => {
+  it('shows placeholder rows while a section loads, and its icon in the large empty state when it is empty', async () => {
     renderSections({})
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     await userEvent.click(screen.getByRole('tab', { name: 'BANNED' }))
@@ -1517,9 +1517,10 @@ describe('community card members look', () => {
     renderSections({ banned: read('banned', []) })
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     await userEvent.click(screen.getByRole('tab', { name: 'BANNED' }))
-    expect(screen.getByText('No Banned Accounts')).toBeInTheDocument()
+    expect(screen.getByText('No Banned accounts')).toBeInTheDocument()
     expect(screen.getByText("Banned accounts won't be able to find your Community.")).toBeInTheDocument()
-    expect(document.querySelector('img[src*="banned-img"]')).not.toBeNull()
+    const empty = screen.getByText('No Banned accounts').closest('[data-size="lg"]')
+    expect(empty?.querySelector('svg')).not.toBeNull()
   })
 
   it("puts a request's REJECT before its ACCEPT", async () => {
@@ -1527,6 +1528,33 @@ describe('community card members look', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
     await userEvent.click(screen.getByRole('tab', { name: /JOIN REQUESTS/ }))
     expect(screen.getAllByRole('button', { name: /^(REJECT|ACCEPT)$/ }).map((b) => b.textContent)).toEqual(['REJECT', 'ACCEPT'])
+  })
+
+  it("draws the rows' buttons with the design system's md button: ACCEPT primary, the others secondary light", async () => {
+    renderSections({
+      requests: read('requests', [{ address: '0xr', name: 'Asker', requestId: 'q1' }]),
+      invites: read('invites', [{ address: '0xi', name: 'Guest', requestId: 'q2' }]),
+      banned: read('banned', [{ address: '0xb', name: 'Troll', requestId: '' }])
+    })
+    await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
+    const look = (name: string): string => {
+      const button = screen.getByRole('button', { name })
+      return `${button.getAttribute('data-variant')} ${button.getAttribute('data-size')}`
+    }
+    await userEvent.click(screen.getByRole('tab', { name: /JOIN REQUESTS/ }))
+    expect(look('REJECT')).toBe('secondaryLight md')
+    expect(look('ACCEPT')).toBe('primary md')
+    await userEvent.click(screen.getByRole('tab', { name: 'INVITES' }))
+    expect(look('CANCEL')).toBe('secondaryLight md')
+    await userEvent.click(screen.getByRole('tab', { name: 'BANNED' }))
+    expect(look('UNBAN')).toBe('secondaryLight md')
+  })
+
+  it('counts the join requests in a 20px badge on their pill', async () => {
+    renderSections({ requests: read('requests', [{ address: '0xr', name: 'Asker', requestId: 'q1' }]) })
+    await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
+    const badge = within(screen.getByRole('tab', { name: /JOIN REQUESTS/ })).getByText('1')
+    expect(badge.className).toMatch(/md/)
   })
 })
 

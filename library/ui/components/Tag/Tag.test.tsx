@@ -249,6 +249,21 @@ describe('when it is a generic label', () => {
     expect(tag).toHaveAttribute('data-emphasis', 'secondary')
   })
 
+  it('takes the xs size and the secondary text of a brand surface, and no size by default', () => {
+    render(
+      <>
+        <Tag variant="label" size="xs" emphasis="secondaryOnBrand">
+          Moderator
+        </Tag>
+        <Tag variant="label">Owner</Tag>
+      </>
+    )
+    const tag = screen.getByText('Moderator').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-size', 'xs')
+    expect(tag).toHaveAttribute('data-emphasis', 'secondaryOnBrand')
+    expect(screen.getByText('Owner').closest('[data-variant="label"]')).not.toHaveAttribute('data-size')
+  })
+
   it('draws its icon before the text, hidden from assistive technology', () => {
     render(
       <Tag variant="label" icon={<svg data-testid="clock" />}>

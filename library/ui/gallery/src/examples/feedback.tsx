@@ -1622,6 +1622,20 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'label-xs',
+        title: 'Label at xs: 22px, with the secondary text of a brand surface',
+        render: () => (
+          <div className={layout.row}>
+            <Tag variant="label" size="xs">
+              Owner
+            </Tag>
+            <Tag variant="label" size="xs" emphasis="secondaryOnBrand">
+              Moderator
+            </Tag>
+          </div>
+        )
+      },
+      {
         id: 'defaults',
         title: 'Variants with their default text',
         render: () => (

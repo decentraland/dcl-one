@@ -256,15 +256,20 @@ describe('announcements tab', () => {
     expect(screen.getByRole('textbox', { name: 'New announcement' })).toHaveValue('')
   })
 
-  it('shows the count and its ring only once something is written, and draws no grip on the field', async () => {
+  it('shows the count and its ring while the field holds the focus, from 0/500, and draws no grip on the field', async () => {
     renderCard('owner', posts([]))
     const field = screen.getByRole('textbox', { name: 'New announcement' })
     expect(field.className).toMatch(/hudAreaBare/)
     expect(field.className).toMatch(/hudAreaFixed/)
     expect(screen.queryByText(/\/500$/)).toBeNull()
+    await userEvent.click(field)
+    expect(screen.getByText('0/500').querySelector('svg')).not.toBeNull()
     await userEvent.type(field, 'Hi')
     const count = screen.getByText('2/500')
     expect(count.querySelector('svg')).not.toBeNull()
+    await userEvent.tab()
+    expect(field).toHaveValue('Hi')
+    expect(screen.queryByText(/\/500$/)).toBeNull()
   })
 
   it('keeps POST off for a draft of only spaces and newlines', async () => {

@@ -176,6 +176,26 @@ describe('PlaceCard', () => {
     })
   })
 
+  describe('when it is the add state', () => {
+    it('is one button named by its label that runs the action, with no link, title or travel', () => {
+      const onClick = vi.fn()
+      render(<PlaceCard product="explorer" title="Ignored" jumpHref="/jump" add={{ label: 'Add place', onClick }} />)
+      const add = screen.getByRole('button', { name: 'Add place' })
+      expect(add.querySelector('svg')?.parentElement).toHaveAttribute('aria-hidden', 'true')
+      expect(screen.queryByRole('link')).not.toBeInTheDocument()
+      expect(screen.queryByText('Ignored')).not.toBeInTheDocument()
+      fireEvent.click(add)
+      expect(onClick).toHaveBeenCalledOnce()
+    })
+
+    it('draws the icon the caller gives in place of the plus', () => {
+      render(<PlaceCard add={{ label: 'Add place', icon: <img alt="" src="plus.png" />, onClick: () => undefined }} />)
+      const add = screen.getByRole('button', { name: 'Add place' })
+      expect(add.querySelector('img')).toHaveAttribute('src', 'plus.png')
+      expect(add.querySelector('svg')).toBeNull()
+    })
+  })
+
   describe('when the caller handles its clicks', () => {
     it.each(['grid', 'live'] as const)(
       'hands the %s title click to onOpen, so it can open the place in place',

@@ -25,11 +25,7 @@ import checkIcon from '../../assets/lobby/checkmark-icn-thin.png'
 import publicIcon from '../../assets/lobby/public-icn.png'
 import privateIcon from '../../assets/lobby/private-icn.png'
 import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
-import invitesRequestImage from '../../assets/communities/invites-request-img.png'
-import bannedImage from '../../assets/communities/banned-img.png'
-import placesEmptyImage from '../../assets/communities/places-empty-img.png'
 import privateImage from '../../assets/communities/private-community-img.png'
-import photosEmptyImage from '../../assets/communities/photos-empty-img.png'
 import addPlaceIcon from '../../assets/events/add-icn-gradient.png'
 import eventsEmptyImage from '../../assets/events/empty-events-img.png'
 import playersIcon from '../../assets/events/players-icn.png'
@@ -74,7 +70,7 @@ import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Button, EmptyState, MaskIcon, MenusAdd, MenusBanMember, MenusBlock, MenusGrantOp, MenusPending, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, MenusUnfriend, PlaceCard as SharedPlaceCard, ScrollThumb, Skeleton, Spinner } from '@dcl/one-ui'
+import { Button, EmptyState, FriendCTA, GeneralDelete, GeneralEnvelope, GeneralForbidden, GeneralGallery, GeneralMapPin, GeneralMenu, MaskIcon, MenusBanMember, MenusGrantOp, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, Photo, PlaceCard as SharedPlaceCard, ScrollThumb, Skeleton, Spinner, Tag } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -123,35 +119,10 @@ function Description({ text }: { text: string }): React.JSX.Element {
 export type FriendAction = 'add' | 'accept' | 'cancel' | 'unblock'
 
 function FriendButton({ relationship, onAction }: { relationship: Relationship; onAction: (action: FriendAction) => void }): React.JSX.Element | null {
-  const plate = (className: string, label: string, onClick: () => void, children: React.ReactNode): React.JSX.Element => (
-    <Button appearance="hud" size="bare" variant="clear" className={`${styles.friendBtn} ${className}`} aria-label={label} onClick={onClick}>
-      {children}
-    </Button>
-  )
-  if (relationship === 'none') return plate(styles.friendAdd, 'ADD FRIEND', () => onAction('add'), <><MenusAdd size={20} aria-hidden="true" /> ADD FRIEND</>)
-  if (relationship === 'incoming') return plate(styles.friendAdd, 'ACCEPT FRIEND', () => onAction('accept'), <><MenusAdd size={20} aria-hidden="true" /> ACCEPT FRIEND</>)
-  if (relationship === 'requested') {
-    return plate(
-      styles.friendSent,
-      'Request Sent, Cancel Request',
-      () => onAction('cancel'),
-      <>
-        <span className={styles.friendIdle}><MenusPending size={18} /> REQUEST SENT</span>
-        <span className={`${styles.friendHover} ${styles.friendSmall}`}><MenusUnfriend size={18} /> CANCEL REQUEST</span>
-      </>
-    )
-  }
-  if (relationship === 'blocked') {
-    return plate(
-      styles.friendBlocked,
-      'Blocked, Unblock',
-      () => onAction('unblock'),
-      <>
-        <span className={styles.friendIdle}><MenusBlock size={20} /> BLOCKED</span>
-        <span className={styles.friendHover}>UNBLOCK</span>
-      </>
-    )
-  }
+  if (relationship === 'none') return <FriendCTA compact status="add" aria-label="ADD FRIEND" onClick={() => onAction('add')} />
+  if (relationship === 'incoming') return <FriendCTA compact status="add" labels={{ add: 'Accept friend' }} aria-label="ACCEPT FRIEND" onClick={() => onAction('accept')} />
+  if (relationship === 'requested') return <FriendCTA compact status="sent" aria-label="Request Sent, Cancel Request" onClick={() => onAction('cancel')} />
+  if (relationship === 'blocked') return <FriendCTA compact status="blocked" aria-label="Blocked, Unblock" onClick={() => onAction('unblock')} />
   return null
 }
 
@@ -186,21 +157,21 @@ export function MemberRow({
   return (
     <div className={`${styles.member} ${menuOpen ? styles.memberActive : ''}`.trim()}>
       <button type="button" className={styles.memberMain} aria-label={`View ${base}'s profile`} onClick={onView}>
-        <Avatar src={member.picture} name={base} color={color} size={60} framed className={styles.memberAvatar} />
+        <Avatar src={member.picture} name={base} color={color} size={48} framed className={styles.memberAvatar} />
         <span className={styles.memberInfo}>
           <span className={styles.memberName} style={{ color }}>
             {base}
-            {member.hasClaimedName === true ? <VerifiedBadge size={14} /> : <span className={styles.memberTag}>{tag !== '' ? tag : `#${member.address.slice(-4)}`}</span>}
+            {member.hasClaimedName === true ? <VerifiedBadge size={18} /> : <span className={styles.memberTag}>{tag !== '' ? tag : `#${member.address.slice(-4)}`}</span>}
           </span>
-          {label && <span className={styles.memberRole}>{label}</span>}
+          {label && <Tag variant="label" size="xs" emphasis="secondaryOnBrand">{label}</Tag>}
         </span>
       </button>
       {actions != null ? <span className={styles.rowActions}>{actions}</span> : !self && <FriendButton relationship={relationship} onAction={onFriend} />}
       {/* its place is kept while hidden, so the row's buttons stay put as the pointer comes and goes */}
       <Button
-        appearance="hud"
-        size="bare"
-        variant="clear"
+        iconOnly
+        square="md"
+        variant="translucent"
         className={styles.memberMenu}
         aria-label={`More options for ${base}`}
         aria-haspopup="menu"
@@ -209,7 +180,7 @@ export function MemberRow({
         hidden={self ? true : undefined}
         onClick={(e) => onMenu(e.currentTarget)}
       >
-        <MaskIcon src={menuIcon} width={5.5} height={20} />
+        <GeneralMenu size={24} />
       </Button>
     </div>
   )
@@ -271,8 +242,8 @@ function PlaceCard({ place, onDelete, deleting = false, onTravelled }: { place: 
         />
       )}
       {onDelete != null && (
-        <Button appearance="hud" size="bare" variant="clear" className={styles.placeDelete} aria-label={`Delete ${place.title}`} disabled={deleting} onClick={onDelete}>
-          <MaskIcon src={deleteIcon} size={24} />
+        <Button iconOnly square="md" variant="translucent" className={styles.placeDelete} aria-label={`Delete ${place.title}`} disabled={deleting} onClick={onDelete}>
+          <GeneralDelete size={24} />
         </Button>
       )}
     </div>
@@ -298,24 +269,26 @@ function LinkedPlaceCard({ detail: row, likeRate, onTravelled }: { detail: Disco
 /** The first tile in the card's Places grid for owners and moderators: opens the
  *  Edit Community form, where places are linked. */
 function AddPlaceTile({ onClick }: { onClick: () => void }): React.JSX.Element {
-  return (
-    <Button appearance="hud" size="bare" variant="clear" className={styles.addPlace} onClick={onClick}>
-      <img src={addPlaceIcon} alt="" className={styles.addPlaceIcon} />
-      ADD PLACE
-    </Button>
-  )
+  return <SharedPlaceCard product="explorer" add={{ label: 'ADD PLACE', icon: <img src={addPlaceIcon} alt="" className={styles.addPlaceIcon} />, onClick }} />
 }
 
 function PhotoTile({ photo, label, onOpen }: { photo: GalleryPhoto; label: string; onOpen: () => void }): React.JSX.Element {
+  return <Photo appearance="hud" className={styles.photo} src={photo.thumbnailUrl ?? photo.url} label={label} loading="lazy" onOpen={onOpen} />
+}
+
+/** The Places grid while the card's places are read. */
+function PlacesLoading(): React.JSX.Element {
   return (
-    <Button appearance="hud" size="bare" variant="clear" className={styles.photo} aria-label={label} onClick={onOpen}>
-      <img src={photo.thumbnailUrl ?? photo.url} alt="" loading="lazy" />
-    </Button>
+    <div className={styles.placeGrid} role="status" aria-label="Loading" aria-busy="true">
+      {Array.from({ length: 3 }, (_, i) => (
+        <SharedPlaceCard key={i} product="explorer" loading />
+      ))}
+    </div>
   )
 }
 
-export const NO_PLACES = 'No Places linked to this Community yet.'
-export const NO_PHOTOS = 'No photos here yet!'
+export const NO_PLACES = 'No Places linked to this Community yet'
+export const NO_PHOTOS = 'No Photos to display'
 
 function Photos({ photos, manager, onOpen, onLoadMore, onRetry, onEdit }: { photos: CommunityPhotos | null; manager: boolean; onOpen: (index: number) => void; onLoadMore: () => void; onRetry: () => void; onEdit?: () => void }): React.JSX.Element {
   if (photos == null || photos.loading) return <Loading count={12} className={styles.loadingPhoto} list={styles.photoGrid} />
@@ -326,8 +299,10 @@ function Photos({ photos, manager, onOpen, onLoadMore, onRetry, onEdit }: { phot
     return (
       <div className={styles.sectionEmpty}>
         <EmptyState
+          size="lg"
+          iconWash
           className={styles.photosEmpty}
-          icon={<img src={photosEmptyImage} alt="" className={styles.sectionEmptyImage} />}
+          icon={<GeneralGallery size={48} />}
           title={NO_PHOTOS}
           subtitle={
             manager ? (
@@ -437,19 +412,17 @@ const TRANSFER_NEEDS_NAME = 'Community ownership can only be transferred to user
 // The Members tab's sections for owners and moderators, Join Requests for private communities
 // only, each with its empty text
 type MemberTab = 'members' | CommunityMemberSection
-const SECTION_LABEL: Record<MemberTab, string> = { members: 'MEMBERS', banned: 'BANNED', requests: 'JOIN REQUESTS', invites: 'INVITED' }
-const SECTION_EMPTY: Record<CommunityMemberSection, { title: string; body?: string; image: string }> = {
-  banned: { title: 'No Banned Accounts', body: "Banned accounts won't be able to find your Community.", image: bannedImage },
-  requests: { title: 'No Requests', image: invitesRequestImage },
-  invites: { title: 'No Invites', image: invitesRequestImage }
+const SECTION_LABEL: Record<MemberTab, string> = { members: 'MEMBERS', banned: 'BANNED', requests: 'JOIN REQUESTS', invites: 'INVITES' }
+const SECTION_EMPTY: Record<CommunityMemberSection, { title: string; body?: string; icon: React.ReactNode }> = {
+  banned: { title: 'No Banned accounts', body: "Banned accounts won't be able to find your Community.", icon: <GeneralForbidden size={48} /> },
+  requests: { title: 'No Requests', icon: <GeneralEnvelope size={48} /> },
+  invites: { title: 'No Invites', icon: <GeneralEnvelope size={48} /> }
 }
 export const SECTION_LOAD_ERROR = 'There was an error loading this list. Please try again.'
 // a private community's card, for someone who is not in it
 export const PRIVATE_TITLE = 'This is a Private Community'
 export const PRIVATE_TEXT = 'You must be a member of this Community to see its profile.'
 export const PRIVATE_EVENTS_TEXT = "Only members can see this Community's events."
-
-const ROW_LOOK = { accept: `${styles.rowBtn} ${styles.rowAccept}`, quiet: `${styles.rowBtn} ${styles.rowQuiet}` }
 
 // one object, so a card without sections keeps the same props between renders
 const NO_SECTIONS: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>> = {}
@@ -668,7 +641,6 @@ export function CommunityModal({
   }
   const rowActions = (section: CommunityMemberSection, row: CommunityRequestMember): React.ReactNode => (
     <RequestRowActions
-      look={ROW_LOOK}
       section={section}
       busy={acting.has(row.address)}
       onAnswer={(intention) => runRowAction(row, () => onManageRequest?.(row, intention))}
@@ -958,7 +930,7 @@ export function CommunityModal({
                   const empty = SECTION_EMPTY[shownTab]
                   return (
                     <div className={styles.sectionEmpty}>
-                      <EmptyState icon={<img src={empty.image} alt="" className={styles.sectionEmptyImage} />} title={empty.title} subtitle={empty.body} />
+                      <EmptyState size="lg" iconWash icon={empty.icon} title={empty.title} subtitle={empty.body} />
                     </div>
                   )
                 }
@@ -1015,7 +987,7 @@ export function CommunityModal({
             </>
           ) : loading ? (
             tab === 'places' ? (
-              <Loading count={3} className={styles.loadingPlace} list={styles.placeGrid} />
+              <PlacesLoading />
             ) : (
               <Loading count={12} className={styles.loadingPhoto} list={styles.photoGrid} />
             )
@@ -1038,7 +1010,7 @@ export function CommunityModal({
               </div>
             ) : (
               <div className={styles.sectionEmpty}>
-                <EmptyState icon={<img src={placesEmptyImage} alt="" className={styles.sectionEmptyImage} />} title={NO_PLACES} />
+                <EmptyState size="lg" iconWash icon={<GeneralMapPin size={48} />} title={NO_PLACES} />
               </div>
             )
           ) : (

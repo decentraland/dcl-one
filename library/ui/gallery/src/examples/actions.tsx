@@ -1268,6 +1268,19 @@ export const actionEntries: GalleryEntry[] = [
             <FriendCTA status="friend" fixedWidth />
           </div>
         )
+      },
+      {
+        id: 'compact',
+        title: 'Compact',
+        note: 'The button of a list row: 140px with 12px corners. A text over 12 characters is drawn smaller.',
+        render: () => (
+          <div className={layout.row}>
+            <FriendCTA status="add" compact />
+            <FriendCTA status="add" compact labels={{ add: 'Accept friend' }} />
+            <FriendCTA status="sent" compact />
+            <FriendCTA status="blocked" compact />
+          </div>
+        )
       }
     ]
   },

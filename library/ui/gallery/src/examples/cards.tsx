@@ -999,6 +999,15 @@ export const cardEntries: GalleryEntry[] = [
             <PlaceCard title="No cover" coords="1,1" />
           </div>
         )
+      },
+      {
+        id: 'add',
+        title: 'Add: the card as one button that adds a place',
+        render: () => (
+          <div className={layout.cards}>
+            <PlaceCard product="explorer" add={{ label: 'Add place', onClick: () => undefined }} />
+          </div>
+        )
       }
     ]
   },

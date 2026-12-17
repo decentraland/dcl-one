@@ -36,6 +36,19 @@ describe('FriendCTA', () => {
       expect(screen.getByRole('button')).toHaveAttribute('data-fixed-width')
     })
 
+    it('marks the compact button, which replaces the fixed width, and its texts over 12 characters', () => {
+      const { rerender } = render(<FriendCTA status="sent" compact fixedWidth />)
+      const button = screen.getByRole('button')
+      expect(button).toHaveAttribute('data-compact')
+      expect(button).not.toHaveAttribute('data-fixed-width')
+      expect(screen.getByText('Request sent')).not.toHaveAttribute('data-long')
+      expect(screen.getByText('Cancel request')).toHaveAttribute('data-long')
+      rerender(<FriendCTA status="add" compact />)
+      expect(screen.getByText('Add friend')).not.toHaveAttribute('data-long')
+      rerender(<FriendCTA status="add" />)
+      expect(screen.getByRole('button')).not.toHaveAttribute('data-compact')
+    })
+
     it('renders on the server without a browser', () => {
       expect(renderToString(<FriendCTA status="friend" viewport="mobile" />)).toContain(
         'data-viewport="mobile"'

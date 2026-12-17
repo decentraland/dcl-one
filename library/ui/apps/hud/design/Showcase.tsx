@@ -816,7 +816,7 @@ function TabsShowcase(): React.JSX.Element {
         onChange={setPillTab}
         items={[
           { id: 'wearables', label: 'Wearables', icon: <Bag size={14} /> },
-          { id: 'emotes', label: 'Emotes' },
+          { id: 'emotes', label: 'Emotes', badge: 3 },
           { id: 'outfits', label: 'Outfits', iconAfter: <Pin size={14} /> }
         ]}
       />

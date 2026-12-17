@@ -1,6 +1,6 @@
 import type { ComponentType, CSSProperties, MouseEvent, ReactNode } from 'react'
 import { preload } from 'react-dom'
-import { GeneralFeatured, GeneralLike, GeneralLock } from '../../foundations/icons/general'
+import { GeneralAdd, GeneralFeatured, GeneralLike, GeneralLock } from '../../foundations/icons/general'
 import { JumpInCTA } from '../JumpInCTA/JumpInCTA'
 import { ProfilePic } from '../ProfilePic/ProfilePic'
 import { Skeleton } from '../Skeleton/Skeleton'
@@ -43,6 +43,11 @@ export type PlaceCardProps = {
   loading?: boolean | 'with-actions'
   /** The name assistive technology reads for the loading card. */
   loadingLabel?: string
+  /**
+   * Grid only. Figma's `add` state: the card's footprint as one button that adds a place, a 60px icon over its label
+   * inside a 4px rim. `icon` replaces the plus. The card shows nothing else.
+   */
+  add?: { label: string; icon?: ReactNode; onClick: () => void }
   title?: string
   titleHeading?: 'h2' | 'h3' | 'h4'
   /** The place page the title opens. The whole card is the title link's target. Without it the title is text. */
@@ -126,6 +131,7 @@ export function PlaceCard({
   accessAction,
   loading = false,
   loadingLabel = 'Loading',
+  add,
   title = '',
   titleHeading,
   href,
@@ -196,6 +202,18 @@ export function PlaceCard({
             </>
           )}
         </div>
+      </div>
+    )
+  }
+  if (add && variant === 'grid') {
+    return (
+      <div className={styles.container}>
+        <button type="button" className={`${gridClass} ${styles.add}`} onClick={add.onClick}>
+          <span className={styles.addIcon} aria-hidden="true">
+            {add.icon ?? <GeneralAdd size={60} focusable="false" />}
+          </span>
+          <span className={styles.addLabel}>{add.label}</span>
+        </button>
       </div>
     )
   }

@@ -13,7 +13,7 @@ export interface TabItem<T extends string = string> {
   icon?: React.ReactNode
   /** Rendered after the label. */
   iconAfter?: React.ReactNode
-  /** Count pill after the label; hidden when 0/undefined. */
+  /** Count pill after the label, 20px on a `pill` strip; hidden when 0/undefined. */
   badge?: number
   /** Above this the pill reads "+max". */
   badgeMax?: number
@@ -60,7 +60,7 @@ export function Tabs<T extends string>({
               {it.icon}
               {it.label}
               {it.iconAfter}
-              {it.badge ? <CountBadge count={it.badge} max={it.badgeMax} size={fill ? 'xs' : 'sm'} announce /> : null}
+              {it.badge ? <CountBadge count={it.badge} max={it.badgeMax} size={fill ? 'xs' : variant === 'pill' ? 'md' : 'sm'} announce /> : null}
             </>
           }
         />

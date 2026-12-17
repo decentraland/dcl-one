@@ -32,6 +32,19 @@
     padding: 0 var(--dcl-space-8);
   }
 
+  /* `compact`, Figma `button-friend`: 140px wide with radius/md, the button of a list row. 2px at the sides, which has
+     no token, and an 11px label, which has none either, for the texts longer than "Request sent". */
+  .root[data-compact] {
+    width: 140px;
+    min-width: 0;
+    padding: 0 2px;
+    border-radius: var(--dcl-radius-md);
+  }
+
+  .root[data-compact] [data-long] {
+    font-size: 11px;
+  }
+
   .root:focus-visible {
     outline: 2px solid var(--dcl-neutrals-snow);
     outline-offset: 2px;
