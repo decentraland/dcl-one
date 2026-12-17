@@ -885,13 +885,18 @@ impl Presenter {
     /// read before the packets that follow it.
     async fn run(self: Arc<Self>, session: Arc<Session>, mut data: mpsc::Receiver<RoomData>) {
         let mut room = session.room.clone();
+        // Keep just one upload in this loop. Dropping it cancels future chunks
+        // and prevents late acknowledgements from changing the next slide.
+        let mut upload: BoxFuture<'_, anyhow::Result<u64>> = Box::pin(pending());
+        let mut stopped = session.announced.subscribe();
         // The session loop owns the only end timer. Dropping the future
         // cancels both an in-flight lookup and a scheduled completion.
         let mut client_end: BoxFuture<'_, ()> = Box::pin(pending());
         let mut overlay_due: Option<tokio::time::Instant> = None;
-        loop {
+        while !*stopped.borrow() {
             let packet = tokio::select! {
                 biased;
+                _ = stopped.changed() => break,
                 changed = room.changed() => {
                     if changed.is_err() {
                         tracing::warn!(presentation = %session.id, "bot gone");
@@ -916,6 +921,14 @@ impl Presenter {
                         break;
                     }
                     session.broadcast_state().await;
+                    continue;
+                }
+                result = &mut upload => {
+                    upload = Box::pin(pending());
+                    if !self.is_live(&session.id) {
+                        break;
+                    }
+                    session.upload_finished(result).await;
                     continue;
                 }
                 () = &mut client_end => {
@@ -955,11 +968,14 @@ impl Presenter {
                 }
                 other => {
                     let was_playing = session.playback.lock().state == VideoState::Playing;
-                    if !session.handle(other).await {
+                    if !session.handle(other, &mut upload).await {
                         self.stop(&session.id).await;
                         break;
                     }
                     let video = session.playback.lock();
+                    if video.state != VideoState::Loading {
+                        upload = Box::pin(pending());
+                    }
                     if video.state != VideoState::Playing {
                         client_end = Box::pin(pending());
                     } else if !was_playing && let Some(client) = &video.client {
@@ -1205,7 +1221,11 @@ impl Session {
     /// Handles a command; `false` when the session must stop (its own render
     /// timed out). A slide change with no render thread free is dropped: the
     /// session stays on its slide and broadcasts that state.
-    async fn handle(&self, command: Command) -> bool {
+    async fn handle<'a>(
+        &'a self,
+        command: Command,
+        upload: &mut BoxFuture<'a, anyhow::Result<u64>>,
+    ) -> bool {
         match command {
             Command::GetState => self.broadcast_state().await,
             Command::Navigate(navigate) => match self.navigate(navigate).await {
@@ -1221,7 +1241,7 @@ impl Session {
                     tracing::warn!(presentation = %self.id, "navigate dropped: no render thread free");
                 }
             },
-            Command::VideoPlay(index) => self.play(index).await,
+            Command::VideoPlay(index) => self.play(index, upload).await,
             Command::VideoPause => self.pause().await,
             Command::VideoStop => {
                 if self.clear_video().await {
@@ -1236,7 +1256,7 @@ impl Session {
 
     async fn clear_video(&self) -> bool {
         let previous = std::mem::take(&mut *self.playback.lock());
-        if previous.clip.is_some() {
+        if previous.clip.is_some() || previous.state == VideoState::Loading {
             let _ = self.bot.control_clip(ClipControl::Stop).await;
         }
         previous.state != VideoState::Idle
@@ -1275,11 +1295,41 @@ impl Session {
         }
     }
 
-    async fn play(&self, index: Option<u64>) {
-        let previous = self.playback.lock().clone();
-        if matches!(previous.state, VideoState::Playing | VideoState::Loading) {
+    async fn upload_finished(&self, result: anyhow::Result<u64>) {
+        let mut video = self.playback.lock().clone();
+        if video.state != VideoState::Loading {
             return;
         }
+        let Ok(id) = result else {
+            self.clear_video().await;
+            return self
+                .playback_error(
+                    video.index.and_then(|i| u64::try_from(i).ok()),
+                    wire::PLAYBACK_FAILED,
+                )
+                .await;
+        };
+        video.clip = Some(id);
+        video.state = VideoState::Playing;
+        video.anchor_ms = chrono::Utc::now().timestamp_millis();
+        *self.playback.lock() = video;
+        // A very short clip can finish before its play acknowledgement.
+        let ended = self.room.borrow().media_ended;
+        if let Some((ended_id, ok)) = ended
+            && ended_id == id
+        {
+            self.clip_ended(id, ok).await;
+        } else {
+            self.broadcast_state().await;
+        }
+    }
+
+    async fn play<'a>(
+        &'a self,
+        index: Option<u64>,
+        upload: &mut BoxFuture<'a, anyhow::Result<u64>>,
+    ) {
+        let previous = self.playback.lock().clone();
         let selected = index.and_then(|i| usize::try_from(i).ok());
         let url = {
             let state = self.state.lock().await;
@@ -1290,6 +1340,14 @@ impl Session {
         let Some(url) = url else {
             return;
         };
+        if matches!(previous.state, VideoState::Playing | VideoState::Loading) {
+            // A second selection cannot interrupt the first implicitly. Answer
+            // with the active index so the controller can restore its controls.
+            if previous.index != selected {
+                self.broadcast_state().await;
+            }
+            return;
+        }
         let mut next = if previous.state == VideoState::Paused && previous.index == selected {
             if previous.clip.is_some() && self.bot.control_clip(ClipControl::Resume).await.is_err()
             {
@@ -1309,15 +1367,10 @@ impl Session {
                     return self.playback_error(index, wire::UNSUPPORTED_VIDEO).await;
                 };
                 video.state = VideoState::Loading;
-                *self.playback.lock() = video.clone();
+                *self.playback.lock() = video;
                 self.broadcast_state().await;
-                match self.bot.play_clip(bytes).await {
-                    Ok(id) => video.clip = Some(id),
-                    Err(_) => {
-                        let _ = self.bot.control_clip(ClipControl::Stop).await;
-                        return self.playback_error(index, wire::PLAYBACK_FAILED).await;
-                    }
-                }
+                *upload = self.bot.play_clip(bytes);
+                return;
             }
             video
         };

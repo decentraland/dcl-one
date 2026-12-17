@@ -58,6 +58,14 @@ async fn embedded_pptx_clip_tracks_commands_completion_errors_and_navigation() {
     let state = command(&bot, &room, play.clone(), "playing").await;
     assert_eq!(state["slideVideos"][0]["source"], "stream");
     assert_eq!(state["playingVideoIndex"], 0);
+    let reply = command(
+        &bot,
+        &room,
+        json!({"type":"presentation:video:play", "videoIndex":1}),
+        "playing",
+    )
+    .await;
+    assert_eq!(reply["playingVideoIndex"], 0);
     assert!(
         data_messages(&bot)
             .iter()
@@ -94,7 +102,7 @@ async fn embedded_pptx_clip_tracks_commands_completion_errors_and_navigation() {
 
     command(&bot, &room, play.clone(), "playing").await;
     let before = data_messages(&bot).len();
-    room.state.send_modify(|s| s.media_ended = Some((1, false)));
+    room.state.send_modify(|s| s.media_ended = Some((2, false)));
     let failed = assert_state(&bot, before, "error").await;
     assert_eq!(failed["videoErrorCode"], "video-playback-failed");
     assert!(failed["playingVideoIndex"].is_null());
@@ -119,5 +127,54 @@ async fn embedded_pptx_clip_tracks_commands_completion_errors_and_navigation() {
     assert!(next["playingVideoIndex"].is_null());
     assert!(next.get("videoErrorCode").is_none());
     assert_eq!(next["slideVideos"][0]["source"], "client");
+    presenter.stop(&info.id).await;
+}
+
+#[tokio::test]
+async fn stop_and_navigation_cancel_an_unacknowledged_upload() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    presenter.set_room_service(TestRooms::offline());
+    let info = presenter
+        .create(
+            super::super::render::pptx_tests::deck(),
+            &GOOD,
+            "Deck.pptx",
+            None,
+        )
+        .await
+        .unwrap();
+    let (bot, room) = launcher.last();
+    let play = json!({"type":"presentation:video:play", "videoIndex":0});
+    let select_other = json!({"type":"presentation:video:play", "videoIndex":1});
+    for (id, cancel) in [
+        (1, json!({"type":"presentation:video:stop"})),
+        (2, json!({"type":"presentation:navigate","action":"next"})),
+    ] {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *bot.clip_gate.lock() = Some(gate.clone());
+        command(&bot, &room, play.clone(), "loading").await;
+        settle_until(|| bot.clip_id.load(Ordering::SeqCst) == id).await;
+        let state = command(&bot, &room, select_other.clone(), "loading").await;
+        assert_eq!(state["playingVideoIndex"], 0);
+        let idle = command(&bot, &room, cancel, "idle").await;
+        assert_eq!(idle["currentSlide"], id - 1);
+        assert_eq!(
+            bot.clip_controls.lock().pop(),
+            Some(super::super::bot::ClipControl::Stop)
+        );
+        gate.notify_one();
+        room.state
+            .send_modify(|s| s.media_ended = Some((id, false)));
+        let before = data_messages(&bot).len();
+        command(
+            &bot,
+            &room,
+            json!({"type":"presentation:get-state"}),
+            "idle",
+        )
+        .await;
+        assert_eq!(data_messages(&bot).len(), before + 1);
+    }
     presenter.stop(&info.id).await;
 }

@@ -49,6 +49,9 @@ struct FakeBot {
     /// While set, `publish_data` waits for it, and `publish_waiting` is set.
     publish_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     publish_waiting: AtomicBool,
+    clip_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    clip_id: std::sync::atomic::AtomicU64,
+    clip_controls: Mutex<Vec<super::bot::ClipControl>>,
     /// The track and each data message, stamped from [`ORDER`] so that the
     /// output of several bots can be put in one order.
     stamps: Mutex<Vec<(u64, Value)>>,
@@ -100,9 +103,15 @@ impl BotLink for FakeBot {
         Ok(())
     }
     async fn play_clip(&self, _: bytes::Bytes) -> anyhow::Result<u64> {
-        Ok(1)
+        let id = self.clip_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let gate = self.clip_gate.lock().take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        Ok(id)
     }
-    async fn control_clip(&self, _: super::bot::ClipControl) -> anyhow::Result<()> {
+    async fn control_clip(&self, control: super::bot::ClipControl) -> anyhow::Result<()> {
+        self.clip_controls.lock().push(control);
         Ok(())
     }
 

@@ -154,8 +154,24 @@ pub struct ProcessLauncher {
 
 type Pending = Arc<parking_lot::Mutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>>;
 
+/// A cancelled upload can leave a partial JSON line. Keep the unsent bytes
+/// with the pipe so the next command can finish the line before mediaStop.
+struct BotInput {
+    pipe: ChildStdin,
+    remaining: bytes::Bytes,
+}
+
+/// Reclaim the acknowledgement slot even when a session drops its upload.
+struct PendingAck<'a>(&'a Pending, u64);
+
+impl Drop for PendingAck<'_> {
+    fn drop(&mut self) {
+        self.0.lock().remove(&self.1);
+    }
+}
+
 struct ProcessLink {
-    stdin: Mutex<Option<ChildStdin>>,
+    stdin: Mutex<Option<BotInput>>,
     child: Mutex<Option<Child>>,
     pending: Pending,
     next_id: AtomicU64,
@@ -180,14 +196,16 @@ struct Line {
     ok: Option<bool>,
 }
 
-async fn write_line(stdin: &Mutex<Option<ChildStdin>>, line: &[u8]) -> anyhow::Result<()> {
+async fn write_line(stdin: &Mutex<Option<BotInput>>, line: Vec<u8>) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
     let mut guard = tokio::time::timeout_at(deadline, stdin.lock()).await?;
-    let pipe = guard
+    let BotInput { pipe, remaining } = guard
         .as_mut()
         .ok_or_else(|| anyhow::anyhow!("bot stdin closed"))?;
     let write = async {
-        pipe.write_all(line).await?;
+        pipe.write_all_buf(remaining).await?;
+        *remaining = line.into();
+        pipe.write_all_buf(remaining).await?;
         pipe.flush().await
     };
     let written = tokio::time::timeout_at(deadline, write).await;
@@ -230,28 +248,23 @@ impl ProcessLink {
     }
 
     /// Writes command `id`'s line and waits for its answer.
-    async fn request(&self, id: u64, line: &[u8]) -> anyhow::Result<()> {
+    async fn request(&self, id: u64, line: Vec<u8>) -> anyhow::Result<()> {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().insert(id, tx);
-        if let Err(e) = write_line(&self.stdin, line).await {
-            self.pending.lock().remove(&id);
-            return Err(e);
-        }
+        let _ack = PendingAck(&self.pending, id);
+        write_line(&self.stdin, line).await?;
         match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
             Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(why))) => Err(anyhow::anyhow!(why)),
             Ok(Err(_)) => Err(anyhow::anyhow!("bot exited")),
-            Err(_) => {
-                self.pending.lock().remove(&id);
-                Err(anyhow::anyhow!("bot did not answer in time"))
-            }
+            Err(_) => Err(anyhow::anyhow!("bot did not answer in time")),
         }
     }
 
     async fn command(&self, mut command: Value) -> anyhow::Result<()> {
         let id = self.next_id();
         command["id"] = json!(id);
-        self.request(id, &json_line(&command)?).await
+        self.request(id, json_line(&command)?).await
     }
 }
 
@@ -266,7 +279,7 @@ impl BotLink for ProcessLink {
         let id = self.next_id();
         let frame = frame.clone();
         let line = tokio::task::spawn_blocking(move || frame_line(id, &frame)).await?;
-        self.request(id, &line).await
+        self.request(id, line).await
     }
 
     async fn publish_data(&self, packet: Vec<u8>) -> anyhow::Result<()> {
@@ -281,7 +294,6 @@ impl BotLink for ProcessLink {
 
     async fn play_clip(&self, bytes: bytes::Bytes) -> anyhow::Result<u64> {
         // Bound the entire upload, in addition to each pipe write and ack.
-        // Check between lines so cancellation cannot truncate a command.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         self.command(json!({"type":"mediaBegin"})).await?;
         for chunk in bytes.chunks(256 * 1024) {
@@ -293,7 +305,7 @@ impl BotLink for ProcessLink {
                 .await?;
         }
         let id = self.next_id();
-        self.request(id, &json_line(&json!({"type":"mediaPlay","id":id}))?)
+        self.request(id, json_line(&json!({"type":"mediaPlay","id":id}))?)
             .await?;
         Ok(id)
     }
@@ -436,7 +448,10 @@ impl BotLauncher for ProcessLauncher {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| ConnectError::Unavailable(format!("cannot start the bot: {e}")))?;
-        let stdin = Mutex::new(child.stdin.take());
+        let stdin = Mutex::new(child.stdin.take().map(|pipe| BotInput {
+            pipe,
+            remaining: bytes::Bytes::new(),
+        }));
         let stdout = child.stdout.take().expect("piped stdout");
         if let Some(stderr) = child.stderr.take() {
             crate::shared::task::spawn(async move {
@@ -460,7 +475,7 @@ impl BotLauncher for ProcessLauncher {
         let ready = async {
             let init = json_line(&json!({"type": "init", "url": url, "token": token}))
                 .map_err(|e| ConnectError::Unavailable(e.to_string()))?;
-            write_line(&link.stdin, &init)
+            write_line(&link.stdin, init)
                 .await
                 .map_err(|e| ConnectError::Unavailable(e.to_string()))?;
             match tokio::time::timeout(CONNECT_TIMEOUT, ready_rx).await {
