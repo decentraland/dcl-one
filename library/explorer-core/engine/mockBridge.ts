@@ -874,7 +874,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   // Declared HUD text focus (the 'uiFocus' message): while a HUD text field is focused the
   // real engine resolves no actions from keys (InputPriority::UiText), so the mock relay
   // goes silent too. `ui` needs no emulation — the stream keeps flowing at that level.
+  const keyboard = window as Window & { __engineTextFocus?: boolean }
+  const previousFocus = keyboard.__engineTextFocus
   let textFocus = false
+  keyboard.__engineTextFocus = false
   const systemActionFor = (code: string): string | null => {
     const hit = mockBindings.find(([action, inputs]) => 'System' in action && inputs.includes(code))
     return hit != null && 'System' in hit[0] ? hit[0].System : null
@@ -1442,6 +1445,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'uiFocus') {
       textFocus = msg.text // see the relay above; `ui` has no observable mock effect
+      keyboard.__engineTextFocus = msg.text
       return
     }
     if (msg.kind === 'getEmotes') {
@@ -2310,6 +2314,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
 
   running = () => {
     running = null
+    if (previousFocus === undefined) delete keyboard.__engineTextFocus
+    else keyboard.__engineTextFocus = previousFocus
     window.removeEventListener('keydown', onKeyDown)
     window.removeEventListener('keyup', onKeyUp)
     window.removeEventListener('pointerdown', onPointerDown, true)

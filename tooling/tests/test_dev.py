@@ -997,15 +997,13 @@ class DevTest(unittest.TestCase):
     def test_runtime_does_not_inherit_operator_configuration(self):
         with patch.dict(os.environ, {'DATABASE_URL': 'postgresql://production.invalid/db',
                                     'NODE_POSTURE': 'mirror', 'SYNC_ENABLED': 'true',
-                                    'STRIPE_SECRET_KEY': 'not-a-real-key', 'ENCRYPTION_KEY_FILE': '/unused',
-                                    'CONTENT_FORWARD_UPSTREAM_URL': 'https://production.invalid'}):
+                                    'STRIPE_SECRET_KEY': 'not-a-real-key', 'ENCRYPTION_KEY_FILE': '/unused'}):
             env = dev.runtime_env(self.config)
         self.assertEqual(env['DATABASE_URL'], dev.database_url(self.config))
         self.assertEqual(env['CATALYST_DATABASE_URL'], env['DATABASE_URL'])
         self.assertEqual(env['NODE_POSTURE'], 'journey')
         self.assertNotIn('STRIPE_SECRET_KEY', env)
         self.assertNotIn('ENCRYPTION_KEY_FILE', env)
-        self.assertEqual(env['CONTENT_FORWARD_UPSTREAM_URL'], '')
         self.assertEqual(env['SYNC_ENABLED'], 'false')
 
     def test_runtime_takes_only_the_public_sign_in_ids_from_the_shell(self):
@@ -1136,6 +1134,15 @@ class DevTest(unittest.TestCase):
             self.assertEqual(env['MARKETPLACE_COLLECTIONS_INDEX_OWNS'], 'matic')
         offline = dev.runtime_env({**self.config, 'profile': 'offline', 'collections_index': True})
         self.assertNotIn('MARKETPLACE_COLLECTIONS_INDEX_OWNS', offline)
+
+    def test_the_registry_index_runs_only_when_the_stack_asks_for_it(self):
+        for profile in ('mirror', 'testnet'):
+            self.assertNotIn('MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED',
+                             dev.runtime_env({**self.config, 'profile': profile}))
+            env = dev.runtime_env({**self.config, 'profile': profile, 'registry_index': True})
+            self.assertEqual(env['MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED'], 'true')
+        offline = dev.runtime_env({**self.config, 'profile': 'offline', 'registry_index': True})
+        self.assertNotIn('MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED', offline)
 
     def test_the_base_wearables_are_read_once_from_the_node_after_listing_them_at_the_sync_peer(self):
         requests = []

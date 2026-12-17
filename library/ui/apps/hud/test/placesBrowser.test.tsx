@@ -340,6 +340,8 @@ describe('when the grid scrolls to its end', () => {
     await screen.findByRole('button', { name: /Busy Club/ })
     expect(screen.queryByRole('button', { name: /Load more/ })).toBeNull()
 
+    // The first card can render before LoadMore starts observing the end of the grid.
+    await waitFor(() => expect(EndObserver.live.size).toBe(1))
     act(() => EndObserver.scrollToEnd())
     expect(await screen.findByText("Couldn't load more places")).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
