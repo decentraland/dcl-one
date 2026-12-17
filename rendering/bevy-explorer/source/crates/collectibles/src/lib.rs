@@ -49,6 +49,7 @@ impl<T: CollectibleType> Plugin for CollectiblesTypePlugin<T> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Collectibles<T>>()
             .add_event::<RuntimeAnalytics>()
+            .add_event::<CollectibleReplaced<T>>()
             .init_asset::<Collectible<T>>()
             .init_asset::<CollectibleData<T>>()
             .add_systems(Update, request_collectibles::<T>);
@@ -77,6 +78,13 @@ pub enum PointerResult<T: CollectibleType> {
     Hash(String),
     Builtin(Handle<Collectible<T>>),
     Missing,
+}
+
+/// What `urn` resolves to changed under whoever shows it: an inline item was registered again, so
+/// its files are to be read again, or removed.
+#[derive(Event)]
+pub struct CollectibleReplaced<T: CollectibleType> {
+    pub urn: CollectibleUrn<T>,
 }
 
 #[derive(Asset, TypePath)]

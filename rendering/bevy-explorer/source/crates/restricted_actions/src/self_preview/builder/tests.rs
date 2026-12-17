@@ -1,5 +1,6 @@
 use super::*;
 use crate::self_preview::test_ipfs as ipfs;
+use bevy::ecs::system::SystemState;
 
 const API: &str = "https://builder-api.example.test";
 const COLLECTION: &str = "0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
@@ -44,6 +45,8 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
         base_url,
         grant,
         items: vec![item()],
+        old_base: None,
+        denied: false,
         registered: Vec::new(),
         state,
         generation: 0,
@@ -137,18 +140,42 @@ fn the_document_names_the_draft_urn() {
 #[test]
 fn only_decentralands_builders_and_loopback_get_a_grant_on_the_desktop() {
     for api in UPSTREAM_BUILDERS {
-        assert!(signs_for(api), "{api}");
+        assert!(signs_for(api, None), "{api}");
     }
-    assert!(signs_for("http://127.0.0.1:5222/builder-api"));
-    assert!(signs_for("http://localhost:8000"));
+    assert!(signs_for("http://127.0.0.1:5222/builder-api", None));
+    assert!(signs_for("http://localhost:8000", None));
     for api in [
         API,
         "https://builder-api.decentraland.org.example.test",
         "https://node.example.test/builder-api",
         "not a url",
     ] {
-        assert!(!signs_for(api), "{api}");
+        assert!(!signs_for(api, None), "{api}");
     }
+}
+
+#[test]
+fn on_the_web_only_the_pages_own_builder_route_gets_a_grant() {
+    let page = Some("https://node.example.test");
+    assert!(signs_for("https://node.example.test/builder-api", page));
+    assert!(signs_for(UPSTREAM_BUILDERS[0], page));
+    assert!(signs_for(
+        "http://127.0.0.1:5222/builder-api",
+        Some("http://127.0.0.1:5222")
+    ));
+    for api in [
+        "https://node.example.test",
+        "https://node.example.test/builder-api/other",
+        "https://node.example.test/user-content/builder-api",
+        "http://node.example.test/builder-api",
+        "http://127.0.0.1:5222/builder-api",
+    ] {
+        assert!(!signs_for(api, page), "{api}");
+    }
+    assert!(!signs_for(
+        "https://node.example.test/builder-api",
+        Some("null")
+    ));
 }
 
 #[test]
@@ -258,76 +285,83 @@ fn emote() -> PreviewItem {
     }
 }
 
+fn drafts_world() -> World {
+    let mut world = World::new();
+    world.insert_resource(ipfs());
+    world.init_resource::<Collectibles<Wearable>>();
+    world.init_resource::<Collectibles<Emote>>();
+    world.init_resource::<Events<CollectibleReplaced<Wearable>>>();
+    world.init_resource::<Events<CollectibleReplaced<Emote>>>();
+    world
+}
+
 #[test]
 fn registration_puts_the_files_under_the_prefix_and_renewal_moves_them() {
-    let ipfs = ipfs();
-    let mut drafts = Drafts {
-        ipfs: &ipfs,
-        wearables: &mut Collectibles::default(),
-        emotes: &mut Collectibles::default(),
-    };
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
     let mut registered = entry(granted(), CollectionState::Registered, None);
     registered.items = vec![item(), emote()];
-    apply_items(&mut registered, API, &mut drafts);
+    apply_items(&mut registered, API, &mut drafts, false);
     assert_eq!(registered.count(PreviewItemKind::Wearable), 1);
     assert_eq!(registered.count(PreviewItemKind::Emote), 1);
-    assert!(ipfs.is_private_url(&format!("{}bafkreimodel", granted())));
+    assert!(drafts
+        .ipfs
+        .is_private_url(&format!("{}bafkreimodel", granted())));
 
     let renewed = granted().replace("AQBb", "AQBc");
-    move_to(&mut registered, &ipfs, renewed.clone());
+    move_to(&mut registered, &drafts.ipfs, renewed.clone());
     assert_eq!(registered.base_url, renewed);
     assert_eq!(
-        ipfs.rebase(&granted(), "x"),
+        drafts.ipfs.rebase(&granted(), "x"),
         0,
         "nothing is left on the old grant"
     );
-    assert_eq!(ipfs.rebase(&renewed, &granted()), 2);
+    assert_eq!(drafts.ipfs.rebase(&renewed, &granted()), 2);
 }
 
 #[test]
 fn a_draft_missing_from_a_new_list_is_unregistered() {
-    let ipfs = ipfs();
-    let mut drafts = Drafts {
-        ipfs: &ipfs,
-        wearables: &mut Collectibles::default(),
-        emotes: &mut Collectibles::default(),
-    };
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
     let mut registered = entry(granted(), CollectionState::Registered, None);
     registered.items = vec![item(), emote()];
-    apply_items(&mut registered, API, &mut drafts);
+    apply_items(&mut registered, API, &mut drafts, false);
     registered.items = vec![item()];
-    apply_items(&mut registered, API, &mut drafts);
+    apply_items(&mut registered, API, &mut drafts, false);
     assert_eq!(
         registered.registered,
         [(PreviewItemKind::Wearable, ITEM.to_owned())]
     );
-    assert_eq!(ipfs.rebase(&granted(), &granted()), 1, "its files are gone");
+    assert_eq!(
+        drafts.ipfs.rebase(&granted(), &granted()),
+        1,
+        "its files are gone"
+    );
 
     // the same item as its other kind, and metadata that no longer reads
     registered.items = vec![PreviewItem {
         kind: PreviewItemKind::Emote,
         ..item()
     }];
-    apply_items(&mut registered, API, &mut drafts);
+    apply_items(&mut registered, API, &mut drafts, false);
     assert_eq!(
         registered.registered,
         [(PreviewItemKind::Emote, ITEM.to_owned())]
     );
-    assert_eq!(ipfs.rebase(&granted(), &granted()), 1);
+    assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1);
     registered.items[0].metadata = "[]".to_owned();
-    apply_items(&mut registered, API, &mut drafts);
+    apply_items(&mut registered, API, &mut drafts, false);
     assert!(registered.registered.is_empty());
-    assert_eq!(ipfs.rebase(&granted(), &granted()), 0);
+    assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 0);
 }
 
 #[test]
 fn an_account_change_drops_every_grant_and_draft() {
-    let ipfs = ipfs();
-    let mut drafts = Drafts {
-        ipfs: &ipfs,
-        wearables: &mut Collectibles::default(),
-        emotes: &mut Collectibles::default(),
-    };
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
     let mut state = PreviewCollections {
         account: Some(Address::repeat_byte(1)),
         ..Default::default()
@@ -337,7 +371,7 @@ fn an_account_change_drops_every_grant_and_draft() {
         CollectionState::Registered,
         Some(grant(0)),
     ));
-    apply_items(&mut state.collections[0], API, &mut drafts);
+    apply_items(&mut state.collections[0], API, &mut drafts, false);
     state.follow_account(Some(Address::repeat_byte(1)), &mut drafts);
     assert_eq!(
         state.collections[0].generation, 0,
@@ -355,8 +389,8 @@ fn an_account_change_drops_every_grant_and_draft() {
     assert!(dropped.items.is_empty() && dropped.registered.is_empty());
     let dead = dropped.base_url.clone();
     assert!(!dead.contains(TOKEN));
-    assert_eq!(ipfs.rebase(&granted(), "x"), 0);
-    assert_eq!(ipfs.rebase(&dead, "x"), 0, "no draft is registered");
+    assert_eq!(drafts.ipfs.rebase(&granted(), "x"), 0);
+    assert_eq!(drafts.ipfs.rebase(&dead, "x"), 0, "no draft is registered");
 }
 
 /// A grant that expires `left` seconds from now and is not due for renewal.
@@ -368,6 +402,10 @@ fn grant(left: i64) -> GrantTimes {
     }
 }
 
+/// The urns of the wearables reported as replaced.
+#[derive(Resource, Default)]
+struct Told(Vec<String>);
+
 fn app(collection: Registered) -> App {
     IoTaskPool::get_or_init(Default::default);
     let mut app = App::new();
@@ -377,23 +415,29 @@ fn app(collection: Registered) -> App {
         .init_resource::<Wallet>()
         .init_resource::<Collectibles<Wearable>>()
         .init_resource::<Collectibles<Emote>>()
+        .add_event::<CollectibleReplaced<Wearable>>()
+        .add_event::<CollectibleReplaced<Emote>>()
         .init_resource::<EventSenders>()
         .init_resource::<PreviewCollections>()
-        .add_systems(Update, (set_preview_collection, drive_grants).chain());
+        .init_resource::<Told>()
+        .add_systems(
+            Update,
+            (
+                set_preview_collection,
+                drive_grants,
+                |mut events: EventReader<CollectibleReplaced<Wearable>>, mut told: ResMut<Told>| {
+                    told.0.extend(events.read().map(|e| e.urn.to_string()));
+                },
+            )
+                .chain(),
+        );
     app.world_mut()
         .run_system_cached_with(
             |collection: In<Registered>,
-             ipfs: Res<IpfsResource>,
-             mut wearables: ResMut<Collectibles<Wearable>>,
-             mut emotes: ResMut<Collectibles<Emote>>,
+             mut drafts: Drafts,
              mut state: ResMut<PreviewCollections>| {
-                let mut drafts = Drafts {
-                    ipfs: &ipfs,
-                    wearables: &mut wearables,
-                    emotes: &mut emotes,
-                };
                 let mut collection = collection.0;
-                apply_items(&mut collection, API, &mut drafts);
+                apply_items(&mut collection, API, &mut drafts, false);
                 state.collections.push(collection);
             },
             collection,
@@ -470,6 +514,141 @@ fn a_failed_early_renewal_keeps_the_grant_until_it_expires() {
         CollectionState::Failed(PreviewFailureReason::Unavailable)
     );
     assert_ne!(failed.base_url, granted());
+}
+
+/// Answers every request with a 401, on a thread of its own.
+fn refusing_server() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    format!("http://{address}/v1/storage/")
+}
+
+/// Reads the draft's model until the server has refused it.
+fn read_refused(app: &App) {
+    let ipfs = app.world().resource::<IpfsResource>().inner.clone();
+    let path = std::path::PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+        item_hash(ITEM),
+        "model.glb".to_owned(),
+    )));
+    let mut read =
+        IoTaskPool::get().spawn_compat(async move { ipfs.read(&path).await.map(|_| ()) });
+    for _ in 0..500 {
+        if let Some(read) = read.complete() {
+            read.expect_err("the server refuses every read");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the read never finished");
+}
+
+#[test]
+fn a_read_refused_around_a_renewal_is_asked_for_again_under_the_new_grant() {
+    for refused_after_the_move in [false, true] {
+        let prefix = refusing_server();
+        let mut app = app(entry(
+            format!("{prefix}preview/AQBb/contents/"),
+            CollectionState::Registered,
+            Some(grant(170)),
+        ));
+        let ipfs = app.world().resource::<IpfsResource>();
+        ipfs.add_private_prefix(&prefix);
+        ipfs.set_realm_about(Default::default());
+        app.update();
+        app.world_mut().resource_mut::<Told>().0.clear();
+
+        read_refused(&app);
+        answered(&mut app, Purpose::Renew, Ok(another_grant()));
+        if refused_after_the_move {
+            while !state(&mut app).tasks[0].task.is_finished() {
+                std::thread::yield_now();
+            }
+        } else {
+            let mut state = state(&mut app);
+            let finished = std::mem::replace(
+                &mut state.tasks[0].task,
+                IoTaskPool::get().spawn(std::future::pending()),
+            );
+            app.update();
+            let mut state = self::state(&mut app);
+            assert!(state.collections[0].denied, "kept for after the renewal");
+            assert!(state.probes.is_empty());
+            state.tasks[0].task = finished;
+        }
+        settle(&mut app);
+        assert_eq!(
+            app.world().resource::<Told>().0,
+            [item_urn(ITEM)],
+            "{refused_after_the_move}"
+        );
+        let entry = &state(&mut app).collections[0];
+        assert_eq!(entry.base_url, another_grant().base_url);
+        assert!(!entry.denied);
+    }
+}
+
+#[test]
+fn recovery_tells_who_wears_a_draft_and_a_plain_renewal_does_not() {
+    for (purpose, told) in [
+        (Purpose::Recover, vec![item_urn(ITEM)]),
+        (Purpose::Renew, vec![]),
+    ] {
+        let mut app = app(entry(
+            granted(),
+            CollectionState::Registered,
+            Some(grant(600)),
+        ));
+        app.update();
+        app.world_mut().resource_mut::<Told>().0.clear();
+        answered(&mut app, purpose, Ok(another_grant()));
+        settle(&mut app);
+        assert_eq!(app.world().resource::<Told>().0, told);
+    }
+}
+
+#[test]
+fn collections_without_a_grant_share_no_base() {
+    let ipfs = ipfs();
+    let other = "1f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+    let mut state = PreviewCollections::default();
+    for id in [COLLECTION, other] {
+        let mut entry = entry(
+            format!("{API}/v1/storage/preview/AQBb{id}/contents/"),
+            CollectionState::Registered,
+            Some(grant(600)),
+        );
+        entry.id = id.to_owned();
+        ipfs.add_collection(
+            id.to_owned(),
+            ContentMap(Default::default()),
+            Some(ipfs::IpfsModifier {
+                base_url: Some(entry.base_url.clone()),
+            }),
+            None,
+        );
+        state.collections.push(entry);
+    }
+    for at in 0..2 {
+        state.fail(
+            at,
+            PreviewFailureReason::Clock,
+            &ipfs,
+            &mut EventSenders::default(),
+        );
+    }
+    assert_ne!(state.collections[0].base_url, state.collections[1].base_url);
+    move_to(&mut state.collections[0], &ipfs, granted());
+    assert_eq!(ipfs.rebase(&granted(), "x"), 1, "only its own files moved");
 }
 
 #[test]
@@ -623,6 +802,14 @@ fn a_thumbnail_is_a_small_png_data_url() {
         .unwrap();
     let image = image::load_from_memory(&decoded).unwrap();
     assert_eq!((image.width(), image.height()), (256, 256));
+    let mut wide = Vec::new();
+    image::DynamicImage::new_luma8(MAX_THUMBNAIL_SIDE + 1, 1)
+        .write_to(
+            &mut std::io::Cursor::new(&mut wide),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    assert_eq!(thumbnail_data_url(&wide), None);
     assert_eq!(thumbnail_data_url(b"not an image"), None);
     assert_eq!(thumbnail_data_url(&vec![0; MAX_THUMBNAIL_BYTES + 1]), None);
     assert_eq!(thumbnail_file(&item()).as_deref(), Some("thumbnail.png"));

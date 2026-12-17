@@ -31,7 +31,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use collectibles::{
     ext::AvatarEmotesExt, Collectible, CollectibleData, CollectibleError, CollectibleManager,
-    Emote, EmoteExtraData, EmoteUrn,
+    CollectibleReplaced, Emote, EmoteExtraData, EmoteUrn,
 };
 #[cfg(feature = "explorer")]
 use common::rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin};
@@ -315,7 +315,9 @@ impl Plugin for AvatarAnimationPlugin {
                     .after(process_avatar),
                 play_scene_driven_sounds.after(process_avatar),
                 // after the filing, so a preloaded emote's first request has the player as owner
-                preload_equipped_emotes.after(file_emote_downloads),
+                (reload_replaced_emotes, preload_equipped_emotes)
+                    .chain()
+                    .after(file_emote_downloads),
             )
                 .in_set(SceneSets::PostLoop),
         );
@@ -475,6 +477,25 @@ pub(crate) fn preload_equipped_emotes(
         });
     } else if loaded.is_some() {
         commands.entity(player).try_remove::<EquippedEmotesLoaded>();
+    }
+}
+
+/// Has an equipped emote that was registered again or removed loaded again.
+pub(crate) fn reload_replaced_emotes(
+    mut replaced: EventReader<CollectibleReplaced<Emote>>,
+    equipped: Query<(Entity, &EquippedEmotesLoaded)>,
+    mut commands: Commands,
+) {
+    for event in replaced.read() {
+        for (entity, loaded) in &equipped {
+            if loaded
+                .urns
+                .iter()
+                .any(|urn| EmoteUrn::new_quiet(urn).is_ok_and(|urn| urn == event.urn))
+            {
+                commands.entity(entity).try_remove::<EquippedEmotesLoaded>();
+            }
+        }
     }
 }
 

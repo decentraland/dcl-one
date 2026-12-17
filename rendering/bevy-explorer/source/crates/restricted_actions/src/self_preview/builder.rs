@@ -6,18 +6,21 @@
 use alloy_core::primitives::Address;
 use bevy::{
     asset::AsyncReadExt,
+    ecs::system::SystemParam,
     prelude::*,
     tasks::{IoTaskPool, Task},
 };
-use collectibles::{emotes::Emote, wearables::Wearable, CollectibleType, Collectibles};
+use collectibles::{
+    emotes::Emote, wearables::Wearable, CollectibleReplaced, CollectibleType, Collectibles,
+};
 use common::{
     base_domain::{self, Service},
     rpc::{RpcResultSender, RpcStreamSender},
     self_preview::{lowercase_uuid, SelfPreview},
-    util::{TaskCompat, TaskExt},
+    util::{is_loopback_url, TaskCompat, TaskExt},
 };
 use ipfs::{
-    ipfs_path::{IpfsPath, IpfsType},
+    ipfs_path::{IpfsKey, IpfsPath, IpfsType},
     ContentMap, IpfsResource,
 };
 use serde_json::{json, Value};
@@ -48,6 +51,7 @@ const RENEW_RETRY: f64 = 30.0;
 const PROBE_BODY: usize = 1024;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_THUMBNAIL_BYTES: usize = 1024 * 1024;
+const MAX_THUMBNAIL_SIDE: u32 = 4096;
 const THUMBNAIL_SIZE: u32 = 256;
 /// Decentraland's own builders, which serve draft files unsigned when they have no grant route.
 const UPSTREAM_BUILDERS: [&str; 3] = [
@@ -91,6 +95,10 @@ pub(super) struct GrantTimes {
 pub(super) struct Registered {
     pub id: String,
     pub base_url: String,
+    /// The base before this one: a read asked under it may be refused after the files moved.
+    old_base: Option<String>,
+    /// A read under `base_url` was refused and nothing has asked why yet.
+    denied: bool,
     pub grant: Option<GrantTimes>,
     /// The complete list last handed over, kept to register again after a refused read and to
     /// answer thumbnails.
@@ -170,35 +178,22 @@ fn upstream(builder_api: &str) -> bool {
     UPSTREAM_BUILDERS.contains(&builder_api)
 }
 
-/// A file prefix no node accepts, for files whose account is gone.
-fn dead_base(builder_api: &str) -> String {
-    format!("{builder_api}/v1/storage/preview/-/contents/")
+/// A file prefix no node accepts, for a collection with no grant. Each collection has its own, so
+/// moving one's files leaves the others'.
+fn dead_base(builder_api: &str, collection_id: &str) -> String {
+    format!("{builder_api}/v1/storage/preview/-{collection_id}/contents/")
 }
 
-#[cfg(target_arch = "wasm32")]
-fn page_origin() -> Option<String> {
-    web_sys::window()?.location().origin().ok()
-}
-
-/// Whether a grant may be sent to `builder_api`: Decentraland's own builder, the page's own
-/// origin on the web, or loopback on the desktop. Any other builder came from a link or a flag
-/// that could point the token at a host that would replay it on the real node.
-pub(super) fn signs_for(builder_api: &str) -> bool {
-    if upstream(builder_api) {
-        return true;
-    }
-    let Ok(url) = url::Url::parse(builder_api) else {
-        return false;
-    };
-    #[cfg(target_arch = "wasm32")]
-    {
-        page_origin().is_some_and(|origin| origin == url.origin().ascii_serialization())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use common::util::UrlLoopbackExt;
-        url.is_loopback()
-    }
+/// Whether a grant may be sent to `builder_api`: Decentraland's own builder, the builder route of
+/// the node that serves the page (`page_origin`), or loopback where there is no page. Any other
+/// builder came from a link or a flag that could point the token at a host that would replay it
+/// on the real node.
+pub(super) fn signs_for(builder_api: &str, page_origin: Option<&str>) -> bool {
+    upstream(builder_api)
+        || match page_origin {
+            Some(origin) => normalised(format!("{origin}/builder-api")) == builder_api,
+            None => is_loopback_url(builder_api),
+        }
 }
 
 /// The urn a builder item is equipped and listed by.
@@ -307,44 +302,71 @@ fn unregister_item<T: CollectibleType>(
     }
 }
 
-/// Where drafts are registered.
-pub(super) struct Drafts<'a> {
-    ipfs: &'a IpfsResource,
-    wearables: &'a mut Collectibles<Wearable>,
-    emotes: &'a mut Collectibles<Emote>,
+fn replaced<T: CollectibleType>(events: &mut EventWriter<CollectibleReplaced<T>>, id: &str) {
+    if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&item_urn(id)) {
+        events.write(CollectibleReplaced { urn });
+    }
+}
+
+/// Where drafts are registered, and who is told that one changed.
+#[derive(SystemParam)]
+pub(super) struct Drafts<'w> {
+    ipfs: Res<'w, IpfsResource>,
+    wearables: ResMut<'w, Collectibles<Wearable>>,
+    emotes: ResMut<'w, Collectibles<Emote>>,
+    replaced_wearables: EventWriter<'w, CollectibleReplaced<Wearable>>,
+    replaced_emotes: EventWriter<'w, CollectibleReplaced<Emote>>,
 }
 
 impl Drafts<'_> {
     fn register(&mut self, item: &PreviewItem, base_url: &str) -> Result<(), String> {
         match item.kind {
-            PreviewItemKind::Wearable => register_item(self.ipfs, self.wearables, item, base_url),
-            PreviewItemKind::Emote => register_item(self.ipfs, self.emotes, item, base_url),
+            PreviewItemKind::Wearable => {
+                register_item(&self.ipfs, &mut self.wearables, item, base_url)
+            }
+            PreviewItemKind::Emote => register_item(&self.ipfs, &mut self.emotes, item, base_url),
         }
     }
 
     fn unregister(&mut self, kind: PreviewItemKind, id: &str) {
         match kind {
-            PreviewItemKind::Wearable => unregister_item(self.ipfs, self.wearables, id),
-            PreviewItemKind::Emote => unregister_item(self.ipfs, self.emotes, id),
+            PreviewItemKind::Wearable => unregister_item(&self.ipfs, &mut self.wearables, id),
+            PreviewItemKind::Emote => unregister_item(&self.ipfs, &mut self.emotes, id),
+        }
+        self.tell(kind, id);
+    }
+
+    fn tell(&mut self, kind: PreviewItemKind, id: &str) {
+        match kind {
+            PreviewItemKind::Wearable => replaced(&mut self.replaced_wearables, id),
+            PreviewItemKind::Emote => replaced(&mut self.replaced_emotes, id),
         }
     }
 }
 
 /// Makes the registered drafts `entry`'s kept items, read under its base: one the list no longer
-/// holds, or that no longer registers, is dropped.
-fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts) {
+/// holds, or that no longer registers, is dropped. With `reread`, whoever shows a kept one is told
+/// to read its files again: an earlier read of them may have been refused.
+fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, reread: bool) {
     drafts
         .ipfs
         .add_private_prefix(&format!("{builder_api}/v1/storage/"));
     // before any is registered: an item listed under its other kind keeps its hash
-    for (kind, id) in std::mem::take(&mut entry.registered) {
-        if !entry.items.iter().any(|i| i.kind == kind && i.id == id) {
-            drafts.unregister(kind, &id);
+    let before = std::mem::take(&mut entry.registered);
+    for (kind, id) in &before {
+        if !entry.items.iter().any(|i| i.kind == *kind && i.id == *id) {
+            drafts.unregister(*kind, id);
         }
     }
     for item in &entry.items {
         match drafts.register(item, &entry.base_url) {
-            Ok(()) => entry.registered.push((item.kind, item.id.clone())),
+            Ok(()) => {
+                let item = (item.kind, item.id.clone());
+                if reread || !before.contains(&item) {
+                    drafts.tell(item.0, &item.1);
+                }
+                entry.registered.push(item);
+            }
             Err(e) => {
                 warn!("self preview: {e}");
                 drafts.unregister(item.kind, &item.id);
@@ -357,7 +379,7 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts) {
 fn move_to(entry: &mut Registered, ipfs: &IpfsResource, base_url: String) {
     if entry.base_url != base_url {
         ipfs.rebase(&entry.base_url, &base_url);
-        entry.base_url = base_url;
+        entry.old_base = Some(std::mem::replace(&mut entry.base_url, base_url));
     }
 }
 
@@ -557,14 +579,14 @@ impl PreviewCollections {
             return;
         }
         self.account = account;
-        let dead = dead_base(&builder_api());
         for entry in &mut self.collections {
             entry.generation += 1;
             entry.busy = false;
             entry.grant = None;
             entry.state = CollectionState::Stale;
             // a smart wearable's running scene keeps its own entry, so its base moves first
-            move_to(entry, drafts.ipfs, dead.clone());
+            let dead = dead_base(&builder_api(), &entry.id);
+            move_to(entry, &drafts.ipfs, dead);
             entry.items.clear();
             for (kind, id) in std::mem::take(&mut entry.registered) {
                 drafts.unregister(kind, &id);
@@ -595,7 +617,8 @@ impl PreviewCollections {
         let entry = &mut self.collections[at];
         entry.state = CollectionState::Failed(reason);
         entry.grant = None;
-        move_to(entry, ipfs, dead_base(&builder_api()));
+        let dead = dead_base(&builder_api(), &entry.id);
+        move_to(entry, ipfs, dead);
         warn!("self preview: collection {} failed: {reason:?}", entry.id);
         senders.failed(&entry.id, reason);
     }
@@ -604,17 +627,10 @@ impl PreviewCollections {
 pub(super) fn set_preview_collection(
     mut events: EventReader<SystemApi>,
     preview: Res<SelfPreview>,
-    ipfs: Res<IpfsResource>,
     wallet: Res<Wallet>,
-    mut wearables: ResMut<Collectibles<Wearable>>,
-    mut emotes: ResMut<Collectibles<Emote>>,
+    mut drafts: Drafts,
     mut state: ResMut<PreviewCollections>,
 ) {
-    let mut drafts = Drafts {
-        ipfs: &ipfs,
-        wearables: &mut wearables,
-        emotes: &mut emotes,
-    };
     for event in events.read() {
         let SystemApi::SetPreviewCollection(collection, sender) = event else {
             continue;
@@ -637,7 +653,9 @@ pub(super) fn set_preview_collection(
             None => {
                 state.collections.push(Registered {
                     id: collection.collection_id.clone(),
-                    base_url: dead_base(&builder_api()),
+                    base_url: dead_base(&builder_api(), &collection.collection_id),
+                    old_base: None,
+                    denied: false,
                     grant: None,
                     items: Vec::new(),
                     registered: Vec::new(),
@@ -652,7 +670,7 @@ pub(super) fn set_preview_collection(
         entry.items = collection.items.clone();
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature
-            apply_items(entry, &builder_api(), &mut drafts);
+            apply_items(entry, &builder_api(), &mut drafts, false);
             sender.send(Ok(PreviewCollectionResult::Registered));
             continue;
         }
@@ -672,7 +690,7 @@ pub(super) fn set_preview_collection(
             }
         }
         let builder_api = builder_api();
-        if !signs_for(&builder_api) {
+        if !signs_for(&builder_api, platform::page_origin().as_deref()) {
             info!("self preview: the session's builder is not one a grant is sent to");
             let entry = &mut state.collections[at];
             entry.state = CollectionState::Failed(PreviewFailureReason::Unavailable);
@@ -684,7 +702,12 @@ pub(super) fn set_preview_collection(
         let entry = &mut state.collections[at];
         entry.generation += 1;
         entry.state = CollectionState::Signing;
-        state.spawn(at, Purpose::Register(vec![sender.clone()]), &wallet, &ipfs);
+        state.spawn(
+            at,
+            Purpose::Register(vec![sender.clone()]),
+            &wallet,
+            &drafts.ipfs,
+        );
     }
 }
 
@@ -693,10 +716,8 @@ pub(super) fn set_preview_collection(
 pub(super) fn drive_grants(
     mut events: EventReader<SystemApi>,
     mut senders: ResMut<EventSenders>,
-    ipfs: Res<IpfsResource>,
     wallet: Res<Wallet>,
-    mut wearables: ResMut<Collectibles<Wearable>>,
-    mut emotes: ResMut<Collectibles<Emote>>,
+    mut drafts: Drafts,
     mut state: ResMut<PreviewCollections>,
 ) {
     senders
@@ -708,11 +729,6 @@ pub(super) fn drive_grants(
     if state.collections.is_empty() {
         return;
     }
-    let mut drafts = Drafts {
-        ipfs: &ipfs,
-        wearables: &mut wearables,
-        emotes: &mut emotes,
-    };
     state.follow_account(wallet.address(), &mut drafts);
     let builder_api = builder_api();
 
@@ -751,7 +767,7 @@ pub(super) fn drive_grants(
                     state.clock_offset = granted.clock_offset;
                 }
                 let entry = &mut state.collections[at];
-                move_to(entry, &ipfs, granted.base_url);
+                move_to(entry, &drafts.ipfs, granted.base_url);
                 entry.state = if granted.grant.is_some() {
                     CollectionState::Registered
                 } else {
@@ -761,8 +777,9 @@ pub(super) fn drive_grants(
                     after_expiry: matches!(purpose, Purpose::Recover),
                     ..g
                 });
-                if !matches!(purpose, Purpose::Renew) {
-                    apply_items(entry, &builder_api, &mut drafts);
+                // a read refused meanwhile failed for good where it was shown
+                if std::mem::take(&mut entry.denied) || !matches!(purpose, Purpose::Renew) {
+                    apply_items(entry, &builder_api, &mut drafts, true);
                 }
                 if let Purpose::Register(waiting) = purpose {
                     for sender in waiting {
@@ -780,7 +797,9 @@ pub(super) fn drive_grants(
                 Purpose::Renew if state.keeps_grant(at) => {
                     warn!("self preview: renewing collection {id} failed: {reason:?}");
                 }
-                Purpose::Renew | Purpose::Recover => state.fail(at, reason, &ipfs, &mut senders),
+                Purpose::Renew | Purpose::Recover => {
+                    state.fail(at, reason, &drafts.ipfs, &mut senders)
+                }
             },
         }
     }
@@ -807,8 +826,8 @@ pub(super) fn drive_grants(
             .grant
             .is_some_and(|g| g.after_expiry && now < g.expires as f64);
         match after_probe(outcome, retried) {
-            ProbeAction::Recover => state.spawn(at, Purpose::Recover, &wallet, &ipfs),
-            ProbeAction::Fail(reason) => state.fail(at, reason, &ipfs, &mut senders),
+            ProbeAction::Recover => state.spawn(at, Purpose::Recover, &wallet, &drafts.ipfs),
+            ProbeAction::Fail(reason) => state.fail(at, reason, &drafts.ipfs, &mut senders),
             ProbeAction::Nothing => (),
         }
     }
@@ -820,25 +839,35 @@ pub(super) fn drive_grants(
             && entry.state == CollectionState::Registered
             && entry.grant.is_some_and(|g| renewal_due(g, now))
         {
-            state.spawn(at, Purpose::Renew, &wallet, &ipfs);
+            state.spawn(at, Purpose::Renew, &wallet, &drafts.ipfs);
         }
     }
 
-    for base in ipfs.take_private_denied() {
-        let Some(entry) = state
-            .collections
-            .iter_mut()
-            .find(|c| c.base_url == base && c.grant.is_some() && !c.busy)
-        else {
+    let state = &mut *state;
+    for base in drafts.ipfs.take_private_denied() {
+        for entry in &mut state.collections {
+            if entry.base_url == base {
+                entry.denied = true;
+            } else if entry.old_base.as_ref() == Some(&base) && entry.live() {
+                // asked before the files moved, refused after
+                apply_items(entry, &builder_api, &mut drafts, true);
+            }
+        }
+    }
+    for entry in &mut state.collections {
+        if !entry.denied || entry.busy {
             continue;
-        };
+        }
+        entry.denied = false;
+        if entry.grant.is_none() {
+            continue;
+        }
         entry.busy = true;
-        let task = IoTaskPool::get().spawn_compat(probe(ipfs.client(), base));
-        let (id, generation) = (entry.id.clone(), entry.generation);
         state.probes.push(ProbeTask {
-            id,
-            generation,
-            task,
+            id: entry.id.clone(),
+            generation: entry.generation,
+            task: IoTaskPool::get()
+                .spawn_compat(probe(drafts.ipfs.client(), entry.base_url.clone())),
         });
     }
 }
@@ -878,7 +907,14 @@ pub(super) fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {
     if bytes.len() > MAX_THUMBNAIL_BYTES {
         return None;
     }
-    let image = image::load_from_memory(bytes).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_THUMBNAIL_SIDE);
+    limits.max_image_height = Some(MAX_THUMBNAIL_SIDE);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
     let image = if image.width() > THUMBNAIL_SIZE || image.height() > THUMBNAIL_SIZE {
         image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
     } else {
@@ -894,13 +930,20 @@ pub(super) fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {
     ))
 }
 
+/// A thumbnail being read, and everyone who asked for it.
+pub(super) struct ThumbnailTask {
+    path: std::path::PathBuf,
+    senders: Vec<RpcResultSender<Option<String>>>,
+    task: Task<Option<String>>,
+}
+
 /// Answers draft thumbnails from the files the engine reads under the grant, so the page gets the
 /// picture and never the URL.
 pub(super) fn answer_thumbnails(
     mut events: EventReader<SystemApi>,
     ipfs: Res<IpfsResource>,
     state: Res<PreviewCollections>,
-    mut tasks: Local<Vec<(RpcResultSender<Option<String>>, Task<Option<String>>)>>,
+    mut tasks: Local<Vec<ThumbnailTask>>,
 ) {
     for event in events.read() {
         let SystemApi::GetPreviewThumbnail(item_id, sender) = event else {
@@ -917,22 +960,36 @@ pub(super) fn answer_thumbnails(
             sender.send(None);
             continue;
         };
-        let path = std::path::PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
-            item_hash(item_id),
-            file,
-        )));
+        let path = std::path::PathBuf::from(
+            &IpfsPath::new(IpfsType::new_content_file(item_hash(item_id), file)).with_keyvalue(
+                // one byte over the bound, so a larger file is told apart
+                IpfsKey::Prefix,
+                (MAX_THUMBNAIL_BYTES + 1).to_string(),
+            ),
+        );
+        if let Some(reading) = tasks.iter_mut().find(|t| t.path == path) {
+            reading.senders.push(sender.clone());
+            continue;
+        }
         let ipfs = ipfs.inner.clone();
+        let file = path.clone();
         let task = IoTaskPool::get().spawn_compat(async move {
-            let mut reader = ipfs.read(&path).await.ok()?;
+            let mut reader = ipfs.read(&file).await.ok()?;
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).await.ok()?;
             thumbnail_data_url(&bytes)
         });
-        tasks.push((sender.clone(), task));
+        tasks.push(ThumbnailTask {
+            path,
+            senders: vec![sender.clone()],
+            task,
+        });
     }
-    tasks.retain_mut(|(sender, task)| match task.complete() {
+    tasks.retain_mut(|reading| match reading.task.complete() {
         Some(url) => {
-            sender.send(url);
+            for sender in &reading.senders {
+                sender.send(url.clone());
+            }
             false
         }
         None => true,

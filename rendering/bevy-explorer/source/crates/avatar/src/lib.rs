@@ -32,7 +32,7 @@ use bevy_console::ConsoleCommand;
 use collectibles::{
     base_wearables,
     wearables::{UsedWearables, Wearable, WearableCategory, WearableModel, WearableUrn},
-    CollectibleError, CollectibleManager, Emote, EmoteUrn,
+    CollectibleError, CollectibleManager, CollectibleReplaced, Emote, EmoteUrn,
 };
 #[cfg(feature = "explorer")]
 use console::DoAddConsoleCommand;
@@ -235,6 +235,7 @@ impl Plugin for AvatarRenderPlugin {
                 spawn_scenes,
                 process_avatar.after(update_render_avatar),
                 retag_avatars_on_style_change,
+                rebuild_avatars_wearing_replaced.before(update_render_avatar),
             ),
         );
 
@@ -943,6 +944,38 @@ fn retag_avatars_on_style_change(
             }
         }
         *prev = Some(cur);
+    }
+}
+
+/// Rebuilds each avatar wearing a wearable that was registered again or removed, with its failure
+/// forgotten so its files are asked for again.
+fn rebuild_avatars_wearing_replaced(
+    mut replaced: EventReader<CollectibleReplaced<Wearable>>,
+    mut avatars: Query<(Entity, &AvatarSelection, Option<&mut AvatarLoadFailures>)>,
+    mut commands: Commands,
+    mut reports: EventWriter<AvatarLoadReport>,
+) {
+    if replaced.is_empty() {
+        return;
+    }
+    let urns: HashSet<_> = replaced.read().map(|event| event.urn.clone()).collect();
+    for (entity, selection, failures) in &mut avatars {
+        let worn: Vec<_> = selection
+            .shape
+            .0
+            .wearables
+            .iter()
+            .flat_map(|w| WearableUrn::new_quiet(w).ok())
+            .filter(|urn| urns.contains(urn))
+            .collect();
+        if worn.is_empty() {
+            continue;
+        }
+        if let Some(mut failures) = failures {
+            failures.wearables.retain(|urn, _| !worn.contains(urn));
+        }
+        commands.entity(entity).try_insert(RetryRenderAvatar);
+        reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Resolving));
     }
 }
 

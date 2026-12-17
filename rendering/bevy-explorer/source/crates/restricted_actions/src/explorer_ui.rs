@@ -559,7 +559,7 @@ fn explorer_ui_state(
 mod tests {
     use super::*;
     use bevy::platform::collections::HashSet;
-    use collectibles::{emotes::Emote, wearables::Wearable, Collectibles};
+    use collectibles::{emotes::Emote, wearables::Wearable, CollectibleReplaced, Collectibles};
     use common::{
         inputs::{InputMap, SystemActionEvent},
         rpc::{RpcResultReceiver, RpcStreamReceiver, RpcStreamSender},
@@ -767,6 +767,8 @@ mod tests {
             .init_resource::<Wallet>()
             .init_resource::<Collectibles<Wearable>>()
             .init_resource::<Collectibles<Emote>>()
+            .add_event::<CollectibleReplaced<Wearable>>()
+            .add_event::<CollectibleReplaced<Emote>>()
             .insert_resource(crate::self_preview::test_ipfs())
             .init_resource::<HudFullscreen>()
             .init_resource::<HudFocus>()

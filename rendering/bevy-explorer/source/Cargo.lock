@@ -11412,7 +11412,6 @@ dependencies = [
  "uuid",
  "wallet",
  "wasm-bindgen",
- "web-sys",
  "web-time",
 ]
 

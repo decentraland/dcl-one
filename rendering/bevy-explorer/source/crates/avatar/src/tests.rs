@@ -334,6 +334,68 @@ fn the_preload_stops_asking_for_a_clip_whose_glb_failed_to_load() {
 }
 
 #[test]
+fn a_replaced_wearable_rebuilds_the_avatars_wearing_it_and_forgets_its_failure() {
+    let mut world = World::new();
+    world.init_resource::<Events<CollectibleReplaced<Wearable>>>();
+    world.init_resource::<Events<AvatarLoadReport>>();
+    let urn = |id: &str| {
+        WearableUrn::new(&format!("urn:decentraland:off-chain:builder-preview:{id}")).unwrap()
+    };
+    let (hat, boots) = (urn("hat"), urn("boots"));
+    let avatar = |world: &mut World, worn: &[&WearableUrn]| {
+        let mut failures = AvatarLoadFailures::default();
+        for urn in worn {
+            note_failure(&mut failures.wearables, (*urn).clone(), true);
+        }
+        world
+            .spawn((
+                AvatarSelection {
+                    scene: None,
+                    shape: AvatarShape(PbAvatarShape {
+                        wearables: worn.iter().map(|urn| urn.to_string()).collect(),
+                        ..default()
+                    }),
+                    automatic_delete: true,
+                    disable_dither: false,
+                },
+                failures,
+            ))
+            .id()
+    };
+    let wearing = avatar(&mut world, &[&hat, &boots]);
+    let other = avatar(&mut world, &[&boots]);
+
+    world.send_event(CollectibleReplaced { urn: hat });
+    world
+        .run_system_once(rebuild_avatars_wearing_replaced)
+        .unwrap();
+    assert!(world.get::<RetryRenderAvatar>(wearing).is_some());
+    let [_, failed, _] = world.get::<AvatarLoadFailures>(wearing).unwrap().sorted();
+    assert_eq!(failed, [boots.to_string()]);
+    assert!(world.get::<RetryRenderAvatar>(other).is_none());
+}
+
+#[test]
+fn a_replaced_equipped_emote_is_loaded_again() {
+    use crate::animate::{reload_replaced_emotes, EquippedEmotesLoaded};
+
+    let mut world = World::new();
+    world.init_resource::<Events<CollectibleReplaced<Emote>>>();
+    let loaded = |urn: &str| EquippedEmotesLoaded {
+        body_shape: TEST_BODY_SHAPE.to_owned(),
+        urns: vec![urn.to_owned()],
+    };
+    let dancing = world.spawn(loaded(EQUIPPED_DANCE)).id();
+    let clapping = world.spawn(loaded(EQUIPPED_CLAP)).id();
+    world.send_event(CollectibleReplaced {
+        urn: EmoteUrn::new(EQUIPPED_DANCE).unwrap(),
+    });
+    world.run_system_once(reload_replaced_emotes).unwrap();
+    assert!(world.get::<EquippedEmotesLoaded>(dancing).is_none());
+    assert!(world.get::<EquippedEmotesLoaded>(clapping).is_some());
+}
+
+#[test]
 fn the_preload_asks_again_when_the_equipped_set_or_body_shape_changes() {
     use crate::animate::{preload_equipped_emotes, EquippedEmotesLoaded};
 

@@ -410,7 +410,7 @@ State, in every build:
 - `/self_preview renew`: signs every held builder grant again now and answers `{"renewing": n}`
   (the debug panel's "Sign grants again now"); fails when no registered collection has a grant.
   The engine signs a grant after the builder's signed `GET /v1/collections/{id}/preview-access`
-  answers, and only for Decentraland's builders, the page's own origin on the web or a loopback
+  answers, and only for Decentraland's builders, `<page origin>/builder-api` on the web or a loopback
   builder on the desktop; elsewhere each builder collection is `failed:unavailable`
   ([grant ADR](../../../../docs/adr/2026-12-08-builder-preview-read-grants.md)).
   Builder collection files are read under a private prefix, the builder service's

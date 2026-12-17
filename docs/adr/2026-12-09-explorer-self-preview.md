@@ -33,14 +33,18 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 - **Builder collections list their unpublished items.** The HUD's bridge reads each collection's
   items from the builder service (`GET /v1/collections/{id}/items`, signed by the account) and
   hands the collection id and the complete item list to the engine
-  (`BevyExplorerApi.setPreviewCollection`), which answers `registered` or `failed` with a reason.
-  A repeated call replaces the item list: a draft it no longer holds is unregistered. The engine
-  checks each collection again, failing closed: the session launched with its id, at most 500 items, and per item 300 files, 64 KiB of
-  metadata and 512-byte file names. Each item becomes an off-chain collectible,
-  `urn:decentraland:off-chain:builder-preview:<item id>`, whose entity document the engine
-  composes and serves from memory, only to reads of that item's own collection: a scene whose
-  content map names the document's hash gets nothing, and a scene shown the files' base gets it
-  without the grant. A published item's URN is never overridden.
+  (`BevyExplorerApi.setPreviewCollection`), which answers `registered` or `failed` with a reason. A
+  repeated call replaces the item list: a draft it no longer holds is unregistered. The engine
+  checks each collection again, failing closed: the session launched with its id, at most 500
+  items, and per item 300 files, 64 KiB of metadata and 512-byte file names. Each item becomes an
+  off-chain collectible, `urn:decentraland:off-chain:builder-preview:<item id>`, whose entity
+  document the engine composes and serves from memory, only to reads of that item's own collection:
+  a scene whose content map names the document's hash gets nothing, and a scene shown the files'
+  base gets it without the grant. A published item's URN is never overridden. The document has a
+  store of its own, beside the `data:` and `blob:` URLs the avatar preview registers its items
+  with: those are read only in that preview's web build, by the browser, and are the page's URLs,
+  while this document is the engine's, is needed on the desktop too, and answers one collection
+  only.
 - **The engine holds the grant.** It reads the draft files under a
   [preview grant](2026-12-08-builder-preview-read-grants.md) it builds itself: it asks the builder
   whether the account may read the collection (`GET /v1/collections/{id}/preview-access`, signed),
@@ -51,24 +55,29 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   (`getPreviewThumbnail`). A wallet whose delegation is not one ephemeral key fails the
   collection as `wallet-unsupported`.
 - **Draft files stay out of every cache.** Files under the builder's `/v1/storage/` are a private
-  prefix: never written to the disk or web cache, never joined to another read's download, never
-  remembered as failed and never played by a web media element. With no cache key their bytes are
-  not checked against the hash either: the builder that answers the listing serves them. The
-  credential scrub (`common::scrub`) replaces the grant segment of a URL in the console log, the
-  benchmark log and the errors a failed read prints.
+  prefix: never written to the disk or web cache, never compressed or repaired into it, never
+  joined to another read's download, never remembered as failed, and never played as a video or an
+  audio stream, which would give a web media element the URL or write the file to disk. With no
+  cache key their bytes are not checked against the hash either: the builder that answers the
+  listing serves them. The credential scrub (`common::scrub`) replaces the grant segment of a URL
+  in the console log, the benchmark log and the errors a failed read prints.
 - **Grants are renewed and recovered.** The engine signs a new grant three minutes before the old
   one expires and moves the registered files to it. A failed renewal keeps the current grant and is
   tried again every 30 seconds until that grant expires. When a file read answers 401, it reads the
   node's reason once: an expired grant is signed again (once: the new grant refused as expired
-  while it should still hold fails as a clock problem); an invalid one fails the collection as `clock`, since a device clock far off is what makes a well-formed grant invalid.
-  A failure is reported on `getSelfPreviewEventStream` and the collection's files move to a base
-  that reads nothing. An account change drops every grant and unregisters every
+  while it should still hold fails as a clock problem); an invalid one fails the collection as
+  `clock`, since a device clock far off is what makes a well-formed grant invalid. After a recovery,
+  or a renewal during which a read was refused, the drafts are registered again and the avatars
+  wearing them are rebuilt, so a file refused meanwhile is read again. A failure is reported on
+  `getSelfPreviewEventStream` and the collection's files move to a base of its own that reads
+  nothing. An account change drops every grant and unregisters every
   draft.
 - **The engine signs only for builders it trusts.** It signs for Decentraland's own builders, for
-  the page's own origin on the web, and for a loopback builder on the desktop; any other builder
-  fails as unavailable. `builder-api.decentraland.org`, `.zone` and `.today` answer the access
-  check with 404 or 405 and serve draft files unsigned, so their collections are read through
-  `/v1/storage/contents/` and never renewed.
+  the builder route of the node that serves the page (`<origin>/builder-api`) on the web, and for a
+  loopback builder on the desktop; any other builder fails as unavailable.
+  `builder-api.decentraland.org`, `.zone` and `.today` answer the access check with 404 or 405 and
+  serve draft files unsigned, so their collections are read through `/v1/storage/contents/` and
+  never renewed.
 - A collection that cannot be listed or read is left out and the Backpack's notice adds a line
   saying so: no access, not found, the Builder could not be reached, the device's clock is off,
   or the wallet type cannot preview. The others still load.
@@ -80,9 +89,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   smart-only shows none. Base emotes stay listed.
 - **Nothing is published.** Every profile edit, whatever the caller, goes through the engine's one
   profile queue, which applies it locally and submits nothing while the session is active; outfits
-  are refused at their save with "Outfits are not saved while previewing unpublished items.", which the
-  Backpack shows through its outfit error. A look change applies locally (`apply_local_edit`): the
-  own avatar and the scene's own `getUserData` show it, and the version grows.
+  are refused at their save with "Outfits are not saved while previewing unpublished items.", which
+  the Backpack shows through its outfit error. A look change applies locally (`apply_local_edit`):
+  the own avatar and the scene's own `getUserData` show it, and the version grows.
 - **Peers see the published profile.** For a signed-in account or a guest, comms keeps
   announcing the profile it held when the session's first edit was made; a realm read during the
   session replaces that profile and keeps the local look. Signing in with another account ends the
