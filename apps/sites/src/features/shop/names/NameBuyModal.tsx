@@ -40,6 +40,7 @@ import { useResource } from "../land/useResource";
 import { metaTxProviderShim } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { chainContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { APPROVAL_STILL_PENDING } from "../market/lib/tx";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import {
   relayedUseCreditsSubmitter,
@@ -67,8 +68,9 @@ import "./names.css";
 
 type Rail = "credits" | "mana" | "mixed";
 /** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
- *  (`added`); the purchase (`completing`) and how it ended. */
-type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "error";
+ *  (`added`); the purchase (`completing`) and how it ended: `pending`, the registration was sent and is confirming;
+ *  `approval-pending`, only its MANA approval was. */
+type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "approval-pending" | "error";
 
 const POLYGON_MANA: Record<number, string> = { 137: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", 80002: "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0" };
 
@@ -403,7 +405,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase("success");
+        setPhase(out.status === "registered" ? "success" : "pending");
       } else {
         const managed = wallet.session.kind !== "web3";
         const creditsChain = creditsChainFor(landChainId());
@@ -450,9 +452,10 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         readBalanceAgain();
       }
     } catch (e) {
+      // A registration that was sent is answered as `pending`: what is thrown as still confirming is the MANA approval.
       if (e instanceof TxPendingError) {
         setTxHash(e.txHash);
-        setPhase("pending");
+        setPhase("approval-pending");
       } else {
         const closed = e instanceof NameCreditsClosedError;
         if (closed) setClosedCredits(true);
@@ -750,19 +753,23 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         </div>
       ) : null}
 
-      {phase === "success" || phase === "pending" ? (
+      {phase === "success" || phase === "pending" || phase === "approval-pending" ? (
         <div className={styles.done}>
           <div className={styles.doneArt}>
             <ShopNameCardArt name={name} size="regular" />
           </div>
           {phase === "success" ? (
             <p className={styles.doneText}>Your purchase was successful! You can find your NAME in the My Items tab.</p>
+          ) : phase === "approval-pending" ? (
+            <p className={styles.doneText} role="status">
+              {APPROVAL_STILL_PENDING}
+            </p>
           ) : (
             <p className={styles.doneText} role="status">
               <b>Your payment went through.</b> The NAME is still being registered on Ethereum and will appear in My items when it lands.
             </p>
           )}
-          {/* A wallet's own transaction, on both outcomes; a web2 account, whose purchase is relayed for it, gets no link. */}
+          {/* A wallet's own transaction, on every outcome; a web2 account, whose purchase is relayed for it, gets no link. */}
           {txHash && wallet.session.kind === "web3" ? (
             <a className={styles.txLink} href={txHref(paidWith === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
               View transaction{" "}
@@ -855,6 +862,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       </div>
     ) : phase === "pending" ? (
       myItems
+    ) : phase === "approval-pending" ? (
+      // No Try again: while the approval confirms, it would ask for a second one.
+      <Button size="lg" viewport="responsive" onClick={onClose}>
+        Close
+      </Button>
     ) : phase === "error" && error ? (
       error.retryUnsafe ? (
         <Button size="lg" viewport="responsive" onClick={onClose}>

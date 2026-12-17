@@ -368,7 +368,8 @@ export type RegisterWithCreditsInput = {
 /**
  * CLAIM_NAME_WITH_CREDITS_REQUEST. Releases the reservation only while the origin transaction is
  * known unsent; returns `pending` when the origin transaction or the bridge has not finished within
- * the wait (the reservation stays, the server's reconciler settles it).
+ * the wait (the reservation stays, the server's reconciler settles it). A MANA approval that has not
+ * confirmed throws `TxPendingError`: the origin transaction was never sent.
  */
 export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput): Promise<NameRegistrationResult> {
   const progress = (stage: NameRegistrationStage) => {
@@ -500,9 +501,12 @@ export type RegisterWithManaInput = {
  * CLAIM_NAME_REQUEST: register with the buyer's MANA on Ethereum. Verifies the controller still
  * charges `PRICE` in MANA for the configured registrar, the NAME is free, the balance covers it, then
  * approves (only when short, clearing first an allowance that isn't zero) and registers, and checks the registrar now
- * names the buyer.
+ * names the buyer. Returns `pending` when the registration was sent and has not confirmed within the wait. A MANA approval,
+ * or its clearing, that has not confirmed throws `TxPendingError`: the registration was never sent.
  */
-export async function registerNameWithEthereumMana(input: RegisterWithManaInput): Promise<{ status: "registered"; originTxHash: string; tokenId: string }> {
+export async function registerNameWithEthereumMana(
+  input: RegisterWithManaInput,
+): Promise<{ status: "registered"; originTxHash: string; tokenId: string } | { status: "pending"; originTxHash: string }> {
   if (input.sessionKind !== "web3") throw new Error("This wallet cannot pay its own gas on Ethereum");
   const progress = (stage: NameBuyStage) => {
     try {
@@ -536,7 +540,8 @@ export async function registerNameWithEthereumMana(input: RegisterWithManaInput)
   try {
     await waitForReceipt(input.provider, hash, input.wait);
   } catch (e) {
-    if (!(e instanceof TxPendingError)) savePending(buyer, input.name, null);
+    if (e instanceof TxPendingError) return { status: "pending", originTxHash: hash };
+    savePending(buyer, input.name, null);
     throw e;
   }
   const tokenId = nameTokenIdOf(input.name);

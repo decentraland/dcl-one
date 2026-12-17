@@ -12,6 +12,7 @@ import { LAND_NETWORKS } from "@shop/land/contracts";
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import { NET, nameResult } from "../land/fixtures";
 import { fakeWallet, stubClient, type Answer } from "../land/testkit";
+import { APPROVAL_STILL_PENDING } from "../market/lib/tx";
 import type { ShopSigner } from "@shop/api/signer";
 import { ShopHarness, type SessionKind } from "../land/testkit-react";
 import { marketplaceOn } from "../market/testing-flags";
@@ -542,6 +543,61 @@ describe("the NAME buy dialog", () => {
     confirm();
     await screen.findByRole("dialog", { name: "Purchase complete!" });
     expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 0n], ["approve", NAME_PRICE_WEI], ["register", BUYER]]);
+  });
+
+  describe("when the wait for a transaction runs out", () => {
+    /** Buys with MANA, where only the first `mined` transactions confirm. */
+    const buyWithMana = async (allowance: bigint, mined: number) => {
+      const { wallet } = setup({ session: "web3", allowance });
+      const ask = wallet.request.bind(wallet);
+      wallet.request = async (req) => (req.method === "eth_getTransactionReceipt" && Number((req.params as string[])[0]) > mined ? null : ask(req));
+      const dialog = await open();
+      const [, mana] = await rows(dialog);
+      fireEvent.click(mana!);
+      reenter(dialog, "Nacho");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      return wallet;
+    };
+
+    it.each([
+      ["the clearing", 50n * MANA, 0, ["approve"]],
+      ["the approval after a clearing", 50n * MANA, 1, ["approve", "approve"]],
+      ["the approval", 0n, 0, ["approve"]],
+    ])("says that nothing was bought while %s is still confirming, and only closes", async (_, allowance, mined, sent) => {
+      const wallet = await buyWithMana(allowance, mined);
+      expect(await screen.findByText(APPROVAL_STILL_PENDING)).toHaveRole("status");
+      const dialog = screen.getByRole("dialog", { name: "Buy NAME" });
+      expect(dialog).not.toHaveTextContent(/went through|being registered/);
+      expect(within(dialog).getByRole("link", { name: TX_LINK })).toHaveAttribute("href", `https://etherscan.io/tx/0x${sent.length.toString(16).padStart(64, "0")}`);
+      expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(wallet.sent.map((t) => t.fn)).toEqual(sent);
+      // The step's own button, beside the dialog's corner one.
+      fireEvent.click(within(dialog).getByText("Close"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it("says that the NAME is being registered once its registration was sent", async () => {
+      const wallet = await buyWithMana(50n * MANA, 2);
+      expect(await screen.findByRole("dialog", { name: "Your NAME is being registered" })).not.toHaveTextContent(APPROVAL_STILL_PENDING);
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "approve", "register"]);
+    });
+  });
+
+  it("says that the earlier authorization was cleared when the wallet declines the new one", async () => {
+    const { wallet } = setup({ session: "web3", allowance: 50n * MANA });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => {
+      if (wallet.sent.length === 1) wallet.reject.add("eth_sendTransaction");
+      return ask(req);
+    };
+    const dialog = await open();
+    const [, mana] = await rows(dialog);
+    fireEvent.click(mana!);
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+    expect(failed).toHaveTextContent("Your earlier MANA authorization was cleared, and the new one didn't go through.");
+    expect(failed).not.toHaveTextContent("Nothing was charged");
   });
 
   // The balances answer one after the other. A balance not known yet doesn't stop its row (the purchase checks it), so

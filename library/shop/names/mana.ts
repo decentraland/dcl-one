@@ -4,6 +4,7 @@
 import { encodeFunctionData, erc20Abi, parseAbi, type Hex } from "viem";
 import { landNetwork } from "../land/contracts";
 import { readContract, type ChainReader } from "../land/read";
+import { AllowanceClearedError, clearsFirst } from "../market/lib/allowance";
 import { evmAddress } from "../model/address";
 import type { ChainId } from "../model/chain";
 import { assertReviewLive, type ReviewToken } from "../model/review";
@@ -90,8 +91,9 @@ export async function readNameManaTerms({ chainId, buyer, name, reader }: NameMa
 
 /**
  * Resume a known registration or submit the purchase. The host checks the wallet at handoff and observes its approval.
- * Ethereum's MANA refuses to change an allowance that isn't zero into another, so one that is set but short is cleared
- * first (`clear`), in a transaction of its own.
+ * An allowance that is set but short is cleared first (`../market/lib/allowance`), and what stops the purchase between
+ * that and the new approval throws `AllowanceClearedError`. One still confirming (`TxPendingError`, by its name: each
+ * host has its own) is thrown as it is, with its hash.
  */
 export async function submitNameWithMana(
   purchase: NameManaPurchase,
@@ -107,9 +109,16 @@ export async function submitNameWithMana(
   const { balance, allowance } = await readNameManaTerms(purchase);
   if (balance < NAME_PRICE_WEI) throw new InsufficientManaError(balance, NAME_PRICE_WEI);
   if (allowance < NAME_PRICE_WEI) {
-    for (const step of allowance > 0n ? (["clear", "approve"] as const) : (["approve"] as const)) {
+    const allow = async (step: "clear" | "approve") => {
       assertReviewLive(review);
       await confirmApproval(await send(step, calls[step]), step);
+    };
+    const clears = clearsFirst(purchase.chainId, allowance);
+    if (clears) await allow("clear");
+    try {
+      await allow("approve");
+    } catch (e) {
+      throw clears && (e as { name?: string } | null)?.name !== "TxPendingError" ? new AllowanceClearedError(e) : e;
     }
   }
   assertReviewLive(review);
