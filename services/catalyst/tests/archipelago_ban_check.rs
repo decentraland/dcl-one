@@ -232,6 +232,8 @@ async fn the_ban_sweep_evicts_the_banned_peer_and_leaves_the_clean_one() {
         ban,
         Arc::clone(&registry),
     );
+    let mixed = BANNED.to_uppercase();
+    let (_mixed_link, mut mixed_events, _) = registry.on_peer_connected(&mixed, "0xs3");
     let (_banned_link, mut banned_events, _) = registry.on_peer_connected(BANNED, "0xs1");
     let (_clean_link, mut clean_events, _) = registry.on_peer_connected(CLEAN, "0xs2");
 
@@ -242,6 +244,7 @@ async fn the_ban_sweep_evicts_the_banned_peer_and_leaves_the_clean_one() {
 
     assert!(peers.island_of(BANNED).is_none(), "banned peer evicted");
     assert!(peers.island_of(CLEAN).is_some(), "clean peer survives");
+    assert!(matches!(mixed_events.try_recv(), Ok(SocketEvent::Kicked)));
     assert!(matches!(banned_events.try_recv(), Ok(SocketEvent::Kicked)));
     assert!(
         clean_events.try_recv().is_err(),

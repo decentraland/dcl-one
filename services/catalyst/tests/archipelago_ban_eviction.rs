@@ -30,6 +30,7 @@ use catalyst::comms::protocol::archipelago::archipelago::{
 };
 use catalyst::comms::rooms::island_room_name;
 use catalyst::jobs::{JobState, Jobs};
+use catalyst::shared::identity::Address;
 use catalyst::worlds::policy::{PersonalWorldsPolicy, Policy};
 use futures::{SinkExt, StreamExt};
 use prost::Message as _;
@@ -115,7 +116,15 @@ async fn start_server(cfg: Settings, bans: &Bans) -> (u16, AppState, Jobs) {
 
 /// The connector beside `gatekeeper`, whose LiveKit mints its grants and evicts its kicks.
 async fn start_server_beside(cfg: Settings, gatekeeper: SharedState) -> (u16, AppState, Jobs) {
-    let jobs = Jobs::new();
+    let jobs = Jobs::new().with_wake_pool(gatekeeper.pool.clone());
+    serve_with_jobs(cfg, gatekeeper, jobs).await
+}
+
+async fn serve_with_jobs(
+    cfg: Settings,
+    gatekeeper: SharedState,
+    jobs: Jobs,
+) -> (u16, AppState, Jobs) {
     let state = connector::build_state(
         cfg,
         gatekeeper,
@@ -259,7 +268,7 @@ async fn mid_session_ban_sweep_kicks_and_closes_socket() {
 }
 
 #[tokio::test]
-async fn periodic_ban_sweep_evicts_without_manual_trigger() {
+async fn recovery_evicts_after_a_write_without_a_wake() {
     let Some(scratch) = scratch_database().await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
@@ -267,7 +276,10 @@ async fn periodic_ban_sweep_evicts_without_manual_trigger() {
     let bans = Bans {
         pool: scratch.pool.clone(),
     };
-    let (port, state, jobs) = start_server(config(1), &bans).await;
+    // Without a wake pool there is no LISTEN catch-up to mask a broken timer.
+    let livekit = catalyst::comms::gatekeeper::Settings::for_tests().livekit;
+    let (port, state, jobs) =
+        serve_with_jobs(config(1), gatekeeper(&bans, livekit), Jobs::new()).await;
 
     let wallet = PrivateKeySigner::random();
     let addr = format!("{:#x}", wallet.address());
@@ -280,9 +292,69 @@ async fn periodic_ban_sweep_evicts_without_manual_trigger() {
 
     match recv_msg(&mut ws, Duration::from_secs(6)).await {
         Some(server_packet::Message::Kicked(_)) => {}
-        other => panic!("the periodic sweep should kick the banned peer, got {other:?}"),
+        other => panic!("recovery should kick the banned peer, got {other:?}"),
     }
     assert!(archipelago::peer(&state, &addr).is_none());
+    jobs.shutdown(Duration::from_secs(2)).await;
+    scratch.teardown().await;
+}
+
+async fn observe_bans(pool: &sqlx::PgPool) -> sqlx::postgres::PgListener {
+    let mut listener = sqlx::postgres::PgListener::connect_with(pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    listener
+}
+
+async fn assert_ban_hint(mut listener: sqlx::postgres::PgListener) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if listener.recv().await.unwrap().payload()
+                == catalyst::comms::interfaces::CONNECTED_BANS
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("committed change did not notify the connector");
+}
+
+#[tokio::test]
+async fn moderation_commit_evicts_only_the_banned_idle_wallet() {
+    let Some(scratch) = scratch_database().await else {
+        return;
+    };
+    let bans = Bans {
+        pool: scratch.pool.clone(),
+    };
+    let (port, state, jobs) = start_server(config(3600), &bans).await;
+    let wallet = PrivateKeySigner::random();
+    let other = PrivateKeySigner::random();
+    let mut ws = handshake(port, &wallet).await;
+    let mut clean = handshake(port, &other).await;
+    let listener = observe_bans(&scratch.pool).await;
+    state
+        .gatekeeper
+        .moderation
+        .create_ban(catalyst::comms::gatekeeper::moderation::store::CreateBan {
+            banned_address: Address::parse(&format!("{:#x}", wallet.address())).unwrap(),
+            banned_by: format!("{:#x}", PrivateKeySigner::random().address()),
+            reason: "test".into(),
+            banned_device_id: None,
+            custom_message: None,
+            duration_ms: None,
+        })
+        .await
+        .unwrap();
+    assert_ban_hint(listener).await;
+    assert!(matches!(
+        recv_msg(&mut ws, Duration::from_secs(6)).await,
+        Some(server_packet::Message::Kicked(_))
+    ));
+    send_heartbeat(&mut clean).await;
+    wait_for_peer(&state, &format!("{:#x}", other.address())).await;
     jobs.shutdown(Duration::from_secs(2)).await;
     scratch.teardown().await;
 }
@@ -321,21 +393,24 @@ async fn changing_the_recorded_device_evicts_an_idle_session() {
     .await
     .unwrap();
 
-    let (port, _state, jobs) = start_server(config(1), &bans).await;
+    let (port, state, jobs) = start_server(config(3600), &bans).await;
     let mut ws = handshake(port, &wallet).await;
-    // Only the device association changes after welcome. The client stays idle.
-    let updated = sqlx::query(
-        "UPDATE social.player_connections SET device_id = $2 \
-         WHERE address = $1 AND device_id = $3",
-    )
-    .bind(&addr)
-    .bind(banned_device)
-    .bind(initial_device)
-    .execute(&scratch.pool)
-    .await
-    .unwrap();
-    assert_eq!(updated.rows_affected(), 1);
+    let listener = observe_bans(&scratch.pool).await;
+    // Only the recorded device changes. Recovery is an hour away.
+    state
+        .gatekeeper
+        .moderation
+        .upsert_connection(
+            catalyst::comms::gatekeeper::moderation::store::UpsertPlayerConnection {
+                address: Address::parse(&addr).unwrap(),
+                device_id: Some(banned_device.into()),
+                ip_address: None,
+            },
+        )
+        .await
+        .unwrap();
 
+    assert_ban_hint(listener).await;
     match recv_msg(&mut ws, Duration::from_secs(6)).await {
         Some(server_packet::Message::Kicked(_)) => {}
         other => panic!("expected eviction after the recorded device changed, got {other:?}"),
@@ -712,8 +787,14 @@ async fn the_sweep_evicts_the_livekit_participant_of_a_wallet_that_never_heartbe
         state.enforcement.island_of(&addr).as_deref(),
         Some(mock.room.as_str())
     );
-    bans.ban(&addr).await;
-    state.enforcement.ban_sweep_once().await;
+    let listener = observe_bans(&scratch.pool).await;
+    catalyst::worlds::core::store::admin_block_wallet(
+        &scratch.pool,
+        &Address::parse(&addr).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_ban_hint(listener).await;
     match recv_msg(&mut ws, Duration::from_secs(3)).await {
         Some(server_packet::Message::Kicked(k)) => {
             assert_eq!(k.reason, KickedReason::KrNewSession as i32)

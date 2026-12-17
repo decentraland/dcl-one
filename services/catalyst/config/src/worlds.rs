@@ -504,7 +504,7 @@ pub struct WorldsConfig {
     #[arg(long, env = "WS_MAX_SOCKETS_PER_IP", default_value_t = 64)]
     pub ws_max_sockets_per_ip: u32,
 
-    /// Connected-wallet ban sweep cadence, ms; overlapping ticks are skipped.
+    /// Recovery delay in ms after a connected-wallet ban check. Changes wake the connector earlier.
     #[arg(
         long,
         env = "BAN_SWEEP_INTERVAL_MS",

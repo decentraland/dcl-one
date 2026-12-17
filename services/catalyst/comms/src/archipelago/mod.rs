@@ -171,7 +171,7 @@ pub async fn build_state_for_role(
     Ok(state)
 }
 
-/// Record feed metrics everywhere and sweep connected wallets on the primary.
+/// Record feed metrics everywhere and watch connected-wallet bans on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
     if state.primary {
         state.enforcement.spawn_jobs(jobs);
@@ -395,7 +395,7 @@ mod tests {
             let registered = |name: &str| report.iter().any(|job| job.name == name);
             assert!(registered("archipelago-feed"));
             assert!(registered("archipelago-metrics"));
-            assert_eq!(registered("archipelago-ban-sweep"), primary);
+            assert!(!registered("archipelago-ban-sweep"));
             assert!(!registered("archipelago-login-credits"));
 
             state.logins.credit("wallet", "challenge");

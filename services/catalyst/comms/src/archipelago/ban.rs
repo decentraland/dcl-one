@@ -43,6 +43,32 @@ impl BanChecker {
         Arc::new(Self { policy, bans })
     }
 
+    /// Only the full admission check can authorize an eviction. If one
+    /// prefilter fails, still enforce the other authority's candidates.
+    pub(super) async fn candidates(&self, wallets: Vec<String>) -> Vec<String> {
+        // Policy keys are canonical. Kick the exact registry keys, even
+        // when multiple sessions use different casing for the same wallet.
+        let keys: Vec<_> = wallets
+            .iter()
+            .map(|wallet| wallet.trim().to_ascii_lowercase())
+            .collect();
+        let mut candidates = std::collections::HashSet::new();
+        for result in [
+            self.policy.block_candidates(&keys).await,
+            self.bans.ban_candidates(&keys).await,
+        ] {
+            match result {
+                Ok(hits) => candidates.extend(hits),
+                Err(error) => tracing::warn!(%error, "connected ban lookup failed"),
+            }
+        }
+        wallets
+            .into_iter()
+            .zip(keys)
+            .filter_map(|(wallet, key)| candidates.contains(&key).then_some(wallet))
+            .collect()
+    }
+
     /// Reads the store on every call, so a ban issued on any replica refuses the next handshake.
     pub async fn is_banned(&self, address: &str) -> bool {
         Self::lookup(self.policy.as_ref(), self.bans.as_ref(), address)

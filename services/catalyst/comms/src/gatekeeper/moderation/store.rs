@@ -626,6 +626,7 @@ impl Moderation {
             )
             .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::interfaces::CONNECTED_BANS).await;
         crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(ban_from_row(row))
     }
@@ -730,20 +731,28 @@ impl Moderation {
     ) -> Result<(), sqlx::Error> {
         let ip_address = input.ip_address.filter(|s| !s.is_empty());
         let device_id = input.device_id.filter(|s| !s.is_empty());
-        sqlx::query(
+        // An ordinary token mint must not wake every connector.
+        let banned_device: bool = sqlx::query_scalar(
             "INSERT INTO social.player_connections (address, ip_address, device_id, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $4) \
              ON CONFLICT (address) DO UPDATE SET \
                ip_address = COALESCE(EXCLUDED.ip_address, social.player_connections.ip_address), \
                device_id = COALESCE(EXCLUDED.device_id, social.player_connections.device_id), \
-               updated_at = EXCLUDED.updated_at",
+               updated_at = EXCLUDED.updated_at
+             RETURNING $3::text IS NOT NULL AND EXISTS (
+               SELECT 1 FROM social.user_bans WHERE banned_device_id = $3
+                 AND lifted_at IS NULL AND (expires_at IS NULL OR expires_at > $4)
+             )",
         )
         .bind(&input.address)
         .bind(&ip_address)
         .bind(&device_id)
         .bind(now_utc())
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
+        if banned_device {
+            crate::jobs::notify(&self.pool, crate::interfaces::CONNECTED_BANS).await;
+        }
         Ok(())
     }
 }
@@ -980,6 +989,28 @@ pub struct UpsertPlayerConnection {
 
 #[async_trait::async_trait]
 impl super::BanStatus for Moderation {
+    async fn ban_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, crate::AuthorityNotEstablished> {
+        sqlx::query_scalar(
+            "WITH active AS NOT MATERIALIZED (
+                SELECT banned_address, banned_device_id FROM social.user_bans
+                WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
+             )
+             SELECT banned_address FROM active WHERE banned_address = ANY($1::text[])
+             UNION ALL
+             SELECT address FROM social.player_connections
+             WHERE address = ANY($1::text[]) AND NULLIF(device_id, '') IN
+                 (SELECT banned_device_id FROM active WHERE banned_device_id IS NOT NULL)",
+        )
+        .bind(wallets)
+        .bind(now_utc())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| crate::AuthorityNotEstablished::store_unavailable("social.user_bans", &e))
+    }
+
     async fn ban(
         &self,
         actor: &Address,
