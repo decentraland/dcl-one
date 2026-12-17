@@ -123,7 +123,6 @@
   --shop-accent: #691fa9;
   --shop-brand-violet: #a524b3;
   --shop-dcl-red: #ff2d55;
-  --shop-orange: #ff7439;
   --shop-field-border: #c6bcd7;
   --shop-field-bottom-washed: #3c1556;
   --shop-overlay: rgba(0, 0, 0, 0.4);
@@ -139,7 +138,6 @@
   /* The warm wash behind a warning or a notice in the checkout dialogs. */
   --shop-warning-wash: rgba(255, 162, 90, 0.3);
   --shop-card-line: rgba(160, 155, 168, 0.25);
-  --shop-buy-btn: linear-gradient(180.93deg, #ff7439 2.82%, #ff2d55 97.47%);
   --shop-cerise: linear-gradient(135deg, #ff2d55 0%, #c640cd 100%);
   --shop-amethyst: linear-gradient(180deg, #c640cd 0%, #691fa9 100%);
   --shop-radius-card: 12px;
@@ -328,41 +326,6 @@ html [data-site-layout]:has([data-holiday-lights]) {
   font-weight: 700;
   line-height: 1.235;
 }
-.shop-chrome .shop-overview__cta {
-  position: relative;
-  align-self: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  box-sizing: border-box;
-  width: 246px;
-  height: 52px;
-  padding: 0 16px;
-  border-radius: 12px;
-  background: var(--shop-buy-btn);
-  color: #fff;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  text-decoration: none;
-  transition: filter 0.15s ease;
-}
-.shop-chrome .shop-overview__cta::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border: 2px solid var(--shop-orange);
-  border-radius: 14px;
-  opacity: 0;
-  transition: opacity 0.15s ease;
-  pointer-events: none;
-}
-.shop-chrome .shop-overview__cta:hover { filter: brightness(1.08); }
-.shop-chrome .shop-overview__cta:hover::after { opacity: 1; }
-.shop-chrome .shop-overview__cta:active { filter: brightness(0.95); }
-
 @media (max-width: 768px) {
   .shop-chrome .shop-overview > .shop-overview__hero {
     height: auto;

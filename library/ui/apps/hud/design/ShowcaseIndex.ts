@@ -23,7 +23,7 @@ export const SHOWCASE_INDEX = [
   { name: 'GetNameButton', title: 'GetNameButton (the Get a NAME call to action, on the flare gradient)', components: ['GetNameButton'] },
   { name: 'SignIn', title: 'Sign-in: SubmitField, method buttons, CodeInput, chase spinner', components: [] },
   { name: 'LogoPattern', title: 'Logo pattern (the loading and sign-in backdrop)', components: ['LogoPattern'] },
-  { name: 'Dialogs', title: 'Dialogs (imperative popup layer — showDialog / showConfirm / showConfirmation)', components: ['PopupHost'] },
+  { name: 'Dialogs', title: 'Dialogs (imperative popup layer — showDialog / showConfirm / showConfirmation)', components: ['PopupHost', 'ExplorerDialog'] },
   { name: 'Modal', title: 'Modal (the dialog card: ModalShell, or Modal with ModalTitle and ModalActions)', components: ['Modal', 'ModalTitle', 'ModalActions', 'ModalShell'] },
   { name: 'ConfirmationDialog', title: 'ConfirmationDialog (a question with two answers: a picture with a rim and a badge, people with a mark, a line under it, a link)', components: ['ConfirmationDialog'] },
   { name: 'ControlButton', title: 'ControlButton', components: ['ControlButton'] },

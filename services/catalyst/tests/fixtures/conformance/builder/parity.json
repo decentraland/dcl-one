@@ -792,6 +792,47 @@
       "text": "POST /v1/collections/:id/validations after a curator's rejection the creator appealed: the appeal opens a pending review for a curator, so the node answers 409 {ok:false, data:{id}, error:\"A curator has yet to answer this collection's appeal: wait for their review instead of validating again\"} and records no request, as the review flow's rule that a retry is refused after a curator's decision says. Upstream reads only the newest curation, which the appeal left pending, and lets the retry run, so its validator can reject the appeal before a curator reads it.",
       "captures": [],
       "anchors": []
+    },
+    "committee-once-submitted": {
+      "text": "Reads by a committee member with no other role, and its forum replies: upstream gives the committee every collection and item, drafts included. The node gives it only those of a collection submitted for review: a draft's collection, items and item are refused with 403, a forum reply to one answers 404, and the committee's listings of collections and items leave them out, with their totals and pages. See docs/adr/2026-12-15-builder-roles-read-the-latest-state.md.",
+      "captures": [
+        "source/22-collection-committee.json",
+        "source/30-collection-items-committee.json",
+        "source/39-collections-committee-search.json",
+        "source/40-collections-committee-page.json",
+        "source/41-collections-committee-name-desc.json",
+        "source/42-collections-committee-most-relevant.json",
+        "source/43-collections-committee-last-activity.json",
+        "source/44-collections-committee-requested-at.json",
+        "source/45-collections-committee-to-review.json",
+        "source/49-collections-committee-unassigned.json",
+        "source/51-collections-committee-unpublished.json",
+        "source/112-collections-committee-third-party.json",
+        "source/113-collections-committee-review-new.json",
+        "source/114-collections-committee-sort-name-asc.json",
+        "source/115-collections-committee-sort-created-at-asc.json",
+        "source/116-collections-committee-sort-created-at-desc.json",
+        "source/117-collections-committee-sort-updated-at-asc.json",
+        "source/118-collections-committee-sort-updated-at-desc.json",
+        "source/119-collections-committee-sort-last-activity-asc.json",
+        "source/120-collections-committee-sort-requested-at-desc.json",
+        "source/128-collection-third-party-committee.json",
+        "source/143-collections-committee-registered-provider.json",
+        "source/147-collections-committee-programmatic-provider.json",
+        "source/154-item-draft-committee.json",
+        "source/188-items-committee.json",
+        "source/444-curation-post-no-topic.json"
+      ],
+      "anchors": []
+    },
+    "minter-public-view": {
+      "text": "Reads by an on-chain minter with no other role: upstream gives a minter the owner's body and every item of the collection. The node gives it the public body and the published items only. See docs/adr/2026-12-15-builder-roles-read-the-latest-state.md.",
+      "captures": [
+        "source/78-collection-minter.json",
+        "source/157-item-minted-minter.json",
+        "source/172-collection-items-published-minter.json"
+      ],
+      "anchors": []
     }
   },
   "operations": [
@@ -833,12 +874,93 @@
       "id": "api_http:GET:/v1/items",
       "owner": "items",
       "status": "reviewed",
-      "result": "The committee's list, curated third-party items included, and a stranger's refusal were compared and match. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap.",
+      "result": "The committee's list, curated third-party items included, and a stranger's refusal were compared. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap. Items of a collection never submitted for review are left out, a deliberate gap.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/188-items-committee.json",
           "scope": "GET /items signed by a committee member.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].beneficiary value",
+            "data[].blockchain_item_id value",
+            "data[].catalyst_content_hash value",
+            "data[].collection_id value",
+            "data[].content_hash value",
+            "data[].contents.model.glb extra",
+            "data[].contents.model.glb missing",
+            "data[].contents.thumbnail.png extra",
+            "data[].contents.thumbnail.png missing",
+            "data[].created_at value",
+            "data[].data.representations.length value",
+            "data[].data.tags.length value",
+            "data[].data.tags[] value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].in_catalyst value",
+            "data[].isMappingComplete extra",
+            "data[].is_approved value",
+            "data[].is_published value",
+            "data[].local_content_hash value",
+            "data[].metrics.bodies extra",
+            "data[].metrics.bodies missing",
+            "data[].metrics.entities extra",
+            "data[].metrics.entities missing",
+            "data[].metrics.materials extra",
+            "data[].metrics.materials missing",
+            "data[].metrics.meshes extra",
+            "data[].metrics.meshes missing",
+            "data[].metrics.textures extra",
+            "data[].metrics.textures missing",
+            "data[].metrics.triangles extra",
+            "data[].metrics.triangles missing",
+            "data[].name value",
+            "data[].price value",
+            "data[].rarity value",
+            "data[].total_supply value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].beneficiary value": "deliberate:committee-once-submitted",
+            "data[].blockchain_item_id value": "deliberate:committee-once-submitted",
+            "data[].catalyst_content_hash value": "deliberate:committee-once-submitted",
+            "data[].collection_id value": "deliberate:committee-once-submitted",
+            "data[].content_hash value": "deliberate:committee-once-submitted",
+            "data[].contents.model.glb extra": "deliberate:committee-once-submitted",
+            "data[].contents.model.glb missing": "deliberate:committee-once-submitted",
+            "data[].contents.thumbnail.png extra": "deliberate:committee-once-submitted",
+            "data[].contents.thumbnail.png missing": "deliberate:committee-once-submitted",
+            "data[].created_at value": "deliberate:committee-once-submitted",
+            "data[].data.representations.length value": "deliberate:committee-once-submitted",
+            "data[].data.tags.length value": "deliberate:committee-once-submitted",
+            "data[].data.tags[] value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].in_catalyst value": "deliberate:committee-once-submitted",
+            "data[].isMappingComplete extra": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].local_content_hash value": "deliberate:committee-once-submitted",
+            "data[].metrics.bodies extra": "deliberate:committee-once-submitted",
+            "data[].metrics.bodies missing": "deliberate:committee-once-submitted",
+            "data[].metrics.entities extra": "deliberate:committee-once-submitted",
+            "data[].metrics.entities missing": "deliberate:committee-once-submitted",
+            "data[].metrics.materials extra": "deliberate:committee-once-submitted",
+            "data[].metrics.materials missing": "deliberate:committee-once-submitted",
+            "data[].metrics.meshes extra": "deliberate:committee-once-submitted",
+            "data[].metrics.meshes missing": "deliberate:committee-once-submitted",
+            "data[].metrics.textures extra": "deliberate:committee-once-submitted",
+            "data[].metrics.textures missing": "deliberate:committee-once-submitted",
+            "data[].metrics.triangles extra": "deliberate:committee-once-submitted",
+            "data[].metrics.triangles missing": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].price value": "deliberate:committee-once-submitted",
+            "data[].rarity value": "deliberate:committee-once-submitted",
+            "data[].total_supply value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/189-items-stranger.json",
@@ -862,7 +984,8 @@
         "deliberate:chain-copy-lag",
         "deliberate:catalyst-is-this-node",
         "deliberate:request-budgets",
-        "deliberate:denied-signer-forbidden"
+        "deliberate:denied-signer-forbidden",
+        "deliberate:committee-once-submitted"
       ],
       "remaining_verification": "A list over the 1,000 rows the node answers."
     },
@@ -943,7 +1066,7 @@
       "id": "api_http:GET:/v1/items/:id",
       "owner": "items",
       "status": "reviewed",
-      "result": "Reads by the owner, a stranger, the committee, an on-chain manager and minter, and an admin wallet of draft, unminted, minted, approved, third-party and orphan items, and an unknown and a malformed id, were compared. Each caller is admitted or refused as upstream decides and gets upstream's body for it, the chain's values merged into a minted item and a third-party item's URN and values; the admin wallet gets the public body. The provider's manager reading a curated third-party item gets upstream's body: published, with the mapping flag of the newest curation of the collection's first curated item by id. A signer with no role reading a curated third-party item, or an uncurated one the node's content holds, gets upstream's public body; any other uncurated draft is refused, a deliberate gap. An on-chain manager of a published collection reads an unminted item in full, a deliberate gap. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap.",
+      "result": "Reads by the owner, a stranger, the committee, an on-chain manager and minter, and an admin wallet of draft, unminted, minted, approved, third-party and orphan items, and an unknown and a malformed id, were compared. The committee on a draft and the minter aside, each caller is admitted or refused as upstream decides and gets upstream's body for it, the chain's values merged into a minted item and a third-party item's URN and values; the admin wallet gets the public body. The provider's manager reading a curated third-party item gets upstream's body: published, with the mapping flag of the newest curation of the collection's first curated item by id. A signer with no role reading a curated third-party item, or an uncurated one the node's content holds, gets upstream's public body; any other uncurated draft is refused, a deliberate gap. An on-chain manager of a published collection reads an unminted item in full, a deliberate gap. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap. The committee is refused a draft's item, and a minter gets the public body, deliberate gaps.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/36-item-published-stranger.json",
@@ -978,7 +1101,68 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/154-item-draft-committee.json",
           "scope": "GET /items/{id} signed by a committee member on a draft item.",
-          "replay": []
+          "replay": [
+            "status: fixture=200 candidate=403",
+            "data.beneficiary missing",
+            "data.blockchain_item_id missing",
+            "data.catalyst_content_hash missing",
+            "data.collection_id missing",
+            "data.content_hash missing",
+            "data.contents missing",
+            "data.created_at missing",
+            "data.data missing",
+            "data.description missing",
+            "data.eth_address value",
+            "data.in_catalyst missing",
+            "data.is_approved missing",
+            "data.is_published missing",
+            "data.local_content_hash missing",
+            "data.mappings missing",
+            "data.metrics missing",
+            "data.name missing",
+            "data.price missing",
+            "data.rarity missing",
+            "data.thumbnail missing",
+            "data.total_supply missing",
+            "data.type missing",
+            "data.updated_at missing",
+            "data.urn missing",
+            "data.utility missing",
+            "data.video missing",
+            "error extra",
+            "ok value"
+          ],
+          "explained_by": {
+            "status: fixture=200 candidate=403": "deliberate:committee-once-submitted",
+            "data.beneficiary missing": "deliberate:committee-once-submitted",
+            "data.blockchain_item_id missing": "deliberate:committee-once-submitted",
+            "data.catalyst_content_hash missing": "deliberate:committee-once-submitted",
+            "data.collection_id missing": "deliberate:committee-once-submitted",
+            "data.content_hash missing": "deliberate:committee-once-submitted",
+            "data.contents missing": "deliberate:committee-once-submitted",
+            "data.created_at missing": "deliberate:committee-once-submitted",
+            "data.data missing": "deliberate:committee-once-submitted",
+            "data.description missing": "deliberate:committee-once-submitted",
+            "data.eth_address value": "deliberate:committee-once-submitted",
+            "data.in_catalyst missing": "deliberate:committee-once-submitted",
+            "data.is_approved missing": "deliberate:committee-once-submitted",
+            "data.is_published missing": "deliberate:committee-once-submitted",
+            "data.local_content_hash missing": "deliberate:committee-once-submitted",
+            "data.mappings missing": "deliberate:committee-once-submitted",
+            "data.metrics missing": "deliberate:committee-once-submitted",
+            "data.name missing": "deliberate:committee-once-submitted",
+            "data.price missing": "deliberate:committee-once-submitted",
+            "data.rarity missing": "deliberate:committee-once-submitted",
+            "data.thumbnail missing": "deliberate:committee-once-submitted",
+            "data.total_supply missing": "deliberate:committee-once-submitted",
+            "data.type missing": "deliberate:committee-once-submitted",
+            "data.updated_at missing": "deliberate:committee-once-submitted",
+            "data.urn missing": "deliberate:committee-once-submitted",
+            "data.utility missing": "deliberate:committee-once-submitted",
+            "data.video missing": "deliberate:committee-once-submitted",
+            "error extra": "deliberate:committee-once-submitted",
+            "ok value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/155-item-unminted-published-manager.json",
@@ -1054,7 +1238,12 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/157-item-minted-minter.json",
           "scope": "GET /items/{id} signed by an on-chain minter on a minted item.",
-          "replay": []
+          "replay": [
+            "data.local_content_hash missing"
+          ],
+          "explained_by": {
+            "data.local_content_hash missing": "deliberate:minter-public-view"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/158-item-minted-stranger.json",
@@ -1199,7 +1388,9 @@
         "deliberate:item-decided-by-its-collection",
         "deliberate:third-party-registry-read-window",
         "deliberate:denied-signer-forbidden",
-        "deliberate:item-read-uncurated-third-party"
+        "deliberate:item-read-uncurated-third-party",
+        "deliberate:committee-once-submitted",
+        "deliberate:minter-public-view"
       ],
       "remaining_verification": "None for the catalyst state; the bodies of items the catalyst holds were compared for a third-party item never curated, a curated one and a minted standard one."
     },
@@ -1232,7 +1423,7 @@
       "id": "api_http:GET:/v1/collections/:id/items",
       "owner": "items",
       "status": "reviewed",
-      "result": "Lists of a draft, a collection on chain and a third-party collection, by id and by contract address, paged, filtered by name, synced, status and mappingStatus, by the owner, a stranger, an on-chain manager and minter, the committee and an admin wallet, and an unknown collection with an invalid status, were compared and match except the admin wallet's refusal. A third-party collection with curated items, for the provider's manager and for a signer with no role, matches: each item published and with the mapping flag of its own newest curation, a never-curated one unpublished and left out of the public list. Its status filter lists the items whose newest curation is pending, as upstream's does. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap.",
+      "result": "Lists of a draft, a collection on chain and a third-party collection, by id and by contract address, paged, filtered by name, synced, status and mappingStatus, by the owner, a stranger, an on-chain manager and minter, the committee and an admin wallet, and an unknown collection with an invalid status, were compared and match except the admin wallet's and the committee's refusals and the minter's list. A third-party collection with curated items, for the provider's manager and for a signer with no role, matches: each item published and with the mapping flag of its own newest curation, a never-curated one unpublished and left out of the public list. Its status filter lists the items whose newest curation is pending, as upstream's does. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap. The committee is refused a draft's items, and a minter gets the published items' public bodies, deliberate gaps.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/28-collection-items-unsigned.json",
@@ -1257,7 +1448,18 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/30-collection-items-committee.json",
           "scope": "Signed GET by a committee member with no other role on a draft with no items.",
-          "replay": []
+          "replay": [
+            "status: fixture=200 candidate=403",
+            "data value",
+            "error extra",
+            "ok value"
+          ],
+          "explained_by": {
+            "status: fixture=200 candidate=403": "deliberate:committee-once-submitted",
+            "data value": "deliberate:committee-once-submitted",
+            "error extra": "deliberate:committee-once-submitted",
+            "ok value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/31-collection-items-published-stranger.json",
@@ -1297,7 +1499,14 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/172-collection-items-published-minter.json",
           "scope": "GET /collections/{id}/items signed by an on-chain minter of that collection.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].local_content_hash missing"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:minter-public-view",
+            "data[].local_content_hash missing": "deliberate:minter-public-view"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/173-collection-items-by-contract.json",
@@ -1408,7 +1617,9 @@
         "deliberate:request-budgets",
         "deliberate:third-party-registry-read-window",
         "deliberate:listing-page-past-the-last",
-        "deliberate:denied-signer-forbidden"
+        "deliberate:denied-signer-forbidden",
+        "deliberate:committee-once-submitted",
+        "deliberate:minter-public-view"
       ],
       "remaining_verification": "The synced and mappingStatus filters over items with curations."
     },
@@ -2286,7 +2497,7 @@
       "id": "api_http:GET:/v1/collections",
       "owner": "collections",
       "status": "reviewed",
-      "result": "The committee's listing with and without pagination, an empty page, every sort with a defined order, each review filter (status, repeated status, review type, assignee), the type, published, unpublished and item tag filters and their refusals; the public search unsigned, as the marketplace sends it and signed by the committee; and the refusals of a signer off the committee and of an anonymous request without a search were compared. Every one matches. Also compared: the curation page's own request (no search, published only, by relevance) and its second page, third-party only, new reviews, every other sort, an assignee, the rejected, under-review and auto-reviewing statuses, and the public search paginated, with an item tag and standard only. Every one matches, a registered provider's collection and a programmatic provider's collection on the committee's listing included. The curation page shows a third-party collection with curated items with its newest collection curation's status and activity, as upstream does. The relevance and request sorts over collections to review, under review, approved and rejected whose reviews were requested in another order than they were created match too. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap.",
+      "result": "The committee's listing with and without pagination, an empty page, every sort with a defined order, each review filter (status, repeated status, review type, assignee), the type, published, unpublished and item tag filters and their refusals; the public search unsigned, as the marketplace sends it and signed by the committee; and the refusals of a signer off the committee and of an anonymous request without a search were compared. Also compared: the curation page's own request (no search, published only, by relevance) and its second page, third-party only, new reviews, every other sort, an assignee, the rejected, under-review and auto-reviewing statuses, and the public search paginated, with an item tag and standard only. Every one matches but the drafts the committee is not shown, a registered provider's collection and a programmatic provider's collection on the committee's listing included. The curation page shows a third-party collection with curated items with its newest collection curation's status and activity, as upstream does. The relevance and request sorts over collections to review, under review, approved and rejected whose reviews were requested in another order than they were created match too. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap. A collection never submitted for review is left out of the committee's listing, a deliberate gap.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/01-collections-public-search.json",
@@ -2296,37 +2507,290 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/39-collections-committee-search.json",
           "scope": "GET /collections signed by a committee member, searching listing collections.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_approved value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].managers.length value",
+            "data[].minters.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].minters.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/40-collections-committee-page.json",
           "scope": "GET /collections signed by a committee member, paginated, first page of two.",
-          "replay": []
+          "replay": [
+            "data.pages value",
+            "data.results[].contract_address value",
+            "data.results[].id value",
+            "data.results[].is_approved value",
+            "data.results[].is_mapping_complete value",
+            "data.results[].is_published value",
+            "data.results[].item_count value",
+            "data.results[].last_activity_at value",
+            "data.results[].managers.length value",
+            "data.results[].minters.length value",
+            "data.results[].name value",
+            "data.results[].reviewed_at value",
+            "data.results[].salt value",
+            "data.results[].updated_at value",
+            "data.results[].urn value",
+            "data.total value"
+          ],
+          "explained_by": {
+            "data.pages value": "deliberate:committee-once-submitted",
+            "data.results[].contract_address value": "deliberate:committee-once-submitted",
+            "data.results[].id value": "deliberate:committee-once-submitted",
+            "data.results[].is_approved value": "deliberate:committee-once-submitted",
+            "data.results[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data.results[].is_published value": "deliberate:committee-once-submitted",
+            "data.results[].item_count value": "deliberate:committee-once-submitted",
+            "data.results[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data.results[].managers.length value": "deliberate:committee-once-submitted",
+            "data.results[].minters.length value": "deliberate:committee-once-submitted",
+            "data.results[].name value": "deliberate:committee-once-submitted",
+            "data.results[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data.results[].salt value": "deliberate:committee-once-submitted",
+            "data.results[].updated_at value": "deliberate:committee-once-submitted",
+            "data.results[].urn value": "deliberate:committee-once-submitted",
+            "data.total value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/41-collections-committee-name-desc.json",
           "scope": "GET /collections signed by a committee member, sorted by name descending.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].created_at value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_approved value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].linked_contract_address value",
+            "data[].linked_contract_network value",
+            "data[].minters.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].created_at value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].linked_contract_address value": "deliberate:committee-once-submitted",
+            "data[].linked_contract_network value": "deliberate:committee-once-submitted",
+            "data[].minters.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/42-collections-committee-most-relevant.json",
           "scope": "GET /collections signed by a committee member, sorted by relevance.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].created_at value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_approved value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].linked_contract_address value",
+            "data[].linked_contract_network value",
+            "data[].managers.length value",
+            "data[].minters.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].created_at value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].linked_contract_address value": "deliberate:committee-once-submitted",
+            "data[].linked_contract_network value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].minters.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/43-collections-committee-last-activity.json",
           "scope": "GET /collections signed by a committee member, sorted by last activity, newest first.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].created_at value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].linked_contract_address value",
+            "data[].linked_contract_network value",
+            "data[].managers.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].created_at value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].linked_contract_address value": "deliberate:committee-once-submitted",
+            "data[].linked_contract_network value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/44-collections-committee-requested-at.json",
           "scope": "GET /collections signed by a committee member, sorted by request date, oldest first.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_approved value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].managers.length value",
+            "data[].minters.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].minters.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/45-collections-committee-to-review.json",
           "scope": "GET /collections signed by a committee member, filtered to collections to review.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].created_at value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_published value",
+            "data[].last_activity_at value",
+            "data[].linked_contract_address value",
+            "data[].linked_contract_network value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].created_at value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].linked_contract_address value": "deliberate:committee-once-submitted",
+            "data[].linked_contract_network value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/46-collections-committee-statuses.json",
@@ -2346,7 +2810,42 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/49-collections-committee-unassigned.json",
           "scope": "GET /collections signed by a committee member, filtered to unassigned standard collections.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_approved value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].managers.length value",
+            "data[].minters.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].minters.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/50-collections-committee-published.json",
@@ -2356,7 +2855,30 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/51-collections-committee-unpublished.json",
           "scope": "GET /collections signed by a committee member, filtered to unpublished collections.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_published value",
+            "data[].last_activity_at value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/52-collections-committee-tag.json",
@@ -2426,47 +2948,230 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/112-collections-committee-third-party.json",
           "scope": "GET /collections signed by a committee member, filtered to third-party collections.",
-          "replay": []
+          "replay": [
+            "data.length value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/113-collections-committee-review-new.json",
           "scope": "GET /collections signed by a committee member, filtered to reviews of new collections.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].managers.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/114-collections-committee-sort-name-asc.json",
           "scope": "GET /collections signed by a committee member, standard collections sorted by NAME_ASC.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].managers.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/115-collections-committee-sort-created-at-asc.json",
           "scope": "GET /collections signed by a committee member, standard collections sorted by CREATED_AT_ASC.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_approved value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].managers.length value",
+            "data[].minters.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].minters.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/116-collections-committee-sort-created-at-desc.json",
           "scope": "GET /collections signed by a committee member, standard collections sorted by CREATED_AT_DESC.",
-          "replay": []
+          "replay": [
+            "data.length value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/117-collections-committee-sort-updated-at-asc.json",
           "scope": "GET /collections signed by a committee member, standard collections sorted by UPDATED_AT_ASC.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_approved value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].managers.length value",
+            "data[].minters.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].minters.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/118-collections-committee-sort-updated-at-desc.json",
           "scope": "GET /collections signed by a committee member, standard collections sorted by UPDATED_AT_DESC.",
-          "replay": []
+          "replay": [
+            "data.length value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/119-collections-committee-sort-last-activity-asc.json",
           "scope": "GET /collections signed by a committee member, standard collections sorted by LAST_ACTIVITY_ASC.",
-          "replay": []
+          "replay": [
+            "data.length value",
+            "data[].contract_address value",
+            "data[].eth_address value",
+            "data[].id value",
+            "data[].is_approved value",
+            "data[].is_mapping_complete value",
+            "data[].is_published value",
+            "data[].item_count value",
+            "data[].last_activity_at value",
+            "data[].managers.length value",
+            "data[].minters.length value",
+            "data[].name value",
+            "data[].reviewed_at value",
+            "data[].salt value",
+            "data[].updated_at value",
+            "data[].urn value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted",
+            "data[].contract_address value": "deliberate:committee-once-submitted",
+            "data[].eth_address value": "deliberate:committee-once-submitted",
+            "data[].id value": "deliberate:committee-once-submitted",
+            "data[].is_approved value": "deliberate:committee-once-submitted",
+            "data[].is_mapping_complete value": "deliberate:committee-once-submitted",
+            "data[].is_published value": "deliberate:committee-once-submitted",
+            "data[].item_count value": "deliberate:committee-once-submitted",
+            "data[].last_activity_at value": "deliberate:committee-once-submitted",
+            "data[].managers.length value": "deliberate:committee-once-submitted",
+            "data[].minters.length value": "deliberate:committee-once-submitted",
+            "data[].name value": "deliberate:committee-once-submitted",
+            "data[].reviewed_at value": "deliberate:committee-once-submitted",
+            "data[].salt value": "deliberate:committee-once-submitted",
+            "data[].updated_at value": "deliberate:committee-once-submitted",
+            "data[].urn value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/120-collections-committee-sort-requested-at-desc.json",
           "scope": "GET /collections signed by a committee member, standard collections sorted by REQUESTED_AT_DESC.",
-          "replay": []
+          "replay": [
+            "data.length value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/121-collections-committee-assignee.json",
@@ -2496,12 +3201,22 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/143-collections-committee-registered-provider.json",
           "scope": "GET /collections signed by a committee member, searching collections of a provider the registry lists.",
-          "replay": []
+          "replay": [
+            "data.length value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/147-collections-committee-programmatic-provider.json",
           "scope": "GET /collections signed by a committee member, searching collections of a programmatic provider.",
-          "replay": []
+          "replay": [
+            "data.length value"
+          ],
+          "explained_by": {
+            "data.length value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/builder/src/tests/review_flow.rs",
@@ -2548,7 +3263,8 @@
         "deliberate:listing-page-past-the-last",
         "deliberate:published-filter-splits",
         "deliberate:third-party-registry-read-window",
-        "deliberate:denied-signer-forbidden"
+        "deliberate:denied-signer-forbidden",
+        "deliberate:committee-once-submitted"
       ],
       "remaining_verification": "None for the cases its captures cover."
     },
@@ -2859,7 +3575,7 @@
       "id": "api_http:GET:/v1/collections/:id",
       "owner": "collections",
       "status": "reviewed",
-      "result": "The full body for the owner of a draft, of a published unapproved and of a published approved collection, for a committee member of a draft and of a published collection, for an on-chain manager and an on-chain minter, and for the provider's manager of a third-party collection; the public detail for a signer without a role on a published unapproved and approved collection; the refusals of a stranger on a draft and on a third-party collection, an unsigned request, each signature defect, a missing id and a malformed id were compared. Every one matches but the signature cases. Also compared: the chain creator and the stored owner of a transferred collection, a committee member on a third-party draft, an ADMIN_ADDRESSES wallet on a collection on chain, a wallet named as manager only in a draft's body, and a second registry manager of a provider. Also compared: the manager of a programmatic provider reading its collection, and an id query parameter naming another collection (upstream answers that one; the node the path's: a deliberate gap). Also compared: a collection of an unapproved provider read by a wallet both the registry and the virtual third party list, and by a registry manager the virtual third party doesn't list. Also compared: a third-party collection with curated items, published with the dates of its first curated item's newest curation, for the provider's manager and as the public detail for a signer with no role; a collection on chain with a forum post, the forum fields in its owner's body and left out of the public detail; a published third-party collection carries the forum topic its publish opened, which upstream's has not, a deliberate gap. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap.",
+      "result": "The full body for the owner of a draft, of a published unapproved and of a published approved collection, for a committee member of a draft and of a published collection, for an on-chain manager and an on-chain minter, and for the provider's manager of a third-party collection; the public detail for a signer without a role on a published unapproved and approved collection; the refusals of a stranger on a draft and on a third-party collection, an unsigned request, each signature defect, a missing id and a malformed id were compared. Every one matches but the signature cases, the committee on a draft and the minter. Also compared: the chain creator and the stored owner of a transferred collection, a committee member on a third-party draft, an ADMIN_ADDRESSES wallet on a collection on chain, a wallet named as manager only in a draft's body, and a second registry manager of a provider. Also compared: the manager of a programmatic provider reading its collection, and an id query parameter naming another collection (upstream answers that one; the node the path's: a deliberate gap). Also compared: a collection of an unapproved provider read by a wallet both the registry and the virtual third party list, and by a registry manager the virtual third party doesn't list. Also compared: a third-party collection with curated items, published with the dates of its first curated item's newest curation, for the provider's manager and as the public detail for a signer with no role; a collection on chain with a forum post, the forum fields in its owner's body and left out of the public detail; a published third-party collection carries the forum topic its publish opened, which upstream's has not, a deliberate gap. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap. The committee is refused a draft, and a minter gets the public detail, deliberate gaps.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/02-collection-owner.json",
@@ -3081,7 +3797,54 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/22-collection-committee.json",
           "scope": "Signed GET by a committee member with no other role on a draft; the node reads the same committee from its committee index, seeded from seed.json.",
-          "replay": []
+          "replay": [
+            "status: fixture=200 candidate=403",
+            "data.contract_address missing",
+            "data.created_at missing",
+            "data.eth_address value",
+            "data.forum_id missing",
+            "data.forum_link missing",
+            "data.is_approved missing",
+            "data.is_mapping_complete missing",
+            "data.is_published missing",
+            "data.item_count missing",
+            "data.linked_contract_address missing",
+            "data.linked_contract_network missing",
+            "data.lock missing",
+            "data.managers missing",
+            "data.minters missing",
+            "data.name missing",
+            "data.reviewed_at missing",
+            "data.salt missing",
+            "data.updated_at missing",
+            "data.urn missing",
+            "error extra",
+            "ok value"
+          ],
+          "explained_by": {
+            "status: fixture=200 candidate=403": "deliberate:committee-once-submitted",
+            "data.contract_address missing": "deliberate:committee-once-submitted",
+            "data.created_at missing": "deliberate:committee-once-submitted",
+            "data.eth_address value": "deliberate:committee-once-submitted",
+            "data.forum_id missing": "deliberate:committee-once-submitted",
+            "data.forum_link missing": "deliberate:committee-once-submitted",
+            "data.is_approved missing": "deliberate:committee-once-submitted",
+            "data.is_mapping_complete missing": "deliberate:committee-once-submitted",
+            "data.is_published missing": "deliberate:committee-once-submitted",
+            "data.item_count missing": "deliberate:committee-once-submitted",
+            "data.linked_contract_address missing": "deliberate:committee-once-submitted",
+            "data.linked_contract_network missing": "deliberate:committee-once-submitted",
+            "data.lock missing": "deliberate:committee-once-submitted",
+            "data.managers missing": "deliberate:committee-once-submitted",
+            "data.minters missing": "deliberate:committee-once-submitted",
+            "data.name missing": "deliberate:committee-once-submitted",
+            "data.reviewed_at missing": "deliberate:committee-once-submitted",
+            "data.salt missing": "deliberate:committee-once-submitted",
+            "data.updated_at missing": "deliberate:committee-once-submitted",
+            "data.urn missing": "deliberate:committee-once-submitted",
+            "error extra": "deliberate:committee-once-submitted",
+            "ok value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/23-collection-published-stranger.json",
@@ -3096,7 +3859,18 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/78-collection-minter.json",
           "scope": "GET /collections/{id} signed by an on-chain minter of an approved collection.",
-          "replay": []
+          "replay": [
+            "data.forum_id missing",
+            "data.forum_link missing",
+            "data.lock missing",
+            "data.salt missing"
+          ],
+          "explained_by": {
+            "data.forum_id missing": "deliberate:minter-public-view",
+            "data.forum_link missing": "deliberate:minter-public-view",
+            "data.lock missing": "deliberate:minter-public-view",
+            "data.salt missing": "deliberate:minter-public-view"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/79-collection-published-committee.json",
@@ -3168,7 +3942,56 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/128-collection-third-party-committee.json",
           "scope": "GET /collections/{id} signed by a committee member who holds no other role on a third-party draft.",
-          "replay": []
+          "replay": [
+            "status: fixture=200 candidate=403",
+            "data.contract_address missing",
+            "data.created_at missing",
+            "data.eth_address value",
+            "data.forum_id missing",
+            "data.forum_link missing",
+            "data.is_approved missing",
+            "data.is_mapping_complete missing",
+            "data.is_programmatic missing",
+            "data.is_published missing",
+            "data.item_count missing",
+            "data.linked_contract_address missing",
+            "data.linked_contract_network missing",
+            "data.lock missing",
+            "data.managers missing",
+            "data.minters missing",
+            "data.name missing",
+            "data.reviewed_at missing",
+            "data.salt missing",
+            "data.updated_at missing",
+            "data.urn missing",
+            "error extra",
+            "ok value"
+          ],
+          "explained_by": {
+            "status: fixture=200 candidate=403": "deliberate:committee-once-submitted",
+            "data.contract_address missing": "deliberate:committee-once-submitted",
+            "data.created_at missing": "deliberate:committee-once-submitted",
+            "data.eth_address value": "deliberate:committee-once-submitted",
+            "data.forum_id missing": "deliberate:committee-once-submitted",
+            "data.forum_link missing": "deliberate:committee-once-submitted",
+            "data.is_approved missing": "deliberate:committee-once-submitted",
+            "data.is_mapping_complete missing": "deliberate:committee-once-submitted",
+            "data.is_programmatic missing": "deliberate:committee-once-submitted",
+            "data.is_published missing": "deliberate:committee-once-submitted",
+            "data.item_count missing": "deliberate:committee-once-submitted",
+            "data.linked_contract_address missing": "deliberate:committee-once-submitted",
+            "data.linked_contract_network missing": "deliberate:committee-once-submitted",
+            "data.lock missing": "deliberate:committee-once-submitted",
+            "data.managers missing": "deliberate:committee-once-submitted",
+            "data.minters missing": "deliberate:committee-once-submitted",
+            "data.name missing": "deliberate:committee-once-submitted",
+            "data.reviewed_at missing": "deliberate:committee-once-submitted",
+            "data.salt missing": "deliberate:committee-once-submitted",
+            "data.updated_at missing": "deliberate:committee-once-submitted",
+            "data.urn missing": "deliberate:committee-once-submitted",
+            "error extra": "deliberate:committee-once-submitted",
+            "ok value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/129-collection-admin.json",
@@ -3311,7 +4134,9 @@
         "deliberate:query-never-overrides",
         "deliberate:third-party-registry-read-window",
         "deliberate:third-party-publish-forum-after-commit",
-        "deliberate:denied-signer-forbidden"
+        "deliberate:denied-signer-forbidden",
+        "deliberate:committee-once-submitted",
+        "deliberate:minter-public-view"
       ],
       "remaining_verification": "A collection whose first curated item by id is not the one curated last."
     },
@@ -5057,7 +5882,7 @@
       "id": "api_http:POST:/v1/collections/:id/curation/post",
       "owner": "forum",
       "status": "reviewed",
-      "result": "Committee replies use the collection's stored first-post id to read its forum topic and ignore a client topic_id. Assignment, unassignment, anonymous, non-committee, missing-collection, missing-topic and raw-length cases were compared, including the forum calls. Group mentions carry the stated deliberate difference. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap.",
+      "result": "Committee replies use the collection's stored first-post id to read its forum topic and ignore a client topic_id. Assignment, unassignment, anonymous, non-committee, missing-collection, missing-topic and raw-length cases were compared, including the forum calls. Group mentions carry the stated deliberate difference. A signed wallet refused for lack of a role gets 403 where upstream answers 401, a deliberate gap. A reply on a collection never submitted for review is refused as not found, a deliberate gap.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/441-curation-post-unsigned.json",
@@ -5087,7 +5912,14 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/444-curation-post-no-topic.json",
           "scope": "POST /collections/{id}/curation/post signed by a committee member, a collection without a forum post.",
-          "replay": []
+          "replay": [
+            "status: fixture=409 candidate=404",
+            "error value"
+          ],
+          "explained_by": {
+            "status: fixture=409 candidate=404": "deliberate:committee-once-submitted",
+            "error value": "deliberate:committee-once-submitted"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/445-curation-post-empty.json",
@@ -5130,7 +5962,8 @@
         "deliberate:forum-reply-fields",
         "deliberate:unauthenticated-message",
         "deliberate:create-writes-switch",
-        "deliberate:denied-signer-forbidden"
+        "deliberate:denied-signer-forbidden",
+        "deliberate:committee-once-submitted"
       ],
       "remaining_verification": "Production forum capability and API credentials remain unverified. Concurrent claims, accepted-but-lost responses, bounded replies, and upstream failures are covered by node tests rather than captures."
     },

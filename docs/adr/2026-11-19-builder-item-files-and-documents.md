@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-19
 - Amended by: [Preview read grants](2026-12-08-builder-preview-read-grants.md) (a grant reads a collection's files for its signer without a signature)
+  and [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
 
 ## Context
 
@@ -130,8 +131,9 @@ The builder answers items as `github.com/decentraland/builder-server` at
   `named_by`, the wallet whose save wrote that name. A save keeps the writer
   of a file and hash it re-sends, and of a hash the item already named
   under another file name; only a hash the item didn't name takes the
-  saving signer. A name counts only while its writer holds an upload record
-  for its hash. An item's `video` is a name too: `builder.items.video_named_by`
+  saving signer. An upload to the item passes a name whose wallet holds no
+  record for the hash to the uploader. A name counts only while its wallet
+  holds an upload record for its hash. An item's `video` is a name too: `builder.items.video_named_by`
   keeps the wallet whose save wrote it (kept while the value is, else the
   writer of the item's own entry for that hash, else the saving signer), so a
   published smart wearable's kept video stays readable after a re-save
@@ -179,10 +181,10 @@ The builder answers items as `github.com/decentraland/builder-server` at
   third-party item once it has an item curation. A signed request also reads a
   file its signer holds an upload record for, and a file that an item the
   signer owns, or a third-party item whose collection the signer manages,
-  names in a name that counts. On-chain roles, the committee and other
-  wallets read what an unsigned request reads. A preview grant reads, at its
-  own route, what its signer could read with a signature, within one
-  collection ([preview read grants](2026-12-08-builder-preview-read-grants.md)).
+  names in a name that counts. On-chain managers, the committee and other
+  wallets read what an unsigned request reads; a collection with on-chain managers is
+  published. A preview grant reads, at its own route, the files of one
+  collection by its signer's role on it ([preview read grants](2026-12-08-builder-preview-read-grants.md)).
   `access::read_file` (`services/catalyst/builder/src/access.rs`) decides;
   the table `tests/item_files.rs` holds it.
 - **A public list of names opens nothing more.** `GET

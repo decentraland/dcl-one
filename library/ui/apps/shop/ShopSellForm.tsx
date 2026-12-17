@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { typedManaProblem } from '../../../shop/model/money'
 import { Button } from '../../components/Button/Button'
 import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
 import { Modal } from '../../components/Modal/Modal'
@@ -24,10 +25,6 @@ type SellFormProps = {
   matchesPrice: (value: string) => boolean
   onCancel: () => void
   onList: () => void
-}
-
-function priceInput(value: string) {
-  return value.replace(/[^\d.]/g, '')
 }
 
 export function ShopSellForm(props: SellFormProps) {
@@ -61,8 +58,11 @@ export function ShopSellForm(props: SellFormProps) {
             disabled={props.busy}
             leadingIcon={<ShopManaMark size={16} network={props.network} />}
             value={props.price}
-            onChange={(e) => props.onPrice(priceInput(e.target.value))}
-            error={props.price && !props.amount ? 'Enter a positive MANA amount.' : undefined}
+            onChange={(e) => props.onPrice(e.target.value)}
+            error={
+              typedManaProblem(props.price) ??
+              (props.price && !props.amount ? 'Enter a positive MANA amount.' : undefined)
+            }
             description="Resales are paid in MANA, and the MANA goes to your wallet. Buyers cannot pay for a resale with Credits."
           />
           <InputWebCreatorTools
@@ -141,7 +141,8 @@ export function ShopSellForm(props: SellFormProps) {
             inputMode="decimal"
             value={confirmation}
             placeholder={props.amount}
-            onChange={(e) => setConfirmation(priceInput(e.target.value))}
+            error={typedManaProblem(confirmation)}
+            onChange={(e) => setConfirmation(e.target.value)}
           />
         </Modal>
       )}
