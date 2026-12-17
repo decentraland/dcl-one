@@ -120,7 +120,10 @@ pub async fn deploy_scene_with(
     completion: Option<&PartialCompletion<'_>>,
 ) -> Result<Deployed, ApiError> {
     let mut conn = pool.acquire().await?;
-    deploy_scene_with_on(&mut conn, storage, deployment, completion).await
+    let deployed = deploy_scene_with_on(&mut conn, storage, deployment, completion).await?;
+    drop(conn);
+    crate::jobs::shared_cache::hint(pool, "world-index-reload");
+    Ok(deployed)
 }
 
 pub async fn deploy_scene_with_on(
@@ -145,7 +148,7 @@ pub async fn deploy_scene_with_on(
     } = deployment;
     let mut s = scene_settings_from_entity(entity);
     if let Some(hash) = s.thumbnail_hash.take() {
-        s.thumbnail_hash = storable_thumbnail_hash(storage, &hash).await;
+        s.thumbnail_hash = storable_thumbnail_hash_on(conn, storage, &hash).await?;
     }
     let parcels = parcels.canonical();
 
@@ -534,6 +537,7 @@ async fn delete_scenes_locked(
         crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     }
     tx.commit().await?;
+    crate::jobs::shared_cache::hint(pool, "world-index-reload");
     Ok(affected)
 }
 

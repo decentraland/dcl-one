@@ -64,7 +64,7 @@ export function parcelCard(position: string, row?: CatalogueRow | null): Destina
 }
 
 /** The page head for a card: every title reads `{title} | Decentraland`. */
-export function destinationMeta(card: DestinationCard, options: { url?: string; jsonLd?: readonly object[] } = {}): MetaDescriptor[] {
+export function destinationMeta(card: DestinationCard, options: { url?: string; canonicalUrl?: string; jsonLd?: readonly object[] } = {}): MetaDescriptor[] {
   return socialMeta({ title: `${card.title} | ${SITE_NAME}`, description: card.description, image: card.image, ...options });
 }
 

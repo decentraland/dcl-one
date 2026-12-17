@@ -18,8 +18,21 @@ export interface UiState {
   uiDesignerTool: UIDesignerTool;
   uiDesignerSnapEnabled: boolean;
   sceneRunIntent: boolean;
+  /** True from Run until Stop: a frozen scene that has started is paused, not stopped. */
+  scenePreviewStarted: boolean;
+  /** Runs started from the stopped state in this editor session. */
+  scenePreviewRuns: number;
   assetExplorerActive: boolean;
+  /** A file a publish leaves out (`.dclignore`) that was just put in the scene, scene-relative. */
+  unpublishedAssetNotice: string | null;
+  /**
+   * The Local Assets folder in view and the tree folders open, kept while another tab is shown.
+   * The editor's state starts over when a project opens, so a project always opens on `assets`.
+   */
+  localAssetsView: LocalAssetsView | null;
 }
+
+export type LocalAssetsView = { folder: string; open: string[] };
 
 export const initialState: UiState = {
   hiddenComponents: {},
@@ -35,7 +48,11 @@ export const initialState: UiState = {
   uiDesignerTool: UIDesignerTool.FREE,
   uiDesignerSnapEnabled: true,
   sceneRunIntent: false,
+  scenePreviewStarted: false,
+  scenePreviewRuns: 0,
   assetExplorerActive: false,
+  unpublishedAssetNotice: null,
+  localAssetsView: null,
 };
 
 export const appState = createSlice({
@@ -95,9 +112,23 @@ export const appState = createSlice({
     },
     setSceneRunIntent: (state, { payload }: PayloadAction<{ running: boolean }>) => {
       state.sceneRunIntent = payload.running;
+      if (payload.running && !state.scenePreviewStarted) {
+        state.scenePreviewStarted = true;
+        state.scenePreviewRuns += 1;
+      }
+    },
+    stopScenePreview: state => {
+      state.sceneRunIntent = false;
+      state.scenePreviewStarted = false;
     },
     setAssetExplorerActive: (state, { payload }: PayloadAction<{ active: boolean }>) => {
       state.assetExplorerActive = payload.active;
+    },
+    setUnpublishedAssetNotice: (state, { payload }: PayloadAction<{ path: string | null }>) => {
+      state.unpublishedAssetNotice = payload.path;
+    },
+    setLocalAssetsView: (state, { payload }: PayloadAction<LocalAssetsView>) => {
+      state.localAssetsView = payload;
     },
   },
 });
@@ -117,7 +148,10 @@ export const {
   setUIDesignerTool,
   setUIDesignerSnap,
   setSceneRunIntent,
+  stopScenePreview,
   setAssetExplorerActive,
+  setUnpublishedAssetNotice,
+  setLocalAssetsView,
 } = appState.actions;
 
 // Selectors
@@ -139,7 +173,13 @@ export const getUIDesignerTool = (state: RootState): UIDesignerTool => state.ui.
 export const getUIDesignerSnapEnabled = (state: RootState): boolean =>
   state.ui.uiDesignerSnapEnabled;
 export const getSceneRunIntent = (state: RootState): boolean => state.ui.sceneRunIntent;
+export const isScenePreviewStarted = (state: RootState): boolean => state.ui.scenePreviewStarted;
+export const getScenePreviewRuns = (state: RootState): number => state.ui.scenePreviewRuns;
 export const isAssetExplorerActive = (state: RootState): boolean => state.ui.assetExplorerActive;
+export const getUnpublishedAssetNotice = (state: RootState): string | null =>
+  state.ui.unpublishedAssetNotice;
+export const getLocalAssetsView = (state: RootState): LocalAssetsView | null =>
+  state.ui.localAssetsView;
 
 // Reducer
 export default appState.reducer;

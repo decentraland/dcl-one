@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, collections::VecDeque, rc::Rc, time::Duration};
 
 use bevy::{log::debug, platform::time::Instant};
-use common::rpc::{RpcCall, RpcResultSender, RpcStreamReceiver, RpcStreamSender};
+use common::rpc::{PeerMessage, RpcCall, RpcResultSender, RpcStreamReceiver, RpcStreamSender};
 use dcl_component::proto_components::kernel::apis::VideoTracksActiveStreamsResponse;
 use serde::Serialize;
 
@@ -64,7 +64,7 @@ pub struct SceneTopics {
     queued_bytes: usize,
     rate_windows: HashMap<String, (u32, Instant)>,
     prune_rate_windows_at: usize,
-    inbox: Option<RpcStreamReceiver<(String, Vec<u8>)>>,
+    inbox: Option<RpcStreamReceiver<PeerMessage>>,
 }
 
 impl SceneTopics {
@@ -200,7 +200,11 @@ pub fn drain_topic_inbox(state: &mut impl State) {
         received.push(message);
     }
     let (mut messages, mut bytes) = (0u64, 0u64);
-    for (sender, payload) in received {
+    for PeerMessage {
+        sender,
+        data: payload,
+    } in received
+    {
         bytes += payload.len() as u64;
         messages += 1;
         topics.receive(sender, &payload);
@@ -248,7 +252,8 @@ pub async fn op_comms_unsubscribe_topic(
 }
 
 /// Never fails: an invalid or over-limit publish is dropped. A publish that passes its topic's
-/// limits also spends the per-tick budget the message bus sends share.
+/// limits also spends the per-tick budget the message bus sends share; past that budget, or with
+/// the tick's RPC queue full, it is counted in `comms_msgs_dropped`.
 pub async fn op_comms_publish_data(
     state: Rc<RefCell<impl State>>,
     topic: Option<String>,
@@ -262,19 +267,20 @@ pub async fn op_comms_publish_data(
     else {
         return;
     };
-    if !crate::comms::try_spend_budget(&mut *state) {
+    let bytes = framed.len() as u64;
+    let queued = !state.borrow::<RpcCalls>().is_full()
+        && crate::comms::try_spend_budget(&mut *state)
+        && state
+            .borrow_mut::<RpcCalls>()
+            .push(RpcCall::PublishSceneTopic { data: framed })
+            .is_ok();
+    if !queued {
+        crate::comms::count_dropped(&mut *state);
         return;
     }
-    let bytes = framed.len() as u64;
-    if state
-        .borrow_mut::<RpcCalls>()
-        .push(RpcCall::PublishSceneTopic { data: framed })
-        .is_ok()
-    {
-        let counters = state.borrow_mut::<SceneResourceCounters>();
-        counters.comms_msgs_out += 1;
-        counters.comms_bytes_out += bytes - 1;
-    }
+    let counters = state.borrow_mut::<SceneResourceCounters>();
+    counters.comms_msgs_out += 1;
+    counters.comms_bytes_out += bytes - 1;
 }
 
 pub async fn op_comms_consume_messages(
@@ -330,7 +336,7 @@ mod tests {
 
     fn take_calls(
         state: &Rc<RefCell<TestState>>,
-    ) -> (Vec<Vec<u8>>, Option<RpcStreamSender<(String, Vec<u8>)>>) {
+    ) -> (Vec<Vec<u8>>, Option<RpcStreamSender<PeerMessage>>) {
         let calls = std::mem::take(&mut **state.borrow_mut().borrow_mut::<RpcCalls>());
         let mut published = Vec::new();
         let mut inbox = None;
@@ -375,7 +381,7 @@ mod tests {
         let (_, inbox) = take_calls(&state);
         let inbox = inbox.expect("first subscribe asks the engine for topic messages");
         inbox
-            .send(("0xabcd".to_owned(), wire("t", b"hello")))
+            .send(PeerMessage::new("0xabcd", wire("t", b"hello")))
             .unwrap();
         assert_eq!(consume(&state, "t"), vec![msg("0xabcd", "hello")]);
     }
@@ -389,7 +395,7 @@ mod tests {
         let (_, inbox) = take_calls(&state);
         inbox
             .unwrap()
-            .send(("0x1".to_owned(), wire("t", b"x")))
+            .send(PeerMessage::new("0x1", wire("t", b"x")))
             .unwrap();
         assert_eq!(consume(&state, "t").len(), 1);
         assert_eq!(consume(&state, "t"), vec![]);
@@ -401,9 +407,13 @@ mod tests {
         subscribe(&state, "a");
         let (_, inbox) = take_calls(&state);
         let inbox = inbox.unwrap();
-        inbox.send(("0x1".to_owned(), wire("b", b"early"))).unwrap();
+        inbox
+            .send(PeerMessage::new("0x1", wire("b", b"early")))
+            .unwrap();
         subscribe(&state, "b");
-        inbox.send(("0x1".to_owned(), wire("b", b"late"))).unwrap();
+        inbox
+            .send(PeerMessage::new("0x1", wire("b", b"late")))
+            .unwrap();
         assert_eq!(consume(&state, "b"), vec![msg("0x1", "late")]);
         assert_eq!(consume(&state, "a"), vec![]);
     }
@@ -414,7 +424,9 @@ mod tests {
         subscribe(&state, "t");
         let (_, inbox) = take_calls(&state);
         let inbox = inbox.unwrap();
-        inbox.send(("0x1".to_owned(), wire("t", b"one"))).unwrap();
+        inbox
+            .send(PeerMessage::new("0x1", wire("t", b"one")))
+            .unwrap();
         block_on(op_comms_unsubscribe_topic(
             state.clone(),
             Some("t".to_owned()),
@@ -422,7 +434,9 @@ mod tests {
         .unwrap();
         subscribe(&state, "t");
         assert_eq!(consume(&state, "t"), vec![]);
-        inbox.send(("0x1".to_owned(), wire("t", b"two"))).unwrap();
+        inbox
+            .send(PeerMessage::new("0x1", wire("t", b"two")))
+            .unwrap();
         assert_eq!(consume(&state, "t"), vec![msg("0x1", "two")]);
         assert!(take_calls(&state).1.is_none(), "one inbox per scene");
     }
@@ -434,7 +448,7 @@ mod tests {
         let (_, inbox) = take_calls(&state);
         inbox
             .unwrap()
-            .send(("0x1".to_owned(), wire("t", b"kept")))
+            .send(PeerMessage::new("0x1", wire("t", b"kept")))
             .unwrap();
         subscribe(&state, "t");
         assert_eq!(consume(&state, "t"), vec![msg("0x1", "kept")]);
@@ -453,6 +467,40 @@ mod tests {
         }
         publish(&state, "t", "x");
         assert_eq!(take_calls(&state).0.len(), 1);
+    }
+
+    #[test]
+    fn a_topic_publish_past_the_send_budget_is_counted_as_dropped() {
+        let state = state();
+        state.borrow_mut().put(crate::comms::CommsSendBudget {
+            sent: crate::comms::MAX_SEND_MESSAGES_PER_TICK,
+        });
+        publish(&state, "t", "x");
+        assert!(take_calls(&state).0.is_empty());
+        let state = state.borrow();
+        let counters = state.borrow::<SceneResourceCounters>();
+        assert_eq!(counters.comms_msgs_dropped, 1);
+        assert_eq!(counters.comms_msgs_out, 0);
+    }
+
+    #[test]
+    fn a_topic_publish_on_a_full_rpc_queue_is_counted_as_dropped_and_spends_no_budget() {
+        let state = state();
+        {
+            let mut state = state.borrow_mut();
+            let calls = state.borrow_mut::<RpcCalls>();
+            while !calls.is_full() {
+                calls
+                    .push(RpcCall::PublishSceneTopic { data: vec![] })
+                    .unwrap();
+            }
+        }
+        publish(&state, "t", "x");
+        let state = state.borrow();
+        assert!(!state.has::<crate::comms::CommsSendBudget>());
+        let counters = state.borrow::<SceneResourceCounters>();
+        assert_eq!(counters.comms_msgs_dropped, 1);
+        assert_eq!(counters.comms_msgs_out, 0);
     }
 
     #[test]

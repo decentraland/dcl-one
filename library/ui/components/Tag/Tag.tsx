@@ -14,7 +14,8 @@ import styles from './Tag.module.css'
  * Status: `live`, `online`, `streaming`, `listening`, `voiceStream`, `featured`. Location:
  * `location` (coordinates or a World's name). Community: `public`, `private` and `role` (owner,
  * moderator). `realm`. Age rating: `teen`, `adult`, `restricted`. `category`: a post's category as a
- * coloured pill.
+ * coloured pill. `item`: Figma's item-category-tag, a 26px translucent pill in capitals with the caller's 16px `icon`
+ * (a LAND's kind and network).
  */
 export type TagVariant =
   | 'live'
@@ -32,6 +33,8 @@ export type TagVariant =
   | 'adult'
   | 'restricted'
   | 'category'
+  | 'label'
+  | 'item'
 
 /**
  * A `category` pill's colour. `updates`, `communities` and `about` are Figma's `category-tag` colours; `ruby`,
@@ -40,7 +43,11 @@ export type TagVariant =
 export type TagTone = 'updates' | 'communities' | 'about' | 'ruby' | 'violet' | 'orange'
 
 type TagCommon = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
-  appearance?: 'emphasized'
+  /**
+   * `emphasized` is the brand fill in capitals. `overlay` is a 32px pill of 40% black under white body/sm text, for a
+   * tag set over a map or a picture (the LAND preview's coordinates).
+   */
+  appearance?: 'emphasized' | 'overlay'
   /**
    * The text. `live`, `listening`, `voiceStream`, `featured`, `public`, `private` and the age
    * ratings have an English default; pass the localized word. `location`, `role`, `realm` and
@@ -65,8 +72,55 @@ export type TagProps = TagCommon &
          * `lg` is not in Figma: 31px high, 16px bold capitals.
          */
         size?: 'md' | 'lg'
+        container?: never
+        emphasis?: never
+        icon?: never
+        viewport?: never
       }
-    | { variant: Exclude<TagVariant, 'category'>; tone?: never; size?: never }
+    | {
+        /** Figma's generic `tag` (3742:28456): a short status or value, such as a purchase's "Processing". */
+        variant: 'label'
+        /** The surface: `light` (white at 10%, the default), `dark` (black at 40%) or `none`. */
+        container?: 'none' | 'light' | 'dark'
+        /** `primary` (the default): semibold primary text. `secondary`: regular secondary text. */
+        emphasis?: 'primary' | 'secondary'
+        /** Figma's icon on: a decorative mark before the text, 18px (16px below 1024px), in the text's colour. */
+        icon?: ReactNode
+        tone?: never
+        size?: never
+        viewport?: never
+      }
+    | {
+        variant: 'item'
+        /** The mark before the text, decorative: 16px on desktop, 14px on mobile. */
+        icon?: ReactNode
+        /** Figma's viewport: `desktop` 26px (the default), `mobile` 24px; `responsive` is the mobile tag below 768px or on a coarse pointer. */
+        viewport?: 'desktop' | 'mobile' | 'responsive'
+        tone?: never
+        size?: never
+        container?: never
+        emphasis?: never
+      }
+    | {
+        /** Figma's `community-type` (9803:3828): who can see something, with a lock or a globe before the word. */
+        variant: 'public' | 'private'
+        /** `md` (default) is Figma's: 12px text and a 10px mark. `lg` is not in Figma: 16px text and a 14px mark, beside a page title. */
+        size?: 'md' | 'lg'
+        tone?: never
+        container?: never
+        emphasis?: never
+        icon?: never
+        viewport?: never
+      }
+    | {
+        variant: Exclude<TagVariant, 'category' | 'label' | 'item' | 'public' | 'private'>
+        tone?: never
+        size?: never
+        container?: never
+        emphasis?: never
+        icon?: never
+        viewport?: never
+      }
   )
 
 const DEFAULT_TEXT: Partial<Record<TagVariant, string>> = {
@@ -125,7 +179,7 @@ function ListeningMark() {
   )
 }
 
-function mark(variant: TagVariant): ReactNode {
+function mark(variant: TagVariant, large = false): ReactNode {
   switch (variant) {
     case 'live':
       return <GeneralLive className={styles.icon} size={18} {...hidden} />
@@ -146,9 +200,9 @@ function mark(variant: TagVariant): ReactNode {
     case 'location':
       return <GeneralMapPin className={styles.icon} size={14} {...hidden} />
     case 'public':
-      return <GeneralPublic className={styles.icon} size={10} {...hidden} />
+      return <GeneralPublic className={styles.icon} size={large ? 14 : 10} {...hidden} />
     case 'private':
-      return <GeneralPrivate className={styles.icon} size={10} {...hidden} />
+      return <GeneralPrivate className={styles.icon} size={large ? 14 : 10} {...hidden} />
     default:
       return null
   }
@@ -167,6 +221,10 @@ export function Tag({
   countLabel,
   tone,
   size,
+  container,
+  emphasis,
+  icon,
+  viewport,
   className,
   ...rest
 }: TagProps) {
@@ -185,8 +243,11 @@ export function Tag({
       data-variant={variant}
       data-appearance={appearance}
       {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
+      {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
+      {...(variant === 'item' ? { 'data-viewport': viewport ?? 'desktop' } : null)}
+      {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
     >
-      {mark(variant)}
+      {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}
       {WITH_COUNT.has(variant) && count != null ? (
         <span className={styles.count}>

@@ -79,13 +79,35 @@ impl<'a> Rpc<'a> {
 
     /// The whole envelope of one call (`result` or `error` left to the caller).
     pub async fn envelope(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.envelope_with_status(method, params)
+            .await
+            .map(|(_, v)| v)
+    }
+
+    /// Preserve both the status and a usable RPC envelope. A range refusal can
+    /// carry a hint on HTTP 400, while a gateway can throttle with HTTP 429.
+    pub async fn envelope_with_status(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(u16, Value), RpcError> {
         let (status, bytes) = self.post(&request(1, method, params), false).await?;
-        parse_envelope(status, &bytes)
+        Ok((status, parse_envelope(status, &bytes)?))
     }
 
     /// The `result` of one call.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         result_of(self.envelope(method, params).await?)
+    }
+
+    /// The `result` of one call, `None` when the envelope carries neither
+    /// `result` nor `error` ([`explicit_result_of`]).
+    pub async fn call_result(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>, RpcError> {
+        explicit_result_of(self.envelope(method, params).await?)
     }
 
     /// A call whose HTTP status must be successful, even when the body is
@@ -172,6 +194,23 @@ mod tests {
             "an unknown transaction is a null result, not a failure"
         );
         assert_eq!(result_of(json!({"jsonrpc": "2.0"})).unwrap(), Value::Null);
+        assert_eq!(
+            explicit_result_of(json!({"result": null})).unwrap(),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            explicit_result_of(json!({"result": "0x89"})).unwrap(),
+            Some(json!("0x89"))
+        );
+        assert_eq!(
+            explicit_result_of(json!({"jsonrpc": "2.0"})).unwrap(),
+            None,
+            "an envelope with neither result nor error answers nothing"
+        );
+        assert!(matches!(
+            explicit_result_of(json!({"result": null, "error": {"code": 3}})),
+            Err(RpcError::Response { code: 3, .. })
+        ));
         assert_eq!(hex_of(json!("0x1")).unwrap(), "0x1");
         assert!(matches!(hex_of(json!(7)), Err(RpcError::Malformed(_))));
         assert!(matches!(hex_of(Value::Null), Err(RpcError::Malformed(_))));

@@ -5,11 +5,14 @@ vi.mock("../client", async (original) => ({
   ...(await original<typeof import("../client")>()),
   getJSON: vi.fn(),
   signedGetJSON: vi.fn(),
+  getJSONWithState: vi.fn(),
+  signedGetJSONWithState: vi.fn(),
 }));
 vi.mock("../schema-drift", () => ({ reportSchemaDrift: vi.fn() }));
 
 import type { AuthIdentity } from "../../auth/types";
-import { CatalystError, getJSON, signedGetJSON } from "../client";
+import { CatalystError, getJSONWithState as getJSON, signedGetJSONWithState as signedGetJSON } from "../client";
+const read = <T,>(body: T) => ({ body, population: null });
 import type { DestinationSchema } from "../generated-schemas/places";
 import { fetchFavoritePlaces, fetchProfilePlaces, placeLocation } from "./profile-places";
 
@@ -34,11 +37,11 @@ describe("fetchProfilePlaces", () => {
     let result: Awaited<ReturnType<typeof fetchProfilePlaces>>;
 
     beforeEach(() => {
-      vi.mocked(getJSON).mockResolvedValueOnce({
+      vi.mocked(getJSON).mockResolvedValueOnce(read({
         ok: true,
         total: 2,
         data: [row(), row({ id: "abcdcl.dcl.eth", kind: "world", world: true, world_name: "abcdcl.dcl.eth", base_position: "0,0" })],
-      });
+      }));
     });
 
     describe("and a limit is given", () => {
@@ -86,11 +89,11 @@ describe("fetchProfilePlaces", () => {
 
   describe("when images are not http(s) and owners are missing", () => {
     beforeEach(() => {
-      vi.mocked(getJSON).mockResolvedValueOnce({
+      vi.mocked(getJSON).mockResolvedValueOnce(read({
         ok: true,
         total: 2,
         data: [row({ image: "javascript:alert(1)", owner: null }), row({ id: "b", image: null, owner: "  " })],
-      });
+      }));
     });
 
     it("should drop the images and the owners", async () => {
@@ -101,7 +104,7 @@ describe("fetchProfilePlaces", () => {
 
   describe("when the wallet owns nothing", () => {
     beforeEach(() => {
-      vi.mocked(getJSON).mockResolvedValueOnce({ ok: true, total: 0, data: [] });
+      vi.mocked(getJSON).mockResolvedValueOnce(read({ ok: true, total: 0, data: [] }));
     });
 
     it("should return an empty list", async () => {
@@ -121,7 +124,7 @@ describe("fetchProfilePlaces", () => {
 
   describe("when the body is not a destinations envelope", () => {
     beforeEach(() => {
-      vi.mocked(getJSON).mockResolvedValueOnce({ data: "nope" });
+      vi.mocked(getJSON).mockResolvedValueOnce(read({ data: "nope" }));
     });
 
     it("should fail", async () => {
@@ -146,7 +149,7 @@ describe("fetchFavoritePlaces", () => {
     let result: Awaited<ReturnType<typeof fetchFavoritePlaces>>;
 
     beforeEach(async () => {
-      vi.mocked(signedGetJSON).mockResolvedValueOnce({ ok: true, total: 1, data: [row({ owner: "0x1111111111111111111111111111111111111111" })] });
+      vi.mocked(signedGetJSON).mockResolvedValueOnce(read({ ok: true, total: 1, data: [row({ owner: "0x1111111111111111111111111111111111111111" })] }));
       result = await fetchFavoritePlaces(identity);
     });
 

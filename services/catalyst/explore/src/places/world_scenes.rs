@@ -8,7 +8,9 @@ use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method};
 use sqlx::Row;
 
-use super::rows::{place_columns, row_to_place, viewer_columns, world_thumbnail_key};
+use super::rows::{
+    INTERACTIONS_JOIN, place_columns, row_to_place, viewer_columns, world_thumbnail_key,
+};
 use super::{PlaceRow, PlacesComponent};
 use crate::SharedState;
 use crate::shared::errors::{ApiDataTotal, ApiError};
@@ -17,7 +19,8 @@ use crate::shared::errors::{ApiDataTotal, ApiError};
 // sanitizers. $3 is the configured public content URL, not scene input.
 // Parent visibility always wins over a scene-specific moderation override.
 const PARENT_VISIBILITY: &str = "NOT EXISTS (SELECT 1 FROM explore.place_indexed parent LEFT JOIN explore.place_moderation pm ON pm.place_id = parent.id WHERE parent.world AND lower(parent.world_name) = w.name AND (parent.disabled OR COALESCE(pm.disabled, false) OR NOT COALESCE(NULLIF(parent.raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true)))";
-const PARENT_PRESENT_OR_INCOMPLETE: &str = "(NOT EXISTS (SELECT 1 FROM explore.mirror_state WHERE mirror = 'worlds' AND last_complete_pass_at IS NOT NULL) OR EXISTS (SELECT 1 FROM explore.place_indexed parent WHERE parent.world AND lower(parent.world_name) = w.name))";
+const PARENT_LISTED: &str = "EXISTS (SELECT 1 FROM explore.place_indexed parent WHERE parent.world AND lower(parent.world_name) = w.name)";
+const NO_COMPLETED_WORLDS_PASS: &str = "NOT EXISTS (SELECT 1 FROM explore.mirror_state WHERE mirror = 'worlds' AND last_complete_pass_at IS NOT NULL)";
 
 pub(super) fn scene_row(row: sqlx::postgres::PgRow, places: &PlacesComponent) -> Option<PlaceRow> {
     let thumbnail_hash: Option<String> = row.get("world_thumbnail_hash");
@@ -67,13 +70,27 @@ fn typed_scene_rows(rows: &str) -> String {
 }
 
 impl PlacesComponent {
+    /// Copied content is discoverable only with a parent catalogue row.
+    /// An explicitly configured follower keeps its pre-first-pass behavior.
+    fn copied_world_parent_sql(&self) -> String {
+        if self.worlds_mirror_configured {
+            format!("({PARENT_LISTED} OR {NO_COMPLETED_WORLDS_PASS})")
+        } else {
+            PARENT_LISTED.to_owned()
+        }
+    }
+
+    /// A scene takes its world's highlight and its world's operator
+    /// `highlighted_image` unless its own overlays decide them: its own image,
+    /// or its own clear (`null`), wins over the world's.
     fn scene_rows_sql(&self, content_index: usize) -> String {
         let binding = super::scene_identity::BOUND_WORLD_SCENE_FROM;
         let local = super::scene_identity::LOCAL_WORLD_SCENE;
         let valid_parcels = VALID_PARCELS;
         let parent_visibility = PARENT_VISIBILITY;
+        let copied_world_parent = self.copied_world_parent_sql();
         let content_parameter = format!("${content_index}");
-        let mut sql = format!(
+        format!(
             r#"
     SELECT p.identity::text AS id, p.identity AS place_identity,
            COALESCE(s.entity #>> '{{metadata,scene,base}}', '') AS base_position,
@@ -98,37 +115,57 @@ impl PlacesComponent {
                'is_private', w.access_type <> 'unrestricted', 'show_in_places', w.show_in_places,
                'single_player', w.single_player, 'skybox_time', w.skybox_time,
                'settings_version', w.settings_version
-           ) || COALESCE(r.overlay, '{{}}'::jsonb) AS raw
+           ) || CASE WHEN wr.overlay ? 'highlighted_image'
+                     THEN jsonb_build_object('highlighted_image', wr.overlay->'highlighted_image')
+                     ELSE '{{}}'::jsonb END
+             || COALESCE(r.overlay, '{{}}'::jsonb) AS raw
     {binding}
     LEFT JOIN explore.place_moderation m ON m.place_id = p.identity::text
     LEFT JOIN explore.place_moderation wm ON wm.place_id = w.name
     LEFT JOIN explore.place_ranking r ON r.place_id = p.identity::text
+    LEFT JOIN explore.place_ranking wr ON wr.place_id = w.name
     WHERE {valid_parcels}
       AND w.blocked_since IS NULL AND w.show_in_places
       AND NOT COALESCE(m.disabled, false) AND NOT COALESCE(wm.disabled, false)
       AND {parent_visibility}
+      AND ({local} OR {copied_world_parent})
 "#
-        );
-        if self.worlds_mirror_configured {
-            sql.push_str(&format!(" AND ({local} OR {PARENT_PRESENT_OR_INCOMPLETE})"));
-        }
-        sql
+        )
     }
 
     /// Candidate keys are selected before joining deployments and validating
     /// parcels. UUID probes use the identity primary key; favorites use the
-    /// signed viewer's membership keys, never all active scene identities.
+    /// signed viewer's membership keys. Named place lookups use the world
+    /// key before applying the scene and parent visibility checks.
     pub(super) fn scene_list_source(
         &self,
         f: &super::PlaceListFilters,
         scenes: &[String],
     ) -> super::ListSource {
         use super::query::Bind;
-        if f.only_worlds || (!f.viewer_favorites_only && scenes.is_empty()) {
+        let named = f.places_table && !f.names.is_empty();
+        if f.only_worlds || (!named && !f.viewer_favorites_only && scenes.is_empty()) {
             return super::ListSource::catalogue();
         }
         let mut binds = vec![Bind::Text(self.content_public_url.clone())];
         let mut predicates = Vec::new();
+        let mut catalogue = String::new();
+        if named {
+            binds.push(Bind::TextArray(
+                f.names.iter().map(|name| name.to_lowercase()).collect(),
+            ));
+            predicates.push(format!("p.world_name = ANY(${})", binds.len()));
+            // Restrict both legs before materializing the catalogue. An active
+            // binding owns discovery even if visibility suppresses its scene.
+            catalogue = format!(
+                " AND lower(world_name) = ANY(${}) AND NOT EXISTS (
+                    SELECT 1 FROM explore.world_scene_place active_scene
+                    WHERE active_scene.active
+                      AND active_scene.world_name = lower(place_indexed.world_name)
+                 )",
+                binds.len()
+            );
+        }
         if !scenes.is_empty() {
             binds.push(Bind::UuidArray(
                 scenes
@@ -154,7 +191,7 @@ impl PlacesComponent {
         let shadowed = super::scene_identity::is_scene_id_sql("explore.place_indexed.id");
         super::ListSource {
             prefix: format!(
-                "WITH scene_catalogue AS (SELECT {columns}, false AS canonical_scene FROM explore.place_indexed WHERE NOT {shadowed} UNION ALL SELECT {columns}, true AS canonical_scene FROM ({rows}) scene_rows WHERE true {local}) "
+                "WITH scene_catalogue AS (SELECT {columns}, false AS canonical_scene FROM explore.place_indexed WHERE NOT {shadowed}{catalogue} UNION ALL SELECT {columns}, true AS canonical_scene FROM ({rows}) scene_rows WHERE true {local}) "
             ),
             relation: "scene_catalogue AS place_indexed",
             scene_projection: true,
@@ -225,7 +262,7 @@ impl PlacesComponent {
             .collect();
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE place_identity = ANY($1){}",
+            "SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE place_identity = ANY($1){}",
             place_columns(),
             viewer_columns(2),
             if local_only { " AND local" } else { "" }
@@ -255,7 +292,7 @@ impl PlacesComponent {
         // so a concurrent retirement cannot cause a fallback to upstream.
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "WITH scene AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE place_identity = $1) \
+            "WITH scene AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE place_identity = $1) \
              SELECT scene.*, p.identity::text AS canonical_id FROM explore.world_scene_place p \
              LEFT JOIN scene ON scene.id = p.identity::text WHERE p.identity = $1",
             place_columns(),
@@ -275,13 +312,9 @@ impl PlacesComponent {
 
     pub(crate) async fn require_discoverable_world(&self, world: &str) -> Result<(), ApiError> {
         let world = world.trim().to_lowercase();
-        let parent = if self.worlds_mirror_configured {
-            format!("AND (w.mirror_source IS NULL OR {PARENT_PRESENT_OR_INCOMPLETE})")
-        } else {
-            String::new()
-        };
+        let copied_world_parent = self.copied_world_parent_sql();
         let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM worlds.worlds w LEFT JOIN explore.place_moderation m ON m.place_id = w.name WHERE w.name = $1 AND w.blocked_since IS NULL AND w.show_in_places AND NOT COALESCE(m.disabled, false) AND {PARENT_VISIBILITY} {parent})"
+            "SELECT EXISTS (SELECT 1 FROM worlds.worlds w LEFT JOIN explore.place_moderation m ON m.place_id = w.name WHERE w.name = $1 AND w.blocked_since IS NULL AND w.show_in_places AND NOT COALESCE(m.disabled, false) AND {PARENT_VISIBILITY} AND (w.mirror_source IS NULL OR {copied_world_parent}))"
         ))).bind(&world).fetch_one(&self.pool).await?;
         if exists {
             Ok(())
@@ -303,7 +336,7 @@ impl PlacesComponent {
         self.require_discoverable_world(&world).await?;
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "WITH visible AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE world_name = $1{}), \
+            "WITH visible AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE world_name = $1{}), \
              page AS (SELECT * FROM visible ORDER BY deployed_at DESC NULLS LAST, id LIMIT $4 OFFSET $5) \
              SELECT page.*, totals.total FROM (SELECT count(*)::bigint AS total FROM visible) totals \
              LEFT JOIN page ON true ORDER BY deployed_at DESC NULLS LAST, id",
@@ -348,7 +381,7 @@ pub async fn get_world_scene_places(
         }
     };
     let viewer = state.viewer(&headers, method.as_str(), uri.path()).await;
-    let (places, total) = state
+    let (mut places, total) = state
         .places
         .world_scene_places(
             &world,
@@ -357,6 +390,9 @@ pub async fn get_world_scene_places(
             get("offset", 0)?,
         )
         .await?;
+    // Each scene answers the players on its parcels inside its world, `null`
+    // while the population is unknown.
+    super::live::fill_user_counts_or_null(&mut places, &state.live.headcount());
     Ok(Json(ApiDataTotal::ok(places, total)))
 }
 
@@ -519,6 +555,48 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{page}");
         assert_eq!(page["total"], 2);
         assert_eq!(page["data"].as_array().unwrap().len(), 1);
+        // The place list exposes the same identities as the scenes endpoint.
+        // A legacy scene with a different identity must not count twice.
+        let legacy = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)")
+            .bind(&legacy)
+            .bind(json!({"world": true, "world_name": world, "positions": ["0,0"]}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let named = format!("/api/places?names={}", world.to_uppercase());
+        let (status, scenes) = get(&app, &named).await;
+        assert_eq!(status, StatusCode::OK, "{scenes}");
+        assert_eq!(scenes["total"], 2, "{scenes}");
+        for id in [&first, &second] {
+            assert!(
+                scenes["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["id"] == id.as_str())
+            );
+        }
+        let (_, by_name) = get(&app, &format!("{named}&positions=99,99")).await;
+        assert_eq!(by_name["total"], 2);
+        let (_, offset) = get(&app, &format!("{named}&offset=3")).await;
+        assert_eq!(offset["total"], 2);
+        assert_eq!(offset["data"], json!([]));
+        sqlx::query("DELETE FROM explore.place WHERE id = $1")
+            .bind(&legacy)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // No population is attached: the headcount is unknown, `null` and never 0.
+        assert!(page["data"][0]["user_count"].is_null(), "{page}");
+        // Attached and empty: the scenes are known to hold nobody.
+        state
+            .live
+            .set_population(Arc::new(crate::places::live::tests::Fixed(
+                crate::places::live::Headcount::known(Arc::default()),
+            )));
+        let (_, empty) = get(&app, &format!("/api/worlds/{world}/scenes?limit=1")).await;
+        assert_eq!(empty["data"][0]["user_count"], 0, "{empty}");
         for spelling in [world.to_uppercase(), world.replacen('p', "%70", 1)] {
             assert_eq!(
                 get(&app, &format!("/api/worlds/{spelling}/scenes")).await.0,
@@ -734,6 +812,22 @@ mod tests {
                 .base_position,
             "0,1"
         );
+        let isolated = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings {
+                worlds_upstream: None,
+                ..state.settings.clone()
+            },
+            None,
+        ));
+        let isolated_app = crate::router(isolated.clone());
+        let mirrored_scenes_path = format!("/api/worlds/{mirrored}/scenes");
+        let mirrored_place_path = format!("/api/places/{mirrored_id}");
+        // Fresh nodes without the catalogue follower deny copied worlds that
+        // have no eligible parent listing, even before any pass has run.
+        for path in [&mirrored_scenes_path, &mirrored_place_path] {
+            assert_eq!(get(&isolated_app, path).await.0, StatusCode::NOT_FOUND);
+        }
         sqlx::query("INSERT INTO explore.place (id,base_position,raw) VALUES ('upstream-only','0,0','{\"positions\":[\"0,0\"]}')").execute(&pool).await.unwrap();
         for (ids, expected) in [
             (json!(["upstream-only"]), 0),
@@ -771,6 +865,9 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        let (status, hidden) = get(&app, &format!("/api/places?names={mirrored}")).await;
+        assert_eq!(status, StatusCode::OK, "{hidden}");
+        assert_eq!(hidden["total"], 0);
         let (_, hidden_status) = signed(
             &app,
             "POST",
@@ -841,8 +938,8 @@ mod tests {
                 .0,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        // Parent absence only becomes authoritative after a configured Worlds
-        // catalogue completes. Standalone discovery and local scenes remain.
+        // Parent absence becomes authoritative after a Worlds catalogue
+        // completes. Local deployments remain discoverable.
         sqlx::query("INSERT INTO explore.mirror_state (mirror, source_url, last_complete_pass_at) VALUES ('worlds', 'https://places.example', now())")
             .execute(&pool).await.unwrap();
         let complete_app = crate::router(Arc::new(crate::ExploreState::new(
@@ -893,14 +990,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let standalone =
-            super::super::PlacesComponent::new(pool.clone(), "https://content.example", None);
         assert!(
-            standalone
+            isolated
+                .places
                 .find_by_id_for(&mirrored_id, None)
                 .await
                 .unwrap()
-                .is_some()
+                .is_none()
+        );
+        assert_eq!(
+            get(&isolated_app, &mirrored_scenes_path).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&isolated_app, &format!("/api/worlds/{world}/scenes"))
+                .await
+                .0,
+            StatusCode::OK
         );
         assert!(
             state
@@ -910,10 +1016,6 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        sqlx::query("DELETE FROM explore.mirror_state")
-            .execute(&pool)
-            .await
-            .unwrap();
         sqlx::query("UPDATE worlds.world_scenes SET mirror_source = NULL WHERE world_name = $1")
             .bind(&world)
             .execute(&pool)
@@ -927,6 +1029,13 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        let (status, restored) = get(&isolated_app, &mirrored_scenes_path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(restored["data"][0]["id"], mirrored_id);
+        assert_eq!(
+            get(&isolated_app, &mirrored_place_path).await.0,
+            StatusCode::OK
+        );
         super::super::moderation::apply(
             &pool,
             super::super::moderation::Target::World(&mirrored),
@@ -957,6 +1066,10 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            get(&isolated_app, &mirrored_scenes_path).await.0,
+            StatusCode::OK
+        );
         sqlx::query("UPDATE explore.place SET raw = raw || '{\"show_in_places\": false}'::jsonb WHERE id = $1")
             .bind(&upstream_world_id).execute(&pool).await.unwrap();
         assert!(
@@ -967,6 +1080,14 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert_eq!(
+            get(&isolated_app, &mirrored_scenes_path).await.0,
+            StatusCode::NOT_FOUND
+        );
+        sqlx::query("DELETE FROM explore.mirror_state")
+            .execute(&pool)
+            .await
+            .unwrap();
         // Even an upstream row with the UUID cannot shadow or revive a place.
         sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '99,99', 'Unrelated upstream', '{}')")
             .bind(&first).execute(&pool).await.unwrap();
@@ -1102,6 +1223,15 @@ mod tests {
                 },
             ),
             (
+                "named-world",
+                super::super::PlaceListFilters {
+                    names: vec!["profile-1.dcl.eth".into()],
+                    places_table: true,
+                    limit: 100,
+                    ..Default::default()
+                },
+            ),
+            (
                 "ten-favorites",
                 super::super::PlaceListFilters {
                     viewer: Some("0xprofile".into()),
@@ -1130,7 +1260,13 @@ mod tests {
                 if let Some(viewer) = &filters.viewer {
                     query = query.bind(viewer);
                 }
-                let row = query.fetch_one(&pool).await.unwrap();
+                let (limit, offset) = super::super::page_bounds(&filters);
+                let row = query
+                    .bind(limit)
+                    .bind(offset)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
                 let plan: Value = sqlx::Row::get(&row, 0);
                 fn deployment_work(node: &Value) -> f64 {
                     let own = if node["Relation Name"] == "world_scenes" {
@@ -1145,7 +1281,11 @@ mod tests {
                         .map(|children| children.iter().map(deployment_work).sum::<f64>())
                         .unwrap_or(0.0)
                 }
-                let bound = if label == "one-scene" { 1.0 } else { 10.0 };
+                let bound = match label {
+                    "one-scene" => 1.0,
+                    "named-world" => 100.0,
+                    _ => 10.0,
+                };
                 assert!(
                     deployment_work(&plan[0]["Plan"]) <= bound,
                     "{label} must only inspect candidate deployments: {plan}"

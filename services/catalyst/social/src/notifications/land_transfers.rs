@@ -18,7 +18,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::store::{NewNotification, insert_notifications};
+use super::store::{NewNotification, insert_notifications_without_wake};
 use crate::identity::Address;
 
 pub const KIND: &str = "land_transfer_received";
@@ -34,6 +34,9 @@ pub fn notification_id(block_number: i64, log_index: i32) -> Uuid {
 
 #[derive(sqlx::FromRow)]
 struct Registries {
+    network: String,
+    rewrites: i64,
+    has_cursor: bool,
     land_registry: String,
     estate_registry: String,
     folded_block: i64,
@@ -80,11 +83,35 @@ fn metadata(row: &TransferRow, parcel: bool) -> serde_json::Value {
     })
 }
 
+impl Registries {
+    // Validate after writing the page, just before commit. A rewind or a
+    // registry change invalidates our work. Do not hold up a publication
+    // while resolving recipients or writing Social rows.
+    async fn still_published(&self, conn: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+        Ok(sqlx::query(
+            "SELECT 1 FROM land_authz.index_cursor
+             WHERE network = $1 AND land_registry = $2 AND estate_registry = $3
+               AND rewrites = $4 AND folded_block >= $5
+             FOR SHARE SKIP LOCKED",
+        )
+        .bind(&self.network)
+        .bind(&self.land_registry)
+        .bind(&self.estate_registry)
+        .bind(self.rewrites)
+        .bind(self.folded_block)
+        .fetch_optional(conn)
+        .await?
+        .is_some())
+    }
+}
+
 /// One pass: every published transfer after the cursor, a page at a time.
 /// Returns the notifications inserted.
 pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
     let registries: Option<Registries> = sqlx::query_as(
-        "SELECT land_registry, estate_registry, folded_block FROM land_authz.index_cursor \
+        "SELECT network, rewrites, land_registry, estate_registry, folded_block, \
+                EXISTS (SELECT 1 FROM social.land_transfer_cursor WHERE id = 1) AS has_cursor \
+         FROM land_authz.index_cursor \
          WHERE folded_block IS NOT NULL ORDER BY network LIMIT 1",
     )
     .fetch_optional(pool)
@@ -92,17 +119,26 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
     let Some(registries) = registries else {
         return Ok(0);
     };
-    sqlx::query(
-        "INSERT INTO social.land_transfer_cursor (id, block_number, log_index) \
-         SELECT 1, coalesce(max(block_number), 0), coalesce((array_agg(log_index ORDER BY block_number DESC, log_index DESC))[1], -1) \
-         FROM (SELECT block_number, log_index FROM land_authz.authz_event \
-               WHERE kind = 'transfer' AND block_number <= $1 \
-               ORDER BY block_number DESC, log_index DESC LIMIT 1) latest \
-         ON CONFLICT (id) DO NOTHING",
-    )
-    .bind(registries.folded_block)
-    .execute(pool)
-    .await?;
+    if !registries.has_cursor {
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO social.land_transfer_cursor (id, block_number, log_index)
+             SELECT 1, coalesce(max(block_number), 0), coalesce(max(log_index), -1)
+             FROM (SELECT block_number, log_index FROM land_authz.authz_event
+                   WHERE kind = 'transfer' AND block_number <= $1
+                   ORDER BY block_number DESC, log_index DESC LIMIT 1) latest
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(registries.folded_block)
+        .execute(&mut *tx)
+        .await?;
+        if registries.still_published(&mut tx).await? {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        return Ok(0);
+    }
     let mut emitted = 0;
     loop {
         let mut txn = pool.begin().await?;
@@ -151,13 +187,18 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
             .collect();
         // With their delivery rows, in the cursor's transaction; a replayed
         // page's ids conflict and insert nothing.
-        emitted += insert_notifications(&mut *txn, &batch).await?;
+        let inserted = insert_notifications_without_wake(&mut *txn, &batch).await?;
         sqlx::query("UPDATE social.land_transfer_cursor SET block_number = $1, log_index = $2, updated_at = timezone('UTC', now()) WHERE id = 1")
             .bind(last_block)
             .bind(last_log)
             .execute(&mut *txn)
             .await?;
+        if !registries.still_published(&mut txn).await? {
+            txn.rollback().await?;
+            break;
+        }
         txn.commit().await?;
+        emitted += inserted;
         if rows.len() < crate::casts::page(PAGE_SIZE) {
             break;
         }
@@ -166,9 +207,10 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
 }
 
 pub fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "land-transfer-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(POLL_SECS))
+            .with_wake(crate::shared::notifications::wake::LAND)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {
@@ -188,6 +230,26 @@ pub fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn wait_for_land_pass(jobs: &crate::jobs::Jobs, after: u64) -> u64 {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let reports = jobs.report();
+                if reports.iter().any(|job| {
+                    job.name == "job-wakes" && job.progress.as_deref() == Some("listening")
+                }) && let Some(job) = reports
+                    .iter()
+                    .find(|job| job.name == "notification-dispatch" && job.passes > after)
+                {
+                    assert_eq!(job.last_error, None);
+                    return job.passes;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the LAND worker should wake before its one-minute timer")
+    }
 
     #[test]
     fn transfer_id_is_stable_and_unique_per_event() {
@@ -281,6 +343,23 @@ mod tests {
         )
         .await;
         event(base + 9, 0, land, parcel_token, wallet.clone()).await;
+        // A concurrent rewrite holds the publication row. The page is
+        // rolled back without waiting for the indexer or moving the cursor.
+        let mut rewrite = pool.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE land_authz.index_cursor SET rewrites = rewrites + 1, folded_block = NULL",
+        )
+        .execute(&mut *rewrite)
+        .await
+        .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), run_once(&pool))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        rewrite.rollback().await.unwrap();
         assert_eq!(run_once(&pool).await.unwrap(), 2);
         assert_eq!(run_once(&pool).await.unwrap(), 0, "nothing twice");
         let rows: Vec<(serde_json::Value,)> =
@@ -335,6 +414,65 @@ mod tests {
             (base + 3, 0),
             "the cursor stops at the published block"
         );
+        // A later publication with no hint is recovered by a timer pass.
+        // More than one page in a single block exercises the log cursor.
+        sqlx::query(
+            "INSERT INTO land_authz.authz_event
+                (block_number,log_index,block_time,token_address,kind,token_id,account)
+             SELECT $1,i,1700000001,$2,'transfer',i,$3 FROM generate_series(1,200) i",
+        )
+        .bind(base + 9)
+        .bind(estate)
+        .bind(&wallet)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE land_authz.index_cursor SET last_block=$1, folded_block=$1")
+            .bind(base + 9)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(run_once(&pool).await.unwrap(), 201);
+        assert_eq!(run_once(&pool).await.unwrap(), 0);
+
+        // Drive the registered worker through PostgreSQL. An early signal
+        // cannot make an unpublished transfer eligible.
+        let jobs = crate::jobs::Jobs::with_leases(
+            pool.clone(),
+            crate::jobs::LeaseSettings {
+                namespace: format!("land-{}", Uuid::new_v4()),
+                ..Default::default()
+            },
+        )
+        .with_first_pass_now(true);
+        spawn(pool.clone(), &jobs);
+        jobs.start_notification_dispatcher();
+        let initial = wait_for_land_pass(&jobs, 0).await;
+        event(base + 10, 0, estate, "43", wallet.clone()).await;
+        let count = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM social.notifications WHERE id=$1 AND address=$2 AND type=$3",
+            )
+            .bind(notification_id(base + 10, 0))
+            .bind(&wallet)
+            .bind(KIND)
+            .fetch_one(&pool)
+        };
+        crate::jobs::notify(&pool, crate::shared::notifications::wake::LAND).await;
+        let early = wait_for_land_pass(&jobs, initial).await;
+        assert_eq!(count().await.unwrap(), 0);
+        sqlx::query("UPDATE land_authz.index_cursor SET last_block=$1, folded_block=$1")
+            .bind(base + 10)
+            .execute(&pool)
+            .await
+            .unwrap();
+        crate::jobs::notify(&pool, crate::shared::notifications::wake::LAND).await;
+        let published = wait_for_land_pass(&jobs, early).await;
+        assert_eq!(count().await.unwrap(), 1);
+        crate::jobs::notify(&pool, crate::shared::notifications::wake::LAND).await;
+        wait_for_land_pass(&jobs, published).await;
+        assert_eq!(count().await.unwrap(), 1);
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         pool.close().await;
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE \"{name}\" WITH (FORCE)"

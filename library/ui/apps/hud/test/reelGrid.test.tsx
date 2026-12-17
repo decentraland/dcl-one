@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { anchoredMenuPosition } from '../design'
-import { ReelGrid, buildReelRows, type ReelGridLayout } from '../features/gallery/ReelGrid'
+import { ReelGrid, buildReelRows, reelPickLabel, type ReelGridLayout } from '../features/gallery/ReelGrid'
 import { reelFileName, shareToXUrl } from '../features/gallery/reelActions'
 import { serviceUrl } from '@hud-host'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
@@ -15,8 +15,7 @@ const LAYOUT: ReelGridLayout = {
   paddingTop: 30,
   paddingBottom: 30,
   paddingLeft: 30,
-  monthSpacing: 20,
-  optionButtonHeight: 41
+  monthSpacing: 20
 }
 const FEB = '1707000000'
 const JAN = '1704600000'
@@ -79,10 +78,73 @@ describe('ReelGrid virtualization', () => {
   })
 })
 
+describe('the tiles, the edge fade and the menu width', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it("draws each thumbnail as the HUD's tile, in the grid and in selection mode", () => {
+    // The photo frame is the element that reports its image as loading.
+    const tiles = '[aria-busy][data-appearance="hud"]'
+    const view = render(<ReelGrid photos={reel(2)} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
+    expect(view.container.querySelectorAll(tiles)).toHaveLength(2)
+    view.rerender(<ReelGrid photos={reel(2)} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle: vi.fn() }} />)
+    expect(view.container.querySelectorAll(tiles)).toHaveLength(2)
+  })
+
+  it('fades the scroller at its edges only where the layout asks for it', () => {
+    const view = render(<ReelGrid photos={reel(2)} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').style.getPropertyValue('--edge-fade')).toBe('')
+    view.rerender(<ReelGrid photos={reel(2)} layout={{ ...LAYOUT, edgeFade: 50 }} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').style.getPropertyValue('--edge-fade')).toBe('50px')
+  })
+
+  it('marks the scroller as faded only with an edge fade', () => {
+    const view = render(<ReelGrid photos={reel(2)} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).not.toContain('fade')
+    view.rerender(<ReelGrid photos={reel(2)} layout={{ ...LAYOUT, edgeFade: 50 }} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).toContain('fade')
+  })
+
+  it("draws the shared scroll handle in place of the browser's scrollbar only where the layout asks for it", () => {
+    const handle = '[data-tone="solid"][data-axis]'
+    const view = render(<ReelGrid photos={reel(2)} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).not.toContain('bare')
+    expect(view.container.querySelector(handle)).toBeNull()
+    view.rerender(<ReelGrid photos={reel(2)} layout={{ ...LAYOUT, scrollThumb: true }} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).toContain('bare')
+    expect(view.container.querySelector(handle)).not.toBeNull()
+  })
+
+  it('draws the dark 12px handle with the class the layout places it by', () => {
+    const view = render(<ReelGrid photos={reel(2)} layout={{ ...LAYOUT, scrollThumb: 'dark', thumbClassName: 'placed' }} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} aria-label="Photos" />)
+    expect(screen.getByLabelText('Photos').className).toContain('bare')
+    expect(view.container.querySelector('[data-tone="solid"]')).toBeNull()
+    expect(view.container.querySelector('.placed[data-tone="dark"][data-size="md"][data-axis]')).not.toBeNull()
+  })
+
+  it('opens the photo menu 186 wide', async () => {
+    render(<ReelGrid photos={reel(1)} layout={LAYOUT} menu={{ showDelete: true, onSetPublic: vi.fn(async () => true) }} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
+    fireEvent.load(screen.getByRole('button', { name: 'Open photo' }).querySelector('img') as HTMLImageElement)
+    await userEvent.click(screen.getByRole('button', { name: 'Photo options' }))
+    expect(screen.getByRole('menu', { name: 'Photo options' }).style.getPropertyValue('--menu-width')).toBe('186px')
+  })
+})
+
 describe('the photo menu', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  it('opened from the keyboard, the photo menu focuses the Set as Public row, and the arrows leave it and come back', async () => {
+  it("draws each action with the design system's menu icon", async () => {
+    render(<ReelGrid photos={reel(1)} layout={LAYOUT} menu={{ showDelete: true, onDelete: vi.fn(), onSetPublic: vi.fn(async () => true) }} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
+    fireEvent.load(screen.getByRole('button', { name: 'Open photo' }).querySelector('img') as HTMLImageElement)
+    await userEvent.click(screen.getByRole('button', { name: 'Photo options' }))
+    for (const name of ['Share on X', 'Copy link', 'Download', 'Delete']) {
+      const row = screen.getByRole('menuitem', { name })
+      // an outlined mark drawn in the row's ink, hidden from the row's name; no picture masked into shape
+      expect(row.querySelector('[aria-hidden="true"] > svg')).toHaveAttribute('fill', 'none')
+      expect(row.querySelector('[style*="mask"]')).toBeNull()
+    }
+  })
+
+  it('opened from the keyboard, the photo menu focuses the Make public row, and the arrows leave it and come back', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1900)
     render(<ReelGrid photos={reel(3)} layout={LAYOUT} menu={{ showDelete: true, onSetPublic: vi.fn(async () => true) }} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
@@ -90,7 +152,7 @@ describe('the photo menu', () => {
     const trigger = screen.getAllByRole('button', { name: 'Photo options' })[0]
     trigger.focus()
     await userEvent.keyboard('{Enter}')
-    const control = screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })
+    const control = screen.getByRole('menuitemcheckbox', { name: 'Make public' })
     await waitFor(() => expect(control).toHaveFocus())
     await userEvent.keyboard('{ArrowDown}')
     expect(control).not.toHaveFocus()
@@ -117,7 +179,7 @@ describe('the photo menu', () => {
     render(<ReelGrid photos={reel(3)} layout={LAYOUT} menu={{ showDelete: false, onSetPublic }} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
     for (const b of screen.getAllByRole('button', { name: 'Open photo' })) fireEvent.load(b.querySelector('img') as HTMLImageElement)
     await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[0])
-    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Make public' })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     await userEvent.click(toggle)
     await userEvent.click(toggle)
@@ -134,7 +196,7 @@ describe('the photo menu', () => {
     render(<ReelGrid photos={reel(3)} layout={LAYOUT} menu={{ showDelete: false, onSetPublic }} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
     for (const b of screen.getAllByRole('button', { name: 'Open photo' })) fireEvent.load(b.querySelector('img') as HTMLImageElement)
     await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[0])
-    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Make public' })
     await userEvent.click(toggle)
     await act(async () => {})
     expect(toggle).toHaveAttribute('aria-checked', 'false')
@@ -151,5 +213,100 @@ describe('reel actions', () => {
     expect(url.origin + url.pathname).toBe('https://x.com/intent/post')
     expect(url.searchParams.get('text')).toBe('Happening right now in @decentraland.\n\nCome hang out 👋\n\n')
     expect(url.searchParams.get('url')).toBe(`${serviceUrl('reels')}/r1`)
+  })
+})
+
+describe('selection mode', () => {
+  afterEach(() => vi.restoreAllMocks())
+  const menu = { showDelete: true, onSetPublic: vi.fn(async () => true) }
+  const viewport = (): void => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1900)
+  }
+
+  it('makes each thumbnail a checkbox, with no Open photo or Photo options control', () => {
+    const photos = reel(3)
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={menu} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle: vi.fn() }} />)
+    expect(screen.getAllByRole('checkbox', { name: /^Select photo/ })).toHaveLength(3)
+    expect(screen.queryByRole('button', { name: 'Open photo' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Photo options' })).toBeNull()
+  })
+
+  it('names each checkbox by when its photo was taken, so a screen reader can tell them apart', () => {
+    const at = new Date(2026, 11, 3, 14, 5)
+    expect(reelPickLabel(String(at.getTime()))).toBe('Select photo from December 3, 2026 at 2:05 PM')
+    expect(reelPickLabel('not a date')).toBe('Select photo')
+  })
+
+  it('toggles a photo by a click on its tile, and a picked tile is checked', async () => {
+    const photos = reel(3)
+    const onToggle = vi.fn()
+    const onOpen = vi.fn()
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={menu} onOpen={onOpen} onVisibleIndex={vi.fn()} selection={{ picked: new Set(['r1']), onToggle }} />)
+    const boxes = screen.getAllByRole('checkbox', { name: /^Select photo/ })
+    expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([false, true, false])
+    // The photo itself, not the box, is what is clicked.
+    await userEvent.click(boxes[2].closest('label')!.querySelector('img') as HTMLImageElement)
+    expect(onToggle).toHaveBeenCalledTimes(1)
+    expect(onToggle).toHaveBeenCalledWith(photos[2])
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('toggles from the keyboard', async () => {
+    const photos = reel(2)
+    const onToggle = vi.fn()
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle }} />)
+    screen.getAllByRole('checkbox', { name: /^Select photo/ })[1].focus()
+    await userEvent.keyboard(' ')
+    expect(onToggle).toHaveBeenCalledWith(photos[1])
+  })
+
+  it('can select a thumbnail that has not loaded, or that failed to', async () => {
+    const photos = reel(2)
+    const onToggle = vi.fn()
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle }} />)
+    const boxes = screen.getAllByRole('checkbox', { name: /^Select photo/ })
+    fireEvent.error(boxes[1].closest('label')!.querySelector('img') as HTMLImageElement)
+    await userEvent.click(boxes[0])
+    await userEvent.click(boxes[1])
+    expect(onToggle.mock.calls.map((c) => (c[0] as GalleryPhoto).id)).toEqual(['r0', 'r1'])
+  })
+
+  it('without a selection the grid is as before: no checkbox', () => {
+    render(<ReelGrid photos={reel(3)} layout={LAYOUT} menu={menu} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Open photo' })).toHaveLength(3)
+  })
+
+  it('closes an open photo menu when selecting starts', async () => {
+    viewport()
+    const photos = reel(3)
+    const grid = (selection?: { picked: ReadonlySet<string>; onToggle: () => void }): React.JSX.Element => (
+      <ReelGrid photos={photos} layout={LAYOUT} menu={menu} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={selection} />
+    )
+    const view = render(grid())
+    for (const b of screen.getAllByRole('button', { name: 'Open photo' })) fireEvent.load(b.querySelector('img') as HTMLImageElement)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[0])
+    expect(screen.getByRole('menu', { name: 'Photo options' })).toBeInTheDocument()
+    view.rerender(grid({ picked: new Set(), onToggle: vi.fn() }))
+    expect(screen.queryByRole('menu', { name: 'Photo options' })).toBeNull()
+  })
+
+  it('keeps a photo selected after its row scrolls away and back', () => {
+    viewport()
+    const photos = reel(600)
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(['r0']), onToggle: vi.fn() }} aria-label="Photos" />)
+    const scroller = screen.getByLabelText('Photos')
+    const scrollTo = (top: number): void => {
+      Object.defineProperty(scroller, 'scrollTop', { value: top, configurable: true, writable: true })
+      fireEvent.scroll(scroller)
+    }
+    const first = (): HTMLInputElement | undefined => screen.getAllByRole<HTMLInputElement>('checkbox', { name: /^Select photo/ })[0]
+    expect(first()?.checked).toBe(true)
+    scrollTo(10_000)
+    // The first row is gone; whatever is mounted now was not picked.
+    expect(first()?.checked).toBe(false)
+    scrollTo(0)
+    expect(first()?.checked).toBe(true)
   })
 })

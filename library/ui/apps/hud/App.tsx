@@ -1,6 +1,6 @@
-import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { EngineRpc } from '@explorer-core/engine/engineRpc'
-import { EngineHost } from './features/engine/EngineHost'
+import { EngineHost, preloadEngine } from './features/engine/EngineHost'
 import type { LoginDriver } from '@explorer-core/engine/driver'
 import { mockPublicReelPage, startMockBridge } from '@explorer-core/engine/mockBridge'
 import { setPublicReelFetcher } from './features/gallery/publicReels'
@@ -12,8 +12,8 @@ import { jumpToFriend } from './features/friends/jumpToFriend'
 import { SettingsPanel } from './features/settings/SettingsPanel'
 import { ProfilePanel } from './features/profile/ProfilePanel'
 import { NotificationsPanel } from './features/notifications/NotificationsPanel'
+import { FriendOnlineToastHost } from './features/friends/FriendOnlineToasts'
 import { NotificationToastHost } from './features/notifications/NotificationToast'
-import { SkyboxMenu } from './features/skybox/SkyboxMenu'
 import { EmotesWheel } from './features/emotes/EmotesWheel'
 import { BackpackPage } from './features/backpack/BackpackPage'
 import { setBackpackOpener } from './features/backpack/backpackOpener'
@@ -34,24 +34,25 @@ import { Pointer } from './features/pointer/Pointer'
 import { PhotoModeOverlay } from './features/photoMode/PhotoModeOverlay'
 import { openPassport } from './features/profile/Passport'
 import type { PassportTab } from './features/profile/ProfilePassport'
-import { openWorldVisit } from './components/WorldVisitModal'
-import { confirmOpenLink, confirmTeleport } from './features/chat/chatLinkPrompts'
+import { confirmChangeRealm, confirmOpenLink, confirmTeleport } from './features/chat/chatLinkPrompts'
 import { openPermissionDialog } from './features/permissions/PermissionDialog'
 import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDialog'
-import { PopupHost, ToastHost, showDialog } from './design'
+import { PopupHost, ToastHost, hasOpenPopup, showDialog, subscribePopups } from './design'
 import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
-import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams } from '@hud-host'
+import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
 import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
+import { ShellPurchasePreview } from './features/shop/ShellPurchasePreview'
 import { DebugPanelHost } from './features/debug/DebugPanel'
 import { BootProgress } from './features/engine/BootProgress'
 import { StartupFlow } from './features/startup/StartupFlow'
 import { useBeforeWorld, useLoginMusic } from './features/startup/useLoginMusic'
 import { SceneLoadingOverlay } from './features/session/SceneLoadingOverlay'
 import { openTravelError } from './features/session/TravelError'
+import { useAutoGraphicsToast } from './features/autoGraphics/autoGraphicsToast'
 import { usePlatformBanNotices } from './features/session/PlatformBanDialog'
-import { useEngineSession, type EngineSession } from './features/session/useEngineSession'
+import { useEngineSession, type EngineSession, type OpenItemPurchase } from './features/session/useEngineSession'
 import { useWindowKeyDown } from './lib/useWindowKeyDown'
 import { useHudInsetReport } from './lib/hudInset'
 import { isMobile, isChromiumBased, hasBypassCookie } from '@explorer-core/lib/isMobile'
@@ -67,18 +68,25 @@ import { SurfaceBoundary } from './features/error/SurfaceBoundary'
 import { CrashModal } from './features/error/CrashModal'
 import { openRealmError } from './features/error/RealmErrorModal'
 import { ConnectivityFeedback } from './features/error/ConnectivityFeedback'
+import { LoadingFailure } from './features/error/LoadingFailure'
+import { exitApplication } from './features/gate/exitApplication'
+import { launchQuestions, type RealmTrust } from './features/gate/launchQuestions'
+import { isLaunchValueAllowed } from '@explorer-core/lib/launchAllowed'
+import { loadingScreenShown } from '@explorer-core/features/session/loadingFailure'
 import { DIALOG_TITLE, isDialogSource } from '@explorer-core/features/error/fatalError'
 import { openEntryParamsDialog } from './features/gate/EntryParamsDialog'
 import { EDITOR_BUILD, editorOffered, FEATURES_PARAM } from '@explorer-core/features/editorHost/config'
 import { EditorOffered } from './features/editorHost/EditorOffered'
 import { useTipEmote } from './features/donate/useDonate'
 import { useGiftTransfers } from './features/gifting/giftTracking'
+import { UiSoundRoot } from './features/sound/UiSoundRoot'
+import { usePanelSounds } from './features/sound/usePanelSounds'
+import { openWebShop, shopInWorld } from './features/shop/whereShopOpens'
+import { menuPageRoute } from './features/menu/menuPageRoute'
 // The scene editor's host and Create page: loaded once Create is first opened. lazy() keeps a
 // failed load, so a crash swaps in a fresh one for the next open.
 const loadEditorHost = () => lazy(() => import('./features/editorHost/EditorHost'))
 let EditorHost = /* @__PURE__ */ loadEditorHost()
-
-const STARTUP_LOBBY_PAGES = ['backpack', 'settings', 'communities', 'map', 'places', 'events', 'gallery', 'profile']
 
 const params = new URLSearchParams(location.search)
 // MOCK (?mock=1): UI only, no engine, fake bridge (?previousLogin=1 → returning user).
@@ -124,6 +132,25 @@ const SAMPLE_INTEGRATED_GPU: GpuAdapterInfo = { vendor: 'intel', architecture: '
 // front-end doesn't recognise get an interstitial before anything boots — captured at module
 // scope, from the ENTRY url, so a later history.replaceState can't retire the warning.
 const UNTRUSTED_PARAMS = untrustedLaunchParams({ native: MODE === 'native' })
+// The start-up realm is gated the same way, after one lookup when nothing vouches for it outright
+// (lib/trustedRealm.ts): the catalyst server list, asked once, here, for the entry url's realm.
+const UNTRUSTED_REALM = untrustedLaunchRealm({ native: MODE === 'native' })
+
+/** Whether the entry url's realm may be entered without asking: at once for most, else when the
+ *  server list has answered. */
+function useLaunchRealmTrust(): RealmTrust {
+  const [trust, setTrust] = useState<RealmTrust>(UNTRUSTED_REALM == null ? 'trusted' : 'checking')
+  useEffect(() => {
+    let mounted = true
+    void UNTRUSTED_REALM?.trusted.then((trusted) => {
+      if (mounted) setTrust(trusted ? 'trusted' : 'untrusted')
+    })
+    return () => {
+      mounted = false
+    }
+  }, [])
+  return trust
+}
 const EDITOR = EDITOR_BUILD && MODE === 'engine' && editorOffered(location.hostname, location.search)
 // the ENTRY url: the engine's url sync rewrites it
 const ENTRY_SEARCH = location.search
@@ -140,6 +167,8 @@ export interface HudShopProps {
   onNavigate: (page: string) => void
   /** the mock bridge drives the HUD: no engine behind it */
   mock: boolean
+  /** Over the lobby: a modal with its own close and no menu bar, as the Backpack and the lobby's sections open. */
+  modal?: boolean
 }
 
 /** What a host gives the HUD that its `@hud-host` module cannot: classes and components, which would
@@ -154,6 +183,9 @@ export interface HudAppHost {
   /** Opens the host's purchase confirmation for one collection item a scene asked to sell, and
    *  resolves with how it ended. Absent where the host cannot buy: such a request is unavailable. */
   purchaseSceneItem?: PurchaseSceneItem
+  /** Opens the host's purchase confirmation for one collection item over the HUD (the passport's BUY), and resolves once
+   *  it is open. Absent where the host cannot buy: BUY then opens the item in the Shop. */
+  openItemPurchase?: OpenItemPurchase
   /** After the Shop surface crashed, before it opens again. */
   onShopCrash?(): void
   /** Providers around the whole HUD (/play's query client). */
@@ -179,8 +211,22 @@ export function HudApp(host: HudAppHost): React.JSX.Element {
   // Ahead of every other gate: returning here is what keeps EngineHost unmounted, and EngineHost is
   // what injects boot.js and starts the scene.
   const [trustUntrusted, setTrustUntrusted] = useState(false)
-  if (UNTRUSTED_PARAMS.length > 0 && !trustUntrusted) {
-    return <UntrustedLaunchGate params={UNTRUSTED_PARAMS} onProceed={() => setTrustUntrusted(true)} />
+  const realmTrust = useLaunchRealmTrust()
+  // The exact values the player always allows, as stored when the app mounts: forgetting one in
+  // Settings is for the next launch, and must not bring the gate back over a running session.
+  const [alwaysAllowed] = useState(() => new Set([...UNTRUSTED_PARAMS, ...(UNTRUSTED_REALM != null ? [UNTRUSTED_REALM.param] : [])].filter(isLaunchValueAllowed)))
+  const asked = launchQuestions(UNTRUSTED_PARAMS, UNTRUSTED_REALM?.param ?? null, realmTrust, (param) => alwaysAllowed.has(param))
+  const asking = asked.rows.length > 0 && !trustUntrusted
+  // While this gate holds the boot, the engine's download starts on a page that boots it once the
+  // gate is answered (preloadEngine: the bytes alone, which no entry param chooses).
+  const preload = (asked.checking || asking) && MODE === 'engine' && GATE_REASON == null && !SHOWCASE && gpu.state === 'ok'
+  useEffect(() => {
+    if (preload) preloadEngine()
+  }, [preload])
+  // nothing boots while the realm is looked up: the gate lists every untrusted param at once
+  if (asked.checking) return <GateChecking />
+  if (asking) {
+    return <UntrustedLaunchGate params={asked.rows} onProceed={() => setTrustUntrusted(true)} />
   }
   if (GATE_REASON) return <MobileGate reason={GATE_REASON} />
   if (gpu.state === 'checking') return <GateChecking />
@@ -259,7 +305,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem })
+  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem, openItemPurchase: host.openItemPurchase })
   // The tip emote once the host says a tip was sent (Donate, where the host can sign one).
   useTipEmote(session.emotes.play)
   useGiftTransfers(session.profile.data?.address, session.playSound)
@@ -400,19 +446,18 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // Top-nav navigation between the full-screen menu pages (Settings/Backpack/Map)
   // and the Communities panel. Each toggle is mutually exclusive.
   const goToMenuPage = (page: string): void => {
-    // over the startup lobby LOBBY closes the menus, and only the pages a destination is found in open
-    if (session.phase === 'lobby') {
-      if (page === 'lobby') return session.closeAllPanels()
-      if (!STARTUP_LOBBY_PAGES.includes(page)) return
-    }
+    const route = menuPageRoute(session.phase, page, shopInWorld())
+    if (route === 'closeAll') return session.closeAllPanels()
+    if (route === 'drop') return
+    if (route === 'webShop') return openWebShop()
     if (page === 'lobby') session.lobbyPage.toggle()
     else if (page === 'settings') session.settings.toggle()
     else if (page === 'backpack') session.backpack.toggle()
     else if (page === 'communities') session.communities.toggle()
     else if (page === 'map') session.map.toggle()
-    else if (page === 'places') session.places.toggle()
+    else if (page === 'places') session.places.toggle('start_menu')
     else if (page === 'events') session.events.toggle(session.events.open ? undefined : 'start_menu')
-    else if (page === 'shop') session.shop.toggle()
+    else if (page === 'shop') session.shop.toggle('start_menu')
     else if (page === 'gallery') session.gallery.toggle()
     else if (page === 'create') session.create.toggle()
     // Profile-chip actions (forwarded from MainMenuShell's ProfileChip): View Profile
@@ -449,6 +494,20 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       </SurfaceBoundary>
     </>
   )
+  // The Shop opens over the world and over the lobby (its Shop button), before the world as in it: over
+  // the lobby, as a modal.
+  const shopPage = (modal: boolean): React.JSX.Element => (
+    <SurfaceBoundary
+      name="Shop"
+      open={session.shop.open}
+      onCrash={() => {
+        host.onShopCrash?.()
+        session.closeAllPanels()
+      }}
+    >
+      <host.ShopPage session={session} onNavigate={goToMenuPage} mock={MODE === 'mock'} modal={modal} />
+    </SurfaceBoundary>
+  )
 
 
   // A full-screen MainMenuShell page is open (covers the whole HUD).
@@ -460,6 +519,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // photo mode shows only its own overlay (and the reticle) over the world; the HideUi key hides
   // the chrome and the reticle and keeps the scene's own UI
   const chrome = !pageOpen && editorMode === 'off' && !session.photoMode.active && !session.hudHidden
+  const loadingShown = loadingScreenShown({ phase: session.phase, editorMode, createOpen: session.create.open })
+  // the Auto Graphics message shows only in the world with the chrome up and no popup over it (its
+  // Settings action cannot open beneath a modal), and is dropped otherwise
+  const popupOpen = useSyncExternalStore(subscribePopups, hasOpenPopup)
+  useAutoGraphicsToast(session.autoGraphics, session.phase === 'world' && chrome && !popupOpen && !HIDE_HUD, session.settings.openOn)
+  usePanelSounds(session.playSound, { page: pageOpen, emotes: session.emotes.open, friends: session.friends.open })
 
   // Tell the engine how much of the screen the persistent HUD occupies. A full-screen page is
   // transient, so the last in-world value stands while one is open.
@@ -476,6 +541,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         {rpc && <EngineHost rpc={rpc} />}
         <PopupHost />
         <ToastHost />
+        <FriendOnlineToastHost />
         {/* After PopupHost: the crash surface sits above the popup layer. */}
         {crash && <CrashModal error={crash} onReload={session.reload} onDismiss={crash.source === 'runtime' ? session.dismissFatal : undefined} />}
       </SessionProvider>
@@ -485,6 +551,8 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   return (
     <SessionProvider value={session}>
       {rpc && <EngineHost rpc={rpc} />}
+      {/* Everything whose controls sound. Not the crash surface, which the engine may not outlive. */}
+      <UiSoundRoot play={session.playSound}>
       <UnderEngineWindow>
       {MODE === 'engine' && <BootProgress flow={session.login} />}
       {(session.phase === 'login' || session.phase === 'welcome') && <StartupFlow flow={session.login} music={loginMusic} />}
@@ -493,16 +561,17 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         <>
           <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
           <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
-            <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} anchor="lobby" />
+            <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor="lobby" />
           </SurfaceBoundary>
           <SurfaceBoundary name="Backpack" open={session.backpack.open} onCrash={session.closeAllPanels}>
             <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal />
           </SurfaceBoundary>
           {discoveryPages}
+          {shopPage(true)}
         </>
       )}
-      {session.phase === 'entering' && editorMode === 'off' && !session.create.open && (
-        <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} />
+      {loadingShown && (
+        <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} tips={session.loadingTips} />
       )}
       {session.phase === 'world' && !session.menuOpen && (
         <EditorOffered.Provider value={EDITOR}>
@@ -532,22 +601,22 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             hidden={session.friends.open || !chrome}
             me={session.profile.data}
             onTeleport={(x, y) => void confirmTeleport(x, y, session.minimap.linkRealm, session.map.teleport)}
-            onVisitWorld={(name) => openWorldVisit({ worldName: name, onConfirm: () => session.map.changeRealm(name) })}
+            onVisitWorld={(name) => void confirmChangeRealm(name, () => session.map.changeRealm(name))}
             onOpenUrl={(url) => void confirmOpenLink(url, session.openExternalUrl)}
             onOpenSettings={session.settings.toggle}
           />
           <SurfaceBoundary name="Friends" open={session.friends.open} onCrash={session.closeAllPanels}>
-            <FriendsPanel friends={session.friends} onMessage={session.chat.openConversation} onJump={(address) => jumpToFriend(session.map, address)} />
+            <FriendsPanel friends={session.friends} onMessage={session.chat.openConversation} onJump={(address) => jumpToFriend(session.map, address, 'friends_panel')} />
           </SurfaceBoundary>
           <SurfaceBoundary name="Profile" open={session.profile.open} onCrash={session.closeAllPanels}>
             <ProfilePanel profile={session.profile} />
           </SurfaceBoundary>
-          <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
-            <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />
-          </SurfaceBoundary>
-          <SurfaceBoundary name="Skybox" open={session.skybox.open} onCrash={session.closeAllPanels}>
-            <SkyboxMenu skybox={session.skybox} />
-          </SurfaceBoundary>
+          {/* Docked by the rail, so it is drawn only with it; HideUi, photo mode and the editor close it first. The in-world lobby is a page and drops it under its own bell. */}
+          {(chrome || session.lobbyPage.open) && (
+            <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
+              <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />
+            </SurfaceBoundary>
+          )}
           <SurfaceBoundary name="Emotes" open={session.emotes.open} onCrash={session.closeAllPanels}>
             <EmotesWheel
               emotes={session.emotes}
@@ -561,16 +630,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal={session.lobbyPage.open} />
           </SurfaceBoundary>
           {discoveryPages}
-          <SurfaceBoundary
-            name="Shop"
-            open={session.shop.open}
-            onCrash={() => {
-              host.onShopCrash?.()
-              session.closeAllPanels()
-            }}
-          >
-            <host.ShopPage session={session} onNavigate={goToMenuPage} mock={MODE === 'mock'} />
-          </SurfaceBoundary>
+          {shopPage(session.lobbyPage.open)}
         </EditorOffered.Provider>
       )}
       {EDITOR_BUILD && EDITOR && editorWanted && (
@@ -591,11 +651,16 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       {/* Popups (imperative overlay stack) live inside the session provider so popup-mounted surfaces
           — the world <ProfileCard> — can read useSession(). */}
       <PopupHost />
+      {/* The shell's purchase dialog's avatar, drawn by the engine through every layer above (only in the shell). */}
+      {inShell && <ShellPurchasePreview />}
       <ToastHost />
-      <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={session.logout} />
-      <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} />
+      <FriendOnlineToastHost />
+      <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
+      <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
+      <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} />
       <VoiceChatToasts />
       <NearbyVoiceRefusals />
+      </UiSoundRoot>
       {/* Crash surface (boot panic / runtime crash / react render crash) — last, so it renders above
           the popup layer. A world-not-found is not a crash and opens as a popup instead (see above). */}
       {crash && <CrashModal error={crash} onReload={session.reload} onDismiss={crash.source === 'runtime' ? session.dismissFatal : undefined} />}

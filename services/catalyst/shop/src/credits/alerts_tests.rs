@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 use super::alerts::{self, Delivery, PassOutcome};
 use super::store::{Credits, now};
-use super::tests::{FakeMarket, MockBroker, OwnDatabase, scratch_wallet, seed_wallet};
+use super::tests::{FakeMarket, MockPayments, OwnDatabase, scratch_wallet, seed_wallet};
 use super::usage_tests::{
     auth_status, authorization, one_used_credit_index, salt, used_credit_index,
 };
@@ -194,7 +194,7 @@ async fn submit(pool: &PgPool, id: &str, tx_hash: &str) {
 }
 
 /// The sweep alerts a submitted credit that expired with no use indexed,
-/// only where the CreditUsed index bounds it: not one never submitted, not
+/// once the CreditUsed index has read past it: not one never submitted, not
 /// one with a use indexed, not one whose transaction went through by another
 /// credit of the same wallet (another wallet's credit in it does not count),
 /// and once.
@@ -207,12 +207,14 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     let (wallet, other) = (scratch_wallet().address, scratch_wallet().address);
     let earlier = now() - chrono::Duration::minutes(10);
     let later = now() + chrono::Duration::minutes(10);
-    // Without the index the sweep runs on the clock: nothing is alerted.
+    // Without the index nothing has read the chain past any expiry: the
+    // sweep releases no pledge and alerts nothing.
     let unindexed = salt();
     authorization(&pool, &unindexed, &wallet, 500, "authorized", earlier).await;
     submit(&pool, &unindexed, &salt()).await;
-    let clock_only = Credits::new(pool.clone());
-    assert_eq!(clock_only.expire_stale_authorizations().await.unwrap(), 1);
+    let no_index = Credits::new(pool.clone());
+    assert_eq!(no_index.expire_stale_authorizations().await.unwrap(), 0);
+    assert_eq!(auth_status(&pool, &unindexed).await, "authorized");
     assert!(
         alerts_of(&pool, alerts::SUBMITTED_UNCONSUMED)
             .await
@@ -256,12 +258,12 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     .await
     .unwrap();
 
-    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 5);
+    assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 6);
     assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 0);
     let submitted = alerts_of(&pool, alerts::SUBMITTED_UNCONSUMED).await;
     let mut keys: Vec<&str> = submitted.iter().map(|(key, _, _)| key.as_str()).collect();
     keys.sort_unstable();
-    let mut expected = [alone.as_str(), other_wallets.as_str()];
+    let mut expected = [alone.as_str(), other_wallets.as_str(), unindexed.as_str()];
     expected.sort_unstable();
     assert_eq!(keys, expected, "{submitted:?}");
     let (_, payload, _) = submitted.iter().find(|(key, _, _)| key == &alone).unwrap();
@@ -323,6 +325,40 @@ async fn attempt(
     id
 }
 
+/// An authorization of `wallet` for the publication fee of the collection
+/// `contract`, whose line names no item, token or name.
+async fn publication_attempt(
+    pool: &PgPool,
+    wallet: &str,
+    contract: &str,
+    status: &str,
+    age: chrono::Duration,
+) -> String {
+    let id = salt();
+    sqlx::query(
+        "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at, created_at) \
+         VALUES ($1, $2, 500, 1, $3, $4, $5)",
+    )
+    .bind(&id)
+    .bind(wallet)
+    .bind(status)
+    .bind(now() - chrono::Duration::minutes(1))
+    .bind(now() - age)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract) \
+         VALUES ($1, 0, 500, 500, 'publication_fee', 'collection', 137, $2)",
+    )
+    .bind(&id)
+    .bind(contract)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
 /// The tick alerts a wallet whose purchases of one item expired three times
 /// within half an hour of the newest: an older attempt, another item and
 /// another wallet do not count, and attempts swept long after they were made
@@ -338,10 +374,11 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
         Outbound::for_tests(),
         Settings::for_tests(),
         Arc::new(FakeMarket::default()),
-        Arc::new(MockBroker::configured()),
+        Arc::new(MockPayments::default()),
         None,
     );
-    let worker = state.outbox_worker();
+    super::usage_tests::index_folded_past_now(&pool).await;
+    let credits = state.credits.clone().with_usage_index(137);
     let (wallet, other) = (scratch_wallet().address, scratch_wallet().address);
     let contract = format!("0x{}", "a".repeat(40));
     let minutes = chrono::Duration::minutes;
@@ -354,12 +391,17 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     attempt(&pool, &other, &contract, 7, "authorized", minutes(5)).await;
     // A long TTL and a late sweep: all three attempts are older than half an
     // hour when swept, yet created within 25 minutes of one another.
+    let publisher = scratch_wallet().address;
+    let collection = format!("0x{}", "c".repeat(40));
+    publication_attempt(&pool, &publisher, &collection, "expired", minutes(20)).await;
+    publication_attempt(&pool, &publisher, &collection, "released", minutes(10)).await;
+    publication_attempt(&pool, &publisher, &collection, "authorized", minutes(5)).await;
     let slow = scratch_wallet().address;
     attempt(&pool, &slow, &contract, 9, "expired", minutes(60)).await;
     attempt(&pool, &slow, &contract, 9, "released", minutes(45)).await;
     let slow_newest = attempt(&pool, &slow, &contract, 9, "authorized", minutes(35)).await;
 
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&credits).await.unwrap();
     let of = async |address: &str| -> Vec<(String, Value, String)> {
         alerts_of(&pool, alerts::REPEATED_EXPIRY)
             .await
@@ -385,11 +427,19 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
         "keyed by the newest attempt"
     );
     assert!(of(&other).await.is_empty());
+    let published = of(&publisher).await;
+    assert_eq!(
+        published.len(),
+        1,
+        "a publication fee's line names a collection and nothing else: {published:?}"
+    );
+    assert_eq!(published[0].1["item"], collection);
+    assert_eq!(published[0].1["attempts"], 3);
 
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&credits).await.unwrap();
     assert_eq!(of(&wallet).await.len(), 1);
     attempt(&pool, &wallet, &contract, 7, "authorized", minutes(1)).await;
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&credits).await.unwrap();
     let repeated = of(&wallet).await;
     assert_eq!(repeated.len(), 2, "{repeated:?}");
     assert_eq!(repeated[1].1["attempts"], 4);
@@ -876,7 +926,6 @@ fn the_alerts_webhook_must_be_a_public_https_endpoint() {
     let parse = |url: &str| {
         Settings::parse(RawSettings {
             writes_enabled: true,
-            require_purchase_intent: false,
             mana_price_max_staleness_secs: 3600,
             credits_usd_pegged_feed_max_age_secs: 3_600,
             alerts_slack_webhook: Some(url.into()),

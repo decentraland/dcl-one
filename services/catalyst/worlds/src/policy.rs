@@ -87,8 +87,8 @@ pub const MAX_SCENE_SIZE_BYTES: i64 = 500 * 1024 * 1024;
 /// `ENS_MAX_SIZE`'s default (36 MiB), as the old service's.
 pub const DEFAULT_ENS_MAX_SIZE_BYTES: i64 = 36 * 1024 * 1024;
 pub const DEFAULT_PERSONAL_WORLD_MAX_SIZE_BYTES: i64 = 50 * 1024 * 1024;
-/// `MAX_PARCELS`' default, as the old service's.
-pub const DEFAULT_MAX_PARCELS: u32 = 4;
+/// Default parcel allowance for a world scene, configurable with `MAX_PARCELS`.
+pub const DEFAULT_MAX_PARCELS: u32 = 90_000;
 /// How long admission waits on the name authority before deciding without it.
 pub const ADMISSION_OWNER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 /// The name authority's own budget for one owner lookup, shorter than an
@@ -565,6 +565,11 @@ impl Policy {
     pub(crate) fn ownable(&self, world: &WorldName) -> bool {
         world.owner_label().is_some()
             || (world.is_ens_world() && self.ens_enabled() && crate::ens::resolvable(world.key()))
+    }
+
+    /// A replica without either source would hold the lease while skipping every name.
+    pub(crate) fn can_reconcile_owners(&self) -> bool {
+        self.ens_enabled() || self.names_reader().is_some()
     }
 
     /// Whether `world`'s owner comes from a live authority. Without one the
@@ -3100,6 +3105,20 @@ mod tests {
         let p = Policy::new(pool, PersonalWorldsPolicy::disabled(), None)
             .with_name_authority(Some(indexed.clone() as Arc<dyn NameAuthority>));
         (p, indexed)
+    }
+
+    #[tokio::test]
+    async fn owner_reconciliation_requires_at_least_one_authority() {
+        let (policy, _) = indexed_policy();
+        assert!(policy.can_reconcile_owners());
+        let neither = policy.with_name_authority(None);
+        assert!(!neither.can_reconcile_owners());
+        let (resolver, _ens) = crate::ens::test_support::resolver().await;
+        assert!(
+            neither
+                .with_ens(Some(resolver), 1024)
+                .can_reconcile_owners()
+        );
     }
 
     /// The admission memo serves an indexed holder only under the

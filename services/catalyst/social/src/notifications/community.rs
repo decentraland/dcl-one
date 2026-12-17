@@ -19,7 +19,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::store::{NewNotification, community_opt_out, insert_notifications};
+use super::store::{NewNotification, community_opt_out, insert_and_notify};
 use crate::{Address, CommunityId};
 
 const COMMUNITY_NS: Uuid = Uuid::from_bytes([
@@ -135,7 +135,7 @@ pub async fn publish(
             }
         })
         .collect();
-    insert_notifications(pool, &batch).await
+    insert_and_notify(pool, &batch).await
 }
 
 /// [`publish`], its failure logged: the request that caused the event has

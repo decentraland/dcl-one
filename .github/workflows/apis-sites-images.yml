@@ -63,6 +63,7 @@ jobs:
               tooling/patched-sources.py \
               'library/**/Cargo.toml' apps/dcl-scene-cli/Cargo.toml \
               apps/sites/package.json apps/sites/pnpm-lock.yaml apps/sites/pnpm-workspace.yaml \
+              library/wearable-validator/package.json \
               apps/bevy-explorer/src/play/package.json apps/bevy-explorer/src/play/pnpm-lock.yaml \
               'tooling/image-*' .github/workflows/apis-sites-images.yml \
               .github/workflows/apis-sites-compile.yml; then
@@ -103,7 +104,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: ./.github/actions/install-nix
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -280,10 +281,11 @@ jobs:
           fi
           df -h /
       # Nothing is published with UI gallery bytes no key scan read: a successful scan of the head, or of the nearest
-      # ancestor whose scanned artifact holds the same bytes (tooling/ui-gallery-receipt.py).
+      # scanned ancestor that changed a gallery input, holding the same bytes (tooling/ui-gallery-receipt.py).
       - name: Require a key scan of the UI gallery the Sites image ships
         # Every build that can publish: main pushes (through Bevy CI), tags, and manual runs on main asked to publish.
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
+        timeout-minutes: 65
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -500,10 +502,12 @@ jobs:
           SOURCE_ATTEMPT: ${{ needs.source.outputs.attempt }}
           SOURCE_CONSUMER: images
         run: python3 tooling/ci-publication.py
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: ./.github/actions/install-nix
         if: steps.current.outputs.publish == 'true'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.current.outputs.publish == 'true'
+        with:
+          driver: docker
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.current.outputs.publish == 'true'
         with:

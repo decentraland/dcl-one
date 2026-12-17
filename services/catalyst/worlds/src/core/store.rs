@@ -25,7 +25,7 @@ use catalyst_storage::Storage;
 use super::http::ApiError;
 use super::settings_policy::{
     DESCRIPTION_MAX_LENGTH, DESCRIPTION_MIN_LENGTH, MAX_CATEGORIES, TITLE_MAX_LENGTH,
-    TITLE_MIN_LENGTH, VALID_RATINGS, js_truthy, storable_skybox_time, storable_thumbnail_hash,
+    TITLE_MIN_LENGTH, VALID_RATINGS, js_truthy, storable_skybox_time, storable_thumbnail_hash_on,
     text_len,
 };
 
@@ -59,8 +59,10 @@ pub use queries::{
     entities_for_worlds, get_world, insert_access_log, is_world_disabled, list_scenes,
     list_worlds_public, raw_records_exclude, scene_base_parcel, world_is_valid,
 };
-pub(crate) use settings::scene_settings_from_entity;
-pub use settings::{get_world_settings, update_world_settings, world_manifest};
+pub use settings::{
+    get_world_settings, held_world, local_world_manifest, update_world_settings, world_manifest,
+};
+pub(crate) use settings::{registry_manifest, scene_settings_from_entity};
 
 #[cfg(test)]
 use queries::collect_content_hashes;
@@ -288,7 +290,7 @@ pub struct WorldSettingsUpdate {
     pub preview_wearable_urns_provided: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WorldManifest {
     pub parcels: Vec<String>,
     pub spawn_coordinates: Option<String>,

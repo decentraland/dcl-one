@@ -13,7 +13,8 @@ listed here is a decision, not a bug. When a change makes or reverses one, rewri
 | Shell: site chrome, the Create tabs, full-screen pages | `CreatorsShell.tsx`, `components/SubNav` |
 | Components, query hooks, client stores | `components/`, `hooks/`, `store/` |
 | builder-api client, chain, validation, encoding, flows | `src/data/lib/creators/` |
-| Environment values per host (`.zone`, `.today`, `.org`) | `src/data/lib/creators/config/env/` |
+| Environment values (contracts and chain per network) | `src/data/lib/creators/config/env/` |
+| builder-api base: the page's node (`/builder-api/v1`) | `src/data/lib/creators/builder/transport.ts` |
 | Copy (English) | `src/data/lib/creators/intl/en.json`, through `useTranslation().t` |
 | Browser suite | `tooling/creators-e2e` |
 
@@ -24,12 +25,27 @@ suite drives these pages with every service faked; see its README.
 
 - **builder-api is used as it is.** Paginated lists need both `page` and `limit`, or `/collections` and
   `/collections/:id/items` answer a bare array; numeric columns such as `item_count` arrive as strings.
-- **Subgraph lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and ownership
-  from the collections subgraph, minutes behind a mined transaction. After an on-chain write the page patches the
-  cached collection (and remembers roles and "sales enabled" for the session) instead of refetching.
-- **Transactions go through `data/lib/creators/auth`.** A browser wallet on the contract's chain sends them itself;
-  otherwise they go through the relayer as a gasless meta-transaction signed by the session's account. A wallet on
-  another account is refused before anything is signed. A dismissed wallet prompt returns to the form, and a wallet
+- **A draft's files are read signed.** Storage serves an unpublished item's files only to a signed reader, so every
+  byte read goes through the session's signed fetch, never into the HTTP cache, and a draft's thumbnails show as
+  object URLs of those reads (`hooks/useItemFileSrc.ts`, at most four at a time, revoked once off screen). A private
+  draft is never sent to the preview iframe as a URL, which it would read unsigned: the editor's preview takes every
+  dressed draft's model files for the avatar's body shape from memory (`hooks/useDraftPreviewFiles.ts`, sharing
+  those reads), keeps its loader up while the selected one's load and shows an error if one of them can't be read. The selected draft goes as
+  `blob` and the other dressed drafts as `blobs`, which the Bevy preview wears together (a wearable-preview without
+  that option ignores them, drawing only the selected one); a draft whose files can't be read is left out. Every
+  unpublished item is such a draft, on every host. A published item's files keep their plain storage
+  URLs.
+- **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
+  ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
+  page patches the cached collection (and remembers roles and "sales enabled" for the session) instead of
+  refetching.
+- **The serving node is the backend.** On every host the builder-api, relay, marketplace-api, credits, content,
+  lambdas and social RPC are those of the node that served the page, and the environment is the network that node
+  reports; only a local name picks it by hand. The [ADR](../../../../../docs/adr/2026-12-08-web-consumes-its-serving-node.md)
+  lists what stays external.
+- **Transactions go through `data/lib/creators/auth`.** They go through the node's relayer as a gasless
+  meta-transaction signed by the session's account; a browser wallet is offered the contract's chain only when the
+  relay proves it sent nothing. A wallet on another account is refused before anything is signed. A dismissed wallet prompt returns to the form, and a wallet
   on the wrong account or network gets the shared wallet message with a retry; neither is reported as an error.
 - **Raw errors never reach the user.** Failures show friendly copy and are logged with a `flow`, which the site
   reports to its client-error endpoint; a retry is offered only when it can succeed. Curators are the exception: the
@@ -79,13 +95,20 @@ suite drives these pages with every service faked; see its README.
   only the items that failed.
 - **Model findings are warnings at import.** Blocking happens at publish, behind `block-publish-on-validation-errors`.
 - **Defaults:** rarity Epic; price and beneficiary "not for sale". `removesDefaultHiding: [hands]` is written for
-  upper-body items and recomputed on save.
+  upper-body items and recomputed on save. A new wearable carries `useVertexColor: true` unless its `wearable.json`
+  says otherwise (a `null` there is off); an item saved without the flag, or with a `null` one, keeps that until its
+  creator turns the switch on
+  ([ADR](../../../../../docs/adr/2026-11-30-wearable-vertex-colour-opt-in.md)).
 - **Thumbnails are 1024×1024.** Categories with a pose (`upper_body`, `skin`) render offscreen with three.js, falling
   back to the preview screenshot. A thumbnail from the zip or picked by the creator is never regenerated.
+- **The thumbnail editor frames the item as it will be captured**: without the floor's shadow and glow (the preview's
+  `shadow=off` and `glow=off` in the frame's URL, where both renderers read them), and with an emote playing over and over, so the creator can
+  wait for the frame to keep.
 - **One hidden preview iframe per modal measures each file in turn.** It sits behind the dialog at opacity 0.01,
   never off-screen or at opacity 0, where Chrome throttles a cross-origin iframe (Unity took about ten times longer).
   A run gets 45s to see its model load on a fresh iframe (20s after) and 75s to read it; on overrun the iframe is
-  remounted, and a second overrun fails that file and moves on.
+  remounted, and a second overrun fails that file and moves on. A fresh Bevy iframe's 45s start when its engine module
+  has downloaded (`module_loaded`); the download before that gets 300s, longer than the frame's own allowance.
 - **Zip budgets:** at most 500 entries, about 259MB inflated in total, and per-type caps (wearable 3MB, skin 9MB,
   emote 3MB, thumbnail 1MB). One wrapping folder is stripped, never `male/` or `female/`.
 - **Social emotes (an `Armature_Other` armature) are rejected at import**: they are not supported on the platform yet.
@@ -104,13 +127,39 @@ suite drives these pages with every service faked; see its README.
 
 ## Item editor
 
-- **The URL holds the selection** (`?collection=&item=&reviewing=true&unity=false`). A missing or unknown `item`
+- **The URL holds the selection** (`?collection=&item=&reviewing=true`). A missing or unknown `item`
   selects the first wearable, else the first item. `reviewing=true` applies only to committee members.
 - **The preview iframe never reloads for a change**: `AvatarPreview` mounts it once and sends every later change,
   items included, as UPDATE messages, re-sent after each boot.
-- **Renderer:** `?unity=false` → Babylon; `unity-wearable-preview` flag off → Babylon; data saver, a measured link under
-  10 Mbps, under 4GB of memory or a high-DPR low-core device → Babylon; else Unity, phones included. The link is
-  measured by timing the second half of an incompressible 512KiB download.
+- **Renderer:** every preview (the editor, the live preview, the thumbnail editor, the hidden draft processor) draws
+  with the Bevy avatar preview this site serves at `/avatar-preview/`, on every device, with no flag or link check. A
+  Bevy frame that sends `error` before it comes up (`started`, the page's message that its engine is running, or its
+  first `load`), or does not come up within 45 seconds of visible time from its `module_loaded` (the page's message that
+  its engine module has downloaded; up to 240 seconds of visible time are allowed for that download, so a slow link is
+  not taken for a device that cannot draw), failed to start: every preview on the page mounts again under the
+  fallback, decided once per page load. The clock stops at `started` or the first `load`, not at `ready`, which the
+  page posts before it downloads and starts its engine; hidden time does not count.
+  The Unity fallback never sends `started`: for it the clock stops at its first `load` or `error`, and an `error` before
+  its first `load` is a failed start. The fallback is wearable-preview's Unity renderer, only with the
+  `unity-wearable-preview` flag on and on a capable device (no data saver, a measured link of at least 10 Mbps, 4GB of
+  memory or more, and not a high-DPR low-core device; phones included); otherwise none: the editor and the live preview
+  say the preview cannot be shown on this device or browser, the thumbnail editor shows its load-failed message, and the
+  draft processor fails each file as unable to run the preview here (`preview_unavailable`). The link is measured, only
+  then, by timing the second half of an incompressible 512KiB download. An `error` from a Bevy frame after it came up,
+  before or after its first `load` (a model that fails, a profile lookup that fails), is not a failed start: that
+  preview shows its load-failed state and the page stays on Bevy, unless the page marks it `fatal: true` (a panic in
+  the engine or an error thrown from the engine's module: the renderer is gone). Such an error before `started` is a
+  failed start. One after `started`, before or after the frame's first `load`, means that frame's engine is gone and
+  may come from the content (a model that makes the engine panic), so the preview mounts a fresh Bevy frame once for
+  the content it was showing or was sent next, without failing the start, and sends nothing more to the dead frame. If
+  the fresh frame dies after `started` too, the content fails: the editor and the live preview show their load-failed
+  state for it, the thumbnail editor its load-failed message, and the draft processor fails the file as an invalid
+  model (`error`); the page stays on Bevy and other content mounts a fresh Bevy frame. A fresh frame that dies before
+  `started` is a failed start. The same holds for a Unity frame's `error` after its first `load`. In the draft
+  processor, a Bevy `error` that names the draft's own model fails that file at once as an invalid model, and the
+  batch goes on; one naming an earlier draft is ignored; any other (a failed profile lookup) mounts a fresh frame and
+  runs the draft again, once, before the file fails as timed out, or as an invalid model when that frame dies after
+  `started` before drawing. Each pick is reported as `bd_preview_renderer_picked`.
 - **Review mode is read-only and complete**: the properties panel is always shown, disabled, so a curator reads every
   item's metadata, not only its model.
 - **Name and description:** at most 32 and 64 characters, no `:` (both are fields of the on-chain metadata). Rarity is
@@ -159,8 +208,10 @@ suite drives these pages with every service faked; see its README.
   retries instead of waiting a day. The retry is read-only and safe: the address is CREATE2-derived from the frozen
   salt, so once one `createCollection` lands any other reverts, and a retry reverted that way counts as published.
 - **The sync after publishing is recoverable.** The page waits for the receipt and calls `POST /collections/:id/publish`,
-  retrying on 401 for up to an hour while the subgraph catches up; the detail page runs it again whenever the
-  collection reads published with an item still lacking a token id.
+  retrying for up to an hour while the chain copy catches up: on the node's 409 "The collection is not published." and
+  its 503 "The collection's chain state is not available.". Any other refusal, a node with its creator writes off
+  among them, stops the poll.
+  The detail page runs it again whenever the collection reads published with an item still lacking a token id.
 - **Publishing opens the first review request** once the publication is synced.
 
 ## Sell, edit price, remove from sale
@@ -213,7 +264,7 @@ suite drives these pages with every service faked; see its README.
   every item, afterwards only items whose hash differs on chain, in chunks of 50), upload (entities signed with the
   curator's identity), enable (waits for builder-api to read `is_approved`, up to 2 minutes). Every step is idempotent.
 - **Catalyst entity metadata key order is part of the content hash** (`data/lib/creators/catalystEntity.ts`). Do not reorder keys.
-- **A blank subgraph answer means nothing on chain yet**: the plan is built from the reviewed items.
+- **A blank chain answer means nothing on chain yet**: the plan is built from the reviewed items.
 - **Deploying missing entities skips edited, unsynced items**: their new hash is not on chain, and deploying them would
   ship unreviewed changes.
 - **Enable only flips `setApproved(true)`**, leaving the review request alone.

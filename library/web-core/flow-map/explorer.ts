@@ -37,7 +37,7 @@ export const MACHINE_PATHS: Record<string, string> = {
   EventsPage: "library/ui/apps/hud/features/events/EventsPage.tsx",
   PlacesPage: "library/ui/apps/hud/features/places/PlacesPage.tsx",
   MapPage: "library/ui/apps/hud/features/map/MapPage.tsx",
-  WorldVisitModal: "library/ui/apps/hud/components/WorldVisitModal.tsx",
+  chatLinkPrompts: "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
   "initialize_scene.rs":
     "rendering/bevy-explorer/source/crates/scene_runner/src/initialize_scene.rs",
   "scene_runner/lib.rs":
@@ -55,7 +55,6 @@ export const MACHINE_PATHS: Record<string, string> = {
   NotificationsPanel:
     "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
   GiftPicker: "library/ui/apps/hud/features/gifting/GiftPicker.tsx",
-  ShopPanel: "library/ui/apps/hud/features/sidebar/panels/ShopPanel.tsx",
   InWorldShop: "library/ui/apps/shop/InWorldShop.tsx",
   CreditsTopUpPanel:
     "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
@@ -63,7 +62,7 @@ export const MACHINE_PATHS: Record<string, string> = {
   PhotoModeOverlay:
     "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
   SettingsPanel: "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-  SkyboxMenu: "library/ui/apps/hud/features/skybox/SkyboxMenu.tsx",
+  SkyboxTime: "library/ui/apps/hud/features/minimap/SkyboxTime.tsx",
   PermissionDialog:
     "library/ui/apps/hud/features/permissions/PermissionDialog.tsx",
   DebugPanel: "library/ui/apps/hud/features/debug/DebugPanel.tsx",
@@ -573,7 +572,9 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-coords",
             items: [
               click("coordinates in a message"),
-              node("modal", "JUMP TO THIS LOCATION?"),
+              node("modal", "TELEPORT PROMPT", {
+                sub: "the place\u{2019}s picture, name and creator",
+              }),
               click("Jump in"),
               node("jump", "travel", { href: "#go" }),
             ],
@@ -582,8 +583,8 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-world",
             items: [
               click("world link"),
-              node("modal", "VISIT WORLD?", {
-                sub: "\u{201C}Do you want to jump to the following world?\u{201D}",
+              node("modal", "CHANGE REALM?", {
+                sub: "\u{201C}Are you sure you want to enter this World?\u{201D}",
               }),
               click("CONTINUE"),
               node("jump", "travel", { href: "#go", sub: "changeRealm" }),
@@ -593,7 +594,9 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-url",
             items: [
               click("web link"),
-              node("modal", "OPEN THIS LINK?"),
+              node("modal", "FOLLOW THIS LINK?", {
+                sub: "\u{201C}Are you sure you want to follow this link?\u{201D}",
+              }),
               click("Continue"),
               outcome("new tab"),
             ],
@@ -816,7 +819,7 @@ export const SECTIONS: FlowSection[] = [
     id: "go",
     num: "05",
     title: "Explore & Travel",
-    machines: ["EventsPage", "PlacesPage", "MapPage", "WorldVisitModal"],
+    machines: ["EventsPage", "PlacesPage", "MapPage", "chatLinkPrompts"],
     blurb:
       "Events, Places, the Map and photos travel the same way, with no confirmation step: a parcel is a teleport, a world is a realm change. A realm change shows the scene loader until the destination is ready. Only links clicked in chat ask first.",
     tracks: [
@@ -1298,6 +1301,8 @@ export const SECTIONS: FlowSection[] = [
             chain: "gift-received",
             items: [
               auto("gift received"),
+              outcome("gift toast", { sub: "top centre \u{B7} 5 s" }),
+              click("toast or its notification"),
               node("modal", "GIFT RECEIVED"),
               click("GO TO BACKPACK"),
               node("jump", "backpack", { href: "#avatar" }),
@@ -1312,7 +1317,7 @@ export const SECTIONS: FlowSection[] = [
     id: "shop",
     num: "08",
     title: "Shop, Credits & Tips",
-    machines: ["ShopPanel", "InWorldShop", "CreditsTopUpPanel", "DonatePanel"],
+    machines: ["InWorldShop", "CreditsTopUpPanel", "DonatePanel"],
     blurb:
       "On /play the Shop runs in-world: the engine\u{2019}s avatar preview wears what you select, and Credits purchases go through the web shell, which holds the wallet. Resales, anything not sold in Credits, and hosts without the in-world Shop open the web Shop instead.",
     tracks: [
@@ -1321,10 +1326,6 @@ export const SECTIONS: FlowSection[] = [
         items: [
           state("WORLD"),
           click("rail Shop"),
-          state("SHOP PANEL", {
-            sub: "Credits balance \u{B7} BUY CREDITS \u{B7} FIND YOUR LOOK",
-          }),
-          click("EXPLORE WEARABLES"),
           state("SHOP PAGE", {
             sub: "avatar preview \u{B7} catalogue \u{B7} cart",
           }),
@@ -1383,7 +1384,7 @@ export const SECTIONS: FlowSection[] = [
     machines: [
       "PhotoModeOverlay",
       "SettingsPanel",
-      "SkyboxMenu",
+      "SkyboxTime",
       "PermissionDialog",
       "DebugPanel",
     ],
@@ -1428,10 +1429,10 @@ export const SECTIONS: FlowSection[] = [
       {
         chain: "skybox",
         items: [
-          state("SKYBOX", {
-            sub: "NIGHT/DAY \u{B7} Auto \u{B7} Custom 0\u{2013}24 h",
+          state("MINIMAP NIGHT/DAY", {
+            sub: "time \u{B7} Auto \u{B7} slider 0\u{2013}24 h",
           }),
-          click("Custom time"),
+          click("slider"),
           outcome("/time command \u{2192} engine"),
         ],
         branches: [
@@ -1439,7 +1440,7 @@ export const SECTIONS: FlowSection[] = [
             chain: "skybox-scene",
             items: [
               auto("the scene sets the time"),
-              outcome("note", { sub: "overriding it is a setting" }),
+              outcome("controls off", { sub: "overriding it is a setting" }),
             ],
           },
         ],
@@ -1578,7 +1579,7 @@ apps/bevy-explorer/src/play and the engine crates in rendering/bevy-explorer/sou
 \u{2502}
 \u{251C}\u{2500}\u{2500} TRAVEL (Events \u{B7} Places \u{B7} Map \u{B7} photos): parcel \u{23F3} teleport \u{B7}
 \u{2502}    world \u{23F3} changeRealm \u{25B6} LOADING "TRAVELLING TO <realm>" \u{B7} no confirm step
-\u{2502}    chat world link \u{25B6} VISIT WORLD? \u{2500}[CONTINUE] \u{B7} refused \u{25B6} "Can't travel there"
+\u{2502}    chat world link \u{25B6} CHANGE REALM? \u{2500}[CONTINUE] \u{B7} refused \u{25B6} "Can't travel there"
 \u{2502}
 \u{251C}\u{2500}\u{2500} SCENE LIFECYCLE (engine)
 \u{2502}    GET /entities/active/scenes places every scene \u{B7} fallback POST

@@ -1,6 +1,14 @@
-import React, { useEffect, useCallback, useMemo, useState, useRef } from 'react';
+import React, {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+  useState,
+  useRef,
+} from 'react';
 
-import DclLogomark from '@ui/atoms/DclLogomark';
+import DclLogomark from '@atoms/DclLogomark';
 
 import {
   getBuiltInEmote,
@@ -9,8 +17,8 @@ import {
   type Asset as AssetType,
 } from '../../../lib/logic/catalog';
 import { getConfig } from '../../../lib/logic/config';
-import { InfoTooltip } from '../../ui';
-import { Tooltip } from '../../ui/Tooltip';
+import { InfoTooltip, INFO_TOOLTIP_GAP } from '../../ui';
+import { Tooltip, TOOLTIP_VIEWPORT_EDGE } from '../../ui/Tooltip';
 import Asset from './Asset';
 
 import './AssetContainer.css';
@@ -38,6 +46,22 @@ const EMPTY_AUTHOR_DATA: AuthorData = {
 };
 
 const SMART_TOOLTIP_DELAY = 500;
+type NamePosition = 'top center' | 'bottom center' | 'left center';
+
+// A tile scrolled to the top of the list has no room above it under the catalog header: a tip
+// there would cover the asset pack path. It opens below the tile, or, with no room there either,
+// to its left (the smart item preview takes the right). `tipHeight` is the drawn tip's, so a name
+// that wraps gets the room its lines take. Below the tile the tip also keeps its margin from the
+// window's edge, or it would flip back above the tile.
+const getNameTooltipPosition = (tile: HTMLElement | null, tipHeight: number): NamePosition => {
+  const header = tile?.closest('.assets-catalog')?.querySelector('.assets-catalog-header');
+  if (!tile || !header) return 'top center';
+  const room = tipHeight + INFO_TOOLTIP_GAP;
+  const box = tile.getBoundingClientRect();
+  if (box.top - header.getBoundingClientRect().bottom >= room) return 'top center';
+  if (window.innerHeight - box.bottom >= room + TOOLTIP_VIEWPORT_EDGE) return 'bottom center';
+  return 'left center';
+};
 
 const createAuthorData = (name: string | null, avatar: string | null): AuthorData => ({
   name,
@@ -214,7 +238,11 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
   // The name tooltip is portaled to the body, so once the grid scrolls it follows the tile out of
   // the panel and over the viewport. Hide it on any scroll until the pointer re-enters the tile.
   const [hiddenByScroll, setHiddenByScroll] = useState(false);
+  const [namePosition, setNamePosition] = useState<NamePosition>('top center');
   const assetRef = useRef<HTMLDivElement>(null);
+  // The name tooltip is drawn in a portal on the body: a class of this tile's own (its id, less the
+  // colons a class selector can't hold) finds it there, and no other tile's tip.
+  const nameTooltipClass = `AssetNameTooltip-${useId().replace(/:/g, '')}`;
   const timeoutRef = useRef<NodeJS.Timeout>();
 
   const handleInfoTooltipOpen = useCallback(() => {
@@ -246,6 +274,16 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
     window.addEventListener('scroll', hide, true);
     return () => window.removeEventListener('scroll', hide, true);
   }, [isHovered]);
+
+  // The tip is in the document, not yet placed or painted, when it opens: pick its side from the
+  // height it is drawn with.
+  const isNameOpen = isHovered && !hiddenByScroll;
+  useLayoutEffect(() => {
+    if (!isNameOpen) return;
+    const tip = document.getElementsByClassName(nameTooltipClass)[0];
+    if (!tip) return;
+    setNamePosition(getNameTooltipPosition(assetRef.current, tip.getBoundingClientRect().height));
+  }, [isNameOpen, nameTooltipClass]);
 
   useEffect(() => {
     return () => {
@@ -283,9 +321,10 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
         onOpen={handleInfoTooltipOpen}
         onClose={handleInfoTooltipClose}
         trigger={assetElement}
-        open={isHovered && !hiddenByScroll}
+        open={isNameOpen}
+        className={nameTooltipClass}
         hideOnScroll={false}
-        position="top center"
+        position={namePosition}
         hoverable={false}
       />
       {isSmartItem && (

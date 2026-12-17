@@ -62,6 +62,11 @@ pub enum ApiError {
     TooManyRequests(String),
     #[error("{0}")]
     NotFound(String),
+    #[error("{0}")]
+    ServiceUnavailable(String),
+    /// 503 with `Retry-After: <after_secs>`.
+    #[error("{message}")]
+    RetryLater { message: String, after_secs: u64 },
     #[error("bad gateway: {0}")]
     BadGateway(String),
     #[error("{0}")]
@@ -100,6 +105,24 @@ impl IntoResponse for ApiError {
             ApiError::NotFound(m) => {
                 (StatusCode::NOT_FOUND, Json(ResponseError::new(m))).into_response()
             }
+            ApiError::ServiceUnavailable(m) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(ResponseError::new(m)),
+            )
+                .into_response(),
+            ApiError::RetryLater {
+                message,
+                after_secs,
+            } => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                    (header::RETRY_AFTER, after_secs.to_string()),
+                ],
+                Json(ResponseError::new(message)),
+            )
+                .into_response(),
             ApiError::BadGateway(m) => {
                 (StatusCode::BAD_GATEWAY, Json(ResponseError::new(m))).into_response()
             }

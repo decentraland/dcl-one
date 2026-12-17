@@ -1,5 +1,6 @@
 import { engine } from '@dcl/sdk/ecs';
 import { getPlayer } from '@dcl/sdk/players';
+import { isFrozenSceneStatus } from '@dcl/inspector-bevy-protocol';
 
 import { setActivityReporting, setActivitySceneFrozen, setupActivityReporting } from './activity';
 import { bus } from './bus';
@@ -23,9 +24,13 @@ import {
   setSceneOffset,
   setEditingEnabled,
 } from './gizmo';
-import { getDefaultSpawnWorld, setSpawnAreas } from './spawn-areas';
-import { setBrokenAssets } from './broken-assets';
+import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
+import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
+import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
+import { nextSceneOffset } from './scene-origin';
+import type { ParcelCoords } from './scene-origin';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
+import { cleanErrorMessage, isDevWarning, sceneError } from './scene-errors';
 
 /**
  * Super-user editor agent for the inspector's Bevy renderer.
@@ -51,6 +56,29 @@ import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibil
  * scope `reload <hash>` for Stop/reset so only the inspected scene restarts, not
  * the editor-agent portable. */
 let pinnedSceneHash: string | null = null;
+
+/** The pinned scene's parcels, as the engine lists them (set by pinInspectedScene). */
+let inspectedParcels: ParcelCoords[] = [];
+
+/** The inspected scene's base parcel, as the inspector sends it (`set-scene-base`).
+ * Null until it arrives. */
+let inspectedBase: ParcelCoords | null = null;
+
+/**
+ * Point the scene-local → engine-world offset at the inspected scene's origin
+ * parcel (see scene-origin.ts) and redraw the markers placed with the previous
+ * one. The base and the parcels arrive separately and in either order.
+ */
+function applySceneOrigin(): void {
+  const next = nextSceneOffset(inspectedParcels, inspectedBase, getSceneOffset());
+  if (!next) return;
+  setSceneOffset(next.offset);
+  setCameraSceneOffset(next.offset);
+  if (!next.changed) return;
+  redrawSpawnAreas();
+  redrawBrokenAssets();
+  redrawAvatarHitboxes();
+}
 
 /** The inspected scene's UI: hidden while stopped, shown from Play on (a Pause
  * keeps it). Needs no pinned hash, so it can be applied before the scene is even
@@ -128,13 +156,23 @@ export function main(): void {
       setSpawnGizmo(msg.position);
       return;
     }
+    // The inspected scene's base parcel: the origin of every scene-local position.
+    if (msg.kind === 'set-scene-base') {
+      inspectedBase = { x: msg.base.x, y: msg.base.y };
+      applySceneOrigin();
+      return;
+    }
     // Draw the scene's spawn areas (translucent boxes; #1374).
     if (msg.kind === 'set-spawn-areas') {
-      setSpawnAreas(msg.areas);
+      setSpawnAreas(msg.areas, msg.shown);
       return;
     }
     if (msg.kind === 'set-broken-assets') {
       setBrokenAssets(msg.assets);
+      return;
+    }
+    if (msg.kind === 'set-avatar-hitboxes') {
+      setAvatarHitboxes(msg.hitboxes);
       return;
     }
     // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
@@ -144,8 +182,8 @@ export function main(): void {
       return;
     }
     // Stop/reset: restart the inspected scene to its initial state (toolbar Stop).
-    if (msg.kind === 'reset-scene') {
-      void resetScene();
+    if (msg.kind === 'reset-scene' || msg.kind === 'reload-scene') {
+      void resetScene(msg.kind, msg.id, msg.paused === true);
       return;
     }
     // Fly-camera keys held on the host, which swallows them on the engine window
@@ -208,41 +246,18 @@ async function reportSceneErrors(): Promise<void> {
   } catch {
     return; // no pinned scene yet / command failed — nothing to report
   }
-  // Each entry is `[<ts>] <Level>: <message>`. SceneError = a scene-side throw the
-  // SDK caught and console.error'd (prefixed "ERROR "); SystemError = an engine-level
-  // failure. Report either — both mean the scene is broken.
+  // Each entry is `<seq> [<ts>] [scene] <severity> <message>` after a header line; a
+  // scene-side throw the SDK caught and console.error'd (prefixed "ERROR ") and an
+  // engine-level failure are both `error`, and both mean the scene is broken.
   for (const line of reply.split('\n')) {
-    const match = line.match(/^\[[\d.]+\]\s+(SceneError|SystemError):\s*(.*)$/);
-    if (!match) continue;
-    if (reportedErrors.has(line)) continue;
-    reportedErrors.add(line);
-    // Skip benign DEV WARNINGS: React (and react-ecs) log warnings via console.error,
-    // so they arrive as SceneError entries (e.g. "ERROR Warning: Each child in a list
-    // should have a unique key prop"). These aren't fatal — the scene keeps running —
-    // so they must NOT trigger the "runtime error, can't run" toast + stop the scene.
-    // A real error never carries the framework's "Warning:" tag.
-    const stripped = match[2].replace(/^ERROR\s+/, '').trim();
-    if (/^Warning:/i.test(stripped)) continue;
-    bus.postToPage({ kind: 'scene-error', message: cleanErrorMessage(match[2]) });
+    const error = sceneError(line);
+    if (!error) continue;
+    if (reportedErrors.has(error.key)) continue;
+    reportedErrors.add(error.key);
+    // A framework development warning is not fatal: the scene keeps running.
+    if (isDevWarning(error.message)) continue;
+    bus.postToPage({ kind: 'scene-error', message: cleanErrorMessage(error.message) });
   }
-}
-
-/** Turn a raw log message into a short, single-line summary for the toast, or '' if
- * the engine gave us nothing usable (the host then shows a generic detail). */
-function cleanErrorMessage(raw: string): string {
-  // `console.error(...)` prefixes every entry with "ERROR " (the engine's console
-  // shim) — drop it. The value may inline a stack as escaped or real `\n`; keep the
-  // first line only, and cap the length.
-  const withoutPrefix = raw.replace(/^ERROR\s+/, '');
-  let firstLine = withoutPrefix.split('\\n')[0].split('\n')[0].trim();
-  // The web engine serializes objects with JSON.stringify, so a thrown Error (no
-  // enumerable keys) collapses to "{}" — useless as a message. Treat contentless
-  // blobs as empty so the host falls back to a generic detail.
-  if (/^(\{\s*\}|\[\s*\]|null|""|'')$/.test(firstLine)) return '';
-  // JSON.stringify also wraps a plain string arg in quotes — unwrap for readability.
-  const quoted = firstLine.match(/^"(.*)"$/);
-  if (quoted) firstLine = quoted[1];
-  return firstLine.length > 200 ? `${firstLine.slice(0, 197)}...` : firstLine;
 }
 
 /** Install the throttled scene-error poll. */
@@ -263,7 +278,7 @@ async function boot(): Promise<void> {
   // failed.
   void sceneUi.reassert();
   await autoLogin();
-  const sceneLocalCenter = await pinInspectedScene();
+  await pinInspectedScene();
   // Freeze the day/night clock at noon so the skybox doesn't drift into night
   // while the scene sits open (the day/night clock advances with the wall clock
   // even while the scene is frozen — freezing the SCENE doesn't freeze TIME).
@@ -290,7 +305,6 @@ async function boot(): Promise<void> {
   // re-triggers the input-disable regression). In avatar mode the native camera
   // follows the player, so no framing is needed; resetCamera is used by the F /
   // toolbar "reset view" action once the user is in the fly camera.
-  void sceneLocalCenter;
   // Editor default: the inspected scene is FROZEN (static — no SDK7 systems /
   // timers / onUpdate run), so it's a stable subject to edit. The engine's editor
   // auto-freeze (#1015) owns this now, so the agent stays out of its way and only
@@ -403,20 +417,28 @@ async function pinSkyboxTime(): Promise<void> {
  * we must re-freeze to land paused (the editor default). Re-pin + re-freeze here,
  * with retries since the new scene entity takes a beat to resolve after reload.
  */
-async function resetScene(): Promise<void> {
+async function resetScene(
+  kind: 'reset-scene' | 'reload-scene',
+  id: number | undefined,
+  paused: boolean,
+): Promise<void> {
   const api = getBevyApi();
-  if (!api || !pinnedSceneHash) return;
+  if (!api || !pinnedSceneHash) {
+    bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: false });
+    return;
+  }
   const hash = pinnedSceneHash;
   // The reload starts a fresh scene instance with a fresh log — drop the reported
   // signatures so a re-thrown error surfaces again (#1448).
   reportedErrors.clear();
   // Stop lands stopped: hide the UI before the reload, so the fresh instance's UI
   // root is created hidden instead of showing until the re-pin below.
-  await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), 'stop'));
+  await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), paused ? 'pause' : 'stop'));
   try {
     await api.consoleCommand('reload', [hash]);
   } catch (e) {
     console.error('[bevy-agent] reset (reload) failed:', e);
+    bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: false });
     return;
   }
   // Return the player to the scene's spawn point (#1423). On a reload the ground/
@@ -424,7 +446,7 @@ async function resetScene(): Promise<void> {
   // up stuck inside terrain — from which "play as player" is unusable. Teleport it
   // back to the default spawn (world coords) so Stop always lands the player at a
   // valid start. Best-effort: no spawn known / command fails → just skip.
-  await teleportPlayerToSpawn();
+  if (kind === 'reset-scene') await teleportPlayerToSpawn();
   // Re-pin the reloaded scene (its ActiveInspectionScene Entity was invalidated by
   // the reload), retrying until the new instance resolves. With the engine's editor
   // auto-freeze (#1015) the reloaded instance freezes itself the same way the initial
@@ -454,7 +476,7 @@ async function resetScene(): Promise<void> {
           await waitForEngineAutoFreeze();
           await sceneUi.reassert();
         }
-        bus.postToPage({ kind: 'reset-complete', ok: true });
+        bus.postToPage({ kind: 'reset-complete', ok: true, id, reloaded: true });
         return;
       }
     } catch (e) {
@@ -464,14 +486,7 @@ async function resetScene(): Promise<void> {
   // Gave up re-pinning — still signal completion (ok:false) so the host doesn't
   // block Play forever. Play may not work until the next reset, but a stuck
   // disabled button is worse.
-  bus.postToPage({ kind: 'reset-complete', ok: false });
-}
-
-// `/scene_stats` reports `status: blocked({"frozen", "gltfs loading"})` — one set of
-// reasons — while frozen, and `status: running` otherwise (same reading as bevy-editor).
-function isFrozenStatus(stats: string): boolean {
-  const blocked = /status:\s*blocked\(([^)]*)\)/i.exec(stats);
-  return blocked !== null && /"frozen"/i.test(blocked[1]);
+  bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: true });
 }
 
 const AUTO_FREEZE_POLL_MS = 250;
@@ -489,7 +504,7 @@ async function waitForEngineAutoFreeze(): Promise<void> {
     try {
       const stats = await api.consoleCommand('scene_stats', []);
       if (/unknown command/i.test(stats)) return;
-      if (isFrozenStatus(stats)) return;
+      if (isFrozenSceneStatus(stats)) return;
     } catch (e) {
       // The scene may still be resolving right after the re-pin — keep polling.
       console.log('[bevy-agent] scene_stats failed while waiting for auto-freeze:', e);
@@ -577,13 +592,10 @@ async function autoLogin(): Promise<void> {
  * whatever scene is pinned — WITHOUT this the ray hits nothing. Picks the
  * non-portable, non-super scene (the project scene; the agent itself is the
  * super/portable one). Retries: liveSceneInfo can be empty right after boot.
- *
- * Returns the scene's SCENE-LOCAL center (parcel span midpoint, in the origin
- * frame the inspector uses) so boot can frame it, or null if no scene was found.
  */
-async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } | null> {
+async function pinInspectedScene(): Promise<void> {
   const api = getBevyApi();
-  if (!api) return null;
+  if (!api) return;
   for (let attempt = 0; attempt < 10; attempt++) {
     try {
       const scenes = (await api.liveSceneInfo()) ?? [];
@@ -591,23 +603,15 @@ async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } 
       if (target) {
         pinnedSceneHash = target.hash;
         await api.consoleCommand('set_scene', [target.hash]);
-        // Base parcel = min corner of the scene's parcels; drives the
-        // scene-local → engine-world offset that BOTH the gizmo and the focus
-        // camera need to place things where the scene actually is.
+        // The parcels drive the scene-local → engine-world offset that the gizmo,
+        // the focus camera and the markers need to place things where the scene
+        // actually is (until the inspector's `set-scene-base` names the base).
         const ps = target.parcels ?? [];
-        if (ps.length === 0) return null;
-        const xs = ps.map(p => p.x);
-        const ys = ps.map(p => p.y);
-        const baseX = Math.min(...xs);
-        const baseY = Math.min(...ys);
-        setSceneOffset(baseX, baseY);
-        setCameraSceneOffset(baseX, baseY);
-        // Scene-LOCAL center: the parcel span's midpoint relative to the base,
-        // in metres (16m/parcel), centred within the parcel (+8). The offset is
-        // re-added by resetCamera, so this stays in the inspector's origin frame.
-        const spanX = (Math.max(...xs) - baseX) * 16 + 16;
-        const spanY = (Math.max(...ys) - baseY) * 16 + 16;
-        return { x: spanX / 2, y: 0, z: spanY / 2 };
+        if (ps.length > 0) {
+          inspectedParcels = ps.map(p => ({ x: p.x, y: p.y }));
+          applySceneOrigin();
+        }
+        return;
       }
     } catch (e) {
       console.error('[bevy-agent] pin attempt failed:', e);
@@ -615,5 +619,4 @@ async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } 
     await new Promise<void>(resolve => setTimeout(() => resolve(), 500));
   }
   console.error('[bevy-agent] no inspectable scene found to pin — picking will not work');
-  return null;
 }

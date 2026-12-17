@@ -1,0 +1,364 @@
+// from: shop@94584a5c:app/src/components/ImportListings/ImportListings.tsx, app/src/components/MigrateModal, app/src/lib/import.ts
+// "Bring your listings into the Shop": a creator's classic MANA listings of their OWN collections become
+// credit-buyable primary listings at a price they confirm (suggested from the server's credit quote of the
+// old MANA price). Owned tokens are resales and are not offered: they keep their MANA listing (SHOP.md,
+// the listing-import restriction). Items import one at a time, each telling which wallet prompt or wait
+// it is in; a failure after the old listing came down says the item is now unlisted.
+
+import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useMemo, useState } from "react";
+import { Link } from "react-router";
+
+import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal } from "@dcl/one-ui";
+import { CENTS_PER_CREDIT, formatMana, formatUsd, parseManaWei, usdCents } from "@shop/model/money";
+import { shopPath } from "@shop/route-pages";
+import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import type { ChainId } from "@shop/model/chain";
+import { primaryListingUses, randomSalt, usdCentsToUsdWei } from "../../market/lib/trades";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
+import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
+import { useImportable } from "../hooks";
+import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RELIST_FAILED_MESSAGE, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
+import { cancellationMayBeSent, cancellationNotSent, forgetSettled, oldListingDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
+import styles from "./SellerForms.module.css";
+
+const PHASE_TEXT: Record<ImportPhase["step"], string> = {
+  cancelling: "Taking the old listing down: confirm in your wallet",
+  "confirming-cancel": "Waiting for the old listing to be cancelled on chain",
+  authorising: "Letting the Shop mint this collection (once)",
+  signing: "Sign the new listing in your wallet",
+  publishing: "Publishing",
+  indexing: "Waiting for the old listing to clear",
+};
+
+type Outcome = { state: "done" } | { state: "failed"; message: string } | { state: "working"; phase: string };
+
+/**
+ * The import dialog, the Shop's purchase modal: the creations to price in its body, Cancel and List in its actions, and
+ * the owned resales that stay in MANA under them.
+ */
+export function ImportListingsView({ creations, owned, onClose }: { creations: ImportItem[]; owned: ImportItem[]; onClose: () => void }) {
+  // Resales (tokens the account owns) are the Marketplace's (market/access.tsx): their panel and its "Change price"
+  // only for a seller, a web3 wallet; a creator's own listings are the Shop's and always shown.
+  const marketplace = useMarketplace("web3");
+  const qc = useQueryClient();
+  const { account } = useShopWallet();
+  const provider = useShopProvider();
+  const block = useWalletBlock("Moving listings into the Shop");
+  const [selected, setSelected] = useState<Record<string, boolean>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits !== null])));
+  const [prices, setPrices] = useState<Record<string, string>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits ? String(c.suggestedCredits) : ""])));
+  const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
+  // The items whose old MANA listing is known to be gone (a relist failed after its cancellation): never cancelled
+  // again, and explained as unlisted whatever a later attempt fails with, until they list or the dialog closes.
+  const [removed, setRemoved] = useState<Record<string, boolean>>({});
+  const [running, setRunning] = useState(false);
+  // The seller's confirmation of this run (`@shop/model/review`), ended when the screen goes.
+  const attempts = useReviewAttempts();
+  const [confirmations, setConfirmations] = useState<{ total: number } | null>(null);
+
+  const chosen = useMemo(() => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done"), [creations, selected, outcomes]);
+  const priceOf = (c: ImportItem) => {
+    const v = Number(prices[c.oldTradeId]);
+    return /^\d+$/.test(prices[c.oldTradeId] ?? "") && v >= 1 ? v : null;
+  };
+  const invalid = chosen.some((c) => priceOf(c) === null);
+  const totalCents = chosen.reduce((n, c) => n + (priceOf(c) ?? 0) * CENTS_PER_CREDIT, 0);
+
+  useEffect(() => {
+    if (!account || chosen.length === 0) return;
+    let live = true;
+    void countConfirmations(chosen, account).then((n) => live && setConfirmations(n));
+    return () => {
+      live = false;
+    };
+  }, [account, chosen]);
+
+  async function run() {
+    const review = attempts.begin();
+    if (!provider || !account) return;
+    setRunning(true);
+    for (const item of chosen) {
+      const price = priceOf(item)!;
+      const moving = { id: item.oldTradeId, name: item.name, contractAddress: item.contractAddress, itemId: item.itemId ?? "" };
+      const attempt = randomSalt();
+      setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: "Starting" } }));
+      try {
+        // One listing per item, as confirmed here: every unit left, at this price, paid to this account.
+        const expiresAtMs = Date.now() + IMPORTED_LISTING_TERM_MS;
+        const confirmed = confirmIntent({
+          kind: "listing",
+          account,
+          chainId: item.chainId as ChainId,
+          asset: { kind: "item", contract: item.contractAddress, itemId: BigInt(item.itemId ?? "0") },
+          price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(price * CENTS_PER_CREDIT)) },
+          beneficiary: account,
+          uses: primaryListingUses(item.available),
+          expiresAtMs,
+        });
+        await importListing(item, price, {
+          provider: intentProvider(provider, confirmed, () => review.live()),
+          review,
+          expiresAtMs,
+          cancelOld: !removed[item.oldTradeId],
+          // Kept from the moment it may be sent until the item is listed: the run may not be there to say how it ended.
+          onCancellation: (step) => {
+            if (step === "may-be-sent") cancellationMayBeSent(account, attempt, moving);
+            else if (step === "not-sent") cancellationNotSent(account, attempt, moving.id);
+            else oldListingDown(account, moving);
+          },
+          onPhase: (p) => setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: p.step === "indexing" ? `${PHASE_TEXT.indexing} (attempt ${p.attempt} of ${p.of})` : PHASE_TEXT[p.step] } })),
+        });
+        // For sale again. The old one is down, though the list may hold it a little longer.
+        oldListingDown(account, moving, true);
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "done" } }));
+      } catch (e) {
+        const gone = !!removed[item.oldTradeId] || e instanceof RelistFailedError;
+        if (gone) setRemoved((r) => ({ ...r, [item.oldTradeId]: true }));
+        const message = gone ? RELIST_FAILED_MESSAGE : writeFailureText(e);
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message } }));
+      }
+    }
+    setRunning(false);
+    await qc.invalidateQueries({ queryKey: ["importable"] });
+    await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
+  }
+
+  const resales = marketplace ? owned : [];
+  const resalesTitle = useId();
+  const allListed = creations.length > 0 && creations.every((c) => outcomes[c.oldTradeId]?.state === "done");
+  const subtitle = creations.length > 0 ? `${creations.length} ${creations.length === 1 ? "creation" : "creations"} listed in MANA only` : undefined;
+
+  const actions =
+    creations.length === 0 ? (
+      <>
+        <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+        <Button size="lg" viewport="responsive" href={shopPath("myItems")}>
+          My items
+        </Button>
+      </>
+    ) : allListed ? (
+      <Button size="lg" viewport="responsive" onClick={onClose}>
+        Close
+      </Button>
+    ) : (
+      <>
+        <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid} onClick={() => void run()}>
+          {running ? "Listing…" : `List ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
+        </Button>
+      </>
+    );
+
+  return (
+    <Modal layout="purchase" title="Bring your listings into the Shop" subtitle={subtitle} actions={actions} dismissible={!running} closeButton={!running} closeOnBackdrop={false} onClose={onClose}>
+      <div className={styles.body} data-testid="shop-import">
+        {creations.length === 0 && resales.length === 0 ? (
+          <EmptyState appearance="shop" titleAs="h2" variant="inline" title="You are all set!" subtitle="Nothing of yours is listed in MANA only." data-testid="shop-import-empty" />
+        ) : null}
+        {creations.length > 0 ? (
+          <>
+            <p className={styles.lead}>Your creations can now be priced in Credits. We suggest prices from today's MANA rate; adjust them before listing. Each item replaces its old MANA listing.</p>
+            {block}
+            <ul className={styles.importList}>
+              {creations.map((c) => {
+                const outcome = outcomes[c.oldTradeId];
+                const wei = parseManaWei(c.manaWei);
+                return (
+                  <li key={c.oldTradeId} className={styles.importRow} data-testid="shop-import-row">
+                    <label className={styles.importItem}>
+                      <Checkbox
+                        checked={!!selected[c.oldTradeId]}
+                        disabled={running || outcome?.state === "done"}
+                        onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
+                        aria-label={`Include ${c.name}`}
+                      />
+                      <span className={styles.importName}>{c.name}</span>
+                      <span className={styles.importMana}>
+                        {wei === null ? "—" : <SharedManaAmount amount={formatMana(wei, { group: true })} network="polygon" iconSize={16} />}
+                      </span>
+                    </label>
+                    <InputWebCreatorTools
+                      label={`Price in Credits for ${c.name}`}
+                      labelHidden
+                      inputMode="numeric"
+                      value={prices[c.oldTradeId] ?? ""}
+                      onChange={(e) => setPrices((p) => ({ ...p, [c.oldTradeId]: e.target.value }))}
+                      disabled={running || outcome?.state === "done"}
+                      placeholder="Credits"
+                    />
+                    <p className={styles.importStatus} role={outcome?.state === "failed" ? "alert" : "status"}>
+                      {outcome?.state === "done" ? "Listed in the Shop" : outcome?.state === "working" ? outcome.phase : outcome?.state === "failed" ? outcome.message : c.suggestedCredits === null ? "Set a price" : ""}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className={styles.note}>
+              {chosen.length} {chosen.length === 1 ? "item" : "items"} selected · {formatUsd(usdCents(totalCents))}
+              {confirmations ? ` · ${confirmations.total} wallet confirmations` : ""}
+            </p>
+          </>
+        ) : null}
+        {resales.length > 0 ? (
+          <section className={styles.body} aria-labelledby={resalesTitle} data-testid="shop-import-owned">
+            <h3 className={styles.legend} id={resalesTitle}>
+              Resales stay in MANA
+            </h3>
+            <p className={styles.note}>These are tokens you own, not your creations. Their listings stay as they are and buyers pay them in MANA.</p>
+            <ul className={styles.importList}>
+              {resales.map((o) => {
+                const wei = parseManaWei(o.manaWei);
+                return (
+                  <li key={o.oldTradeId} className={styles.importRow}>
+                    <span className={styles.importItem}>
+                      <span className={styles.importName}>{o.name}</span>
+                      <span className={styles.importMana}>{wei === null ? "—" : <SharedManaAmount amount={formatMana(wei, { group: true })} network="polygon" iconSize={16} />}</span>
+                    </span>
+                    {o.tokenId && !running ? (
+                      <Link className="mk-link" to={shopPath("tokenSell", { contractAddress: o.contractAddress, tokenId: o.tokenId })}>
+                        Change price
+                      </Link>
+                    ) : o.tokenId ? (
+                      // No way out of the dialog while a run is going: the busy dialog cannot be dismissed either.
+                      <Button variant="inline" disabled>
+                        Change price
+                      </Button>
+                    ) : (
+                      <span />
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * The import tool as a panel's content: what there is to move and the button that opens the dialog. My Store renders
+ * it, and so can the Activity page's listings section.
+ */
+export default function ImportListings() {
+  const { account } = useShopWallet();
+  const marketplace = useMarketplace("web3");
+  const query = useImportable(account);
+  // The dialog works on what it opened with, until it is closed: a refresh after a run (an import changes the listings
+  // it read) may update the panel, but must not take away a row, its outcome or the warning of an item left unlisted.
+  const [session, setSession] = useState<{ account: string; creations: ImportItem[]; owned: ImportItem[] } | null>(null);
+  // Another account, or none, ends the session for good: only the launcher opens a dialog, with that account's rows.
+  const current = account?.toLowerCase() ?? null;
+  const [sessionAccount, setSessionAccount] = useState(current);
+  if (sessionAccount !== current) {
+    setSessionAccount(current);
+    setSession(null);
+  }
+  const open = session && session.account === current ? session : null;
+  const dialog = open ? <ImportListingsView creations={open.creations} owned={open.owned} onClose={() => setSession(null)} /> : null;
+  const moving = useMovingListings(account);
+  // An old listing seen to come down is not there to import again, whatever the list still says.
+  const removed = useMemo(() => new Set(moving.filter((m) => m.state === "removed").map((m) => m.id)), [moving]);
+  const list = query.isSuccess ? query.data.creations : null;
+  const readAt = query.dataUpdatedAt;
+  useEffect(() => {
+    if (account && list) forgetSettled(account, list.map((c) => c.oldTradeId), readAt);
+  }, [account, list, readAt, moving]);
+  if (!account) return null;
+  // The dialog keeps its place whatever the panel shows, so a panel that changes under it never remounts it.
+  return (
+    <>
+      {dialog ? null : <LeftUnlisted account={account} moving={moving.filter((m) => !m.told)} query={query} />}
+      <ImportPanel query={query} removed={removed} marketplace={marketplace} hidden={!!dialog} onOpen={(creations, owned) => setSession({ account: account.toLowerCase(), creations, owned })} />
+      {dialog}
+    </>
+  );
+}
+
+/**
+ * What an import left halfway, for its creator: the items whose old listing is gone with no new one this browser saw, and
+ * those whose old listing may be. The second kind is read again on request: the list lags behind the chain.
+ */
+function LeftUnlisted({ account, moving, query }: { account: string; moving: readonly MovingListing[]; query: ReturnType<typeof useImportable> }) {
+  const gone = moving.filter((m) => m.state === "removed" || (query.isSuccess && !query.data.creations.some((c) => c.oldTradeId === m.id)));
+  // The first read may settle these: nothing is said of them before it.
+  const unsure = query.isPending ? [] : moving.filter((m) => !gone.includes(m));
+  const names = (rows: readonly MovingListing[]) => new Intl.ListFormat("en").format(rows.map((m) => m.name));
+  const dismiss = (rows: readonly MovingListing[]) => (
+    <Button size="sm" variant="secondary" onClick={() => settleMoving(account, (m) => rows.some((r) => r.id === m.id))}>
+      Dismiss
+    </Button>
+  );
+  return (
+    <>
+      {gone.length > 0 ? (
+        <Alert tone="warning" className={styles.unlisted} data-testid="shop-import-unlisted" control={dismiss(gone)}>
+          {names(gone)} may not be for sale: {gone.length === 1 ? "its old listing was removed and we couldn't confirm the new one. If it isn't for sale, list it" : "their old listings were removed and we couldn't confirm the new ones. If they aren't for sale, list them"} again from My Store.
+        </Alert>
+      ) : null}
+      {unsure.length > 0 ? (
+        <Alert
+          tone="warning"
+          className={styles.unlisted}
+          data-testid="shop-import-unsure"
+          control={
+            <div className={styles.unlistedActions}>
+              <Button size="sm" variant="secondary" aria-disabled={query.isFetching || undefined} onClick={() => void query.refetch()}>
+                {query.isFetching ? "Checking…" : "Check again"}
+              </Button>
+              {dismiss(unsure)}
+            </div>
+          }
+        >
+          We couldn&apos;t confirm whether {unsure.length === 1 ? "the old listing of" : "the old listings of"} {names(unsure)} {unsure.length === 1 ? "was" : "were"} removed.
+        </Alert>
+      ) : null}
+    </>
+  );
+}
+
+function ImportPanel({
+  query,
+  removed,
+  marketplace,
+  hidden,
+  onOpen,
+}: {
+  query: ReturnType<typeof useImportable>;
+  /** The old listings seen to come down that the list may still hold. */
+  removed: ReadonlySet<string>;
+  marketplace: boolean;
+  /** A dialog open over the panel: a first read in flight shows no spinner under it. */
+  hidden: boolean;
+  onOpen: (creations: ImportItem[], owned: ImportItem[]) => void;
+}) {
+  if (query.isPending) return hidden ? null : <Loading label="Looking for listings to move…" />;
+  if (query.isError) return <LoadFailure error={query.error} what="Your listings" onRetry={() => void query.refetch()} />;
+  const { owned } = query.data;
+  const creations = query.data.creations.filter((c) => !removed.has(c.oldTradeId));
+  const resales = marketplace ? owned.length : 0;
+  if (creations.length === 0 && resales === 0)
+    return (
+      <EmptyState appearance="shop" titleAs="h2" variant="inline" title="You are all set!" subtitle="Nothing of yours is listed in MANA only." actions={<Button size="md" href={shopPath("myItems")}>My items</Button>} data-testid="shop-import-empty" />
+    );
+  return (
+    <div className={styles.launcher} data-testid="shop-import-launcher">
+      <p className={styles.lead}>
+        {creations.length > 0
+          ? `${creations.length} of your ${creations.length === 1 ? "creations is" : "creations are"} listed in MANA only. Price ${creations.length === 1 ? "it" : "them"} in Credits to list ${creations.length === 1 ? "it" : "them"} in the Shop.`
+          : `${resales} of your resales ${resales === 1 ? "stays" : "stay"} in MANA.`}
+      </p>
+      <Button size="md" onClick={() => onOpen(creations, owned)}>
+        {creations.length > 0 ? "Review and list" : "See resales"}
+      </Button>
+    </div>
+  );
+}

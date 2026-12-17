@@ -1,15 +1,24 @@
 .EntityInspector {
+  container: entity-inspector / inline-size;
   position: absolute;
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
-  padding: 8px;
-  background-color: var(--base-20);
+  padding: 0 0 var(--s-3);
+  background-color: var(--tree-bg-color);
   overflow-y: auto;
-  gap: 12px;
 }
 
 .EntityInspector > .with-context-menu:empty {
   display: none;
+}
+
+/* In a narrow panel, bordered sections nested in another one (a particle system's groups) give
+   back half of their side padding, so their fields keep room for their values. */
+@container entity-inspector (width < 300px) {
+  .Container .Container.border > .content {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
 }

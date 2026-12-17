@@ -100,7 +100,17 @@ export async function checkForUpdates(config: UpdaterConfig = {}) {
   }
 }
 
-export async function quitAndInstall(version: string, beforeQuitCleanup: () => Promise<void>) {
+let installInFlight: Promise<void> | null = null;
+
+/** A second call while one is cleaning up joins it instead of running the cleanup and installer twice. */
+export function quitAndInstall(version: string, beforeQuitCleanup: () => Promise<void>) {
+  installInFlight ??= runQuitAndInstall(version, beforeQuitCleanup).finally(() => {
+    installInFlight = null;
+  });
+  return installInFlight;
+}
+
+async function runQuitAndInstall(version: string, beforeQuitCleanup: () => Promise<void>) {
   try {
     if (version) {
       await writeInstalledVersion(version);

@@ -19,7 +19,7 @@ use bevy::{
     prelude::*,
     render::render_asset::RenderAssetBytesPerFrame,
 };
-use common::structs::{AppConfig, EditorMode, IVec2Arg, PreviewMode, WorldHold};
+use common::structs::{AppConfig, EditorMode, IVec2Arg, PlayerBounds, PreviewMode, WorldHold};
 use system_api_types::{
     launch_options::{ClientOptions, LaunchOptions},
     services::{HeadlessServiceOverrides, Service},
@@ -68,12 +68,16 @@ pub fn apply(app: &mut App, launch: &LaunchOptions, config: &AppConfig, boot_ser
         content_server: _,
         // the startup scenes are the binary's
         portables: _,
+        bundled_portables: _,
         // latch
         base_domain: _,
         gateway: _,
         services: _,
         preview,
         log_fps,
+        // sizes the task pool, which exists before plugins run (lib.rs desktop_default_plugins;
+        // web.rs engine_start spawns the workers; bin/headless.rs)
+        compute_threads: _,
     } = launch;
 
     app.insert_resource(PreviewMode {
@@ -106,15 +110,14 @@ pub fn apply_client(
         deep_link: _,
         editor,
         hold_world,
+        bounds,
         // seed the analytics common fields (lib.rs SegmentConfig)
         session_id: _,
         campaign_anon_user_id: _,
+        referrer,
         imposter_source,
         bevy_variants,
         gpu_bytes_per_frame,
-        // sizes the task pool, which exists before plugins run (lib.rs desktop_default_plugins;
-        // web.rs engine_start spawns the workers)
-        compute_threads: _,
         // the app assembly (lib.rs) inserts `common::autopilot::Autopilot`: only it knows the
         // CSV destination, a native flag or a web page param
         autopilot: _,
@@ -132,9 +135,28 @@ pub fn apply_client(
 
     app.insert_resource(EditorMode(*editor));
 
-    // preview mode refuses realm changes, so nothing could ever release the hold
-    if *hold_world && !launch.preview {
+    app.insert_resource(system_ui::referral::LaunchReferrer::from_option(
+        referrer.as_deref(),
+    ));
+
+    // walls around the parcels the player is kept on (visuals::bounds), parsed once; a value that
+    // is not a parcel list leaves the player free rather than stopping the run
+    let parcels = bounds.as_deref().and_then(|value| {
+        system_api_types::launch_options::parse_bounds(value)
+            .map_err(|e| warn!("bounds ignored: {e}"))
+            .ok()
+    });
+
+    // preview mode and a run held to its parcels refuse realm changes, so nothing could ever
+    // release the hold (`ClientOptions::holds_world`, as the desktop host decides it)
+    if *hold_world && !launch.preview && parcels.is_none() {
         app.insert_resource(WorldHold);
+    }
+
+    if let Some(parcels) = parcels {
+        app.insert_resource(PlayerBounds::new(
+            parcels.into_iter().map(|[x, y]| IVec2::new(x, y)).collect(),
+        ));
     }
 
     if let Some(source) = imposter_source {

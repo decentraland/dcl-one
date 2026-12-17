@@ -3,7 +3,7 @@
 //! the rendered camera lags it by `follow_damping`.
 
 use bevy::prelude::*;
-use common::structs::CameraSmoothing;
+use common::structs::{CameraSmoothing, LOOK_RADIANS_PER_UNIT};
 
 use crate::smooth_damp::{follow_damp_fraction, smooth_damp};
 
@@ -25,7 +25,7 @@ pub struct PhotoCameraSettings {
     pub fov_damping: f32,
     pub min_fov: f32,
     pub max_fov: f32,
-    /// The player camera's turn per pointer delta, scaled by this.
+    /// The share of the player camera's turn per pointer unit that the photo camera turns by.
     pub look_scale: f32,
     /// Degrees a frame may turn the camera.
     pub max_rotation_per_frame: f32,
@@ -76,6 +76,32 @@ impl Default for PhotoCameraSettings {
     }
 }
 
+impl PhotoCameraSettings {
+    /// `position` kept within `max_distance_from_player` of the player: itself when it is in
+    /// reach, else the nearest point that is.
+    pub(crate) fn within_reach(&self, position: Vec3, player_position: Vec3) -> Vec3 {
+        if position.distance(player_position) > self.max_distance_from_player {
+            let direction = (position - player_position).normalize_or_zero();
+            player_position + direction * self.max_distance_from_player
+        } else {
+            position
+        }
+    }
+}
+
+/// A pose to put the photo camera in at once, as the console's `/photo_mode --position` asks for
+/// one.
+/// A part left `None` stays as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PhotoPose {
+    /// Where the camera goes, in bevy's world.
+    pub(crate) position: Option<Vec3>,
+    /// A point to aim it at, in bevy's world; aiming also levels the roll.
+    pub(crate) look_at: Option<Vec3>,
+    /// The vertical field of view, in degrees.
+    pub(crate) fov: Option<f32>,
+}
+
 /// One frame of player input for the photo camera.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct PhotoCameraInput {
@@ -96,14 +122,6 @@ pub struct PhotoCameraInput {
     /// A held zoom button, in -1..=1, zoom in positive.
     pub zoom_held: f32,
     pub cursor_locked: bool,
-}
-
-/// How the player camera turns, which the photo camera follows.
-#[derive(Clone, Copy, Debug)]
-pub struct Look {
-    /// The player camera's sensitivity setting.
-    pub sensitivity: f32,
-    pub smoothing: CameraSmoothing,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -151,7 +169,7 @@ pub struct PhotoCamera {
     pub roll: f32,
     pub fov: Damped,
     pub tilt: Damped,
-    /// The smoothed pointer delta, the player camera's filter state.
+    /// The smoothed pointer delta, the smoothing setting's filter state.
     look_smoothed: Vec2,
     cursor_was_locked: bool,
     /// False until the opening transition lands and the follow target takes over.
@@ -160,8 +178,6 @@ pub struct PhotoCamera {
     pub source: PhotoModeSource,
     /// Counts photo-mode openings: a photo's late outcome applies only to the session it was shot in.
     pub session: u32,
-    /// The global nametag setting photo mode opened with, restored when it closes.
-    pub nametags_visible_before: bool,
 }
 
 impl PhotoCamera {
@@ -181,7 +197,6 @@ impl PhotoCamera {
             hud_hidden: false,
             source,
             session: 0,
-            nametags_visible_before: true,
         }
     }
 
@@ -244,12 +259,58 @@ impl PhotoCamera {
             movement.y = 0.0;
         }
         let desired = self.target.translation + movement;
-        if desired.distance(player_position) > settings.max_distance_from_player {
-            let direction = (desired - player_position).normalize_or_zero();
-            let clamped = player_position + direction * settings.max_distance_from_player;
-            movement = clamped - self.target.translation;
+        let reachable = settings.within_reach(desired, player_position);
+        if reachable != desired {
+            movement = reachable - self.target.translation;
         }
         movement
+    }
+
+    /// Puts the camera in `pose` at once and returns the follow target, which the caller writes
+    /// to the rendered camera so that nothing is left to ease. The position is kept within reach
+    /// of the player, as a flown camera's is, and the field of view within the settings' bounds.
+    /// A point straight above or below the camera has no heading, so aiming at one keeps the yaw.
+    pub(crate) fn place(
+        &mut self,
+        pose: &PhotoPose,
+        settings: &PhotoCameraSettings,
+        player_position: Option<Vec3>,
+    ) -> Transform {
+        let mut position = pose.position.unwrap_or(self.target.translation);
+        if let Some(player_position) = player_position {
+            position = settings.within_reach(position, player_position);
+        }
+        if let Some(point) = pose.look_at {
+            let to_point = point - position;
+            let horizontal = Vec2::new(to_point.x, to_point.z).length();
+            if horizontal > 1e-4 {
+                self.yaw = (-to_point.x).atan2(-to_point.z).to_degrees();
+            }
+            self.pitch = to_point
+                .y
+                .atan2(horizontal)
+                .to_degrees()
+                .clamp(settings.min_vertical_angle, settings.max_vertical_angle);
+            self.roll = 0.0;
+            self.tilt = Damped::default();
+        }
+        if let Some(fov) = pose.fov {
+            self.fov = Damped::at(fov.clamp(settings.min_fov, settings.max_fov));
+        }
+        // a look still running out would turn the camera off the pose
+        self.look_smoothed = Vec2::ZERO;
+        self.target = Transform {
+            translation: position,
+            rotation: Quat::from_euler(
+                EulerRot::YXZ,
+                self.yaw.to_radians(),
+                self.pitch.to_radians(),
+                self.roll.to_radians(),
+            ),
+            scale: Vec3::ONE,
+        };
+        self.following = true;
+        self.target
     }
 
     pub fn apply_move(&mut self, movement: Vec3) {
@@ -262,7 +323,7 @@ impl PhotoCamera {
         &mut self,
         input: &PhotoCameraInput,
         settings: &PhotoCameraSettings,
-        look: &Look,
+        smoothing: CameraSmoothing,
         dt: f32,
     ) {
         let aim = if input.cursor_locked || input.mouse_dragging {
@@ -270,7 +331,7 @@ impl PhotoCamera {
         } else {
             Vec2::ZERO
         };
-        self.rotate(aim, settings, look, dt);
+        self.rotate(aim, settings, smoothing, dt);
         let reset_tilt = input.cursor_locked != self.cursor_was_locked;
         self.tilt_by(input.tilting, settings, reset_tilt, dt);
         self.zoom(input.zoom_lines, input.zoom_held, settings, dt);
@@ -282,9 +343,15 @@ impl PhotoCamera {
         );
     }
 
-    fn rotate(&mut self, aim: Vec2, settings: &PhotoCameraSettings, look: &Look, dt: f32) {
-        let turn = look.smoothing.smooth(aim, &mut self.look_smoothed, dt) * look.sensitivity
-            / 1000.0
+    fn rotate(
+        &mut self,
+        aim: Vec2,
+        settings: &PhotoCameraSettings,
+        smoothing: CameraSmoothing,
+        dt: f32,
+    ) {
+        let turn = smoothing.smooth(aim, &mut self.look_smoothed, dt)
+            * LOOK_RADIANS_PER_UNIT
             * settings.look_scale;
         let max = settings.max_rotation_per_frame;
         let horizontal = turn.x.to_degrees().clamp(-max, max);
@@ -346,10 +413,7 @@ mod tests {
     use super::*;
 
     const DT: f32 = 1.0 / 60.0;
-    const LOOK: Look = Look {
-        sensitivity: 5.0,
-        smoothing: CameraSmoothing::Smoothed,
-    };
+    const SMOOTHED: CameraSmoothing = CameraSmoothing::Smoothed;
 
     fn camera() -> PhotoCamera {
         PhotoCamera::new(Transform::IDENTITY, 60.0, PhotoModeSource::Console)
@@ -411,6 +475,122 @@ mod tests {
         assert!((landed.length() - 50.0).abs() < 1e-3, "{landed}");
     }
 
+    /// The angle, in degrees, between where the camera looks and the way to `point`.
+    fn off_aim(camera: &Transform, point: Vec3) -> f32 {
+        camera
+            .forward()
+            .angle_between(point - camera.translation)
+            .to_degrees()
+    }
+
+    #[test]
+    fn a_placed_camera_lands_aimed_with_nothing_left_to_ease() {
+        let settings = PhotoCameraSettings::default();
+        let mut cam = camera();
+        cam.roll = 15.0;
+        cam.tilt = Damped {
+            current: 4.0,
+            target: 30.0,
+            velocity: 2.0,
+        };
+        cam.look_smoothed = Vec2::new(40.0, -10.0);
+        let position = Vec3::new(10.0, 5.0, -10.0);
+        let point = Vec3::new(10.0, 1.0, -20.0);
+        let pose = PhotoPose {
+            position: Some(position),
+            look_at: Some(point),
+            fov: Some(40.0),
+        };
+        let placed = cam.place(&pose, &settings, Some(Vec3::ZERO));
+        assert_eq!(placed.translation, position);
+        assert_eq!(placed, cam.target);
+        assert!(cam.following);
+        assert!(off_aim(&placed, point) < 0.01);
+        assert!((cam.pitch + 21.8014).abs() < 1e-3, "{}", cam.pitch);
+        assert_eq!((cam.roll, cam.tilt), (0.0, Damped::default()));
+        assert_eq!(cam.fov, Damped::at(40.0));
+        // a frame without input leaves it there
+        let still = PhotoCameraInput {
+            cursor_locked: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            cam.requested_move(&still, &settings, DT, Vec3::ZERO),
+            Vec3::ZERO
+        );
+        cam.steer(&still, &settings, SMOOTHED, DT);
+        assert!(off_aim(&cam.target, point) < 0.01);
+        assert_eq!(cam.fov.current, 40.0);
+    }
+
+    #[test]
+    fn a_pose_keeps_the_parts_it_does_not_give() {
+        let settings = PhotoCameraSettings::default();
+        let start = Transform::from_xyz(1.0, 2.0, 3.0).with_rotation(Quat::from_rotation_y(1.0));
+        let mut cam = PhotoCamera::new(start, 60.0, PhotoModeSource::Console);
+        cam.roll = 15.0;
+
+        // a position alone: the orientation, the roll and the field of view stay
+        let moved = PhotoPose {
+            position: Some(Vec3::ONE),
+            ..Default::default()
+        };
+        let placed = cam.place(&moved, &settings, None);
+        assert_eq!(placed.translation, Vec3::ONE);
+        assert!((cam.yaw - 1f32.to_degrees()).abs() < 1e-3);
+        assert_eq!((cam.roll, cam.fov.current), (15.0, 60.0));
+
+        // a field of view alone, held to the settings' bounds
+        let wide = PhotoPose {
+            fov: Some(500.0),
+            ..Default::default()
+        };
+        assert_eq!(cam.place(&wide, &settings, None).translation, Vec3::ONE);
+        assert_eq!(cam.fov, Damped::at(settings.max_fov));
+
+        // a point straight below has no heading: the yaw stays, and the camera looks down
+        let down = PhotoPose {
+            look_at: Some(Vec3::new(1.0, -9.0, 1.0)),
+            ..Default::default()
+        };
+        cam.place(&down, &settings, None);
+        assert!((cam.yaw - 1f32.to_degrees()).abs() < 1e-3);
+        assert!((cam.pitch + 90.0).abs() < 1e-3, "{}", cam.pitch);
+    }
+
+    #[test]
+    fn a_pose_out_of_reach_of_the_player_lands_at_the_nearest_point_in_reach() {
+        let settings = PhotoCameraSettings::default();
+        let player = Vec3::new(100.0, 0.0, 0.0);
+        let mut cam = camera();
+        let far = PhotoPose {
+            position: Some(player + Vec3::X * 80.0),
+            ..Default::default()
+        };
+        let placed = cam.place(&far, &settings, Some(player));
+        assert!(
+            (placed.translation - (player + Vec3::X * 50.0)).length() < 1e-3,
+            "{placed:?}"
+        );
+        // where a flown camera would be held too: the next frame does not move it
+        let still = PhotoCameraInput::default();
+        let pulled = cam.requested_move(&still, &settings, DT, player);
+        assert!(pulled.length() < 1e-3, "{pulled}");
+        // in reach, and with no player to measure from, the point is taken as given
+        let near = PhotoPose {
+            position: Some(player + Vec3::X * 49.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            cam.place(&near, &settings, Some(player)).translation,
+            player + Vec3::X * 49.0
+        );
+        assert_eq!(
+            cam.place(&far, &settings, None).translation,
+            player + Vec3::X * 80.0
+        );
+    }
+
     #[test]
     fn look_input_turns_right_and_down_within_the_per_frame_cap() {
         let settings = PhotoCameraSettings::default();
@@ -421,13 +601,13 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..30 {
-            cam.steer(&input, &settings, &LOOK, DT);
+            cam.steer(&input, &settings, SMOOTHED, DT);
         }
         assert!(cam.yaw < 0.0, "mouse right turns right: {}", cam.yaw);
         assert!(cam.pitch < 0.0, "mouse down looks down: {}", cam.pitch);
         assert!(cam.pitch >= settings.min_vertical_angle);
         let before = cam.yaw;
-        cam.steer(&input, &settings, &LOOK, DT);
+        cam.steer(&input, &settings, SMOOTHED, DT);
         assert!(before - cam.yaw <= settings.max_rotation_per_frame + 1e-4);
     }
 
@@ -435,18 +615,14 @@ mod tests {
     fn a_pointer_delta_turns_as_the_player_camera_would_times_the_look_scale() {
         let settings = PhotoCameraSettings::default();
         let mut cam = camera();
-        let raw = Look {
-            sensitivity: 5.0,
-            smoothing: CameraSmoothing::Raw,
-        };
+        let raw = CameraSmoothing::Raw;
         let input = PhotoCameraInput {
             aim: Vec2::new(100.0, 0.0),
             cursor_locked: true,
             ..Default::default()
         };
-        cam.steer(&input, &settings, &raw, DT);
-        // the player camera turns raw * sensitivity / 1000 radians
-        let player_turn = (100.0f32 * 5.0 / 1000.0).to_degrees();
+        cam.steer(&input, &settings, raw, DT);
+        let player_turn = (100.0 * LOOK_RADIANS_PER_UNIT).to_degrees();
         assert!(
             (-cam.yaw - player_turn * settings.look_scale).abs() < 1e-4,
             "{}",
@@ -454,7 +630,7 @@ mod tests {
         );
         // the same delta at half the frame rate turns the same
         let mut slow = camera();
-        slow.steer(&input, &settings, &raw, DT * 2.0);
+        slow.steer(&input, &settings, raw, DT * 2.0);
         assert!((slow.yaw - cam.yaw).abs() < 1e-5);
     }
 
@@ -466,15 +642,15 @@ mod tests {
             aim: Vec2::new(100.0, 0.0),
             ..Default::default()
         };
-        cam.steer(&free, &settings, &LOOK, DT);
-        cam.steer(&free, &settings, &LOOK, DT);
+        cam.steer(&free, &settings, SMOOTHED, DT);
+        cam.steer(&free, &settings, SMOOTHED, DT);
         assert_eq!(cam.yaw, 0.0);
         let drag = PhotoCameraInput {
             mouse_dragging: true,
             ..free
         };
-        cam.steer(&drag, &settings, &LOOK, DT);
-        cam.steer(&drag, &settings, &LOOK, DT);
+        cam.steer(&drag, &settings, SMOOTHED, DT);
+        cam.steer(&drag, &settings, SMOOTHED, DT);
         assert!(cam.yaw < 0.0);
     }
 
@@ -488,20 +664,20 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..60 {
-            cam.steer(&tilt, &settings, &LOOK, DT);
+            cam.steer(&tilt, &settings, SMOOTHED, DT);
         }
         assert!(cam.roll > 1.0, "tilt left rolls positive: {}", cam.roll);
         let release = PhotoCameraInput {
             tilting: 0.0,
             ..tilt
         };
-        cam.steer(&release, &settings, &LOOK, DT);
+        cam.steer(&release, &settings, SMOOTHED, DT);
         assert!(cam.tilt.target == 0.0);
         let unlocked = PhotoCameraInput {
             cursor_locked: false,
             ..release
         };
-        cam.steer(&unlocked, &settings, &LOOK, DT);
+        cam.steer(&unlocked, &settings, SMOOTHED, DT);
         assert_eq!(cam.roll, 0.0);
     }
 
@@ -513,11 +689,11 @@ mod tests {
             zoom_lines: 1.0,
             ..Default::default()
         };
-        cam.steer(&line, &settings, &LOOK, DT);
+        cam.steer(&line, &settings, SMOOTHED, DT);
         let per_line = 60.0 - cam.fov.target;
         assert!((per_line - 5.0 / 3.0).abs() < 1e-4, "{per_line}");
         let mut slow = camera();
-        slow.steer(&line, &settings, &LOOK, DT * 4.0);
+        slow.steer(&line, &settings, SMOOTHED, DT * 4.0);
         assert!((slow.fov.target - cam.fov.target).abs() < 1e-5);
 
         let mut held = camera();
@@ -525,7 +701,7 @@ mod tests {
             zoom_held: -1.0,
             ..Default::default()
         };
-        held.steer(&button, &settings, &LOOK, 0.25);
+        held.steer(&button, &settings, SMOOTHED, 0.25);
         assert!((held.fov.target - 85.0).abs() < 1e-4, "{}", held.fov.target);
     }
 
@@ -539,7 +715,7 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..600 {
-            cam.steer(&zoom_in, &settings, &LOOK, DT);
+            cam.steer(&zoom_in, &settings, SMOOTHED, DT);
         }
         assert!((cam.fov.target - settings.min_fov).abs() < 1e-4);
         assert!(cam.fov.current >= settings.min_fov - 1e-3);
@@ -548,7 +724,7 @@ mod tests {
             ..zoom_in
         };
         for _ in 0..600 {
-            cam.steer(&zoom_out, &settings, &LOOK, DT);
+            cam.steer(&zoom_out, &settings, SMOOTHED, DT);
         }
         assert!((cam.fov.target - settings.max_fov).abs() < 1e-4);
     }

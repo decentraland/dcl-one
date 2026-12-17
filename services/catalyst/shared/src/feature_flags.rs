@@ -1,6 +1,6 @@
 //! The feature-flags document vocabulary every area reads: a document's
 //! shape, a held snapshot, this node's overrides
-//! (`explore_api.feature_flags_local`) and one fetch from the flags service.
+//! (`explore_api.feature_flags_local`) and a published document.
 //! Explore mirrors and serves the documents.
 
 use std::sync::Arc;
@@ -8,9 +8,32 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use parking_lot::RwLock;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::js::is_js_whitespace;
+
+/// A single lower bound for the publisher and policy freshness calculations.
+pub const MIN_REFRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The last canonical publication, with age measured on PostgreSQL's clock.
+/// A failed refresh keeps its bytes for readers that allow a grace period.
+pub struct Published {
+    pub document: Value,
+    pub age: std::time::Duration,
+    pub healthy: bool,
+}
+
+pub async fn published(pool: &PgPool, app: &str) -> sqlx::Result<Option<Published>> {
+    let row: Option<(Value, f64, bool)> = sqlx::query_as(
+        "SELECT COALESCE(credits_only_document, document), GREATEST(0, EXTRACT(EPOCH FROM timezone('UTC', now()) - fetched_at))::float8,
+                NOT failed FROM explore_api.feature_flags WHERE app = $1 AND published_at = fetched_at",
+    ).bind(app).fetch_optional(pool).await?;
+    Ok(row.map(|(document, seconds, healthy)| Published {
+        document,
+        age: std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::MAX),
+        healthy,
+    }))
+}
 
 /// The largest flags document read.
 pub const BODY_CAP: usize = 4 << 20;
@@ -34,13 +57,20 @@ pub fn validate(doc: &Value) -> anyhow::Result<()> {
 /// stored) rather than a bundled or empty placeholder, swapped together.
 pub struct Snapshot {
     held: RwLock<(Arc<Value>, bool)>,
+    reload: tokio::sync::Mutex<Option<(String, i64)>>,
 }
 
 impl Snapshot {
+    /// Serialize each database read through its installation, including manual reloads.
+    pub async fn lock_reload(&self) -> tokio::sync::MutexGuard<'_, Option<(String, i64)>> {
+        self.reload.lock().await
+    }
+
     /// An application without a bundled document starts with every flag off.
     /// Explorer's bundled defaults must never enable another application's flags.
     pub fn empty() -> Self {
         Self {
+            reload: tokio::sync::Mutex::new(None),
             held: RwLock::new((Arc::new(json!({"flags": {}, "variants": {}})), false)),
         }
     }
@@ -48,6 +78,7 @@ impl Snapshot {
     /// A snapshot holding `doc`; `sourced` says whether it came from the flags service.
     pub fn from_document(doc: Value, sourced: bool) -> Self {
         Self {
+            reload: tokio::sync::Mutex::new(None),
             held: RwLock::new((Arc::new(doc), sourced)),
         }
     }
@@ -133,13 +164,49 @@ pub async fn with_local_overrides(pool: &PgPool, app: &str, doc: Value) -> sqlx:
 }
 
 /// The `feature_flags_local` overrides of `app`, by name.
-pub async fn local_overrides(pool: &PgPool, app: &str) -> sqlx::Result<Vec<(String, bool)>> {
+pub async fn local_overrides<'e>(
+    db: impl PgExecutor<'e>,
+    app: &str,
+) -> sqlx::Result<Vec<(String, bool)>> {
     sqlx::query_as(
         "SELECT name, value FROM explore_api.feature_flags_local WHERE app = $1 ORDER BY name",
     )
     .bind(app)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await
+}
+
+/// The `feature_flags_local` overrides of several `apps` in one statement: (app, name, value).
+pub async fn local_overrides_of<'e>(
+    db: impl PgExecutor<'e>,
+    apps: &[&str],
+) -> sqlx::Result<Vec<(String, String, bool)>> {
+    sqlx::query_as(
+        "SELECT app, name, value FROM explore_api.feature_flags_local
+         WHERE app = ANY($1) ORDER BY app, name",
+    )
+    .bind(apps)
+    .fetch_all(db)
+    .await
+}
+
+/// The document Explore's mirror holds for `app` (`explore_api.feature_flags`) with this
+/// node's overrides applied, read on `conn` so it belongs to the caller's transaction. An
+/// app the mirror has no row for starts with every flag off and is not sourced.
+pub async fn stored(conn: &mut PgConnection, app: &str) -> sqlx::Result<Snapshot> {
+    let document: Option<Value> = sqlx::query_scalar(
+        "SELECT document FROM explore_api.feature_flags WHERE app = $1 AND NOT document_is_bundled",
+    )
+    .bind(app)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let overrides = local_overrides(&mut *conn, app).await?;
+    let sourced = document.is_some();
+    let document = document.unwrap_or_else(|| json!({"flags": {}, "variants": {}}));
+    Ok(Snapshot::from_document(
+        apply_local_overrides(document, &overrides),
+        sourced,
+    ))
 }
 
 /// `doc` with `overrides` applied to its `flags`.
@@ -180,43 +247,6 @@ pub async fn clear_local_flag(pool: &PgPool, app: &str, name: &str) -> sqlx::Res
         .execute(pool)
         .await?;
     Ok(())
-}
-
-/// One application's document as the service answers it for `referer` (the service picks flags by Referer),
-/// validated. `target` has already passed the caller's SSRF guard.
-pub async fn fetch_document(
-    http: &crate::http::Outbound,
-    target: reqwest::Url,
-    referer: &str,
-    timeout: std::time::Duration,
-) -> anyhow::Result<Value> {
-    fetch_document_with(http, target, &[("referer", referer)], timeout).await
-}
-
-/// [`fetch_document`] sending exactly `headers`.
-pub async fn fetch_document_with(
-    http: &crate::http::Outbound,
-    target: reqwest::Url,
-    headers: &[(&str, &str)],
-    timeout: std::time::Duration,
-) -> anyhow::Result<Value> {
-    let mut request = http.get(target).timeout(timeout);
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let response = request
-        .send()
-        .await
-        .context("fetching application feature flags")?;
-    if !response.status().is_success() {
-        anyhow::bail!("application feature flags answered {}", response.status());
-    }
-    let body = crate::http::read_body_capped(response, BODY_CAP)
-        .await
-        .context("reading application feature flags")?;
-    let doc: Value = serde_json::from_slice(&body).context("feature flags are not JSON")?;
-    validate(&doc)?;
-    Ok(doc)
 }
 
 #[cfg(test)]

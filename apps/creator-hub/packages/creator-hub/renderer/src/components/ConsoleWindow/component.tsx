@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ClearAllIcon, OpenInNewIcon } from '@ui/atoms/icons-material';
+import { ClearAllIcon, OpenInNewIcon } from '/@/atoms/icons-material';
 import { AnsiLine } from '@dcl/inspector/dist/ansi-entrypoint';
-import IconButton from '@ui/atoms/IconButton';
+import IconButton from '/@/atoms/IconButton';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
 import { consoleWindow as consolePreload, editor } from '#preload';
 import { useDispatch } from '#store';
@@ -125,6 +126,7 @@ export function ConsoleWindow() {
     <div className={styles.root}>
       <div className={styles.header}>
         <Tooltip
+          {...LIGHT_REGULAR_TOOLTIP}
           label={t('editor.console.clear')}
           side="bottom"
           portal
@@ -139,6 +141,7 @@ export function ConsoleWindow() {
           </IconButton>
         </Tooltip>
         <Tooltip
+          {...LIGHT_REGULAR_TOOLTIP}
           label={t('editor.console.dock')}
           side="bottom"
           portal

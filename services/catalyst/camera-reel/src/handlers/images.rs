@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -19,7 +20,7 @@ use crate::dto::{
     Image, Metadata, UpdateReview, UpdateVisibility, UploadResponse, UserDataResponse,
 };
 use crate::http::{ApiError, JsonBody};
-use crate::storage::{Storage, StorageError};
+use crate::storage::StorageError;
 use crate::{SharedState, signed_path};
 
 pub const MAX_JSON_IMAGE_BYTES: usize = 15 * 1024 * 1024;
@@ -313,13 +314,23 @@ fn max_limit_reached(max_images: u64) -> ApiError {
     ))
 }
 
-/// `hash` must be `auth::hash_bytes_v1(&data)`; an existing blob with that
-/// hash is the same bytes, so it is left alone.
-async fn store_blob(storage: &Storage, hash: &str, data: Bytes) -> Result<(), StorageError> {
-    if storage.exist(hash).await? {
-        return Ok(());
+// A database abort is safe to retry. Transport failures at commit may
+// have an unknown outcome and must not invite a second upload.
+fn upload_database_error(error: sqlx::Error, message: &str) -> ApiError {
+    if let sqlx::Error::Database(db) = &error
+        && matches!(
+            db.code().as_deref(),
+            Some("57014" | "55P03" | "40P01" | "40001")
+        )
+    {
+        tracing::warn!(%error, "image upload transaction interrupted");
+        return ApiError::RetryLater {
+            message: "the image store is busy; retry later".to_owned(),
+            after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+        };
     }
-    storage.store(hash, data).await
+    tracing::error!(%error, "{message}");
+    ApiError::Internal(message.to_owned())
 }
 
 async fn finalize_upload(
@@ -376,60 +387,81 @@ async fn finalize_upload(
     let original_filename = image_file_name.unwrap_or("image.png");
     let image = new_image.wire(&state.settings.api_url, Some(original_filename));
 
-    // The row is the limit gate, so it lands before the blobs: a refused upload
-    // never touches the store, and a failed blob write takes its row back out.
-    let current_images = state
+    // The row is the limit gate, so it is inserted before the blobs are written: a refused
+    // upload never touches the store. The row commits only once both blobs are in place, under
+    // the shared store lock, so an unlink batch either ran before the write (which then stores
+    // the bytes again) or sees the committed row. `store` keeps a blob already stored with the
+    // same length and restarts its age.
+    let mut tx = state
         .db
-        .insert_image_within_limit_named(
-            &new_image,
-            max_images,
-            Some(original_filename),
-            Some(&content_type),
-        )
+        .pool()
+        .begin()
         .await
-        .map_err(|e| {
-            tracing::error!("failed to store image metadata: {e}");
-            ApiError::Internal("failed to store image metadata".to_string())
-        })?
-        .ok_or_else(|| max_limit_reached(max_images))?;
-
-    let stored = async {
-        store_blob(&state.storage, &new_image.image_hash, image_bytes)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "failed to store image");
-                ApiError::Internal("failed to upload image".to_owned())
-            })?;
-        store_blob(&state.storage, &new_image.thumbnail_hash, thumbnail)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "failed to store thumbnail");
-                ApiError::Internal("failed to upload image".to_owned())
-            })
-    }
-    .await;
-    if let Err(err) = stored {
-        let _ = state.db.delete_image(new_image.id).await;
-        return Err(err);
-    }
-
+        .map_err(|error| upload_database_error(error, "failed to store image metadata"))?;
+    let current_images = crate::db::Database::insert_image_within_limit_on(
+        &mut tx,
+        &new_image,
+        max_images,
+        Some(original_filename),
+        Some(&content_type),
+    )
+    .await
+    .map_err(|error| upload_database_error(error, "failed to store image metadata"))?
+    .ok_or_else(|| max_limit_reached(max_images))?;
+    match crate::storage::gc::lock_store_shared_within(
+        &mut tx,
+        crate::storage::gc::SHARED_LOCK_WAIT,
+    )
+    .await
     {
-        let _verdict = state.blob_verdict.lock().await;
-        let released = state
-            .db
-            .release_deleted_upload(new_image.id)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "failed to restore uploaded image availability");
-                ApiError::Internal("failed to upload image".to_owned())
-            })?;
-        state.apply_verdict(&released);
+        Ok(()) => {}
+        Err(crate::storage::gc::GcError::LockTimeout) => {
+            return Err(ApiError::RetryLater {
+                message: "the image store is being collected; retry later".to_owned(),
+                after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+            });
+        }
+        Err(crate::storage::gc::GcError::Database(error)) => {
+            return Err(upload_database_error(error, "failed to upload image"));
+        }
+        Err(error) => {
+            tracing::error!(%error, "failed to lock the image store");
+            return Err(ApiError::Internal("failed to upload image".to_owned()));
+        }
     }
+    for (hash, bytes, what) in [
+        (&new_image.image_hash, image_bytes, "image"),
+        (&new_image.thumbnail_hash, thumbnail, "thumbnail"),
+    ] {
+        match state.storage.store(hash, bytes).await {
+            Ok(()) => {}
+            Err(crate::storage::StorageError::NotRefreshed(error)) => {
+                tracing::warn!(%error, "a stored {what} could not be kept");
+                return Err(ApiError::RetryLater {
+                    message: "the image store is busy; retry later".to_owned(),
+                    after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+                });
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to store {what}");
+                return Err(ApiError::Internal("failed to upload image".to_owned()));
+            }
+        }
+    }
+    let verdict = state
+        .db
+        .finish_upload_on(&mut tx, &new_image)
+        .await
+        .map_err(|error| upload_database_error(error, "failed to upload image"))?;
+    tx.commit()
+        .await
+        .map_err(|error| upload_database_error(error, "failed to upload image"))?;
 
-    // PhotoTaken's counter handler is best-effort upstream. Retain the false
-    // publication marker on failure so the repair pass can retry after restart.
-    if let Err(error) = state.db.publish_ranking(new_image.id).await {
-        tracing::error!(%error, image_id=%new_image.id, "photo ranking publication deferred");
+    // The projection reads the current verdict after commit. Never wait for
+    // the local gate while holding a connection that its owner may need.
+    if !verdict.released.is_empty() {
+        let _verdict = state.blob_verdict.lock().await;
+        state.apply_verdict(&verdict).await;
     }
 
     let response = UploadResponse {
@@ -620,38 +652,34 @@ impl crate::State {
         Ok(progress)
     }
 
-    pub fn spawn_ranking_job(self: &std::sync::Arc<Self>, jobs: &crate::jobs::Jobs) {
+    /// Older writers can commit a pending photo after startup. Keep checking
+    /// the partial index under the same lease as the standalone repair loop.
+    pub fn register_ranking_repair(self: &Arc<Self>, jobs: &crate::jobs::Jobs) {
         let state = self.clone();
-        jobs.spawn_leased("camera-photo-ranking", move |ctx| {
-            let state = state.clone();
-            async move {
-                let mut schedule = RankingSchedule::new(Instant::now());
-                loop {
-                    let result = tokio::select! {
-                        _ = ctx.cancel.cancelled() => return Ok(()),
-                        result = state.repair_ranking_pass(
-                            &mut schedule, Instant::now() + RANKING_PASS_BUDGET,
-                        ) => result,
-                    };
-                    match result {
-                        Ok(progress) => ctx.progress(format!(
-                            "{} photo ranking publications repaired; {} pages, {} inspected, {} deferred, {} row errors; pass timed out: {}",
-                            progress.published, progress.pages, progress.inspected,
-                            progress.deferred, progress.errors, progress.timed_out,
-                        )),
-                        Err(error) => {
-                            ctx.error(error.to_string());
-                            tracing::error!(%error, "photo ranking repair pass failed");
-                        }
-                    }
-                    ctx.pass_done();
-                    tokio::select! {
-                        _ = ctx.cancel.cancelled() => return Ok(()),
-                        _ = tokio::time::sleep(RANKING_TICK) => {},
-                    }
+        let schedule = Arc::new(tokio::sync::Mutex::new(
+            RankingSchedule::new(Instant::now()),
+        ));
+        jobs.register_delivery(
+            "camera-photo-ranking",
+            crate::jobs::PeriodicCfg::every(RANKING_TICK),
+            move |ctx| {
+                let state = state.clone();
+                let schedule = schedule.clone();
+                async move {
+                    let mut schedule = schedule.lock().await;
+                    let progress = ctx.interruptible(state.repair_ranking_pass(
+                        &mut schedule,
+                        Instant::now() + RANKING_PASS_BUDGET,
+                    )).await??;
+                    ctx.progress(format!(
+                        "{} photo ranking publications repaired; {} pages, {} inspected, {} deferred, {} row errors; pass timed out: {}",
+                        progress.published, progress.pages, progress.inspected,
+                        progress.deferred, progress.errors, progress.timed_out,
+                    ));
+                    Ok(())
                 }
-            }
-        });
+            },
+        );
     }
 }
 
@@ -705,10 +733,12 @@ async fn delete_image_row(
             ApiError::Internal("failed to delete image".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    state.apply_verdict(&BlobVerdict {
-        withheld: deleted.withheld.clone(),
-        released: Vec::new(),
-    });
+    state
+        .apply_verdict(&BlobVerdict {
+            withheld: deleted.withheld.clone(),
+            released: Vec::new(),
+        })
+        .await;
     Ok(deleted)
 }
 
@@ -744,21 +774,58 @@ pub async fn update_image_visibility(
     Ok(StatusCode::OK.into_response())
 }
 
-/// The public image URL redirects even when its target does not exist.
-/// The configured bucket owns its object responses; the local byte endpoint
-/// resolves photo aliases and enforces the shared store's moderation policy.
+fn authority_unavailable(error: sqlx::Error) -> ApiError {
+    tracing::warn!(%error, "photo authority unavailable");
+    ApiError::ServiceUnavailable("image temporarily unavailable".into())
+}
+
+fn valid_image_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || matches!(byte, b'/' | b'\\'))
+}
+
+/// Filename aliases resolve a live photo before redirecting. Other object names
+/// preserve the bucket redirect contract. Both paths enforce blob authority.
 pub async fn get_image(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    if image_id.is_empty() || image_id.bytes().any(|b| b.is_ascii_control()) {
+    if !valid_image_name(&image_id) {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
     // A hash this node withholds (rejected, deleted or denied) is never sent
-    // to an origin that may still hold a copy; the in-memory denylist needs
-    // no database.
-    if state.storage.withholds(&image_id) {
+    // to an origin that may still hold a copy.
+    if state
+        .denylist
+        .contains_authoritative(&image_id)
+        .await
+        .map_err(authority_unavailable)?
+    {
         return Err(ApiError::NotFound("image not found".to_string()));
+    }
+    if image_id.as_bytes().get(36) == Some(&b'-')
+        && image_id
+            .get(..36)
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        let blob = state
+            .db
+            .image_blob_for_name(&image_id)
+            .await
+            .map_err(authority_unavailable)?
+            .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
+        if state
+            .denylist
+            .contains_authoritative(&blob.hash)
+            .await
+            .map_err(authority_unavailable)?
+        {
+            return Err(ApiError::NotFound("image not found".to_string()));
+        }
     }
     let bucket_url = state
         .settings
@@ -774,13 +841,16 @@ pub async fn get_image(
                 && url.fragment().is_none()
         })
         .map(|url| url.to_string().trim_end_matches('/').to_owned());
-    let location = match bucket_url {
-        Some(bucket_url) => format!("{bucket_url}/{image_id}"),
-        None => format!(
-            "{}/api/files/{image_id}",
-            state.settings.api_url.trim_end_matches('/')
-        ),
-    };
+    let base = bucket_url
+        .unwrap_or_else(|| format!("{}/api/files", state.settings.api_url.trim_end_matches('/')));
+    let mut location =
+        url::Url::parse(&base).map_err(|_| ApiError::Internal("invalid image origin".into()))?;
+    location
+        .path_segments_mut()
+        .map_err(|_| ApiError::Internal("invalid image origin".into()))?
+        .pop_if_empty()
+        .push(&image_id);
+    let location = location.to_string();
     Ok((
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -795,26 +865,23 @@ pub async fn get_image_bytes(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
+    if !valid_image_name(&image_id) {
+        return Err(ApiError::NotFound("image not found".to_string()));
+    }
     let image_blob = state
         .db
         .image_blob_for_name(&image_id)
         .await
-        .map_err(|e| {
-            tracing::error!("failed to resolve image bytes: {e}");
-            ApiError::NotFound("image not found".to_string())
-        })?
+        .map_err(authority_unavailable)?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    if state.storage.withholds(&image_blob.hash) {
-        return Err(ApiError::NotFound("image not found".to_string()));
-    }
-
     let bytes = state
         .storage
         .retrieve(&image_blob.hash)
         .await
-        .map_err(|e| match e {
-            StorageError::InvalidId(_) | StorageError::PathTraversal(_) => {
-                ApiError::BadRequest(format!("invalid image id: {e}"))
+        .map_err(|error| match error {
+            StorageError::Authority(error) => authority_unavailable(error),
+            error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
+                ApiError::BadRequest(format!("invalid image id: {error}"))
             }
             other => ApiError::Internal(format!("failed to read image: {other}")),
         })?
@@ -885,7 +952,7 @@ pub async fn admin_update_image_review(
             ApiError::Internal("failed to update image review status".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    state.apply_verdict(&verdict);
+    state.apply_verdict(&verdict).await;
 
     Ok(StatusCode::OK.into_response())
 }
@@ -896,7 +963,15 @@ pub async fn get_metadata(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    if state.storage.withholds(&image_id) {
+    if Uuid::parse_str(&image_id).is_err() {
+        return Err(ApiError::NotFound("image not found".into()));
+    }
+    if state
+        .denylist
+        .contains_authoritative(&image_id)
+        .await
+        .map_err(authority_unavailable)?
+    {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
     let db_image = match state.db.get_image(&image_id).await {
@@ -905,10 +980,10 @@ pub async fn get_metadata(
             tracing::debug!("couldn't decode image metadata: {source:?}");
             return Err(ApiError::Internal("couldn't decode image".to_string()));
         }
-        Err(e) => {
-            tracing::debug!("image not found: {e:?}");
+        Err(sqlx::Error::RowNotFound) => {
             return Err(ApiError::NotFound("image not found".to_string()));
         }
+        Err(error) => return Err(authority_unavailable(error)),
     };
 
     if db_image.review_status == "rejected" {
@@ -977,12 +1052,16 @@ mod decode_guard_tests {
 
     #[test]
     fn refuses_an_image_wider_than_the_dimension_cap() {
-        assert!(thumbnail_for_format(&jpeg(MAX_IMAGE_DIMENSION + 1, 1), ImageFormat::Jpeg).is_err());
+        assert!(
+            thumbnail_for_format(&jpeg(MAX_IMAGE_DIMENSION + 1, 1), ImageFormat::Jpeg).is_err()
+        );
     }
 
     #[test]
     fn refuses_an_image_taller_than_the_dimension_cap() {
-        assert!(thumbnail_for_format(&jpeg(1, MAX_IMAGE_DIMENSION + 1), ImageFormat::Jpeg).is_err());
+        assert!(
+            thumbnail_for_format(&jpeg(1, MAX_IMAGE_DIMENSION + 1), ImageFormat::Jpeg).is_err()
+        );
     }
 
     #[test]

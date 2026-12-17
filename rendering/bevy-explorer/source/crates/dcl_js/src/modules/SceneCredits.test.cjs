@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const protocolEnum = require('./protocolEnum.cjs');
 
 function loadApi(ops = {}) {
   const context = { module: { exports: {} }, Deno: { core: { ops } } };
@@ -14,24 +15,8 @@ function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-// scene_credits.proto's GrantCreditsError, plus ts-proto's UNRECOGNIZED.
-const PROTOCOL_ENUM = [
-  ['GCE_UNSPECIFIED', 0],
-  ['GCE_NOT_AVAILABLE', 1],
-  ['GCE_INVALID_REQUEST', 2],
-  ['GCE_RATE_LIMITED', 3],
-  ['GCE_UNAVAILABLE', 4],
-  ['GCE_NOT_AUTHORIZED', 5],
-  ['GCE_RECIPIENT_NOT_CONNECTED', 6],
-  ['GCE_PROGRAM_PAUSED', 7],
-  ['GCE_OUTSIDE_SCHEDULE', 8],
-  ['GCE_BUDGET_EXHAUSTED', 9],
-  ['GCE_PROGRAM_CAP_REACHED', 10],
-  ['GCE_PLAYER_CAP_REACHED', 11],
-  ['GCE_REQUIREMENT_NOT_MET', 12],
-  ['GCE_RECIPIENT_NOT_ELIGIBLE', 13],
-  ['UNRECOGNIZED', -1],
-];
+// A code added to the proto fails this test until the module names it too.
+const PROTOCOL_ENUM = protocolEnum('decentraland/kernel/apis/scene_credits.proto', 'GrantCreditsError');
 
 const REQUEST = {
   programId: '00000000-0000-4000-8000-000000000000',

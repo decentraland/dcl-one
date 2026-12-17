@@ -1,10 +1,25 @@
 // Read-only client for the Catalyst content server: the deployed entity of a published item is the
 // version the world and the marketplace show, which the builder copy is compared against.
 import type { BodyShape, Entity, WearableCategory } from '@dcl/schemas'
-import { config } from './config'
+import { catalystUrl } from '../catalyst/bases'
 import { getBaseWearableName, type BaseWearable } from './avatar'
 
-const contentUrl = () => `${config.get('PEER_URL')}/content`
+export const peerUrl = () => catalystUrl()
+
+function nodeLambdasBase(): string {
+  const published = typeof window === 'undefined' ? '' : (window.__DCL_PUBLIC__?.nodeLambdasUrl ?? '')
+  return published ? published.replace(/\/+$/, '') : `${catalystUrl()}/lambdas`
+}
+
+/**
+ * The token metadata base a standard collection is initialized with.
+ * @returns the token metadata route under the address the node publishes as its lambdas (`/about`), which is the
+ *   only one besides the network's its builder accepts, falling back to the page's own node base while the node has
+ *   published none
+ */
+export const erc721BaseUri = () => `${nodeLambdasBase()}/collections/standard/erc721/`
+
+const contentUrl = () => `${peerUrl()}/content`
 
 /** The active entities deployed under the given pointers (item URNs). Pointers with no entity are simply absent. */
 export async function fetchEntitiesByPointers(pointers: string[]): Promise<Entity[]> {
@@ -72,7 +87,7 @@ type CatalystWearable = {
  */
 export async function fetchBaseWearables(): Promise<BaseWearable[]> {
   const response = await fetch(
-    `${config.get('PEER_URL')}/lambdas/collections/wearables?collectionId=${BASE_AVATARS_COLLECTION}`
+    `${peerUrl()}/lambdas/collections/wearables?collectionId=${BASE_AVATARS_COLLECTION}`
   )
   if (!response.ok) {
     await response.body?.cancel()

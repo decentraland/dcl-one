@@ -766,7 +766,14 @@ async fn stale_socket(ctx: Ctx) -> Result<()> {
                 ));
             }
             let state = subject.explorer.poll("/transport_state").await?;
-            let rooms = connectivity["rooms"].as_array().cloned().unwrap_or_default();
+            // the rooms alone: the `pulse` row is the avatar connection, which this does not judge
+            let rooms: Vec<_> = connectivity["rooms"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|room| room["scope"] != "pulse")
+                .cloned()
+                .collect();
             let all_connected =
                 !rooms.is_empty() && rooms.iter().all(|room| room["state"] == "connected");
             (state["total"].as_u64().unwrap_or(0) > 0 && all_connected)
@@ -1223,11 +1230,12 @@ fn far_spot(ctx: &Ctx, from: [f32; 3], distance: f32) -> Result<[f32; 3]> {
     .ok_or_else(|| anyhow!("no spot inside the grid is {distance} m from {from:?} along an axis"))
 }
 
-/// What the statistics route lists for `wallet`: each entry's island and position, or why it could
-/// not be asked.
+/// What the published statistics list for `wallet`: each entry's island and position, or why it
+/// could not be asked. The public `/islands` route lists Genesis members only, and a run's
+/// wallets stand in a realm of their own, so it is the broker's stream that is read.
 async fn listed(ctx: &Ctx, wallet: &str) -> Value {
-    let peers = match api(ctx) {
-        Ok(api) => crate::oracle::peers(api).await,
+    let peers = match crate::scenarios::connections_support::statistics(ctx) {
+        Ok(statistics) => statistics.peers(),
         Err(error) => Err(error),
     };
     match peers {

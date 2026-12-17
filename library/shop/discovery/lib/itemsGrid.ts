@@ -1,7 +1,7 @@
 import { parseEvmAddress } from "../../model/address";
 import { fetchCatalogItems, fetchShopItems, type EmoteAttributeFilters, type ShopSort } from "../api";
 import { CATEGORIES, SUBCAT_MAP } from "./categories";
-import type { FilterParams } from "./urlFilters";
+import type { FilterParams, FilterStatus } from "./urlFilters";
 
 export type SortOption = { key: string; label: string; server: ShopSort };
 
@@ -16,7 +16,7 @@ export const RELEVANCE_SORT: SortOption = { key: "relevance", label: "filterBar.
 
 export const DEALS_SORTS: SortOption[] = [{ key: "discount", label: "filterBar.sortBiggestDiscount", server: "discount" }, ...SORTS];
 
-export type FilterStatus = "all" | "on_sale" | "not_for_sale";
+export type { FilterStatus } from "./urlFilters";
 export const STATUSES: FilterStatus[] = ["all", "on_sale", "not_for_sale"];
 
 export const ITEMS_PAGE_SIZE = 48;
@@ -35,6 +35,8 @@ export function itemsPageRequest(key: readonly unknown[] | null, page: number) {
 
 export type ItemsGridScope = {
   contracts?: string[];
+  /** Single items (`<contract>-<itemId>`) the page lists besides its contracts' items; only the listings feed takes them. */
+  itemIds?: string[];
   hideNames?: boolean;
   lockStatus?: FilterStatus;
   /** Whether resales may show (market/access.tsx); off, the grid lists primary sales only, as the old shop. */
@@ -83,7 +85,7 @@ export type ItemsFilterState = ReturnType<typeof itemsFilterDefaults>;
 
 export const dealsRequestedIn = (searchParams: FilterParams, creatorSales: boolean): boolean => creatorSales && searchParams.get("deals") === "true";
 
-export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales: boolean, { contracts, hideNames = false, lockStatus, marketplace = false }: ItemsGridScope = {}) {
+export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales: boolean, { contracts, itemIds, hideNames = false, lockStatus, marketplace = false }: ItemsGridScope = {}) {
   const { subCategory, rarities, priceMin, priceMax, smart, sort } = filterState;
   const defaultStatus = defaultStatusFor(!!q);
   const bodyShape = ["male", "female", "unisex"].includes(filterState.bodyShape) ? filterState.bodyShape : "all";
@@ -94,8 +96,12 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   const offered = CATEGORIES.map((c) => c.key).filter((key) => !(hideNames && key === "names"));
   const category = offered.includes(filterState.category) ? filterState.category : "all";
   const status: FilterStatus = lockStatus ?? (STATUSES.includes(filterState.status as FilterStatus) ? (filterState.status as FilterStatus) : defaultStatus);
-  const selectsNothing = contracts !== undefined && contracts.length === 0;
-  const isUnified = status === "on_sale";
+  const selectsNothing = contracts !== undefined && contracts.length === 0 && !itemIds?.length;
+  // A deal is a discount on a listing, so every deal is on sale: Deals reads the listings feed whatever Status says,
+  // which matters while searching, where Status defaults to All (upstream's shop#575). The full catalogue cannot
+  // filter by discount, so routing there dropped the filter. Deals with Not for Sale selects nothing.
+  const dealsNotForSale = deals && status === "not_for_sale";
+  const isUnified = status === "on_sale" || deals;
   const min = priceMin && !Number.isNaN(Number(priceMin)) ? Number(priceMin) : undefined;
   const max = priceMax && !Number.isNaN(Number(priceMax)) ? Number(priceMax) : undefined;
   const wearableCategories = subCategory ? SUBCAT_MAP[subCategory] : undefined;
@@ -122,6 +128,8 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     discounted: deals || undefined,
     listingType: (marketplace ? listingType : "primary") as "primary" | "secondary" | undefined,
     contractAddresses: selectedContracts?.length ? selectedContracts : undefined,
+    // The feed unions them with the contracts' items.
+    itemIds: itemIds?.length ? itemIds : undefined,
     creators: creators.length ? creators : undefined,
     ...emote,
   };
@@ -141,7 +149,9 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     creators: creators.length ? creators : undefined,
     ...emote,
   };
-  const key = category === "names" || selectsNothing ? null : isUnified ? ["shop-items", unifiedFilters] : ["catalog-items", catalogFilters];
+  // The rollout is part of each page's identity: a page read with creator sales off has its sales stripped (and a
+  // catalogue page no overlay), so it must not be the answer once they are on, nor the other way round.
+  const key = category === "names" || selectsNothing || dealsNotForSale ? null : isUnified ? ["shop-items", { ...unifiedFilters, creatorSales }] : ["catalog-items", { ...catalogFilters, creatorSales }];
   const fetchPage = (skip: number, opts: Parameters<typeof fetchShopItems>[1]) =>
     isUnified ? fetchShopItems({ ...unifiedFilters, first: ITEMS_PAGE_SIZE, skip }, opts) : fetchCatalogItems({ ...catalogFilters, first: ITEMS_PAGE_SIZE, skip }, opts);
   return { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };

@@ -426,3 +426,17 @@ describe("list pages past their ttl", () => {
     });
   });
 });
+
+describe("share artwork", () => {
+  it.each([[404, 1], [503, 2]])("only retains a confirmed miss for a minute (HTTP %s)", async (status, calls) => {
+    vi.useFakeTimers();
+    const fetchMock = installFakeCms(undefined, { fail: () => new Response(null, { status }) });
+    const cms = blogCms();
+    expect(await cms.shareImage("missing")).toBeUndefined();
+    expect(await cms.shareImage("missing")).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
+    await vi.advanceTimersByTimeAsync(60001);
+    await cms.shareImage("missing");
+    expect(fetchMock).toHaveBeenCalledTimes(calls + 1);
+  });
+});

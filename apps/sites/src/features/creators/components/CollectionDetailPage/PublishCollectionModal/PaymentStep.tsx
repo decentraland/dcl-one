@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeftIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { config } from '@/data/lib/creators/config'
+import { siteUrl } from '@/data/lib/catalyst/bases'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useCreditsBalance, useManaBalance } from '../../../hooks/useBalances'
 import { useFeatureFlag } from '../../../hooks/useFeatureFlag'
@@ -9,7 +10,6 @@ import { useApproveMana, usePublishCollection, useRarities } from '../../../hook
 import { useBeforeUnloadGuard } from '../../../hooks/useBeforeUnloadGuard'
 import { track } from '@/data/lib/creators/analytics'
 import type { Session } from '@/data/lib/creators/auth'
-import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import type { Collection } from '@/data/lib/creators/collections'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
 import type { Item } from '@/data/lib/creators/items'
@@ -57,6 +57,8 @@ type Props = {
   session: Session
   paymentMethod: PaymentMethod | null
   onPaymentMethodChange: (method: PaymentMethod) => void
+  /** Whether the node already refused to issue a credit for this fee, which leaves MANA. */
+  creditsUnavailable: boolean
   /** The contact email confirmed in step 1, recorded with the ToS acceptance. */
   email: string
   accepted: boolean
@@ -74,6 +76,7 @@ export function PaymentStep({
   session,
   paymentMethod,
   onPaymentMethodChange,
+  creditsUnavailable,
   email,
   accepted,
   onAcceptedChange,
@@ -87,14 +90,15 @@ export function PaymentStep({
   const { address } = session
 
   const rarities = useRarities(address)
-  const credits = useCreditsBalance(address)
+  const creditsFlag = useFeatureFlag(FeatureFlag.SHOP_CREDITS_FOR_COLLECTIONS_FEE)
+  const creditsOffered = creditsFlag.enabled && !creditsUnavailable
+  const credits = useCreditsBalance(address, creditsOffered)
   const mana = useManaBalance(address)
   const fee = useMemo(() => getPublicationFee(rarities.data ?? [], items.length), [rarities.data, items.length])
 
-  const creditsFlag = useFeatureFlag(FeatureFlag.SHOP_CREDITS_FOR_COLLECTIONS_FEE)
   const methods = useMemo(
-    () => getAvailablePaymentMethods(mana.data, creditsFlag.enabled),
-    [mana.data, creditsFlag.enabled]
+    () => getAvailablePaymentMethods(mana.data, creditsOffered),
+    [mana.data, creditsOffered]
   )
   const approve = useApproveMana(session)
   const publish = usePublishCollection(session)
@@ -119,6 +123,9 @@ export function PaymentStep({
   }, [methods, paymentMethod, onPaymentMethodChange, creditsFlag.isLoading])
 
   const balances = { credits: credits.data?.credits ?? 0, manaWei: mana.data ?? 0n }
+  // The node's card switch for this creator: no way to buy Credits here until its read says `open`. Stricter than the
+  // Shop and /play on purpose: without the balance read there is no shortfall to top up against.
+  const creditsBuyable = credits.data?.cardPurchases === 'open'
   const creditsShortfall = Math.max(0, (fee?.total.credits ?? 0) - balances.credits)
   const selectedIsPayable =
     !!fee && !!paymentMethod && methods.includes(paymentMethod) && canPayWith(paymentMethod, fee, balances)
@@ -202,7 +209,7 @@ export function PaymentStep({
     () =>
       items
         .slice(0, 4)
-        .map(item => ({ url: getContentsStorageUrl(item.contents[item.thumbnail]), rarity: item.rarity })),
+        .map(item => ({ item, hash: item.contents[item.thumbnail], rarity: item.rarity })),
     [items]
   )
 
@@ -301,8 +308,10 @@ export function PaymentStep({
                       : undefined
                   }
                   hasEnough={canPayWith(method, fee, balances)}
-                  getMoreUrl={method === 'credits' ? `${config.get('SHOP_URL')}/credits` : config.get('ACCOUNT_URL')}
-                  onGetMore={method === 'credits' ? openBuyCredits : undefined}
+                  getMoreUrl={
+                    method === 'credits' ? (creditsBuyable ? siteUrl('/shop/credits') : undefined) : siteUrl('/account')
+                  }
+                  onGetMore={method === 'credits' && creditsBuyable ? openBuyCredits : undefined}
                   selected={paymentMethod === method}
                   showCheckbox={methods.length > 1}
                   compactBuy={methods.length > 1}

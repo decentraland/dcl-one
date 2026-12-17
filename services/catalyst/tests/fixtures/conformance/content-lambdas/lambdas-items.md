@@ -33,7 +33,7 @@ These are cross-cutting differences. Endpoint sections refer back to them as C1�
 | C6 | JSON key order | Insertion order (JS object) | `serde_json` without `preserve_order` (services/catalyst/Cargo.toml:21-23), so `json!` objects serialize with keys sorted alphabetically | DIVERGENT (P2, semantic JSON equal) |
 | C7 | Query parsing | WHATWG `URLSearchParams`: `get` returns the first value, `getAll` all values, `has` tests presence. Integers come from `parseInt(x,10)`, so `"10abc"`→10, `"1.5"`→1 and `"abc"`→`NaN` | `parse_query_string` (services/catalyst/shared/src/query_params.rs:20-38) also folds `key[0]=` into `key` (line 227-237). The routes in this area read `pageNum`, `pageSize` and the catalog `limit` with `parse_int_js` (`parse_pagination_js`), so `"10abc"`→10, `"1.5"`→1 and `"abc"` is a `NaN` that pages nothing and echoes `null` (LI-26). Other integers come from `str::parse::<i64>` | MATCH for this area's pagination (LI-26) |
 | C8 | Trailing slash | `@dcl/http-server` router (path-to-regexp). Not determined from the pinned tree | `NormalizePath::trim_trailing_slash` (services/catalyst/src/serve.rs:1301-1304) | Not determined |
-| C9 | CORS preflight max-age | `cors: { maxAge: 36000 }` (decentraland/lamb2:src/components.ts:65-67) | `Access-Control-Max-Age: 86400` (services/catalyst/shared/src/cors.rs:18) | DIVERGENT (P2; shared layer, also covered by the CORS area) |
+| C9 | CORS preflight max-age | `cors: { maxAge: 36000 }` with `Access-Control-Allow-Origin: *` (decentraland/lamb2:src/components.ts:65-67) | `cors::lambdas_cors` (`Access-Control-Allow-Origin: *`, `Access-Control-Max-Age: 36000`) on `/lambdas/*`, `/explorer/*`, `/outfits/*` and `/lamb2/status` (services/catalyst/shop/src/market/lambdas_http.rs) | MATCH |
 
 Notes:
 
@@ -45,8 +45,8 @@ Notes:
 
 | Data | Upstream lamb2 | dcl-one | Equal for the same chain state? |
 |---|---|---|---|
-| On-chain wearables/emotes an address owns | **Primary:** marketplace-server `GET {MARKETPLACE_API_URL}/v1/users/<addr>/{wearables,emotes}/grouped` (decentraland/lamb2:src/adapters/marketplace-api-fetcher.ts:395-472). This is the marketplace's own indexed DB, and its order and total come from there. **Fallback**, on any `MarketplaceApiError`: the TheGraph collections subgraphs, L1 + L2 for wearables and L2 only for emotes. The fallback walks `nfts` by `id_gt`, with no page cap (decentraland/lamb2:src/logic/fetch-elements/fetch-items.ts:237-336; decentraland/lamb2:src/logic/fetch-elements/fetch-elements.ts:13-46). The marketplace is abandoned above 100 pages of 1,000 groups (marketplace-api-fetcher.ts:362-385), and the fallback then runs. | The nft index (`shop.nft`), dcl-one's own walk of the collections' Transfer and v1 Issue logs on L1 and L2, joined to the `shop.items` mirror for name, rarity, category, price and item type (services/catalyst/shop/src/market/owned_items.rs `owned_copies`): L1 + L2 for wearables, L2 for emotes. No collections subgraph is asked. One query per owner and category, memoized for 30 s, read once the index is published within 30 minutes on those networks and the items mirror has completed a pass; before that the routes answer the `nft-index` envelope (503). With `EXPLORER_ESCROW_GRANTS_ENABLED` (off under every posture and without one, on only when the operator sets it) the explorer adds rows from `shop.usage_grants` (escrow grants) (services/catalyst/shop/src/market/lambdas_explorer.rs `fetch_owned_items`). | **Same set of tokens** when the marketplace DB and the index agree. **Different** in: an item the items mirror does not hold yet (left out until its pass); explorer items granted by escrow where the operator turns `EXPLORER_ESCROW_GRANTS_ENABLED` on; indexing lag (the index trails the head by the confirmation depth, 12 blocks on L1 and 64 on L2, plus a pass). |
-| Third-party registry (providers) | TheGraph third-party registry subgraph, `thirdParties(where:{isApproved:true})`, default `first` (100) (decentraland/lamb2:src/adapters/third-party-providers-graph-fetcher.ts:12-29). Cached 6 h; an error with no stale value raises `FetcherError` (decentraland/lamb2:src/logic/third-party-providers-storage.ts:33-52). | The published Polygon registry index under `NODE_POSTURE=mirror`. When the index is unavailable or disabled, a configured registry subgraph serves cached GraphQL provider reads. Testnet mirrors configure it by default. | The index follows the contract approval flag independently of the Merkle root. The subgraph requires a root for approval. Index publication and subgraph cache timing can differ. |
+| On-chain wearables/emotes an address owns | **Primary:** marketplace-server `GET {MARKETPLACE_API_URL}/v1/users/<addr>/{wearables,emotes}/grouped` (decentraland/lamb2:src/adapters/marketplace-api-fetcher.ts:395-472). This is the marketplace's own indexed DB, and its order and total come from there. **Fallback**, on any `MarketplaceApiError`: the TheGraph collections subgraphs, L1 + L2 for wearables and L2 only for emotes. The fallback walks `nfts` by `id_gt`, with no page cap (decentraland/lamb2:src/logic/fetch-elements/fetch-items.ts:237-336; decentraland/lamb2:src/logic/fetch-elements/fetch-elements.ts:13-46). The marketplace is abandoned above 100 pages of 1,000 groups (marketplace-api-fetcher.ts:362-385), and the fallback then runs. | The nft index (`shop.nft`), dcl-one's own walk of the collections' Transfer and v1 Issue logs on L1 and L2, joined to the `shop.items` mirror for name, rarity, category, price and item type (services/catalyst/shop/src/market/owned_items.rs `owned_copies`): L1 + L2 for wearables, L2 for emotes. No collections subgraph is asked. One query per owner and category, memoized for 30 s, read once the index is published within 30 minutes on those networks and the items mirror has completed a pass; before that the routes answer the `nft-index` envelope (503). | **Same set of tokens** when the marketplace DB and the index agree. **Different** in: an item the items mirror does not hold yet (left out until its pass); indexing lag (the index trails the head by the confirmation depth, 12 blocks on L1 and 64 on L2, plus a pass). |
+| Third-party registry (providers) | TheGraph third-party registry subgraph, `thirdParties(where:{isApproved:true})`, default `first` (100) (decentraland/lamb2:src/adapters/third-party-providers-graph-fetcher.ts:12-29). Cached 6 h; an error with no stale value raises `FetcherError` (decentraland/lamb2:src/logic/third-party-providers-storage.ts:33-52). | The published Polygon registry index, enabled by `NODE_POSTURE=mirror` on mainnet and testnet. See LI-10 for unavailable and disabled index responses. | The index follows the contract approval flag independently of the Merkle root. The subgraph requires a root for approval. Index publication and subgraph cache timing can differ. |
 | Linked-wearable ownership (v2 mappings) | NFT worker `POST {NFT_WORKER_BASE_URL}/wallets/<owner>/networks/<network>/nfts` with the provider contract list. It returns every `network:contract:tokenId` the wallet holds (decentraland/lamb2:src/adapters/alchemy-nft-fetcher.ts:16-54) for every `ContractNetwork` (`mainnet`, `sepolia`, `matic`, `amoy`). Mappings are matched with `createMappingsHelper.includesNft` (decentraland/lamb2:src/logic/linked-wearables-mapper.ts:6-21). There is no Merkle-proof or resolver path in this revision. | With `NFT_WORKER_BASE_URL` (set to the same worker under `NODE_POSTURE=mirror`, services/catalyst/config/src/posture.rs:277-281): the same `POST <base>/wallets/<owner>/networks/<network>/nfts` per `ContractNetwork`, only the providers whose contracts returned a token are read, and mappings are matched with `mappings_includes_nft` (services/catalyst/shop/src/market/third_party.rs:877-935, 1029-1047, 225-262). A non-2xx answer reports nothing for that network; a transport failure or an unreadable body fails the read (502). Without it: JSON-RPC over each network's endpoint (`TRADE_RPC_URLS`, else `ETH_RPC_URL` for the L1 and `RPC_ENDPOINT_POLYGON` for the L2 of `ETH_NETWORK`; third_party.rs:358-377): per contract `balanceOf` plus ERC-165 probes, the whole `tokenOfOwnerByIndex` walk of an enumerable ERC-721 up to 50,000 tokens (past that the read fails), else `ownerOf`/`balanceOfBatch` on the mapped ids, with individual `balanceOf` reads if an ERC-1155 batch reverts or has an invalid return, with a `range` expanded only up to 2,048 ids (third_party.rs:275-339, 468-553, 622-695). An `any` or wider `range` mapping on a plain ERC-721 or an ERC-1155 is logged as unresolved and left out (third_party.rs:513-535). A network with no endpoint reports nothing (third_party.rs:407-411). A failed contract read (transport, non-2xx, a JSON-RPC error other than a revert) fails the read (third_party.rs:757-870). No Merkle-proof path. | With `NFT_WORKER_BASE_URL`: **equal**, apart from upstream's stale serving. Without it: equal for `single`/`multiple`/small-`range` mappings and enumerable ERC-721; **different** for `any` or wide `range` mappings (more than 2,048 ids) on a plain ERC-721 or an ERC-1155, for enumerable holdings above 50,000 (502), and for networks with no RPC endpoint (nothing owned). |
 | Third-party entities of a provider | Content server `GET /entities/active/collections/<providerUrn>?pageSize=1000&pageNum=n` (decentraland/lamb2:src/adapters/entities-fetcher.ts:62-80). That is `pointer LIKE '<prefix>%'` (decentraland/catalyst:src/adapters/pointers-repository/component.ts:14-27). | Local content DB, with the same `pointer LIKE '<prefix>%'` (services/catalyst/content/src/queries.rs:277-311), 1,000 per page, keeping only entities with `metadata.mappings` (third_party.rs:1158-1195). | Equal for the same synced content. |
 | Definitions and entities (`includeDefinitions`, `includeEntities`, explorer `entity`) | Content server `POST /entities/active` by pointer (decentraland/lamb2:src/adapters/definitions-fetcher.ts), mapped by `extractWearableDefinitionFromEntity` / `extractEmoteDefinitionFromEntity` with `CONTENT_URL` (lowercased, trailing `/` stripped) + `/contents/<hash>` (decentraland/lamb2:src/adapters/definitions.ts:4-102). | Local content DB `active_entity_docs_by_pointers` (services/catalyst/content/src/queries.rs:233-238), mapped by `extract_*_definition` with `content_public_url` + `contents/<hash>` (services/catalyst/shop/src/market/definitions.rs:53-160). | Equal when the content DB is synced, apart from the edge mappings in LI-14. |
@@ -62,8 +62,8 @@ Notes:
 | GET | `/users/:address/third-party-wearables` | `/lambdas` | mod.rs:924-927 → `third_party::user_third_party_wearables` (services/catalyst/shop/src/market/third_party.rs:1224-1269) | DIVERGENT |
 | GET | `/users/:address/third-party-wearables/:collectionId` | `/lambdas` | mod.rs:928-931 → `third_party::user_third_party_collection_wearables` (third_party.rs:1272-1304) | DIVERGENT |
 | GET | `/third-party-integrations` | `/lambdas` | mod.rs:920-923 → `third_party::third_party_integrations` (third_party.rs:1378-1401) | DIVERGENT |
-| GET | `/explorer/:address/wearables` | `/lambdas` | `/lambdas/explorer/{address}/wearables` and `/explorer/{address}/wearables`, mod.rs:959-970 → `lambdas_explorer::explorer_wearables` (services/catalyst/shop/src/market/lambdas_explorer.rs:790-804) | DIVERGENT |
-| GET | `/explorer/:address/emotes` | `/lambdas` | `/lambdas/explorer/{address}/emotes` and `/explorer/{address}/emotes`, mod.rs:963-974 → `lambdas_explorer::explorer_emotes` (lambdas_explorer.rs:807-814) | DIVERGENT |
+| GET | `/explorer/:address/wearables` | `/` (root on `peer.decentraland.org`; `/lambdas/explorer/*` 404s there) | `/explorer/{address}/wearables` and `/lambdas/explorer/{address}/wearables`, `mod.rs` → `lambdas_explorer::explorer_wearables` (services/catalyst/shop/src/market/lambdas_explorer.rs) | DIVERGENT |
+| GET | `/explorer/:address/emotes` | `/` (root on `peer.decentraland.org`; `/lambdas/explorer/*` 404s there) | `/explorer/{address}/emotes` and `/lambdas/explorer/{address}/emotes`, `mod.rs` → `lambdas_explorer::explorer_emotes` (lambdas_explorer.rs) | DIVERGENT |
 | GET | `/nfts/collections` | `/lambdas` | `/lambdas/nfts/collections` (+ `/lambdas/collections`), mod.rs:941-948 → `lambdas_catalog::nfts_collections` (services/catalyst/shop/src/market/lambdas_catalog.rs:1072-1097) | DIVERGENT |
 | GET | `/collections/wearables-by-owner/:owner` | `/lambdas` | mod.rs:903-906 → `user_items::wearables_by_owner` (user_items.rs:527-543) | DIVERGENT |
 | GET | `/collections/wearables` | `/lambdas` | mod.rs:949-952 → `lambdas_catalog::collections_wearables_catalog` (lambdas_catalog.rs:1017-1025) | DIVERGENT |
@@ -109,7 +109,7 @@ Auth: none. Rate limit: none (C4).
 | Bad `direction` without `orderBy` | 200 (both) | — | — | utils.ts:45-48 | user_items.rs `validate_and_sort` | MATCH |
 | Invalid address | 200 empty (both) | — | — | (no check) | user_items.rs `owned_items_response` | MATCH (LI-16) |
 | Marketplace and subgraph both fail | 502 (C3), both | — | — | elements-fetcher.ts:272-273 | user_items.rs `owned_items_response` | MATCH (dcl-one has no marketplace leg: a failed index read is the 502) |
-| The nft index is not published within 30 minutes on a network the route reads, or the items mirror has no complete pass | dcl-one only: 503 envelope `{"error":"Service Unavailable","message":"the <net> nft index is not published ...","source":"nft-index","configure":"MARKETPLACE_NFT_INDEX_ENABLED"}`, `Retry-After: 60` | — | — | n/a | services/catalyst/shop/src/market/owned_items.rs `require_inventory` | dcl-one only |
+| The nft index is not published within 30 minutes on a network the route reads, or the items mirror has no complete pass | dcl-one only: 503 envelope `{"error":"Service Unavailable","message":"the <net> nft index is not published ...","source":"nft-index","configure":"MARKETPLACE_NFT_INDEX_ENABLED"}`, `Retry-After: 60`; while a late collection's backfill is owed the message names it and `configure` is left out | — | — | n/a | services/catalyst/shop/src/market/owned_items.rs `require_inventory` | dcl-one only |
 | Marketplace bulkhead saturated | upstream 503 (C4) | — | — | marketplace-api-fetcher.ts:307-318 | — | MISSING in dcl-one (P2) |
 | Unhandled | 500 (C5) | — | — | errorHandler.ts:66-76 | — | C5 |
 
@@ -182,7 +182,7 @@ Validation order. Upstream: pageSize → sort → fetch. dcl-one: address → pa
 | `pageSize` > 1000 | 200 (both) | — | line 42 | third_party.rs `pagination_object` | MATCH |
 | Bad sort | 400 | C1, `Invalid sorting requested: date DESC` etc. | sorting.ts:144 | third_party.rs:1250-1252 | MATCH |
 | Invalid address | 200 (empty), both | — | — | third_party.rs `fetch_all_third_party_wearables` | MATCH (LI-16) |
-| Registry subgraph down, no cached value | 502 `{"error":"The requested items cannot be fetched right now","message":"Cannot fetch elements for <address>"}` (both); with a cached value, both serve it however old | — | third-party-providers-storage.ts:46-52; elements-fetcher.ts:272-273 | third_party.rs `third_party_providers`, `fetch_all_third_party_wearables` | MATCH (LI-10) |
+| Registry unavailable | Upstream serves its cached list or answers 502 `Cannot fetch elements for <address>`. dcl-one answers 502 when an enabled index cannot supply a current read and 503 when the index is disabled. | — | third-party-providers-storage.ts:46-52; elements-fetcher.ts:272-273 | third_party.rs `fetch_all_third_party_wearables` | See LI-10 |
 | NFT worker answers non-2xx | 200, nothing owned for that network (both) | — | alchemy-nft-fetcher.ts:35-39 | third_party.rs:906-909 | MATCH |
 | NFT worker request throws (network error, timeout, unreadable body), no stale entry | 502 `{"error":"The requested items cannot be fetched right now","message":"Cannot fetch elements for <address>"}` (both) | — | alchemy-nft-fetcher.ts:26-41; elements-fetcher.ts:265-274; errorHandler.ts:27-35 | third_party.rs:897-914, 1060-1063, 1645-1656 | MATCH (upstream may serve a stale entry first) |
 | Without `NFT_WORKER_BASE_URL`: a provider contract's RPC read fails | dcl-one only: the same 502; the failure is remembered 5 s | — | — | third_party.rs:63, 425-436, 1060-1063 | dcl-one only (no upstream RPC path) |
@@ -198,7 +198,7 @@ Upstream merges duplicates by URN, last one winning (fetch-third-party-wearables
 ### Data dependency
 
 - Upstream: the third-party registry subgraph, the NFT worker, and the content server's collection prefix query.
-- dcl-one: the Polygon registry index (`MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED`, enabled by `NODE_POSTURE=mirror`) or an explicitly configured registry subgraph on nodes without the index, synced third-party entities in its content DB, and either the NFT worker (`NFT_WORKER_BASE_URL`, set under `NODE_POSTURE=mirror`) or the JSON-RPC endpoints of each `ContractNetwork` (`TRADE_RPC_URLS`, `ETH_RPC_URL`, `RPC_ENDPOINT_POLYGON`). On the RPC path, a network with no endpoint is logged and reports nothing owned (third_party.rs:407-411).
+- dcl-one: the published Polygon registry index (`MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED`, enabled by `NODE_POSTURE=mirror`), synced third-party entities in its content DB, and either the NFT worker (`NFT_WORKER_BASE_URL`, set under `NODE_POSTURE=mirror`) or the JSON-RPC endpoints of each `ContractNetwork` (`TRADE_RPC_URLS`, `ETH_RPC_URL`, `RPC_ENDPOINT_POLYGON`). On the RPC path, a network with no endpoint is logged and reports nothing owned (third_party.rs:407-411).
 
 ---
 
@@ -225,7 +225,7 @@ Upstream filtering: it takes the owner's full third-party list and keeps the wea
 | Provider not in the registry | 502 `{"error":"The requested items cannot be fetched right now","message":"Third Party not found: <name>"}` (both, when dcl-one has a registry URL; without one, 200 with an empty page) | — | fetch-third-party-wearables.ts:178-183; errorHandler.ts:27-35 | third_party.rs:1010-1014, 980-989 | MATCH |
 | Bad URN | 400 | C1, messages as in Request | lines 88-97 | third_party.rs:1285-1289 | DIVERGENT (second message) |
 | `includeDefinitions`, missing definition | 200 | The key is omitted (both). | lines 107-120 | third_party.rs `finish_tpw_response` | MATCH (LI-13) |
-| Registry down, no cached value | 502 `Cannot fetch elements for <address>` (both) | — | third-party-providers-storage.ts:46-52; elements-fetcher.ts:265-274 | third_party.rs `third_party_providers` | MATCH (LI-10) |
+| Registry unavailable | Upstream serves its cached list or answers 502 `Cannot fetch elements for <address>`. dcl-one answers 502 when an enabled index cannot supply a current read and 503 when the index is disabled. | — | third-party-providers-storage.ts:46-52; elements-fetcher.ts:265-274 | third_party.rs `fetch_all_third_party_wearables` | See LI-10 |
 
 Data dependency: as in §3.
 
@@ -243,13 +243,12 @@ No parameters, no auth.
 |---|---|---|---|---|---|
 | Success | 200 | `{"data":[{"name":string,"description":string,"urn":string}]}` in provider ID order on the indexed path. Upstream uses the registry subgraph. | third-party-wearables-handler.ts:143-156; third-party-providers-graph-fetcher.ts:12-29 | third_party.rs `third_party_integrations` | MATCH (LI-27) |
 | `name`/`description` null in the subgraph | 200 | `null`, or the key omitted if undefined (both). | | third_party.rs `integration_of` | MATCH (LI-27) |
-| Registry unavailable | 502 `{"error":"The requested items cannot be fetched right now","message":"Cannot fetch third party providers"}`. The subgraph reader can serve a cached value during an upstream failure. | — | third-party-providers-storage.ts:46-52 | third_party.rs `third_party_integrations` | MATCH (LI-10) |
-| Index disabled and registry URL absent | dcl-one only: 200 `{"data":[]}` | — | — | third_party.rs:1379-1384 | dcl-one only |
+| Registry unavailable or disabled | Upstream serves its cached list or answers 502 `Cannot fetch third party providers`. dcl-one answers 503 with `Retry-After: 60`. A published index with no approved providers answers 200 `{"data":[]}`. | — | third-party-providers-storage.ts:46-52 | third_party.rs `third_party_integrations` | See LI-10 |
 | Contracts | Upstream lowercases `contracts[].network/address` (decentraland/lamb2:src/logic/utils.ts:73-82). They are not part of this response. | n/a | | | n/a |
 
 Example: `{"data":[{"name":"Example Provider","description":"Linked wearables","urn":"urn:decentraland:matic:collections-thirdparty:example"}]}`
 
-Data dependency: the Polygon registry index on a mirror. Upstream and the optional GraphQL reader use the registry subgraph with a six-hour cache.
+Data dependency: dcl-one reads the published Polygon registry index. Upstream reads the registry subgraph with a six-hour cache.
 
 ---
 
@@ -284,7 +283,7 @@ Validation order. Upstream: pageSize → rarity → sort → collectionType. dcl
 | Invalid address | 200 (base wearables), both | — | — | lambdas_explorer.rs `explorer_items` | MATCH (LI-16) |
 | Owned fetch fails | 502 `{"error":"The requested items cannot be fetched right now","message":"Cannot fetch elements for <address>"}` (both) | — | elements-fetcher.ts:272-273 | lambdas_explorer.rs `explorer_items`, `compute_explorer_items` | MATCH |
 | nft index not published (or items mirror without a pass) and on-chain requested | dcl-one 503 envelope (`nft-index`) | — | — | lambdas_explorer.rs `explorer_items` | dcl-one only |
-| Third-party registry fails, no cached value | 502 `Cannot fetch elements for <address>` (both) | — | third-party-providers-storage.ts:51 | third_party.rs `third_party_providers`; lambdas_explorer.rs `explorer_items` | MATCH (LI-10) |
+| Third-party registry unavailable | Upstream serves its cached list or answers 502 `Cannot fetch elements for <address>`. dcl-one answers 502 for an unavailable enabled index. If the index is disabled, a named provider returns 503 and an unnamed third-party leg is empty. | — | third-party-providers-storage.ts:51 | third_party.rs `fetch_all_third_party_wearables`; lambdas_explorer.rs `fetch_third_party_items` | See LI-10 |
 | A provider's holdings cannot be read (NFT worker transport failure, or an RPC failure on the chain path) | upstream 502 (C3). dcl-one: the same 502 with `NFT_WORKER_BASE_URL`; on the chain path (no worker) that contract's items are left out (logged) and the rest is served | — | elements-fetcher.ts:265-274 | lambdas_explorer.rs `compute_explorer_items`; third_party.rs `fetch_all_third_party_wearables` | MATCH with the worker, which a mirror requires; the island and journey chain path is kept by decision (LI-9) |
 
 Field-level differences:
@@ -295,10 +294,10 @@ Field-level differences:
    - Sources: utils.ts:84-145; lambdas_explorer.rs:497-573.
    - Verdict: MATCH.
 2. **`amount` in trimmed.** Present only with `includeAmount`, as `individualData.length` (`|| 0` upstream), in both. MATCH.
-3. **On-chain `itemType`.** Upstream: the marketplace `itemType`, or the subgraph `itemType` in the fallback, absent if missing. dcl-one: the `shop.items` mirror's `item_type` of the owned copies (owned_items.rs `owned_copies`; lambdas_explorer.rs `fetch_owned_items`); an escrow grant with no mirrored item has none. P2.
+3. **On-chain `itemType`.** Upstream: the marketplace `itemType`, or the subgraph `itemType` in the fallback, absent if missing. dcl-one: the `shop.items` mirror's `item_type` of the owned copies (owned_items.rs `owned_copies`; lambdas_explorer.rs `fetch_owned_items`). P2.
 4. **On-chain `amount`.** Upstream: the marketplace `amount` (`toFiniteNumber(amount, individualData.length)`, marketplace-api-fetcher.ts:160). dcl-one: the count of copies. MATCH for consistent data.
 5. **On-chain `name`/`category`/`rarity`.** Upstream: marketplace or subgraph item metadata. dcl-one: `name`/`category` come from the content entity metadata (with an `i18n[0].text` fallback), and `rarity` from the mirrored item (lambdas_explorer.rs:335-367). Equal when the entity and the mirror agree.
-6. **Extra on-chain rows.** Where the operator turns `EXPLORER_ESCROW_GRANTS_ENABLED` on, dcl-one adds active escrow grants from `shop.usage_grants` as owned copies, with `price: ""` and `transferredAt` = grant time (lambdas_explorer.rs `fetch_owned_items`). Upstream has no such source. MATCH by default; DIVERGENT (P1, a dcl-one extension) with the opt-in.
+6. **Extra on-chain rows.** None: dcl-one lists the chain-owned copies of the nft index only (lambdas_explorer.rs `fetch_owned_items`), as upstream lists chain-owned tokens. MATCH.
 7. **Item without an entity.** Dropped in both (explorer-handler.ts:61-71, 93-103; lambdas_explorer.rs:305-307). MATCH.
 8. **Rarity sort.**
    - Upstream `rarestOptional` treats any non-empty `rarity` string as "has rarity" (rank -1 when unknown) (sorting.ts:38-56).
@@ -326,7 +325,6 @@ Example (non-trimmed, one base element):
 - Base wearable entities in the content DB.
 - The nft index published on L1 and L2, and the `shop.items` mirror's pass (on-chain).
 - The `shop.items` mirror (`itemType`).
-- `shop.usage_grants` (dcl-one only).
 - The third-party registry and RPC (§3).
 
 dcl-one has all of these. The `itemType` mirror needs a completed items mirror pass to be filled.
@@ -358,7 +356,7 @@ Upstream: decentraland/lamb2:src/controllers/handlers/explorer-emotes-handler.ts
 
 Field detail: an emote's `category` comes from the subgraph or the marketplace upstream. dcl-one takes it from `metadata.emoteDataADR74.category`, falling back to `emoteDataV0.category`, which v0 emotes do not carry, so the result is `""` (lambdas_explorer.rs:352-358). A v0 emote then fails every `category` filter in dcl-one. P2.
 
-Data dependency: emote entities in the content DB, the nft index on L2 with the `shop.items` mirror, and `shop.usage_grants` (`category = 'emote'`).
+Data dependency: emote entities in the content DB, and the nft index on L2 with the `shop.items` mirror.
 
 ---
 
@@ -417,11 +415,11 @@ Data dependency: as in §1. For `collectionId`, as in §3.
 
 ### Request
 
-| Param | Upstream (decentraland/lamb2:src/controllers/handlers/wearables-catalog-handler.ts:26-76; decentraland/lamb2:src/logic/items-catalog.ts:14-43) | dcl-one (services/catalyst/shop/src/market/lambdas_catalog.rs:227-383, 875-955) | Verdict |
+| Param | Upstream (decentraland/lamb2:src/controllers/handlers/wearables-catalog-handler.ts:26-76; decentraland/lamb2:src/logic/items-catalog.ts:14-43) | dcl-one (services/catalyst/shop/src/market/lambdas_catalog.rs `wearables_query` and `parse_catalog_query`) | Verdict |
 |---|---|---|---|
 | `collectionId` | `getAll`, lowercased | `qs_get_array`, lowercased | MATCH |
 | `wearableId` | `getAll`, lowercased | Same | MATCH |
-| `textSearch` | `get`, lowercased; an empty string means absent; a value shorter than 3 (UTF-16 length) gives 400 `The text search must be at least 3 characters long` | Same message, but counts **chars** (lambdas_catalog.rs:353-357) | MATCH (P2 for astral characters) |
+| `textSearch` | Lowercase the first value and treat an empty string as absent. A nonempty search shorter than 3 UTF-16 code units returns 400 `The text search must be at least 3 characters long`. | `parse_catalog_query` checks the lowercased value in UTF-16 code units and returns the same error. See `catalogue_text_search_counts_utf16_code_units`. | MATCH |
 | No filter | 400 `You must use one of the filters: 'textSearch', 'collectionId' or 'wearableId'` | Same message. With `LAMBDAS_CATALOG_EXTENSIONS_ENABLED` (opt-in) any **extended** filter (`collectionType`, `category`, `rarity`, `name`) also satisfies the requirement (lambdas_catalog.rs `parse_catalog_query`) | MATCH by default (LI-22) |
 | More than 500 ids | 400 `You can't ask for more than 500 wearables` / `You can't filter for more than 500 collection ids` | Same | MATCH |
 | `limit` | `parseInt`; NaN, ≤0 or >500 give 500 (items-catalog.ts:88-97) | `parse_int_js`, same clamp (lambdas_catalog.rs `clamp_limit`) | MATCH (LI-26) |
@@ -525,18 +523,18 @@ Data dependency: the `shop.items` mirror (or the collections subgraphs) and emot
 - dcl-one: the same (services/catalyst/shop/src/market/lambdas_explorer.rs:136, 569-571).
 - Severity: none (closed).
 
-**LI-5 (no work). Explorer on-chain items include escrow grants only where `EXPLORER_ESCROW_GRANTS_ENABLED` is on.**
+**LI-5 (no work). Explorer on-chain items are chain-owned tokens only.**
 
-- Status: MATCH, no work (by default).
+- Status: MATCH, no work.
 - Upstream reports only chain-owned tokens (explorer-handler.ts:74-104).
-- dcl-one: `EXPLORER_ESCROW_GRANTS_ENABLED` gates the `shop.usage_grants` rows in `fetch_owned_items` (services/catalyst/shop/src/market/lambdas_explorer.rs). It defaults to `false` and every posture sets it `false`, so the dcl-one extension runs only on an operator's opt-in (services/catalyst/config/src/shop.rs, services/catalyst/config/src/posture.rs).
+- dcl-one: `fetch_owned_items` reads the nft index's copies alone (services/catalyst/shop/src/market/lambdas_explorer.rs); no lease or grant row is merged.
 - Severity: none (closed).
 
 **LI-6 (no work). Explorer on-chain `itemType` is left out when neither the subgraph nor the `shop.items` mirror knows it.**
 
 - Status: MATCH, no work.
 - Upstream: the source `itemType` (`wearable_v1|wearable_v2|smart_wearable_v1`), absent if unknown (decentraland/lamb2:src/adapters/marketplace-api-fetcher.ts:168; decentraland/lamb2:src/logic/fetch-elements/fetch-items.ts:184).
-- dcl-one: the mirror's `item_type`; without it (an escrow grant of an item the mirror does not hold), `item_to_value` leaves the key out (services/catalyst/shop/src/market/lambdas_explorer.rs).
+- dcl-one: the mirror's `item_type`; without it, `item_to_value` leaves the key out (services/catalyst/shop/src/market/lambdas_explorer.rs).
 - Severity: none (closed).
 
 **LI-7 (no work). `/users/:address/{wearables,emotes}`: `category` and `rarity` filters are lowercased.**
@@ -562,12 +560,11 @@ Data dependency: the `shop.items` mirror (or the collections subgraphs) and emot
 - Kept by decision: island and journey, and a node with no posture, still read the chain without a worker (services/catalyst/shop/src/market/third_party.rs `owned_via_rpc`), which lamb2 has no twin of. There an `any` or wide-`range` mapping confirms only its explicitly mapped ids, an enumerable ERC-721 balance above 50,000 is a 502, a network with no RPC endpoint reports nothing owned, and the explorer leaves out a contract it cannot read (`OnFailure::Skip`).
 - Severity: none (closed).
 
-**LI-10 (no work). Third-party routes: a registry failure answers lamb2's 502.**
+**LI-10. Third-party routes and registry availability.**
 
-- Status: MATCH, no work.
+- Status: Responses depend on route and registry state.
 - Upstream (decentraland/lamb2:src/logic/third-party-providers-storage.ts:33-52; decentraland/lamb2:src/adapters/elements-fetcher.ts:265-274): a failed registry read serves the cached list however old; with none, the listings, the explorer and `/collections/*-by-owner/:owner?collectionId=` answer 502 `Cannot fetch elements for <address>` and `/third-party-integrations` 502 `Cannot fetch third party providers`.
-- dcl-one uses the subgraph when one is configured and the registry index is disabled or unavailable. When both reads fail, it keeps the same 502 envelope. The subgraph reader can serve a cached list after an upstream failure. The routes answer an empty list when both sources are disabled.
-- Severity: none (closed).
+- dcl-one's provider listing requires a current publication and answers 503 with `Retry-After: 60` when the index is disabled or unavailable. Dedicated holdings routes answer 503 when the index is disabled and use lamb2's 502 envelope when an enabled index fails to supply provider data. The Explorer also uses that 502 envelope for a failed read of an enabled index. If the index is disabled, it keeps base and on-chain items when the request names no provider and answers 503 when it names one.
 
 **LI-11 (no work). Third-party routes have no `pageSize` maximum.**
 
@@ -724,7 +721,7 @@ Data dependency: the `shop.items` mirror (or the collections subgraphs) and emot
 
 - Status: MATCH, no work.
 - Upstream: the category of the source item (subgraph or marketplace), so a v0 emote still matches category filters.
-- dcl-one: `fetch_owned_items` (services/catalyst/shop/src/market/lambdas_explorer.rs) keeps the subgraph copy's category and reads the entity's only when the subgraph has none (an escrow grant).
+- dcl-one: `fetch_owned_items` (services/catalyst/shop/src/market/lambdas_explorer.rs) keeps the source copy's category and reads the entity's only when the source has none.
 - Severity: none (closed).
 
 **LI-32 (P2). Global error shape (C5).**
@@ -735,10 +732,9 @@ Data dependency: the `shop.items` mirror (or the collections subgraphs) and emot
 
 ## dcl-one extras in this area (no upstream counterpart)
 
-- `GET /lambdas/collections`: alias of `/lambdas/nfts/collections` (services/catalyst/shop/src/market/mod.rs:941-944).
-- `GET /explorer/{address}/wearables` and `GET /explorer/{address}/emotes` at the root, besides the `/lambdas` paths (mod.rs:967-974).
+- `GET /lambdas/collections`: alias of `/lambdas/nfts/collections` (services/catalyst/shop/src/market/mod.rs).
+- `GET /lambdas/explorer/{address}/wearables` and `GET /lambdas/explorer/{address}/emotes`: `/lambdas`-prefixed aliases alongside the root `/explorer/{address}/*` paths that `peer.decentraland.org` serves (mod.rs).
 - `/collections/wearables` extended filters, where `LAMBDAS_CATALOG_EXTENSIONS_ENABLED` is enabled explicitly: `collectionType`, `category`, `rarity`, `name`, `orderBy`, `direction`, with their 400 messages and `filters` echo keys `collectionTypes`, `categories`, `rarity`, `name`, `orderBy`, `direction` (services/catalyst/shop/src/market/lambdas_catalog.rs:161-264).
-- Explorer escrow grants (`shop.usage_grants`) merged into the on-chain leg when the operator turns `EXPLORER_ESCROW_GRANTS_ENABLED` on (off by default and under every posture) (services/catalyst/shop/src/market/lambdas_explorer.rs `fetch_owned_items`).
 - `x-as-of` and `x-stale-after-secs` headers on mirror-backed answers (services/catalyst/shop/src/market/mirrors/mod.rs `stamp_copies`).
 - The unavailable envelope (`source`, `configure`, `Retry-After: 60`) when a reader or mirror is not configured or not ready (services/catalyst/chain-index/src/source.rs:88-103).
 - The marketplace-server routes in `shop/src/market/collections.rs` and `nft_reads.rs` (`/v1/collections`, `/v1/nfts`, …, under `/shop-api` and `/marketplace-api`) are outside the lambdas surface. They are not compared here.

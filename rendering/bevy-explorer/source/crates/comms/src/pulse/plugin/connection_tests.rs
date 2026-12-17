@@ -7,7 +7,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use super::*;
 use crate::profile::UserProfile;
 use crate::pulse::from_movement;
-use crate::pulse::transport::{PulseDisconnect, PulseDriverChannels};
+use crate::pulse::transport::{PulseDisconnect, PulseDriverChannels, PulseInbound};
 use crate::{Broadcast, Emote, NetworkMessageRecipient};
 
 const HOME: &str = "home";
@@ -39,15 +39,22 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         },
         server_id: String::new(),
         last_state: None,
+        scene_content: SceneContentIndices::default(),
+        server_features: 0,
         local_emote: None,
         pacer: DiscreteEventPacer::default(),
         // Exact waits, so a test can name the time a reconnect is due; the policy's own tests pin
         // the jitter.
         policy: ReconnectPolicy::exact(),
         accepted: false,
+        taken_over: false,
         initial_realm: None,
         teleport_owed: false,
         placed_realm: None,
+        grant_carried: None,
+        grant_refused: false,
+        held_peers: BTreeMap::new(),
+        held_until: 0.0,
         state: Connection::Connecting,
     };
     (session, driver)
@@ -93,7 +100,7 @@ fn joined_at(subject_id: u32, wallet: &str, parcel_index: i32) -> pulse::server_
 }
 
 /// The departures reported to `updates` since the last look: each peer, with the transport it left.
-fn departures(updates: &mut mpsc::Receiver<NetworkUpdate>) -> Vec<(Entity, Address)> {
+fn departures(updates: &mut mpsc::UnboundedReceiver<NetworkUpdate>) -> Vec<(Entity, Address)> {
     std::iter::from_fn(|| updates.try_recv().ok())
         .filter_map(|update| match update {
             NetworkUpdate::PlayerLeft {
@@ -187,7 +194,7 @@ fn teleported_parcels(sent: &[Sent]) -> Vec<i32> {
 struct Harness {
     world: World,
     driver: PulseDriverChannels,
-    updates: mpsc::Receiver<NetworkUpdate>,
+    updates: mpsc::UnboundedReceiver<NetworkUpdate>,
     broadcasts: mpsc::Sender<NetworkMessage>,
     routing: Entity,
     user: Entity,
@@ -199,7 +206,7 @@ impl Harness {
     /// A player whose connection is in `state`.
     fn player(state: Connection) -> Self {
         let mut world = World::new();
-        let (sink, updates) = mpsc::channel(64);
+        let (sink, updates) = mpsc::unbounded_channel();
         let (broadcasts, outbox) = mpsc::channel(8);
         let routing = world
             .spawn((PulseOutbox(outbox), PulseSink(sink.clone())))
@@ -219,6 +226,7 @@ impl Harness {
         world.insert_resource(realm(HOME));
         world.init_resource::<Wallet>();
         world.init_resource::<Time>();
+        world.init_resource::<crate::pulse::grant::PulseListenerGrants>();
         world.init_resource::<Events<PlayerTeleported>>();
         Self {
             world,
@@ -247,10 +255,10 @@ impl Harness {
     /// transport, in the order of `parcels`.
     fn listener<const N: usize>(
         parcels: [IVec2; N],
-    ) -> (Self, [(Entity, mpsc::Receiver<NetworkUpdate>); N]) {
+    ) -> (Self, [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); N]) {
         let mut harness = Self::player(Connection::Established);
         let scenes = parcels.map(|_| {
-            let (sink, updates) = mpsc::channel(64);
+            let (sink, updates) = mpsc::unbounded_channel();
             (harness.world.spawn(PulseSink(sink)).id(), updates)
         });
         let hosted = parcels
@@ -403,11 +411,23 @@ impl Harness {
 
     /// The server sends `message`.
     fn receive(&self, message: pulse::server_message::Message) {
+        self.receive_read_at(message, Instant::now());
+    }
+
+    /// The server sends `message`, and the driver reads it at `read_at`.
+    fn receive_read_at(&self, message: pulse::server_message::Message, read_at: Instant) {
         let bytes = pulse::ServerMessage {
             message: Some(message),
         }
         .encode_to_vec();
-        self.driver.inbound.try_send(bytes).unwrap();
+        self.driver
+            .inbound
+            .try_send(PulseInbound {
+                bytes,
+                received_at: read_at,
+                reliable: true,
+            })
+            .unwrap();
     }
 
     /// The driver reports `status`.
@@ -473,6 +493,59 @@ fn a_drop_reports_every_held_peer_as_left() {
 
     assert_eq!(harness.left(), [address(W1), address(W2)]);
     assert_eq!(respawn_at(harness.session()), Some(23.0));
+}
+
+/// A movement is received when the driver read it off the transport, not when a later frame
+/// drains the queue: a frame this client spends elsewhere is not network lateness.
+#[test]
+fn a_movement_is_received_when_the_driver_read_it() {
+    let mut harness = Harness::established(10.0);
+    let read_at = Instant::now()
+        .checked_sub(Duration::from_millis(250))
+        .unwrap();
+    harness.receive_read_at(joined(1, W1), read_at);
+    harness.pump_at(10.5);
+
+    let receipts: Vec<_> = std::iter::from_fn(|| harness.updates.try_recv().ok())
+        .filter_map(|update| match update {
+            NetworkUpdate::Player(PlayerUpdate {
+                message: PlayerMessage::Movement { receipt, .. },
+                ..
+            }) => Some(receipt),
+            _ => None,
+        })
+        .collect();
+    let [Some(receipt)] = receipts.as_slice() else {
+        panic!("{receipts:?}")
+    };
+    assert_eq!(receipt.received_at, read_at);
+    assert_eq!(receipt.kind, crate::pulse::PulseSampleKind::Join);
+}
+
+/// A message read well before its drain is received when it was read, but the `Resync` its gap
+/// asks for waits its retry delay from the drain: the pump's retry pass right after sends nothing.
+#[test]
+fn a_gap_read_long_before_its_drain_asks_once() {
+    let mut harness = Harness::established(10.0);
+    let read_at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+    harness.receive_read_at(joined(42, W1), read_at);
+    harness.receive_read_at(
+        pulse::server_message::Message::PlayerStateDelta(pulse::PlayerStateDeltaTier0 {
+            subject_id: 42,
+            baseline_seq: 1,
+            new_seq: 2,
+            ..default()
+        }),
+        read_at,
+    );
+    harness.pump_at(10.5);
+
+    let resyncs = harness
+        .sent()
+        .into_iter()
+        .filter(|(_, message)| matches!(message, pulse::client_message::Message::Resync(_)))
+        .count();
+    assert_eq!(resyncs, 1);
 }
 
 /// A Pulse server that restarts closes every client with GRACEFUL.
@@ -597,10 +670,13 @@ fn a_duplicate_session_ends_the_island_connection() {
     let mut harness = Harness::established(1.0);
     let [realm_room, island, scene_room] = realm_rooms(&mut harness.world);
 
+    assert!(harness.session().is_player());
     harness.report(PulseStatus::Disconnected(PulseDisconnect::DuplicateSession));
     harness.pump_at(2.0);
 
     assert!(matches!(harness.session().state, Connection::Dead));
+    // the HUD's Session Ended reads this for the rest of the session
+    assert!(harness.session().taken_over());
     for room in [realm_room, island] {
         assert_eq!(
             room_failure(&harness.world, room),
@@ -628,6 +704,7 @@ fn a_rate_limit_disconnect_leaves_the_island_connection() {
     harness.pump_at(2.0);
 
     assert!(matches!(harness.session().state, Connection::Dead));
+    assert!(!harness.session().taken_over());
     for room in rooms {
         assert_eq!(room_failure(&harness.world, room), None);
     }
@@ -638,11 +715,14 @@ fn a_rate_limit_disconnect_leaves_the_island_connection() {
 fn a_duplicate_session_on_a_listener_ends_only_pulse() {
     let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
     let rooms = realm_rooms(&mut harness.world);
+    // a scene server carries no avatar: the HUD's Multiplayer status lists no Pulse row for it
+    assert!(!harness.session().is_player());
 
     harness.report(PulseStatus::Disconnected(PulseDisconnect::DuplicateSession));
     harness.pump_at(2.0);
 
     assert!(matches!(harness.session().state, Connection::Dead));
+    assert!(!harness.session().taken_over());
     for room in rooms {
         assert_eq!(room_failure(&harness.world, room), None);
     }
@@ -872,6 +952,65 @@ fn no_announcement_before_the_profile_loads() {
     let sent = harness.sent();
     assert!(
         matches!(sent.as_slice(), [(FrameKind::Teleport, _)]),
+        "{sent:?}"
+    );
+}
+
+/// A movement that plays a scene's clip, as the engine broadcasts it.
+fn movement_playing(content: &str) -> rfc4::Movement {
+    rfc4::Movement {
+        scene_driven_animation: Some(rfc4::SceneDrivenAnimation {
+            scene_hash: Some("scene".to_owned()),
+            content_hash: Some(content.to_owned()),
+            ..default()
+        }),
+        ..movement()
+    }
+}
+
+/// The file an input names for the first time is registered ahead of it, once; a registration
+/// made while nothing goes out is made again on the connection that sends it.
+#[test]
+fn a_clip_is_registered_ahead_of_the_input_that_names_it() {
+    let mut harness = Harness::established(10.0);
+    harness.sent();
+
+    harness.broadcast(movement_playing("walk"));
+    harness.drain_at(11.0);
+    let sent = harness.sent();
+    let [(FrameKind::Control, pulse::client_message::Message::SceneContent(registration)), (FrameKind::Input, pulse::client_message::Message::Input(input))] =
+        sent.as_slice()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        (registration.index, registration.content_hash.as_str()),
+        (1, "walk")
+    );
+    let named =
+        |input: &pulse::PlayerStateInput| input.state.as_ref()?.scene_animation.as_ref()?.clip;
+    assert_eq!(named(input), Some(1));
+
+    // the same clip again: the input alone
+    harness.broadcast(movement_playing("walk"));
+    harness.drain_at(11.2);
+    let sent = harness.sent();
+    assert!(
+        matches!(sent.as_slice(), [(FrameKind::Input, pulse::client_message::Message::Input(input))] if named(input) == Some(1)),
+        "{sent:?}"
+    );
+
+    // while nothing goes out, a new clip is not counted as registered
+    harness.session_mut().state = Connection::AwaitingResponse { timeout_at: 100.0 };
+    harness.broadcast(movement_playing("run"));
+    harness.drain_at(11.4);
+    assert!(harness.sent().is_empty());
+    harness.session_mut().state = Connection::Established;
+    harness.broadcast(movement_playing("run"));
+    harness.drain_at(11.6);
+    let sent = harness.sent();
+    assert!(
+        matches!(sent.as_slice(), [(_, pulse::client_message::Message::SceneContent(registration)), (FrameKind::Input, _)] if registration.content_hash == "run"),
         "{sent:?}"
     );
 }
@@ -1657,4 +1796,915 @@ fn retry_polling_waits_for_an_established_connection_and_a_link() {
     retry_resyncs(&mut session, due, 0.0);
     assert!(driver.outbound.try_recv().is_ok());
     assert_eq!(session.resyncs[0], (0, 1));
+}
+
+fn granted(expires_in_secs: i64) -> pulse::SceneListenerGrant {
+    let expiration = chrono::Utc::now() + chrono::TimeDelta::try_seconds(expires_in_secs).unwrap();
+    pulse::SceneListenerGrant {
+        payload: format!(
+            "Decentraland scene listener grant\nVersion: 1\nRealm: home\nSceneId: scene\nSession: 0x0000000000000000000000000000000000000001\nRects: 0,0,0,0\nExpiration: {}",
+            expiration.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        ),
+        signature: "0x00".to_owned(),
+    }
+}
+
+/// A refused grant ends that grant, not the listener: it is discarded, a new one is asked for,
+/// and the session waits in `Down` for it instead of stopping for good.
+#[test]
+fn a_refused_grant_waits_for_a_new_one() {
+    use crate::pulse::grant::{GrantEvent, PulseListenerGrants};
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut grants = PulseListenerGrants::required();
+    grants.set("scene", granted(3600));
+    harness.world.insert_resource(grants);
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(3600)));
+
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::SceneListenerGrantRejected,
+    ));
+    harness.pump_at(2.0);
+
+    assert!(matches!(harness.session().state, Connection::Down { .. }));
+    let mut grants = harness.world.resource_mut::<PulseListenerGrants>();
+    assert!(!grants.has("scene"));
+    assert_eq!(
+        grants.drain_events(),
+        [
+            GrantEvent::Rejected("scene".to_owned()),
+            GrantEvent::Request("scene".to_owned())
+        ]
+    );
+}
+
+/// A listener that needs no grant treats a refusal as terminal, like any other.
+#[test]
+fn a_refusal_without_a_required_grant_is_terminal() {
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::SceneListenerGrantRejected,
+    ));
+    harness.pump_at(2.0);
+    assert!(matches!(harness.session().state, Connection::Dead));
+}
+
+/// A required grant gates the dial: with none, a listener with something to observe stays down.
+#[test]
+fn a_required_listener_does_not_dial_without_a_grant() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut wallet = Wallet::default();
+    wallet.finalize_as_guest();
+    harness.world.insert_resource(wallet);
+    harness
+        .world
+        .insert_resource(PulseListenerGrants::required());
+    {
+        let mut session = harness.session_mut();
+        session.link = None;
+        session.state = Connection::Down { respawn_at: 0.0 };
+    }
+    harness.pump_at(1.0);
+    assert!(matches!(harness.session().state, Connection::Down { .. }));
+    assert!(harness.session().link.is_none());
+}
+
+/// The listener handshake carries the listened scene's grant.
+#[test]
+fn the_listener_handshake_carries_the_grant() {
+    use crate::pulse::grant::PulseListenerGrants;
+    IoTaskPool::get_or_init(TaskPool::default);
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut wallet = Wallet::default();
+    wallet.finalize_as_guest();
+    harness.world.insert_resource(wallet);
+    let grant = granted(3600);
+    let mut grants = PulseListenerGrants::required();
+    grants.set("scene", grant.clone());
+    harness.world.insert_resource(grants);
+    harness.session_mut().state = Connection::Idle;
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    harness.pump_at(1.0);
+    while matches!(harness.session().state, Connection::Signing(_)) {
+        assert!(Instant::now() < deadline, "the handshake was never sent");
+        std::thread::sleep(Duration::from_millis(1));
+        harness.pump_at(1.0);
+    }
+    assert_eq!(
+        harness.session().grant_carried,
+        Some(("scene".to_owned(), grant.clone()))
+    );
+    let frame = harness.driver.outbound.try_recv().unwrap();
+    let message = pulse::ClientMessage::decode(frame.bytes.as_slice()).unwrap();
+    let Some(pulse::client_message::Message::SceneListenerHandshake(handshake)) = message.message
+    else {
+        panic!("a listener sends a listener handshake");
+    };
+    assert_eq!(handshake.grant, Some(grant));
+}
+
+/// Without `--require-pulse-grant` the listener behaves as before: a stored grant is not sent.
+#[test]
+fn an_optional_grant_is_not_sent() {
+    use crate::pulse::grant::PulseListenerGrants;
+    IoTaskPool::get_or_init(TaskPool::default);
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut wallet = Wallet::default();
+    wallet.finalize_as_guest();
+    harness.world.insert_resource(wallet);
+    let mut grants = PulseListenerGrants::default();
+    grants.set("scene", granted(3600));
+    harness.world.insert_resource(grants);
+    harness.session_mut().state = Connection::Idle;
+
+    let handshake = signed_listener_handshake(&mut harness, 1.0);
+    assert_eq!(handshake.grant, None);
+    assert_eq!(harness.session().grant_carried, None);
+}
+
+/// A required listener never stops for good on reason 20, even with no grant in the handshake.
+#[test]
+fn a_required_listener_refused_without_a_grant_waits() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    harness
+        .world
+        .insert_resource(PulseListenerGrants::required());
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::SceneListenerGrantRejected,
+    ));
+    harness.pump_at(2.0);
+    assert!(matches!(harness.session().state, Connection::Down { .. }));
+}
+
+/// A renewal that landed while the refused handshake was in flight is kept for the next dial.
+#[test]
+fn a_renewal_in_flight_survives_the_refusal() {
+    use crate::pulse::grant::{GrantEvent, PulseListenerGrants};
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut grants = PulseListenerGrants::required();
+    let mut renewal = granted(3600);
+    renewal.signature = "0x01".to_owned();
+    grants.set("scene", renewal.clone());
+    harness.world.insert_resource(grants);
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(3600)));
+
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::SceneListenerGrantRejected,
+    ));
+    harness.pump_at(2.0);
+
+    assert!(matches!(harness.session().state, Connection::Down { .. }));
+    let mut grants = harness.world.resource_mut::<PulseListenerGrants>();
+    assert_eq!(grants.listened(), Some(("scene", &renewal)));
+    assert_eq!(
+        grants.drain_events(),
+        [GrantEvent::Rejected("scene".to_owned())]
+    );
+}
+
+/// The scene is removed while the link comes up: no handshake is signed without a grant, and the
+/// session waits in `Down` instead.
+#[test]
+fn a_grant_removed_while_connecting_closes_to_down() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut wallet = Wallet::default();
+    wallet.finalize_as_guest();
+    harness.world.insert_resource(wallet);
+    let mut grants = PulseListenerGrants::required();
+    grants.set("scene", granted(3600));
+    harness.world.insert_resource(grants);
+    harness.session_mut().state = Connection::Connecting;
+    harness.session_mut().accepted = false;
+
+    harness
+        .world
+        .resource_mut::<PulseListenerGrants>()
+        .remove("scene");
+    harness.report(PulseStatus::Connected);
+    harness.pump_at(1.0);
+
+    assert!(matches!(harness.session().state, Connection::Down { .. }));
+    assert!(harness.session().link.is_none());
+    assert!(
+        harness.driver.outbound.try_recv().is_err(),
+        "nothing was signed"
+    );
+}
+
+/// An established listener asks for its next grant once the carried one is near expiry.
+#[test]
+fn an_established_listener_renews_its_grant_ahead_of_expiry() {
+    use crate::pulse::grant::{GrantEvent, PulseListenerGrants};
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut grants = PulseListenerGrants::required();
+    grants.set("scene", granted(60));
+    harness.world.insert_resource(grants);
+    harness.session_mut().state = Connection::Established;
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(60)));
+
+    harness.pump_at(1.0);
+    harness.pump_at(2.0);
+
+    assert!(matches!(harness.session().state, Connection::Established));
+    assert_eq!(
+        harness
+            .world
+            .resource_mut::<PulseListenerGrants>()
+            .drain_events(),
+        [GrantEvent::Request("scene".to_owned())],
+        "asked once, throttled"
+    );
+}
+
+/// A grant far from expiry asks for nothing while the session lives.
+#[test]
+fn an_established_listener_with_a_fresh_grant_asks_nothing() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut grants = PulseListenerGrants::required();
+    grants.set("scene", granted(3600));
+    harness.world.insert_resource(grants);
+    harness.session_mut().state = Connection::Established;
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(3600)));
+
+    harness.pump_at(1.0);
+
+    assert!(matches!(harness.session().state, Connection::Established));
+    assert!(!harness.world.resource::<PulseListenerGrants>().has_events());
+}
+
+/// The renewed grant replaces the carried one before Pulse ends the session at expiry.
+#[test]
+fn a_renewed_grant_moves_the_listener_over_before_expiry() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut grants = PulseListenerGrants::required();
+    let mut renewal = granted(3600);
+    renewal.signature = "0x01".to_owned();
+    grants.set("scene", renewal);
+    harness.world.insert_resource(grants);
+    harness.session_mut().state = Connection::Established;
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(60)));
+
+    harness.pump_at(5.0);
+
+    assert!(matches!(
+        harness.session().state,
+        Connection::Down { respawn_at } if respawn_at <= 5.0
+    ));
+    assert_eq!(harness.session().grant_carried, None);
+    assert!(!harness.world.resource::<PulseListenerGrants>().has_events());
+}
+
+/// A grant that does not outlast the carried one by the renewal window (re-sent, shorter, or a
+/// few minutes longer) is no reason to reconnect.
+#[test]
+fn a_grant_that_adds_less_than_the_renewal_window_keeps_the_session() {
+    use crate::pulse::grant::PulseListenerGrants;
+    for expires_in_secs in [1800, 600, 1920] {
+        let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+        let mut grants = PulseListenerGrants::required();
+        let mut resent = granted(expires_in_secs);
+        resent.signature = "0x01".to_owned();
+        grants.set("scene", resent);
+        harness.world.insert_resource(grants);
+        harness.session_mut().state = Connection::Established;
+        let carried = ("scene".to_owned(), granted(1800));
+        harness.session_mut().grant_carried = Some(carried.clone());
+
+        harness.pump_at(5.0);
+
+        assert!(matches!(harness.session().state, Connection::Established));
+        assert!(harness.session().link.is_some());
+        assert_eq!(harness.session().grant_carried, Some(carried));
+    }
+}
+
+/// A listener with `W1` in parcel 0 and `W2` in parcel 5 that closed its session at 6 s to renew.
+fn renewing_listener() -> (
+    Harness,
+    [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); 2],
+) {
+    renewing_listener_after(None)
+}
+
+/// `renewing_listener`, with `last` the last thing its first session heard.
+fn renewing_listener_after(
+    last: Option<pulse::server_message::Message>,
+) -> (
+    Harness,
+    [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); 2],
+) {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, scenes) = Harness::listener([IVec2::new(0, 0), IVec2::new(5, 0)]);
+    harness.receive(joined_at(1, W1, parcel_index(0)));
+    harness.receive(joined_at(2, W2, parcel_index(5)));
+    if let Some(last) = last {
+        harness.receive(last);
+    }
+    harness.pump_at(5.0);
+
+    let mut grants = PulseListenerGrants::required();
+    let mut renewal = granted(3600);
+    renewal.signature = "0x01".to_owned();
+    grants.set("scene", renewal);
+    harness.world.insert_resource(grants);
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(60)));
+    harness.pump_at(6.0);
+    assert!(harness.session().link.is_none());
+    (harness, scenes)
+}
+
+/// The renewed session of `renewing_listener` is accepted at `now`.
+fn accept_renewed(harness: &mut Harness, now: f64) {
+    harness.redial(Connection::AwaitingResponse {
+        timeout_at: now + HANDSHAKE_RESPONSE_TIMEOUT_SECS,
+    });
+    let mut renewal = granted(3600);
+    renewal.signature = "0x01".to_owned();
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), renewal));
+    harness.receive(handshake_response(true));
+}
+
+/// A peer the renewed session names never leaves; one it does not name leaves after 5 s.
+#[test]
+fn a_renewal_keeps_the_peers_the_new_session_names() {
+    let (mut harness, [(_, mut first_updates), (second, mut second_updates)]) = renewing_listener();
+    assert!(departures(&mut first_updates).is_empty());
+    assert!(departures(&mut second_updates).is_empty());
+
+    accept_renewed(&mut harness, 7.0);
+    harness.receive(joined_at(9, W1, parcel_index(0)));
+    harness.pump_at(7.0);
+    assert!(matches!(harness.session().state, Connection::Established));
+    harness.pump_at(11.5);
+    assert!(
+        departures(&mut second_updates).is_empty(),
+        "still within its time"
+    );
+
+    harness.pump_at(12.5);
+    assert!(departures(&mut first_updates).is_empty());
+    assert_eq!(departures(&mut second_updates), [(second, address(W2))]);
+}
+
+/// A peer that crossed into another hosted scene during the renewal leaves the one it was in.
+#[test]
+fn a_renewal_rehomes_a_peer_that_moved_meanwhile() {
+    let (mut harness, [(first, mut first_updates), (_, mut second_updates)]) = renewing_listener();
+
+    accept_renewed(&mut harness, 7.0);
+    harness.receive(joined_at(9, W1, parcel_index(5)));
+    harness.receive(joined_at(8, W2, parcel_index(5)));
+    harness.pump_at(7.0);
+    harness.pump_at(20.0);
+
+    assert_eq!(departures(&mut first_updates), [(first, address(W1))]);
+    assert!(departures(&mut second_updates).is_empty());
+}
+
+/// A renewed session that fails to come up is a drop like any other: the held peers leave.
+#[test]
+fn a_renewal_that_fails_reports_the_held_peers_as_left() {
+    let (mut harness, [(first, mut first_updates), (second, mut second_updates)]) =
+        renewing_listener();
+
+    harness.redial(Connection::Connecting);
+    harness.report(PulseStatus::Disconnected(PulseDisconnect::None));
+    harness.pump_at(7.0);
+
+    assert_eq!(departures(&mut first_updates), [(first, address(W1))]);
+    assert_eq!(departures(&mut second_updates), [(second, address(W2))]);
+}
+
+/// A renewal that never dials again does not hold its peers for ever.
+#[test]
+fn a_renewal_that_never_redials_lets_its_peers_go() {
+    let (mut harness, [(first, mut first_updates), (second, mut second_updates)]) =
+        renewing_listener();
+
+    harness.pump_at(20.5);
+    assert!(departures(&mut first_updates).is_empty());
+    assert!(departures(&mut second_updates).is_empty());
+
+    harness.pump_at(21.5);
+    assert_eq!(departures(&mut first_updates), [(first, address(W1))]);
+    assert_eq!(departures(&mut second_updates), [(second, address(W2))]);
+}
+
+/// A stop can be missed between the sessions, so a held peer that was emoting is told to stop.
+#[test]
+fn a_renewal_stops_the_emote_a_held_peer_was_playing() {
+    let (mut harness, [(_, mut first_updates), (_, mut second_updates)]) =
+        renewing_listener_after(Some(pulse::server_message::Message::EmoteStarted(
+            pulse::EmoteStarted {
+                subject_id: 1,
+                sequence: 1,
+                server_tick: 1,
+                emote_id: "wave".to_owned(),
+                player_state: Some(pulse::PlayerState {
+                    parcel_index: parcel_index(0),
+                    ..default()
+                }),
+                mask: None,
+            },
+        )));
+    let stops = |updates: &mut mpsc::UnboundedReceiver<NetworkUpdate>| {
+        std::iter::from_fn(|| updates.try_recv().ok())
+            .filter(|update| {
+                matches!(
+                    update,
+                    NetworkUpdate::Player(player)
+                        if matches!(player.message, PlayerMessage::EmoteStop { .. })
+                )
+            })
+            .count()
+    };
+    assert_eq!(stops(&mut first_updates), 0);
+    assert_eq!(stops(&mut second_updates), 0);
+
+    accept_renewed(&mut harness, 7.0);
+    harness.receive(joined_at(9, W1, parcel_index(0)));
+    harness.receive(joined_at(8, W2, parcel_index(5)));
+    harness.pump_at(7.0);
+
+    assert_eq!(stops(&mut first_updates), 1);
+    assert_eq!(stops(&mut second_updates), 0);
+}
+
+/// Pulse ends a session whose grant ran out with `AuthFailed`: the listener redials.
+#[test]
+fn a_session_ended_at_grant_expiry_is_redialled() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut grants = PulseListenerGrants::required();
+    grants.set("scene", granted(-60));
+    harness.world.insert_resource(grants);
+    harness.session_mut().state = Connection::Established;
+    harness.session_mut().accepted = true;
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(-60)));
+
+    harness.report(PulseStatus::Disconnected(PulseDisconnect::AuthFailed));
+    harness.pump_at(2.0);
+
+    assert!(matches!(harness.session().state, Connection::Down { .. }));
+}
+
+/// What a listener asks in the handshake it signs at `now`, pumping until it is sent.
+fn signed_listener_handshake(
+    harness: &mut Harness,
+    now: f64,
+) -> pulse::SceneListenerHandshakeRequest {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    harness.pump_at(now);
+    while !matches!(harness.session().state, Connection::AwaitingResponse { .. }) {
+        assert!(
+            matches!(harness.session().state, Connection::Signing(_)),
+            "the handshake was not sent: the connection is {:?}",
+            harness.session().state
+        );
+        assert!(Instant::now() < deadline, "the handshake was never sent");
+        std::thread::sleep(Duration::from_millis(1));
+        harness.pump_at(now);
+    }
+    let sent = harness.sent();
+    let [(FrameKind::Control, pulse::client_message::Message::SceneListenerHandshake(handshake))] =
+        sent.as_slice()
+    else {
+        panic!("{sent:?}")
+    };
+    handshake.clone()
+}
+
+/// The AoI of one rect from `min` to `max` in `HOME`.
+fn home_aoi(min: IVec2, max: IVec2) -> Vec<pulse::SceneListenerAoi> {
+    vec![pulse::SceneListenerAoi {
+        realm: HOME.to_owned(),
+        parcel_rects: vec![parcel_rect(min, max)],
+    }]
+}
+
+/// A listener retries a rejected announcement, and the next handshake carries the current AoI.
+#[test]
+fn a_listener_rejected_for_its_announcement_retries_with_the_current_aoi() {
+    for reason in [
+        PulseDisconnect::InvalidHandshakeField,
+        PulseDisconnect::PacketCorrupted,
+    ] {
+        let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+        harness.session_mut().state = Connection::AwaitingResponse { timeout_at: 100.0 };
+        harness.session_mut().accepted = false;
+
+        harness.report(PulseStatus::Disconnected(reason));
+        harness.pump_at(5.0);
+        assert_eq!(respawn_at(harness.session()), Some(15.0), "{reason:?}");
+
+        let smaller = home_aoi(IVec2::ZERO, IVec2::new(1, 0));
+        set_listener_aoi(&mut harness.session_mut(), smaller.clone());
+        IoTaskPool::get_or_init(TaskPool::default);
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest();
+        harness.world.insert_resource(wallet);
+        harness.redial(Connection::Idle);
+
+        assert_eq!(signed_listener_handshake(&mut harness, 15.0).aoi, smaller);
+    }
+}
+
+/// An update the server rejects on an accepted connection is retried too.
+#[test]
+fn a_listener_rejected_for_an_update_retries() {
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::InvalidSceneListenerField,
+    ));
+    harness.pump_at(5.0);
+
+    assert_eq!(respawn_at(harness.session()), Some(15.0));
+}
+
+/// A player's malformed message would only repeat: it stops.
+#[test]
+fn a_player_rejected_for_a_malformed_handshake_stops() {
+    let mut harness = Harness::player(Connection::AwaitingResponse { timeout_at: 100.0 });
+
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::InvalidHandshakeField,
+    ));
+    harness.pump_at(5.0);
+
+    assert!(matches!(harness.session().state, Connection::Dead));
+}
+
+/// Under a grant an L-shaped world scene is announced as its exact rects, which the grant
+/// admits: its bounding box would take in the notch and be refused.
+#[test]
+fn a_granted_l_shaped_world_scene_is_announced_exactly() {
+    use crate::pulse::grant::PulseListenerGrants;
+    use bevy::ecs::system::RunSystemOnce;
+    const WORLD: &str = "track.dcl.eth";
+    IoTaskPool::get_or_init(TaskPool::default);
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut wallet = Wallet::default();
+    wallet.finalize_as_guest();
+    harness.world.insert_resource(wallet);
+    let mut grants = PulseListenerGrants::required();
+    assert!(grants.set("scene", granted(3600)));
+    harness.world.insert_resource(grants);
+
+    let context = harness
+        .world
+        .spawn(GlobalCrdtState::new(Some("scene".to_owned())))
+        .id();
+    let mut definitions = Assets::<EntityDefinition>::default();
+    definitions.add(EntityDefinition {
+        id: "scene".to_owned(),
+        pointers: ["0,0", "0,1", "1,0"].map(str::to_owned).to_vec(),
+        ..default()
+    });
+    harness.world.insert_resource(definitions);
+    harness
+        .world
+        .init_resource::<Events<AssetEvent<EntityDefinition>>>();
+    harness.world.init_resource::<CurrentRealm>();
+    harness
+        .world
+        .insert_resource(CrdtContexts(HashMap::from_iter([(
+            "scene".to_owned(),
+            context,
+        )])));
+    harness
+        .world
+        .insert_resource(SceneRealms(HashMap::from_iter([(
+            "scene".to_owned(),
+            WORLD.to_owned(),
+        )])));
+    harness.world.run_system_once(update_listener_aoi).unwrap();
+    harness.session_mut().state = Connection::Idle;
+
+    let handshake = signed_listener_handshake(&mut harness, 1.0);
+    assert_eq!(handshake.grant, Some(granted_at_dial(&harness)));
+    assert_eq!(
+        handshake.aoi,
+        [pulse::SceneListenerAoi {
+            realm: WORLD.to_owned(),
+            parcel_rects: vec![
+                parcel_rect(IVec2::new(0, 0), IVec2::new(0, 1)),
+                parcel_rect(IVec2::new(1, 0), IVec2::new(1, 0)),
+            ],
+        }]
+    );
+}
+
+/// The grant the session carried into its handshake.
+fn granted_at_dial(harness: &Harness) -> pulse::SceneListenerGrant {
+    harness.session().grant_carried.clone().unwrap().1
+}
+
+#[test]
+fn a_departure_reported_behind_more_than_a_thousand_updates_is_still_delivered() {
+    let mut world = World::new();
+    let (sink, mut updates) = mpsc::unbounded_channel();
+    let transport = world.spawn(PulseSink(sink)).id();
+    let peer = address(W1);
+    world
+        .run_system_once(move |sinks: Query<&PulseSink>| {
+            for _ in 0..1500 {
+                deliver(&sinks, transport, peer, PlayerMessage::Joined);
+            }
+            report_left(&sinks, transport, peer);
+        })
+        .unwrap();
+
+    let queued = std::iter::from_fn(|| updates.try_recv().ok()).collect::<Vec<_>>();
+    assert_eq!(queued.len(), 1501);
+    assert!(matches!(
+        queued.last(),
+        Some(NetworkUpdate::PlayerLeft { transport_id, address })
+            if *transport_id == transport && *address == peer
+    ));
+}
+
+/// Raise `probes` at the sequence each wallet joined at and run [`send_silence_probes`] once.
+fn raise_probes(harness: &mut Harness, probes: &[&str]) {
+    harness.world.init_resource::<Events<SilenceProbe>>();
+    harness.world.init_resource::<SilenceProbeBudget>();
+    for wallet in probes {
+        harness.world.send_event(SilenceProbe {
+            address: address(wallet),
+            seq: 0,
+        });
+    }
+    harness.world.run_system_once(send_silence_probes).unwrap();
+}
+
+/// `wallet` joined as `subject_id`, read at `at`.
+fn join_at(harness: &mut Harness, subject_id: u32, wallet: &str, at: Instant) {
+    harness.session_mut().decoder.handle_at(
+        pulse::ServerMessage {
+            message: Some(joined(subject_id, wallet)),
+        },
+        at,
+    );
+}
+
+/// The `n`th of the wallets [`many_joined`] joins.
+fn nth_wallet(n: usize) -> String {
+    format!("0x{:040x}", n + 1)
+}
+
+/// The probe of each wallet at the sequence it joined at.
+fn probes_of(wallets: &[String]) -> Vec<SilenceProbe> {
+    wallets
+        .iter()
+        .map(|wallet| SilenceProbe {
+            address: address(wallet),
+            seq: 0,
+        })
+        .collect()
+}
+
+/// The subjects the resync requests among `sent` ask for.
+fn resynced(sent: &[Sent]) -> Vec<u32> {
+    sent.iter()
+        .map(|(kind, message)| match message {
+            pulse::client_message::Message::Resync(request) if *kind == FrameKind::Control => {
+                request.subject_id
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A silence probe goes out as one `Resync` from the sequence held, for a held wallet only, and
+/// only on an established connection.
+#[test]
+fn a_silence_probe_sends_one_resync_from_the_sequence_held() {
+    let mut harness = Harness::player(Connection::Established);
+    join_at(
+        &mut harness,
+        42,
+        W1,
+        Instant::now() - Duration::from_secs(2),
+    );
+    raise_probes(&mut harness, &[W1, W2]);
+    let sent = harness.sent();
+    let [(FrameKind::Control, pulse::client_message::Message::Resync(request))] = sent.as_slice()
+    else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(
+        *request,
+        pulse::ResyncRequest {
+            subject_id: 42,
+            known_seq: 0,
+        }
+    );
+    // nothing is scheduled to ask again
+    assert!(harness.session().decoder.pending_resync.is_empty());
+
+    let mut harness = Harness::player(Connection::Down { respawn_at: 100.0 });
+    join_at(
+        &mut harness,
+        42,
+        W1,
+        Instant::now() - Duration::from_secs(2),
+    );
+    raise_probes(&mut harness, &[W1]);
+    assert!(harness.sent().is_empty());
+}
+
+/// The whole probes `budget` holds at `now`.
+fn probe_tokens(budget: &SilenceProbeBudget, now: f64) -> usize {
+    let mut bucket = budget.0;
+    (0..).take_while(|_| bucket.try_spend(now)).count()
+}
+
+/// A probe the link refuses leaves no trace: the decoder and the budget count it only once sent,
+/// so the same silence goes on the next try.
+#[test]
+fn a_probe_the_link_refuses_goes_on_the_next_try() {
+    let mut harness = Harness::player(Connection::Established);
+    let (link, driver) = transport::pulse_channels(1);
+    harness.session_mut().link = Some(link);
+    harness.driver = driver;
+    let start = Instant::now();
+    join_at(&mut harness, 42, W1, start);
+    assert!(harness
+        .session_mut()
+        .link
+        .as_mut()
+        .unwrap()
+        .send(PulseFrame {
+            bytes: Vec::new(),
+            reliability: PulseReliability::Reliable,
+            kind: FrameKind::Control,
+        }));
+    let now = start + Duration::from_secs(2);
+    let mut budget = SilenceProbeBudget::default();
+    let probes = probes_of(&[W1.to_owned()]);
+    send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
+    assert_eq!(probe_tokens(&budget, 0.0), SILENCE_PROBES_PER_SECOND);
+    harness.driver.outbound.try_recv().unwrap();
+
+    send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
+    assert_eq!(resynced(&harness.sent()), [42]);
+    assert_eq!(probe_tokens(&budget, 0.0), SILENCE_PROBES_PER_SECOND - 1);
+}
+
+/// Fifteen avatars go silent at once: ten probes go at once, the other five as the budget refills
+/// at ten a second, and none twice.
+#[test]
+fn silence_probes_go_ten_a_second() {
+    let mut harness = Harness::player(Connection::Established);
+    let start = Instant::now();
+    let wallets: Vec<String> = (0..15).map(nth_wallet).collect();
+    for (n, wallet) in wallets.iter().enumerate() {
+        join_at(&mut harness, 100 + n as u32, wallet, start);
+    }
+    let probes = probes_of(&wallets);
+    let mut budget = SilenceProbeBudget::default();
+    let mut send_at = |harness: &mut Harness, secs: f64| {
+        let now = start + Duration::from_secs_f64(secs);
+        send_probes(&mut harness.session_mut(), &probes, &mut budget, now, secs);
+        resynced(&harness.sent())
+    };
+    let first = send_at(&mut harness, 2.0);
+    assert_eq!(first.len(), SILENCE_PROBES_PER_SECOND, "{first:?}");
+    assert!(send_at(&mut harness, 2.05).is_empty());
+    let second = send_at(&mut harness, 2.3);
+    assert_eq!(second.len(), 3, "{second:?}");
+    let third = send_at(&mut harness, 2.5);
+    assert_eq!(third.len(), 2, "{third:?}");
+    let mut all: Vec<u32> = first.into_iter().chain(second).chain(third).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 15);
+    assert!(send_at(&mut harness, 10.0).is_empty());
+}
+
+/// An app that moves the player every frame, with an established Pulse player session whose
+/// outbox both drains take, as the plugin runs them, and the driver's end of its link.
+fn app_sending_the_player() -> (App, PulseDriverChannels) {
+    let mut app = crate::broadcast_position::tests::app_moving_the_player();
+    let (sink, _updates) = mpsc::unbounded_channel();
+    let (sender, outbox) = mpsc::channel(8);
+    let routing = app
+        .world_mut()
+        .spawn((
+            Transport {
+                transport_type: TransportType::Pulse,
+                sender,
+                control: None,
+                context: Entity::PLACEHOLDER,
+            },
+            PulseOutbox(outbox),
+            PulseSink(sink.clone()),
+        ))
+        .id();
+    let (mut session, driver) = session_with_link(PulseRole::Player(PlayerRole {
+        context: Entity::PLACEHOLDER,
+        sink,
+        routing_transport: Some(routing),
+        routing_realm: Some(HOME.to_owned()),
+        replay_pending: false,
+    }));
+    session.state = Connection::Established;
+    app.insert_resource(session)
+        .insert_resource(realm(HOME))
+        .init_resource::<SilenceProbeBudget>()
+        .add_event::<SilenceProbe>()
+        .add_event::<PlayerTeleported>();
+    // The drain in `Update`, as the plugin runs it.
+    app.add_systems(Update, drain_pulse_outbox);
+    send_at_end_of_frame(&mut app);
+    (app, driver)
+}
+
+/// The player's movement goes to the server in the frame it was taken in: the frame
+/// `broadcast_position` sends at the end of a frame is drained in that frame, not the next.
+#[test]
+fn a_movement_goes_to_the_server_in_the_frame_it_was_taken_in() {
+    let (mut app, mut driver) = app_sending_the_player();
+    for frame in 1..=5 {
+        app.update();
+        let inputs = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+            .filter(|sent| sent.kind == FrameKind::Input)
+            .count();
+        assert_eq!(inputs, 1, "frame {frame}");
+    }
+}
+
+/// A teleport owed since the player left the grid goes, on re-entry, from where the player stands
+/// at the end of that frame, as the movement after it does: not from the frame before's pose.
+#[test]
+fn a_teleport_on_reentry_goes_from_this_frames_pose() {
+    let (mut app, mut driver) = app_sending_the_player();
+    let parcel = |x: f32| {
+        PulseParcelGrid::default()
+            .encode_to_parcel(Vec3::new(x, 0.0, 0.0))
+            .unwrap()
+            .0
+    };
+    assert_ne!(parcel(15.0), parcel(16.0));
+    // frames 1 to 15 put the player at x = 1 to 15
+    for _ in 1..16 {
+        app.update();
+    }
+    while driver.outbound.try_recv().is_ok() {}
+    app.world_mut().resource_mut::<PulseSession>().teleport_owed = true;
+    // frame 16 puts it at x = 16, in the next parcel
+    app.update();
+    let teleported: Vec<i32> = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+        .filter(|sent| sent.kind == FrameKind::Teleport)
+        .filter_map(|sent| {
+            match pulse::ClientMessage::decode(sent.bytes.as_slice())
+                .ok()?
+                .message?
+            {
+                pulse::client_message::Message::Teleport(teleport) => Some(teleport.parcel_index),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(teleported, [parcel(16.0)]);
+}
+
+/// A teleport made in `Update`, even after the drain there, goes to the server in its own frame and
+/// ahead of that frame's movement, which already stands at the new position: peers snap to it
+/// rather than glide.
+#[test]
+fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
+    let (mut app, mut driver) = app_sending_the_player();
+    app.add_systems(
+        Update,
+        (|mut teleports: EventWriter<PlayerTeleported>, mut frame: Local<u32>| {
+            *frame += 1;
+            if *frame == 3 {
+                teleports.write(PlayerTeleported {
+                    position: standing_in(3),
+                });
+            }
+        })
+        .after(drain_pulse_outbox),
+    );
+    for frame in 1..=5 {
+        app.update();
+        let kinds: Vec<_> = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+            .map(|sent| sent.kind)
+            .collect();
+        if frame == 3 {
+            assert_eq!(
+                kinds,
+                [FrameKind::Teleport, FrameKind::Input],
+                "frame {frame}"
+            );
+        } else {
+            assert_eq!(kinds, [FrameKind::Input], "frame {frame}");
+        }
+    }
 }

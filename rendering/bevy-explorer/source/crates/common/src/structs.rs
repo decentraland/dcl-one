@@ -9,7 +9,6 @@ use std::{
 
 use alloy_core::primitives::Address;
 use bevy::{
-    math::DVec3,
     pbr::CascadeShadowConfig,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -23,8 +22,8 @@ use dcl_component::proto_components::{
     social_service::v2::PrivateMessagePrivacySetting,
 };
 pub use platform::{
-    default_color_grading, scatter_bloom, scatter_lerp, BLOOM_SCATTER, GRADING_MIDTONES_RANGE,
-    GRADING_SHADOWS_WEIGHT,
+    default_color_grading, scaled_bloom, scatter_bloom, scatter_lerp, CameraLook, BLOOM_SCATTER,
+    GRADING_MIDTONES_RANGE, GRADING_SHADOWS_WEIGHT,
 };
 use serde::{Deserialize, Serialize};
 use system_api_types::SatelliteView;
@@ -119,6 +118,11 @@ pub struct PlayerModifiers {
     pub locomotion_scenes: Vec<Entity>,
 }
 
+/// On the primary player: a debug tool hides its avatar, as a scene's avatar modifier area does.
+/// `user_input` reads it with the player's other visibility.
+#[derive(Component, Debug, Default)]
+pub struct HidePlayerAvatar;
+
 #[derive(Clone, Debug)]
 pub struct ActiveAvatarArea {
     pub entity: Entity,
@@ -185,8 +189,13 @@ pub struct AttachPoints {
 }
 
 impl AttachPoints {
+    /// Bone anchors' rest transform before they are parented to their bone.
+    fn bone_rest_transform() -> Transform {
+        Transform::from_rotation(Quat::from_rotation_y(PI))
+    }
+
     pub fn new(commands: &mut Commands) -> Self {
-        let inverted_transform = Transform::from_rotation(Quat::from_rotation_y(PI));
+        let inverted_transform = Self::bone_rest_transform();
         let default_visibility = Visibility::default();
         let default_bundle = (inverted_transform, default_visibility);
         Self {
@@ -230,6 +239,48 @@ impl AttachPoints {
             right_foot: commands.spawn(default_bundle).id(),
             right_toe_base: commands.spawn(default_bundle).id(),
         }
+    }
+
+    /// Anchors for a player without a body: [`Self::new`]'s anchors, with each bone anchor raised
+    /// on the root's vertical axis to about its height over the feet on a standing avatar.
+    pub fn new_without_body(commands: &mut Commands) -> Self {
+        let points = Self::new(commands);
+        for (bone, height) in points.standing_bone_heights() {
+            commands.entity(bone).insert(Transform {
+                translation: Vec3::Y * height,
+                ..Self::bone_rest_transform()
+            });
+        }
+        points
+    }
+
+    fn standing_bone_heights(&self) -> [(Entity, f32); 24] {
+        [
+            (self.head, 1.65),
+            (self.neck, 1.5),
+            (self.spine, 1.05),
+            (self.spine_1, 1.2),
+            (self.spine_2, 1.35),
+            (self.hip, 0.95),
+            (self.left_shoulder, 1.45),
+            (self.left_arm, 1.4),
+            (self.left_forearm, 1.15),
+            (self.left_hand, 0.9),
+            (self.left_hand_index, 0.8),
+            (self.right_shoulder, 1.45),
+            (self.righ_arm, 1.4),
+            (self.right_forearm, 1.15),
+            (self.right_hand, 0.9),
+            (self.right_hand_index, 0.8),
+            (self.left_thigh, 0.9),
+            (self.left_shin, 0.5),
+            (self.left_foot, 0.1),
+            (self.left_toe_base, 0.0),
+            (self.right_thigh, 0.9),
+            (self.right_shin, 0.5),
+            (self.right_foot, 0.1),
+            (self.right_toe_base, 0.0),
+        ]
     }
 
     /// AttachPoints entities ordered by their protocol id
@@ -372,6 +423,10 @@ pub fn avatar_tilt_quat(pitch_deg: f32, roll_deg: f32) -> bevy::math::Quat {
     )
 }
 
+/// A triggered emote's crossfade: the full-body one when nothing asks for another (and for a
+/// scene's one that no `Duration` holds), and the upper-body one, in and out.
+pub const EMOTE_TRANSITION_SECONDS: f32 = 0.2;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneDrivenAnimationRequest {
     // scene-relative path (e.g. "assets/walk.glb") — used for feedback to the controlling
@@ -398,6 +453,47 @@ pub struct SceneDrivenAnimationRequest {
     // The scene is a startup portable, as the movement scene is, so the clip's file name says the
     // avatar's motion (`ClipMotion::of_clip`). False for remote requests.
     pub movement_scene: bool,
+}
+
+/// The request as this client plays it, wherever it came from (a scene, another player), and as
+/// it goes out to other players.
+impl SceneDrivenAnimationRequest {
+    /// The full-body transition time as a `Duration` holds it: a negative one cuts, and NaN, an
+    /// infinite one or one too long to hold take the default; the rest is kept.
+    pub fn usable_transition_seconds(&self) -> f32 {
+        let seconds = self.transition_seconds;
+        if seconds < 0.0 {
+            0.0
+        } else if std::time::Duration::try_from_secs_f32(seconds).is_ok() {
+            seconds
+        } else {
+            EMOTE_TRANSITION_SECONDS
+        }
+    }
+
+    /// The speed: NaN or an infinite one plays at 1, as a clip with no speed does.
+    pub fn usable_speed(&self) -> f32 {
+        if self.speed.is_finite() {
+            self.speed
+        } else {
+            1.0
+        }
+    }
+
+    /// The seek, in seconds: a NaN or negative one is the top.
+    pub fn usable_seek(&self) -> Option<f32> {
+        self.seek.map(|seek| if seek >= 0.0 { seek } else { 0.0 })
+    }
+
+    /// Whether the clip, its sounds and its seek go out to other players: a clip of a scene served
+    /// by a local dev server only once the player allowed it ([`LocalFilePathsClip`]).
+    pub fn goes_out(&self, local_clip: Option<&LocalFilePathsClip>) -> bool {
+        !names_local_file_paths(&self.scene_hash)
+            || local_clip.is_some_and(|clip| {
+                clip.content_hash == self.content_hash
+                    && clip.answer == PermissionState::Resolved(true)
+            })
+    }
 }
 
 // Current scene-driven animation playback state, written by `play_current_emote` in
@@ -486,14 +582,17 @@ pub enum CameraShoulder {
     Left,
 }
 
+/// Radians the player camera turns per pointer unit after the pointer sensitivity setting, and
+/// per unit of camera stick or key input.
+pub const LOOK_RADIANS_PER_UNIT: f32 = 0.005;
+
 // main camera entity
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct PrimaryCamera {
     // settings
     /// The player's own zoom level; a scene's override wins while it is set.
     pub level: CameraZoomLevel,
     pub shoulder: CameraShoulder,
-    pub sensitivity: f32,
     // impl details (todo: move to separate private struct)
     pub initialized: bool,
     pub yaw: f32,
@@ -503,6 +602,20 @@ pub struct PrimaryCamera {
     pub scene_override: Option<CameraOverride>,
     /// The scene whose camera mode area or virtual camera set `scene_override`.
     pub scene_override_owner: Option<Entity>,
+    /// The last move to a new view the camera started; set by `user_input`'s
+    /// `update_camera_position`.
+    pub last_move: Option<CameraMove>,
+}
+
+/// A move of the primary camera to a new view: what it moves to and over how long.
+#[derive(Clone, Debug)]
+pub struct CameraMove {
+    /// the override in effect at the end of the move
+    pub to: Option<CameraOverride>,
+    /// seconds; 0 when the camera snaps
+    pub time: f32,
+    /// `Time::elapsed_secs_f64` when the move started
+    pub started: f64,
 }
 
 /// Where the camera sits relative to the player, with a scene's override applied.
@@ -542,6 +655,8 @@ pub struct CinematicSettings {
     pub pitch_range: Option<f32>,
     pub roll_range: Option<f32>,
     pub look_at_entity: Option<Entity>,
+    /// How the camera moves to this view: none is the player camera's own move, and a
+    /// transition with no mode is a cut.
     pub transition: Option<CameraTransition>,
     /// vertical fov, in radians
     pub fov: f32,
@@ -568,22 +683,6 @@ impl CameraOverride {
                 c0.origin == c1.origin
             }
             _ => false,
-        }
-    }
-}
-
-impl Default for PrimaryCamera {
-    fn default() -> Self {
-        Self {
-            sensitivity: 5.0,
-            initialized: Default::default(),
-            yaw: Default::default(),
-            pitch: Default::default(),
-            roll: Default::default(),
-            level: Default::default(),
-            shoulder: Default::default(),
-            scene_override: None,
-            scene_override_owner: None,
         }
     }
 }
@@ -840,6 +939,191 @@ pub struct AppConfig {
     /// keep it. never serialized; the field-level default keeps loaded configs false
     #[serde(skip, default)]
     pub is_fresh_user_id: bool,
+    /// The values this run uses in place of the player's, from launch flags, console commands and
+    /// the host. Never serialized: [`Self::save`] writes the player's values in their place.
+    #[serde(skip, default)]
+    pub overrides: RunOverrides,
+}
+
+/// A config value a launch flag, a console command or a host sets for one run. Serialized as
+/// the value alone, for `/run_overrides`.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigValue {
+    FpsTarget(usize),
+    /// From a host, down to [`MIN_HOST_RENDER_SCALE`].
+    RenderScale(f32),
+    ParcelGrass(ParcelGrassSetting),
+    /// From the preview's `/avatar_demo cap`, past the setting's range ([`NO_AVATAR_CAP`] for
+    /// none), with Unlimited Avatars off.
+    MaxAvatars {
+        #[serde(serialize_with = "serialize_avatar_cap")]
+        count: usize,
+        unlimited: bool,
+    },
+    Vsync(bool),
+    Fog(FogSetting),
+    SceneThreads(usize),
+    ImposterDistances(Vec<f32>),
+    ImposterMultisample {
+        on: bool,
+        amount: f32,
+    },
+    ImposterBake(SceneImposterBake),
+    SysinfoVisible(bool),
+    SceneLogToConsole(bool),
+    SpringBones(bool),
+    /// From Auto Graphics.
+    Shadows(ShadowSetting),
+    /// From Auto Graphics.
+    Bloom(BloomSetting),
+}
+
+impl ConfigValue {
+    fn write(&self, config: &mut AppConfig) {
+        match self {
+            Self::FpsTarget(fps) => config.graphics.fps_target = *fps,
+            Self::RenderScale(scale) => config.graphics.render_scale = *scale,
+            Self::ParcelGrass(grass) => config.parcel_grass_setting = *grass,
+            Self::MaxAvatars { count, unlimited } => {
+                config.max_avatars = *count;
+                config.max_avatars_unlimited = *unlimited;
+            }
+            Self::Vsync(on) => config.graphics.vsync = *on,
+            Self::Fog(fog) => config.graphics.fog = *fog,
+            Self::SceneThreads(threads) => config.scene_threads = *threads,
+            Self::ImposterDistances(distances) => {
+                config.scene_imposter_distances = distances.clone()
+            }
+            Self::ImposterMultisample { on, amount } => {
+                config.scene_imposter_multisample = *on;
+                config.scene_imposter_multisample_amount = *amount;
+            }
+            Self::ImposterBake(bake) => config.scene_imposter_bake = *bake,
+            Self::SysinfoVisible(on) => config.sysinfo_visible = *on,
+            Self::SceneLogToConsole(on) => config.scene_log_to_console = *on,
+            Self::SpringBones(on) => config.graphics.spring_bones = *on,
+            Self::Shadows(shadows) => config.graphics.shadow_settings = *shadows,
+            Self::Bloom(bloom) => config.graphics.bloom = *bloom,
+        }
+    }
+
+    /// The value `config` holds in the field this one sets.
+    fn read(&self, config: &AppConfig) -> Self {
+        match self {
+            Self::FpsTarget(_) => Self::FpsTarget(config.graphics.fps_target),
+            Self::RenderScale(_) => Self::RenderScale(config.graphics.render_scale),
+            Self::ParcelGrass(_) => Self::ParcelGrass(config.parcel_grass_setting),
+            Self::MaxAvatars { .. } => Self::MaxAvatars {
+                count: config.max_avatars,
+                unlimited: config.max_avatars_unlimited,
+            },
+            Self::Vsync(_) => Self::Vsync(config.graphics.vsync),
+            Self::Fog(_) => Self::Fog(config.graphics.fog),
+            Self::SceneThreads(_) => Self::SceneThreads(config.scene_threads),
+            Self::ImposterDistances(_) => {
+                Self::ImposterDistances(config.scene_imposter_distances.clone())
+            }
+            Self::ImposterMultisample { .. } => Self::ImposterMultisample {
+                on: config.scene_imposter_multisample,
+                amount: config.scene_imposter_multisample_amount,
+            },
+            Self::ImposterBake(_) => Self::ImposterBake(config.scene_imposter_bake),
+            Self::SysinfoVisible(_) => Self::SysinfoVisible(config.sysinfo_visible),
+            Self::SceneLogToConsole(_) => Self::SceneLogToConsole(config.scene_log_to_console),
+            Self::SpringBones(_) => Self::SpringBones(config.graphics.spring_bones),
+            Self::Shadows(_) => Self::Shadows(config.graphics.shadow_settings),
+            Self::Bloom(_) => Self::Bloom(config.graphics.bloom),
+        }
+    }
+
+    /// The field this value sets.
+    pub fn field(&self) -> ConfigField {
+        match self {
+            Self::FpsTarget(_) => ConfigField::Fps,
+            Self::RenderScale(_) => ConfigField::RenderScale,
+            Self::ParcelGrass(_) => ConfigField::Grass,
+            Self::MaxAvatars { .. } => ConfigField::MaxAvatars,
+            Self::Vsync(_) => ConfigField::Vsync,
+            Self::Fog(_) => ConfigField::Fog,
+            Self::SceneThreads(_) => ConfigField::SceneThreads,
+            Self::ImposterDistances(_) => ConfigField::ImposterDistances,
+            Self::ImposterMultisample { .. } => ConfigField::ImposterMultisample,
+            Self::ImposterBake(_) => ConfigField::ImposterBake,
+            Self::SysinfoVisible(_) => ConfigField::SysinfoVisible,
+            Self::SceneLogToConsole(_) => ConfigField::SceneLogToConsole,
+            Self::SpringBones(_) => ConfigField::SpringBones,
+            Self::Shadows(_) => ConfigField::Shadows,
+            Self::Bloom(_) => ConfigField::Bloom,
+        }
+    }
+}
+
+/// A field a run can override, named as `/session_graphics` and `/run_overrides` name it.
+#[derive(
+    Clone, Copy, PartialEq, Eq, Debug, strum_macros::EnumString, strum_macros::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum ConfigField {
+    Fps,
+    RenderScale,
+    Grass,
+    MaxAvatars,
+    Vsync,
+    Fog,
+    SceneThreads,
+    ImposterDistances,
+    ImposterMultisample,
+    ImposterBake,
+    SysinfoVisible,
+    SceneLogToConsole,
+    SpringBones,
+    Shadows,
+    Bloom,
+}
+
+impl ConfigField {
+    pub fn name(self) -> &'static str {
+        self.into()
+    }
+}
+
+/// [`NO_AVATAR_CAP`] as `"all"`, as `/avatar_demo` reports it, since JSON rounds it.
+fn serialize_avatar_cap<S: serde::Serializer>(count: &usize, s: S) -> Result<S::Ok, S::Error> {
+    match *count {
+        NO_AVATAR_CAP => s.serialize_str("all"),
+        count => s.serialize_u64(count as u64),
+    }
+}
+
+/// This run's overrides, changed only through [`AppConfig`]'s methods.
+#[derive(Clone, Default)]
+pub struct RunOverrides(Vec<ConfigOverride>);
+
+/// Who set a run override: Auto Graphics ends only the overrides it owns.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum OverrideOwner {
+    /// Launch flags, the console and hosts.
+    #[default]
+    Run,
+    /// The Auto Graphics controller.
+    AutoGraphics,
+}
+
+/// A value for this run, who set it, and the player's value it stands in for.
+#[derive(Clone, PartialEq)]
+struct ConfigOverride {
+    value: ConfigValue,
+    player: ConfigValue,
+    owner: OverrideOwner,
+}
+
+impl ConfigOverride {
+    /// The field still holds the run's value. Once something else writes the field directly, that
+    /// value is the player's, and is saved.
+    fn holds(&self, config: &AppConfig) -> bool {
+        self.value.read(config) == self.value
+    }
 }
 
 /// bump to run one-time migrations of the preset-managed settings in existing configs
@@ -848,7 +1132,21 @@ pub const SETTINGS_GENERATION: u32 = 7;
 
 /// bump to run one-time migrations of saved input binding tables
 /// (see [`AppConfig::migrate_inputs`])
-pub const INPUTS_GENERATION: u32 = 3;
+pub const INPUTS_GENERATION: u32 = 4;
+
+/// each quick emote with its numpad key and its top-row digit
+const QUICK_EMOTE_KEYS: [(SystemAction, KeyCode, KeyCode); 10] = [
+    (SystemAction::QuickEmote0, KeyCode::Numpad0, KeyCode::Digit0),
+    (SystemAction::QuickEmote1, KeyCode::Numpad1, KeyCode::Digit1),
+    (SystemAction::QuickEmote2, KeyCode::Numpad2, KeyCode::Digit2),
+    (SystemAction::QuickEmote3, KeyCode::Numpad3, KeyCode::Digit3),
+    (SystemAction::QuickEmote4, KeyCode::Numpad4, KeyCode::Digit4),
+    (SystemAction::QuickEmote5, KeyCode::Numpad5, KeyCode::Digit5),
+    (SystemAction::QuickEmote6, KeyCode::Numpad6, KeyCode::Digit6),
+    (SystemAction::QuickEmote7, KeyCode::Numpad7, KeyCode::Digit7),
+    (SystemAction::QuickEmote8, KeyCode::Numpad8, KeyCode::Digit8),
+    (SystemAction::QuickEmote9, KeyCode::Numpad9, KeyCode::Digit9),
+];
 
 /// bump when the terms of use change, so every install accepts them again
 pub const TERMS_VERSION: u32 = 1;
@@ -904,6 +1202,7 @@ impl Default for AppConfig {
             settings_generation: SETTINGS_GENERATION,
             inputs_generation: INPUTS_GENERATION,
             is_fresh_user_id: true,
+            overrides: Default::default(),
         }
     }
 }
@@ -1089,6 +1388,110 @@ impl AppConfig {
         })
     }
 
+    /// Use `value` for this run only: its setting is disabled while it holds, and
+    /// [`Self::save`] writes the player's value instead. A field has one override: a second
+    /// value replaces the first, owner included, and ending it gives the player's value back, not
+    /// the first's. The owner is [`OverrideOwner::Run`].
+    pub fn override_for_run(&mut self, value: ConfigValue) {
+        self.override_for_run_as(OverrideOwner::Run, value);
+    }
+
+    /// [`Self::override_for_run`], recorded as set by `owner`.
+    pub fn override_for_run_as(&mut self, owner: OverrideOwner, value: ConfigValue) {
+        self.forget_ended_overrides();
+        let earlier = self
+            .overrides
+            .0
+            .iter()
+            .position(|o| o.value.field() == value.field())
+            .map(|ix| self.overrides.0.remove(ix));
+        // a second value for a field stands in for the same player value, not for the first
+        let player = match earlier {
+            Some(earlier) => earlier.player,
+            None => value.read(self),
+        };
+        value.write(self);
+        self.overrides.0.push(ConfigOverride {
+            value,
+            player,
+            owner,
+        });
+    }
+
+    /// End the override of `field`: it takes the player's value again.
+    pub fn end_override(&mut self, field: ConfigField) {
+        self.forget_ended_overrides();
+        if let Some(ix) = self
+            .overrides
+            .0
+            .iter()
+            .position(|o| o.value.field() == field)
+        {
+            self.overrides.0.remove(ix).player.write(self);
+        }
+    }
+
+    /// This run overrides `field`.
+    pub fn is_overridden(&self, field: ConfigField) -> bool {
+        self.overrides
+            .0
+            .iter()
+            .any(|o| o.value.field() == field && o.holds(self))
+    }
+
+    /// `owner` set the override of `field` that still holds.
+    pub fn is_overridden_by(&self, field: ConfigField, owner: OverrideOwner) -> bool {
+        self.overrides
+            .0
+            .iter()
+            .any(|o| o.value.field() == field && o.owner == owner && o.holds(self))
+    }
+
+    /// Drop the overrides something else has since written over, so none can hold again later.
+    fn forget_ended_overrides(&mut self) {
+        let overrides = std::mem::take(&mut self.overrides.0);
+        self.overrides.0 = overrides.into_iter().filter(|o| o.holds(self)).collect();
+    }
+
+    /// Apply a change the player made (a setting, a preset): it goes to the player's values, and
+    /// an override still in force keeps its value for the run, its setting still disabled.
+    pub fn change_players<R>(&mut self, change: impl FnOnce(&mut AppConfig) -> R) -> R {
+        self.forget_ended_overrides();
+        let mut players = self.saved();
+        let result = change(&mut players);
+        let mut overrides = std::mem::take(&mut self.overrides.0);
+        for o in overrides.iter_mut() {
+            o.player = o.value.read(&players);
+            o.value.write(&mut players);
+        }
+        players.overrides.0 = overrides;
+        *self = players;
+        result
+    }
+
+    /// The overrides in force: this run's value and the player's it stands in for.
+    pub fn run_overrides(&self) -> impl Iterator<Item = (&ConfigValue, &ConfigValue)> {
+        self.overrides
+            .0
+            .iter()
+            .filter(|o| o.holds(self))
+            .map(|o| (&o.value, &o.player))
+    }
+
+    /// This config as the config file holds it: the player's values, without this run's.
+    pub fn saved(&self) -> Self {
+        let mut saved = self.clone();
+        for o in self.overrides.0.iter().filter(|o| o.holds(self)) {
+            o.player.write(&mut saved);
+        }
+        saved
+    }
+
+    /// Write [`Self::saved`] to the config file.
+    pub fn save(&self) {
+        platform::write_config_file(&self.saved());
+    }
+
     pub fn terms_accepted(&self) -> bool {
         self.accepted_terms.is_some_and(|v| v >= TERMS_VERSION)
     }
@@ -1267,7 +1670,7 @@ impl AppConfig {
     /// (generation 1: RollLeft/RollRight KeyT/KeyG freed for ChatPanel/Gallery, quick emotes
     /// moved off the Action 3-6 digits onto the numpad; generation 2: the microphone moved
     /// from KeyV to KeyT and ChatPanel lost KeyT; generation 3: Gallery moved from KeyG to
-    /// KeyK), and add
+    /// KeyK; generation 4: quick emotes also take their top-row digit), and add
     /// defaults for any actions the saved table doesn't mention
     pub fn migrate_inputs(&mut self) {
         if self.inputs_generation < 1 {
@@ -1370,6 +1773,34 @@ impl AppConfig {
                 }
             }
         }
+        if self.inputs_generation < 4 {
+            let defaults = InputMapSerialized::default().0;
+            for (emote, numpad, digit) in QUICK_EMOTE_KEYS {
+                let emote = Action::System(emote);
+                let numpad = InputIdentifier::Key(numpad);
+                let digit = InputIdentifier::Key(digit);
+                // a quick emote still on its numpad default takes the digit too, unless an
+                // action that does not share the digit by default holds it; otherwise one
+                // press would fire both. The scene actions on the digits 1 to 4 share them:
+                // a quick emote plays only while the emotes wheel is open, and scenes get
+                // neither edge of a key pressed while it is
+                let digit_taken = self.inputs.0.iter().any(|(action, bindings)| {
+                    *action != emote
+                        && bindings.contains(&digit)
+                        && !defaults.iter().any(|(default_action, default_bindings)| {
+                            default_action == action && default_bindings.contains(&digit)
+                        })
+                });
+                if digit_taken {
+                    continue;
+                }
+                for (action, bindings) in self.inputs.0.iter_mut() {
+                    if *action == emote && *bindings == [numpad] {
+                        bindings.push(digit);
+                    }
+                }
+            }
+        }
         self.inputs_generation = self.inputs_generation.max(INPUTS_GENERATION);
         // ShowProfile is legacy (see the SystemAction variant): drop saved rows so the dead
         // action neither lingers in tables nor resurfaces anywhere.
@@ -1451,7 +1882,9 @@ impl AppConfig {
             | PermissionType::SetLocomotion
             | PermissionType::HideAvatarsNametags
             | PermissionType::DisableVoice
-            | PermissionType::OpenExplorerUi => PermissionValue::Allow,
+            | PermissionType::OpenExplorerUi
+            | PermissionType::Fetch
+            | PermissionType::Websocket => PermissionValue::Allow,
             _ => PermissionValue::Ask,
         }
     }
@@ -1492,6 +1925,9 @@ pub struct GraphicsSettings {
     /// share of the window's device pixels the world renders at, upscaled to the window with FSR
     /// (`visuals::upscale`); the UI stays at full resolution
     pub render_scale: f32,
+    /// let the explorer lower shadows, the render scale and bloom for the session while that
+    /// shortens a frame over its target (`visuals::auto_graphics`); never saved into the others
+    pub auto_graphics: bool,
     /// draw the lens flare of the sun by day and of the moon at night (`visuals::lens_flare`)
     pub lens_flare: bool,
 }
@@ -1504,7 +1940,7 @@ impl GraphicsSettings {
     /// Render Resolution steps in a render scale of 1: one step is 10%.
     pub const RENDER_SCALE_STEPS: i32 = 10;
     /// The lowest Render Resolution a player can choose, in steps (50%). Hosts may go lower for
-    /// the session ([`SessionGraphics::MIN_RENDER_SCALE`]).
+    /// the run ([`MIN_HOST_RENDER_SCALE`]).
     pub const MIN_PLAYER_RENDER_SCALE_STEPS: i32 = 5;
 
     /// The saved render scale at its nearest Render Resolution step within the player's range.
@@ -1553,6 +1989,7 @@ impl Default for GraphicsSettings {
             spring_bones: false,
             gpu_bytes_per_frame: 10_000_000,
             render_scale: 1.0,
+            auto_graphics: false,
             lens_flare: true,
         }
     }
@@ -1579,56 +2016,34 @@ impl GraphicsSettings {
     }
 }
 
-/// Graphics a host page sets for this session only, such as the scene editor's viewport: never
-/// saved, and each one that is set wins over the player's own setting.
-#[derive(Resource, Default, Debug, Clone, PartialEq)]
-pub struct SessionGraphics {
-    pub fps_target: Option<usize>,
-    pub parcel_grass: Option<ParcelGrassSetting>,
-    pub render_scale: Option<f32>,
-    /// Set by the preview's `/avatar_demo cap`, which takes values past the setting's range and
-    /// wins over the player's setting, Unlimited Avatars included.
-    pub max_avatars: Option<usize>,
-}
+/// The lowest render scale a host can set for a run ([`ConfigValue::RenderScale`]). It is below
+/// the player's Render Resolution floor (50%) on purpose: a player needs the world sharp enough
+/// to play in, while a host such as the editor on a weak machine may trade more sharpness for
+/// frame rate.
+pub const MIN_HOST_RENDER_SCALE: f32 = 0.25;
 
-impl SessionGraphics {
-    /// The lowest render scale a host can set. It is below the player's Render Resolution floor
-    /// (50%) on purpose: a player needs the world sharp enough to play in, while a host such as
-    /// the editor on a weak machine may trade more sharpness for frame rate.
-    pub const MIN_RENDER_SCALE: f32 = 0.25;
+/// The value of "no cap" in a Max Avatars count.
+pub const NO_AVATAR_CAP: usize = usize::MAX;
 
-    pub fn fps_target(&self, config: &AppConfig) -> usize {
-        self.fps_target.unwrap_or(config.graphics.fps_target)
-    }
-
-    /// The value of "no cap" in a Max Avatars count.
-    pub const NO_AVATAR_CAP: usize = usize::MAX;
-
-    /// The session's cap if it set one, else no cap when the player turned Max Avatars off, else
-    /// the player's count.
-    pub fn max_avatars(&self, config: &AppConfig) -> usize {
-        self.max_avatars.unwrap_or(if config.max_avatars_unlimited {
-            Self::NO_AVATAR_CAP
+impl AppConfig {
+    /// No cap when Unlimited Avatars is on, else the Max Avatars count.
+    pub fn avatar_cap(&self) -> usize {
+        if self.max_avatars_unlimited {
+            NO_AVATAR_CAP
         } else {
-            config.max_avatars
-        })
+            self.max_avatars
+        }
     }
 
-    /// The frame rate the explorer paces to: the session's target, else the player's, and with
-    /// VSync on no faster than the monitor. VSync only removes tearing, so a lower target still
-    /// applies, and Max ([`UNCAPPED_FPS`]) means the monitor's rate. `refresh_hz`, when known, is
-    /// the monitor's rate rounded up past it (60 Hz gives 61), so at the monitor's rate VSync, not
-    /// the pacer's sleep, sets the frame time.
-    pub fn paced_fps(
-        session: Option<&Self>,
-        config: &AppConfig,
-        refresh_hz: Option<usize>,
-    ) -> usize {
-        let target = session.map_or(config.graphics.fps_target, |session| {
-            session.fps_target(config)
-        });
+    /// The frame rate the explorer paces to: the target, and with VSync on no faster than the
+    /// monitor. VSync only removes tearing, so a lower target still applies, and Max
+    /// ([`UNCAPPED_FPS`]) means the monitor's rate. `refresh_hz`, when known, is the monitor's
+    /// rate rounded up past it (60 Hz gives 61), so at the monitor's rate VSync, not the pacer's
+    /// sleep, sets the frame time.
+    pub fn paced_fps(&self, refresh_hz: Option<usize>) -> usize {
+        let target = self.graphics.fps_target;
         match refresh_hz {
-            Some(refresh) if config.graphics.vsync && (target == 0 || refresh <= target + 1) => {
+            Some(refresh) if self.graphics.vsync && (target == 0 || refresh <= target + 1) => {
                 refresh
             }
             _ => target,
@@ -1637,25 +2052,13 @@ impl SessionGraphics {
 
     /// [`Self::paced_fps`] as the debug panel shows it: when VSync sets the rate, the monitor's
     /// rate (60 for a 60 Hz monitor, not the pacer's 61).
-    pub fn shown_fps(
-        session: Option<&Self>,
-        config: &AppConfig,
-        refresh_hz: Option<usize>,
-    ) -> usize {
-        let fps = Self::paced_fps(session, config, refresh_hz);
-        if config.graphics.vsync && refresh_hz == Some(fps) {
+    pub fn shown_fps(&self, refresh_hz: Option<usize>) -> usize {
+        let fps = self.paced_fps(refresh_hz);
+        if self.graphics.vsync && refresh_hz == Some(fps) {
             fps.saturating_sub(1)
         } else {
             fps
         }
-    }
-
-    pub fn parcel_grass(&self, config: &AppConfig) -> ParcelGrassSetting {
-        self.parcel_grass.unwrap_or(config.parcel_grass_setting)
-    }
-
-    pub fn render_scale(&self, config: &AppConfig) -> f32 {
-        self.render_scale.unwrap_or(config.graphics.render_scale)
     }
 }
 
@@ -1684,6 +2087,9 @@ pub struct AudioSettings {
     pub avatar: i32,
     /// Whether [`Self::microphone_focus`] passes the client window's focus through.
     pub mute_mic_in_background: bool,
+    /// "Hear others": off is nearby voice off by the player's choice. Nobody nearby is heard and
+    /// the nearby mic stays closed. Calls are unaffected.
+    pub hear_nearby_voice: bool,
     /// The chosen audio input's device id; `None` uses the system default.
     pub microphone: Option<String>,
 }
@@ -1699,6 +2105,7 @@ impl Default for AudioSettings {
             system: 100,
             avatar: 100,
             mute_mic_in_background: true,
+            hear_nearby_voice: true,
             microphone: None,
         }
     }
@@ -1714,6 +2121,9 @@ impl AudioSettings {
         }
     }
     pub fn voice(&self) -> f32 {
+        if !self.hear_nearby_voice {
+            return 0.0;
+        }
         (self.voice * self.master) as f32 / 10_000.0
     }
     pub fn voice_chat(&self) -> f32 {
@@ -1760,11 +2170,6 @@ pub struct StageLight;
 /// alone.
 #[derive(Component)]
 pub struct ShadowlessLight;
-
-/// The camera that shows the lobby stage, drawn with no post-processing: the bloom setting
-/// leaves it alone.
-#[derive(Component)]
-pub struct StageCamera;
 
 /// The sun's cascades for a quality and a shadow distance, `None` when it casts no shadows. Low's
 /// one cascade stops at `SUN_LOW_MAX_DISTANCE`.
@@ -2018,6 +2423,27 @@ pub struct SpawnPoint {
     #[serde(default)]
     pub default: bool,
     pub position: SpawnPosition,
+    /// `cameraTarget`: the point, relative to the scene's base parcel, the player faces on
+    /// landing here. Kept as raw json so a value of another shape never fails the scene.json;
+    /// read through [`SpawnPoint::camera_target`].
+    #[serde(default, rename = "cameraTarget")]
+    camera_target: Option<serde_json::Value>,
+}
+
+impl SpawnPoint {
+    /// The `cameraTarget` in Decentraland scene coordinates, or None when it is absent or is not
+    /// an object with finite numeric `x`, `y` and `z`.
+    pub fn camera_target(&self) -> Option<Vec3> {
+        let target = self.camera_target.as_ref()?;
+        let axis = |key: &str| {
+            target
+                .get(key)?
+                .as_f64()
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite())
+        };
+        Some(Vec3::new(axis("x")?, axis("y")?, axis("z")?))
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -2118,6 +2544,23 @@ pub struct NearbyVoiceDisabled;
 #[derive(Component)]
 pub struct VoiceOffAnswer(pub Option<bool>);
 
+/// Whether a scene's files are named by their path on this machine: a local dev server's
+/// `b64-<base64(absolute path and machine id)>` hashes.
+pub fn names_local_file_paths(scene_hash: &str) -> bool {
+    scene_hash.starts_with("b64-")
+}
+
+/// On the primary player while a scene plays a clip on it from a scene served by a local dev
+/// server ([`names_local_file_paths`]): the clip, by its scene and content hash, and the answer
+/// of the `SendLocalFilePaths` permission for it, which only a portable's clip is asked for.
+/// Until that is a yes, the clip, its sounds and its seek go out to no other player.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub struct LocalFilePathsClip {
+    pub scene: Entity,
+    pub content_hash: String,
+    pub answer: PermissionState,
+}
+
 /// On the root of a scene loaded as a portable experience whose scene.json also declares
 /// `isPortableExperience: true`: the only scenes whose `MapPin`s are read.
 #[derive(Component)]
@@ -2155,6 +2598,7 @@ impl PermissionStrings for PermissionType {
             PermissionType::OpenUrl => "Open Url",
             PermissionType::CopyToClipboard => "Copy to Clipboard",
             PermissionType::OpenExplorerUi => "Open Explorer Menu or Item Purchase",
+            PermissionType::SendLocalFilePaths => "Send Local File Paths",
         }
     }
 
@@ -2215,6 +2659,9 @@ impl PermissionStrings for PermissionType {
             PermissionType::OpenExplorerUi => {
                 "open an explorer menu panel (map, backpack, settings, ...) or the purchase confirmation for an item"
             }
+            PermissionType::SendLocalFilePaths => {
+                "send other players the paths of its files on this computer"
+            }
         }
     }
 
@@ -2239,6 +2686,9 @@ impl PermissionStrings for PermissionType {
             PermissionType::CopyToClipboard => "copying text into the clipboard",
             PermissionType::OpenExplorerUi => {
                 "opening an explorer menu panel or an item's purchase confirmation"
+            }
+            PermissionType::SendLocalFilePaths => {
+                "sending other players the paths of its files on this computer"
             }
         }
     }
@@ -2295,23 +2745,41 @@ impl DialogPermit {
 }
 
 #[derive(Event, Clone)]
-pub struct SystemAudio(pub String);
+pub struct SystemAudio {
+    pub path: String,
+    /// Scales the System volume for this sound; 1 plays it as the setting has it.
+    pub volume: f32,
+}
+
+impl SystemAudio {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            volume: 1.0,
+        }
+    }
+
+    pub fn with_volume(mut self, volume: f32) -> Self {
+        self.volume = volume;
+        self
+    }
+}
 
 impl From<&str> for SystemAudio {
     fn from(value: &str) -> Self {
-        Self(value.to_owned())
+        Self::new(value)
     }
 }
 
 impl From<String> for SystemAudio {
     fn from(value: String) -> Self {
-        Self(value)
+        Self::new(value)
     }
 }
 
 impl From<&String> for SystemAudio {
     fn from(value: &String) -> Self {
-        Self(value.to_owned())
+        Self::new(value)
     }
 }
 
@@ -2350,6 +2818,11 @@ impl SceneImposterBake {
 #[derive(Resource, Default)]
 pub struct CursorLocks(pub HashSet<&'static str>);
 
+/// Present on a window whose display server is Wayland.
+/// Wayland compositors refuse unlocked cursor warps and exclusive fullscreen modes.
+#[derive(Component, Default, Debug)]
+pub struct WaylandWindow;
+
 /// The `CursorLocks` entry held while the pointer turns the camera.
 pub const CAMERA_CURSOR_LOCK: &str = "camera";
 
@@ -2358,24 +2831,32 @@ pub const CAMERA_CURSOR_LOCK: &str = "camera";
 pub struct EngineMovementControl {
     /// Non-empty means collision/clipping is disabled (e.g. "noclip" from /idnoclip)
     pub suppress_clipping: HashSet<&'static str>,
-    /// Non-empty means avatar physics movement systems are suppressed (e.g. "move_player_to" during interpolation)
+    /// Non-empty means avatar physics movement systems are suppressed (e.g. "player_move" during a
+    /// timed `movePlayerTo`). The controller scene's velocity and orientation are then ignored:
+    /// whoever holds the suppression moves the avatar, writes its `AvatarDynamicState::velocity`
+    /// and sets that velocity to zero when it lets go. The scene's animation still plays: the
+    /// holder tells the scene the velocity it applies (`AvatarMovementInfo`'s `actual_velocity`,
+    /// with no `requested_velocity`), and the scene animates the move from it.
     pub suppress_avatar_physics: HashSet<&'static str>,
     /// Scene-driven `AvatarMovement` is ignored (physics suppressed) until a tick
     /// initiated strictly after this time (engine dispatch clock, `last_sent` secs)
-    /// is received. Set by `movePlayerTo` when it imposes a facing, so the imposed
-    /// orientation survives until the controller scene reads the new transform and
-    /// echoes it back, rather than being clobbered by an in-flight stale tick.
+    /// is received. Set by `movePlayerTo` when it places the player (at once, or at the
+    /// end of a timed move), so no in-flight stale tick moves it from there, the
+    /// controller scene sees the placement as a move without a requested velocity, and
+    /// an imposed orientation survives until the scene reads the new transform and
+    /// echoes it back.
     pub accept_movement_after: f64,
-    /// Set by `movePlayerTo` (teleport or interpolation end): the scene deliberately
-    /// placed the player here, possibly inside a collider (sit-on-chair emotes).
-    /// While set, depenetration is not applied in x/z and the sweep ignores colliders
-    /// the player starts inside; movement is only clamped to not go deeper. Cleared
-    /// by `resolve_collisions` once no correction is required.
-    pub deliberate_penetration: bool,
-    /// While `deliberate_penetration` is set: the per-axis depenetration bounds
-    /// (min, max) relative to the current transform, refreshed each frame by
-    /// `resolve_collisions`. `min.axis > 0` means the eject direction is +axis.
-    pub penetration_bounds: (DVec3, DVec3),
+}
+
+impl EngineMovementControl {
+    /// The [`Self::suppress_avatar_physics`] entry a reload hold ([`Landing::Stay`]) keeps until
+    /// the player lands, so nothing moves the avatar from where it is held.
+    pub const RELOAD_HOLD: &'static str = "reload_hold";
+
+    /// Whether anything holds `suppress_avatar_physics`: the engine is moving the avatar itself.
+    pub fn avatar_physics_suppressed(&self) -> bool {
+        !self.suppress_avatar_physics.is_empty()
+    }
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2386,15 +2867,15 @@ pub enum MoveKind {
     Jog,
     Run,
     Jump,
-    /// In-air second jump. Set on foreign avatars when the incoming rfc4::Movement
-    /// reports jump_count >= 2 and there's no scene-driven animation to take
+    /// In-air second jump. Set on foreign avatars while the state at their playhead
+    /// has jump_count >= 2 in the air and there's no scene-driven animation to take
     /// precedence; the velocity picker emits the `double_jump` emote for it.
     DoubleJump,
     Falling,
     LongFalling,
-    /// Gliding state. Set on foreign avatars when rfc4::Movement.glide_state is
-    /// OPENING_PROP or GLIDING and there's no scene-driven animation; the
-    /// velocity picker emits the `glide` emote.
+    /// Gliding state. Set on foreign avatars while the state at their playhead has
+    /// glide_state OPENING_PROP or GLIDING, or CLOSING_PROP in the air, and there's no
+    /// scene-driven animation; the velocity picker emits the `glide` emote.
     Glide,
     Emote,
 }
@@ -2461,6 +2942,17 @@ pub struct PlayerTeleported {
     pub position: Vec3,
 }
 
+/// On the local player: the velocity the ground under it carries it at, m/s: how far that ground
+/// moved the player in the last completed tick of its scene, over that tick's length. Zero while
+/// the player stands on no moving ground. [`AvatarDynamicState::velocity`] does not hold it: the
+/// player's own movement leaves it out, and comms adds it to the velocity it sends.
+#[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
+pub struct GroundCarry {
+    pub velocity: Vec3,
+    /// How far the ground has moved the player since the last tick of the ground's scene.
+    pub moved_since_tick: Vec3,
+}
+
 /// The local player's parcel changed, the scene the realm lists at it did, or the player entered
 /// or left the world. `old` is the parcel before (`None` for the first; `parcel` itself when only
 /// the scene or `in_world` changed). `scene`: `None` unresolved, `Some(None)` an empty parcel,
@@ -2482,10 +2974,46 @@ pub struct PlayerParcelChanged {
 /// than `scene_runner`) so lower-level crates like `comms` can read it; `scene_runner` re-exports it.
 #[derive(Component, Default, Debug)]
 pub struct OutOfWorld {
-    /// The name of the spawn point of the destination scene to be placed on, compared in
-    /// lowercase. Without one, or when the scene has none of that name, the scene's default spawn
-    /// points are used.
-    pub spawn_point: Option<String>,
+    pub landing: Landing,
+}
+
+impl OutOfWorld {
+    /// A landing on the destination scene's spawn point of this name.
+    pub fn at_spawn_point(spawn_point: Option<String>) -> Self {
+        Self {
+            landing: Landing::SpawnPoint(spawn_point),
+        }
+    }
+
+    /// The name of the spawn point this landing looks for.
+    pub fn spawn_point(&self) -> Option<&String> {
+        match &self.landing {
+            Landing::SpawnPoint(name) => name.as_ref(),
+            Landing::Stay(_) => None,
+        }
+    }
+
+    /// Whether the loading screen covers the wait: an arrival does, a hold in place does not.
+    pub fn shows_loading_screen(&self) -> bool {
+        !matches!(self.landing, Landing::Stay(_))
+    }
+}
+
+/// Where the player is placed once their scene can hold them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Landing {
+    /// On a spawn point of the destination scene: the one of this name, compared in lowercase.
+    /// Without one, or when the scene has none of that name, the scene's default spawn points.
+    SpawnPoint(Option<String>),
+    /// Where a reload of the parcel scene under the player holds them: where they stood when it
+    /// started, or where a move during the hold took them.
+    Stay(Vec3),
+}
+
+impl Default for Landing {
+    fn default() -> Self {
+        Self::SpawnPoint(None)
+    }
 }
 
 /// How many times the player has come into the world (its `OutOfWorld` removed). Every realm
@@ -2503,7 +3031,7 @@ pub struct PhotoMode;
 
 /// The player is let back into the world (`OutOfWorld` removed), and why: the parcel scene is
 /// ready (or there is none), or it never will be and they go in regardless.
-#[derive(Event, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReturnedToWorld {
     SceneReady,
     /// the parcel scene hung past the not-responding timeout, errored or was unreachable
@@ -2517,6 +3045,145 @@ pub enum ReturnedToWorld {
 /// by the first successful realm change request.
 #[derive(Resource)]
 pub struct WorldHold;
+
+/// The parcels the player is kept on (`--bounds` / `?bounds=`). Invisible walls stand outside the
+/// set's outline, each one's inner face the avatar's radius out of its edge (visuals::bounds), so a
+/// body whose centre is on a parcel of the set never touches one, and every check is a parcel
+/// lookup (restricted_actions): a landing outside the set moves to its first parcel, a scene's
+/// spawn point off the set is not used, and a teleport, a scene's move or a scene's walk to a
+/// parcel off the set is refused. While the set stands, no realm change goes through (ipfs).
+/// Absent = no walls.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct PlayerBounds {
+    parcels: Vec<IVec2>,
+    set: HashSet<IVec2>,
+    walls: Vec<(Vec3, Vec3)>,
+}
+
+impl PlayerBounds {
+    /// From under the ground, so no slope runs beneath a wall, to far above anything a scene can
+    /// build: a scene's height limit is 20 × log2(parcels + 1) m, 240 m over 4096 parcels, and
+    /// the bounded parcels may sit in a larger scene than the LAND, so the top leaves room for any.
+    pub const WALL_BOTTOM: f32 = -20.0;
+    pub const WALL_TOP: f32 = 10_000.0;
+    pub const WALL_HALF_THICKNESS: f32 = 0.25;
+    /// The highest a move may put the player, so a move never sets the body down above the walls.
+    /// Anything that lifts it over them afterwards (a jump, a scene's push) is caught by the
+    /// restricted actions' per-frame backstop, which puts a player off the set back on it.
+    pub const MOVE_CEILING: f32 = Self::WALL_TOP - crate::dynamics::PLAYER_COLLIDER_HEIGHT;
+    /// How far out of the set's edge each wall's inner face stands: the avatar's radius, so a body
+    /// whose centre is on a parcel of the set never reaches a wall.
+    pub const WALL_OFFSET: f32 = crate::dynamics::PLAYER_COLLIDER_RADIUS;
+    /// The answer to a request that would take the player off the set, or out of its realm.
+    pub const HELD: &'static str = "the player is held to its parcels";
+
+    pub fn new(parcels: Vec<IVec2>) -> Self {
+        let set: HashSet<IVec2> = parcels.iter().copied().collect();
+        let walls = Self::walls_of(&parcels, &set);
+        Self {
+            parcels,
+            set,
+            walls,
+        }
+    }
+
+    /// The parcels, in the order given.
+    pub fn parcels(&self) -> &[IVec2] {
+        &self.parcels
+    }
+
+    /// Whether the parcel is one of the set.
+    pub fn holds(&self, parcel: IVec2) -> bool {
+        self.set.contains(&parcel)
+    }
+
+    /// Whether the world point is over a parcel of the set.
+    pub fn holds_point(&self, point: Vec3) -> bool {
+        // a position that is not a number reads as parcel 0,0: never held
+        point.is_finite() && self.holds(crate::partition::vec3_to_parcel(point))
+    }
+
+    /// The centre and half extents (bevy: x east, y up, z south) of one wall per parcel edge that
+    /// no other parcel of the set shares, each standing `WALL_OFFSET` out of its edge. Parcel
+    /// (x, y) spans x from 16x to 16(x + 1) and z from -16(y + 1) to -16y.
+    pub fn walls(&self) -> &[(Vec3, Vec3)] {
+        &self.walls
+    }
+
+    /// Each wall runs along its edge, out by `WALL_OFFSET` plus its half thickness. At an outer
+    /// corner (the edge's next parcel along it is off the set) it runs on by `WALL_OFFSET` plus its
+    /// thickness, so it meets the pushed-out wall of the other edge there. Along a straight run (the
+    /// next parcel is on the set, the one beyond it off) it stops where the next parcel's wall
+    /// starts. Where the parcel beyond is on the set (an inner corner, or two parcels of the set
+    /// meeting only at that corner) it stops `WALL_OFFSET` short, out of reach of a body on the
+    /// parcel beyond, and still crosses that parcel's wall, which stops as short: a centre may reach
+    /// a few centimetres past the corner, never further.
+    fn walls_of(parcels: &[IVec2], set: &HashSet<IVec2>) -> Vec<(Vec3, Vec3)> {
+        let has = |p: IVec2| set.contains(&p);
+        let mid_y = (Self::WALL_BOTTOM + Self::WALL_TOP) / 2.0;
+        let half_y = (Self::WALL_TOP - Self::WALL_BOTTOM) / 2.0;
+        let size = crate::partition::PARCEL_SIZE;
+        let thick = Self::WALL_HALF_THICKNESS;
+        let out_by = Self::WALL_OFFSET + thick;
+        let run_on = Self::WALL_OFFSET + 2.0 * thick;
+        // a wall along x from `from` to `to` at z, or along z from `from` to `to` at x
+        let along_x = |from: f32, to: f32, z: f32| {
+            (
+                Vec3::new((from + to) / 2.0, mid_y, z),
+                Vec3::new((to - from) / 2.0, half_y, thick),
+            )
+        };
+        let along_z = |from: f32, to: f32, x: f32| {
+            (
+                Vec3::new(x, mid_y, (from + to) / 2.0),
+                Vec3::new(thick, half_y, (to - from) / 2.0),
+            )
+        };
+        // how far a wall runs past its edge's end: `next`, the parcel on along the edge, and
+        // `outward`, the side the wall stands on, tell an outer corner, a straight run, or a parcel
+        // of the set beyond the corner
+        let end = |next: IVec2, outward: IVec2| match (has(next), has(next + outward)) {
+            (false, false) => run_on,
+            (true, false) => 0.0,
+            (_, true) => -Self::WALL_OFFSET,
+        };
+        let (x, y) = (IVec2::X, IVec2::Y);
+        let mut out = Vec::new();
+        for &p in parcels {
+            let (west, east) = (p.x as f32 * size, (p.x + 1) as f32 * size);
+            let (north, south) = (-(p.y + 1) as f32 * size, -p.y as f32 * size);
+            if !has(p + y) {
+                out.push(along_x(
+                    west - end(p - x, y),
+                    east + end(p + x, y),
+                    north - out_by,
+                ));
+            }
+            if !has(p - y) {
+                out.push(along_x(
+                    west - end(p - x, -y),
+                    east + end(p + x, -y),
+                    south + out_by,
+                ));
+            }
+            if !has(p - x) {
+                out.push(along_z(
+                    north - end(p + y, -x),
+                    south + end(p - y, -x),
+                    west - out_by,
+                ));
+            }
+            if !has(p + x) {
+                out.push(along_z(
+                    north - end(p + y, x),
+                    south + end(p - y, x),
+                    east + out_by,
+                ));
+            }
+        }
+        out
+    }
+}
 
 pub struct StartupScene {
     pub source: String,
@@ -2602,7 +3269,11 @@ pub struct AudioEmitter {
     pub volume: f32,
     pub global: bool,
     pub seek_time: Option<f32>,
+    /// This write asks a clip that is playing to jump to `seek_time`.
+    pub seek: bool,
     pub ty: AudioType,
+    /// How the sound fades with its distance to the listener, unless `global`.
+    pub rolloff: Rolloff,
 }
 
 impl Default for AudioEmitter {
@@ -2615,8 +3286,143 @@ impl Default for AudioEmitter {
             volume: 1.0,
             global: false,
             seek_time: None,
+            seek: false,
             ty: AudioType::System,
+            rolloff: Rolloff::default(),
         }
+    }
+}
+
+impl AudioEmitter {
+    /// The sound's gain before its distance falloff and panning: its bus's slider times its own
+    /// volume (voices take the slider alone). A scene's sound plays only while the player is in
+    /// that scene.
+    pub fn source_volume(&self, settings: &AudioSettings, in_player_scene: bool) -> f32 {
+        match self.ty {
+            AudioType::Voice => settings.voice(),
+            AudioType::System => self.volume * settings.system(),
+            AudioType::Avatar => self.volume * settings.avatar(),
+            AudioType::Scene if in_player_scene => self.volume * settings.scene(),
+            AudioType::Scene => 0.0,
+        }
+    }
+}
+
+/// How a positioned sound's gain falls with its distance (metres) to the listener.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rolloff {
+    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds and streams.
+    #[default]
+    Quadratic,
+    /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
+    /// smooth fade to silence at 50 m.
+    InverseDistance,
+    /// A nearby player's voice: full volume within 3 m, half at 8 m, 3% at 14 m, silent from
+    /// 16 m, along a cubic curve through those points (see [`NEARBY_VOICE_CURVE`]).
+    NearbyVoice,
+}
+
+/// One point of [`NEARBY_VOICE_CURVE`]: a distance in metres, the gain there, and the slope (gain
+/// per metre) arriving at it and leaving it.
+struct CurvePoint {
+    distance: f32,
+    gain: f32,
+    slope_in: f32,
+    slope_out: f32,
+}
+
+const fn point(distance: f32, gain: f32, slope_in: f32, slope_out: f32) -> CurvePoint {
+    CurvePoint {
+        distance,
+        gain,
+        slope_in,
+        slope_out,
+    }
+}
+
+/// The gain of a nearby voice by distance. Between two points the gain is the cubic Hermite
+/// curve through their gains, leaving the first at its `slope_out` and arriving at the second at
+/// its `slope_in`; past the last point it stays at the last gain, which is zero.
+const NEARBY_VOICE_CURVE: [CurvePoint; 5] = [
+    point(0.0, 1.0, 0.0, 0.0),
+    point(3.0, 1.0, 0.0, 0.0),
+    point(8.0, 0.5, -0.15, -0.15),
+    point(14.0, 0.03, -0.04, -0.02),
+    point(16.0, 0.0, -0.01, 0.0),
+];
+
+impl Rolloff {
+    /// Metres within which [`Rolloff::InverseDistance`] plays at full volume.
+    const MIN_DISTANCE: f32 = 1.0;
+    /// Metres from which [`Rolloff::InverseDistance`] fades from `1 / d` to silence.
+    const FADE_DISTANCE: f32 = 32.0;
+    /// Metres from which [`Rolloff::InverseDistance`] is silent.
+    const MAX_DISTANCE: f32 = 50.0;
+
+    pub(crate) fn gain(self, distance: f32) -> f32 {
+        match self {
+            Rolloff::Quadratic => (1. - distance / 75.0).clamp(0., 1.).powi(2),
+            Rolloff::InverseDistance if distance >= Self::MAX_DISTANCE => 0.0,
+            Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
+            Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
+            Rolloff::NearbyVoice => Self::nearby_voice(distance),
+        }
+    }
+
+    fn nearby_voice(distance: f32) -> f32 {
+        let last = &NEARBY_VOICE_CURVE[NEARBY_VOICE_CURVE.len() - 1];
+        // a distance that is not a number is silent, not loud
+        if distance.is_nan() || distance >= last.distance {
+            return last.gain;
+        }
+        let distance = distance.max(0.0);
+        for pair in NEARBY_VOICE_CURVE.windows(2) {
+            let (from, to) = (&pair[0], &pair[1]);
+            if distance <= to.distance {
+                let span = to.distance - from.distance;
+                let s = (distance - from.distance) / span;
+                let gain = Self::hermite(
+                    from.gain,
+                    span * from.slope_out,
+                    to.gain,
+                    span * to.slope_in,
+                    s,
+                );
+                return gain.clamp(0.0, 1.0);
+            }
+        }
+        last.gain
+    }
+
+    /// The fade from `1 / d` to silence: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m, its
+    /// slopes in gain per unit of `d / 50`. `START_SLOPE` is the slope of `1 / d` at 32 m
+    /// (`-50 / 32²`), so the fade joins `1 / d` without a kink. `END_SLOPE` is the tangent of the
+    /// curve's end at 50 m in the same units (about -0.002 gain per metre): the gain reaches zero
+    /// at 50 m still falling, so the sound ends there instead of lingering just above silence.
+    fn fade(distance: f32) -> f32 {
+        const START_SLOPE: f32 = -Rolloff::MIN_DISTANCE * Rolloff::MAX_DISTANCE
+            / (Rolloff::FADE_DISTANCE * Rolloff::FADE_DISTANCE);
+        const END_SLOPE: f32 = -0.098_127_85;
+        let span = Self::MAX_DISTANCE - Self::FADE_DISTANCE;
+        let tangent_scale = span / Self::MAX_DISTANCE;
+        let s = (distance - Self::FADE_DISTANCE) / span;
+        Self::hermite(
+            Self::MIN_DISTANCE / Self::FADE_DISTANCE,
+            tangent_scale * START_SLOPE,
+            0.0,
+            tangent_scale * END_SLOPE,
+            s,
+        )
+    }
+
+    /// The cubic Hermite curve at `s`, 0 to 1 along it, from `start` leaving at `start_tangent` to
+    /// `end` arriving at `end_tangent`; the tangents are per unit of `s`.
+    fn hermite(start: f32, start_tangent: f32, end: f32, end_tangent: f32, s: f32) -> f32 {
+        let (s2, s3) = (s * s, s * s * s);
+        (2. * s3 - 3. * s2 + 1.) * start
+            + (s3 - 2. * s2 + s) * start_tangent
+            + (-2. * s3 + 3. * s2) * end
+            + (s3 - s2) * end_tangent
     }
 }
 
@@ -2795,6 +3601,12 @@ pub struct MicState {
     /// Counts the mic opens the scene refused.
     #[serde(default)]
     pub refusals: u32,
+    /// The mic key opened the nearby mic, this time or the last; false when the HUD did.
+    #[serde(skip)]
+    opened_by_key: bool,
+    /// A press of the mic key is holding the nearby mic open.
+    #[serde(default)]
+    key_held: bool,
 }
 
 impl MicState {
@@ -2842,12 +3654,39 @@ impl MicState {
         self.refusals = self.refusals.wrapping_add(1);
     }
 
+    pub const fn opened_by_key(&self) -> bool {
+        self.opened_by_key
+    }
+
+    pub const fn key_held(&self) -> bool {
+        self.key_held
+    }
+
+    /// The mic key went down outside a call: it opens the nearby mic and holds it open until
+    /// [`MicState::key_up`].
+    pub fn key_down(&mut self) {
+        if !self.enabled {
+            self.opened_by_key = true;
+        }
+        self.enabled = true;
+        self.key_held = true;
+    }
+
+    pub fn key_up(&mut self) {
+        self.enabled = false;
+        self.key_held = false;
+    }
+
     /// Closing the mic is never refused.
     pub fn request_enabled(&mut self, enabled: bool) {
         if enabled && self.available && self.scene_blocked {
             self.refuse();
         }
-        self.enabled = self.available && !self.scene_blocked && enabled;
+        let open = self.available && !self.scene_blocked && enabled;
+        if open && !self.enabled {
+            self.opened_by_key = false;
+        }
+        self.enabled = open;
     }
 }
 
@@ -2888,7 +3727,10 @@ pub struct DebugInfo {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum GlobalCrdtStateUpdate {
-    Crdt(Vec<u8>, dcl_component::Localizer),
+    Crdt(
+        #[serde(with = "crate::rpc::binary_bytes")] Vec<u8>,
+        dcl_component::Localizer,
+    ),
     Time(TimeOfDay),
     /// Vertical FOV of the active camera, in radians. Pushed when the value
     /// changes (camera zoom etc.).
@@ -2908,6 +3750,13 @@ pub struct Clips {
 /// treat remote and local emotes differently read this instead of the comms type.
 #[derive(Component, Default, Debug, Clone, Copy)]
 pub struct ForeignAvatar;
+
+/// On a remote player hidden for being farther than the Max Avatars nearest. The avatar crate keeps
+/// it current; the player's visibility reads it as one more reason to hide, and the player's
+/// whole avatar (body, props, nametag, reactions) goes with it. Scene avatars never carry it: the
+/// setting limits the crowd of other players, not a scene's own content.
+#[derive(Component, Default, Debug, Clone, Copy)]
+pub struct BeyondMaxAvatars;
 
 // used for responses to scenes which require strict monotonic timestamps
 // by convention we use T = the protobuf struct containing the timestamp (e.g. PbPointerEventsResult, PbTriggerAreaResult)
@@ -3011,6 +3860,15 @@ impl ServerConfiguration {
         self.scenes_urn
             .as_ref()
             .is_some_and(|urns| !urns.is_empty())
+    }
+
+    /// The parcels of a project being developed (see [`CurrentRealm::is_local`]).
+    pub fn local_parcels(&self) -> impl Iterator<Item = IVec2> + '_ {
+        self.local_scene_parcels
+            .iter()
+            .flatten()
+            .filter_map(|parcel| IVec2Arg::from_str(parcel).ok())
+            .map(|IVec2Arg(parcel)| parcel)
     }
 }
 
@@ -3134,6 +3992,31 @@ pub struct DmPrivacyOf {
 #[derive(Asset, Debug, Clone, TypePath)]
 pub struct SceneJsFile(pub Arc<String>);
 
+impl SceneJsFile {
+    // Scene code travels as a `String` through the asset, the sidecar pipe and the web relay,
+    // so a wasm scene rides along as this marker plus base64.
+    const WASM_MARKER: &'static str = "\0asm:";
+
+    /// A scene's main file as loaded: javascript source, or a wasm module.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, std::string::FromUtf8Error> {
+        use base64::Engine;
+        if bytes.starts_with(b"\0asm") {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            return Ok(Self(Arc::new(format!("{}{encoded}", Self::WASM_MARKER))));
+        }
+        Ok(Self(Arc::new(String::from_utf8(bytes)?)))
+    }
+
+    /// The wasm module, when the scene is one.
+    pub fn wasm_module(&self) -> Option<Vec<u8>> {
+        use base64::Engine;
+        let encoded = self.0.strip_prefix(Self::WASM_MARKER)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()
+    }
+}
+
 /// Starts the `localStorage` root of a system scene (`scene_runner::initialize_scene::storage_root`).
 pub const SYSTEM_SCENE_STORAGE_PREFIX: &str = "system-scene.";
 
@@ -3155,6 +4038,101 @@ pub struct WorldPasswordPrompter(pub tokio::sync::mpsc::UnboundedSender<WorldPas
 mod tests {
     use super::*;
     use crate::inputs::CommonInputAction;
+
+    /// An avatar sound at the default volume keeps its level: the Avatar slider alone.
+    #[test]
+    fn an_avatar_sound_at_the_default_volume_plays_at_the_slider() {
+        let settings = AudioSettings {
+            avatar: 50,
+            ..Default::default()
+        };
+        let emitter = AudioEmitter {
+            ty: AudioType::Avatar,
+            ..Default::default()
+        };
+        assert_eq!(emitter.source_volume(&settings, false), 0.5);
+    }
+
+    #[test]
+    fn scene_sounds_keep_the_quadratic_rolloff() {
+        assert_eq!(AudioEmitter::default().rolloff, Rolloff::Quadratic);
+        for (distance, expected) in [(0.0, 1.0), (5.27, 0.864_404), (37.5, 0.25), (75.0, 0.0)] {
+            let gain = Rolloff::Quadratic.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-5,
+                "{distance} m: {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// A nearby voice holds full volume to 3 m, is half at 8 m, 3% at 14 m and silent from 16 m,
+    /// falling smoothly between those points and never rising with distance.
+    #[test]
+    fn a_nearby_voice_fades_to_silence_at_16_m() {
+        for (distance, expected) in [
+            (0.0, 1.0),
+            (3.0, 1.0),
+            (8.0, 0.5),
+            (14.0, 0.03),
+            (16.0, 0.0),
+            (30.0, 0.0),
+            (f32::INFINITY, 0.0),
+            (f32::NAN, 0.0),
+            (-1.0, 1.0),
+        ] {
+            let gain = Rolloff::NearbyVoice.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{distance} m: {gain}, expected {expected}"
+            );
+        }
+        let mut previous = 1.0;
+        for step in 0..=1700 {
+            let gain = Rolloff::NearbyVoice.gain(step as f32 * 0.01);
+            assert!(
+                (0.0..=1.0).contains(&gain) && gain <= previous + 1e-6,
+                "step {step}: {gain}"
+            );
+            previous = gain;
+        }
+    }
+
+    /// A movement sound plays at full volume within 1 m, fades as 1/d to 32 m, then smoothly to
+    /// silence at 50 m; 5.27 m is the default third-person camera's distance to the avatar's feet.
+    #[test]
+    fn a_movement_sound_fades_as_one_over_distance_to_silence_at_50_m() {
+        for (distance, expected) in [
+            (5.27, 1.0 / 5.27),
+            (0.5, 1.0),
+            (1.0, 1.0),
+            (25.0, 0.04),
+            (32.0, 0.031_25),
+            (40.0, 0.019_683_8),
+            (48.0, 0.003_980_1),
+            (50.0, 0.0),
+            (60.0, 0.0),
+        ] {
+            let gain = Rolloff::InverseDistance.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{distance} m: gain {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// The movement curve's fade leaves `1 / d` at 32 m on the same slope, `-1 / 32²` per metre.
+    /// The fade is a cubic in distance, so four samples 6 m apart fix it, and its slope at 32 m
+    /// is `(-11 f(32) + 18 f(38) - 9 f(44) + 2 f(50)) / 36`.
+    #[test]
+    fn the_movement_fade_leaves_one_over_distance_on_its_slope() {
+        let [at32, at38, at44, at50] = [32.0, 38.0, 44.0, 50.0].map(Rolloff::fade);
+        let slope = (-11. * at32 + 18. * at38 - 9. * at44 + 2. * at50) / 36.;
+        let expected = -Rolloff::MIN_DISTANCE / (32. * 32.);
+        assert!(
+            ((slope - expected) / expected).abs() < 5e-5,
+            "slope {slope} per metre at 32 m, expected {expected}"
+        );
+    }
 
     /// `--autopilot-walk-to` fails the run on these instead of standing still
     #[test]
@@ -3304,6 +4282,40 @@ mod tests {
     }
 
     #[test]
+    fn scaled_bloom_multiplies_the_whole_glow() {
+        let own = scatter_bloom(BLOOM_SCATTER);
+        let max_mip = 7.0;
+        let weights = |b: &bevy::core_pipeline::bloom::Bloom| {
+            let mut weight = 1.0;
+            (0..=7)
+                .map(|mip| {
+                    weight *= bevy_bloom_blend(b, mip as f32, max_mip);
+                    weight
+                })
+                .collect::<Vec<f32>>()
+        };
+        let base = weights(&own);
+        for scale in [0.0, 0.5, 1.5, 2.0] {
+            for (mip, (w, b)) in weights(&scaled_bloom(&own, scale))
+                .iter()
+                .zip(&base)
+                .enumerate()
+            {
+                assert!(
+                    (w - b * scale).abs() < 1e-5,
+                    "scale {scale}, mip {mip}: {w} vs {b}"
+                );
+            }
+        }
+        // capped where the composite reaches full weight
+        assert_eq!(scaled_bloom(&own, 4.0).intensity, 1.0);
+        assert_eq!(
+            weights(&scaled_bloom(&own, 4.0)),
+            weights(&scaled_bloom(&own, 2.0))
+        );
+    }
+
+    #[test]
     fn landscape_distance_from_config_is_clamped() {
         let from = |metres| LandscapeDistance::from_config(metres).0;
         assert_eq!(from(1000.0), 1000.0);
@@ -3352,6 +4364,7 @@ mod tests {
                 system: 20,
                 avatar: 10,
                 mute_mic_in_background: true,
+                hear_nearby_voice: true,
                 microphone: None,
             }
         );
@@ -3427,6 +4440,38 @@ mod tests {
         mic.request_enabled(true);
         assert!(mic.enabled);
         assert_eq!(mic.refusals, 1);
+    }
+
+    #[test]
+    fn hearing_off_silences_nearby_voice_at_any_volume() {
+        let mut audio = AudioSettings::default();
+        assert_eq!(audio.voice(), 1.0);
+        audio.hear_nearby_voice = false;
+        assert_eq!(audio.voice(), 0.0);
+        assert_eq!(audio.voice_chat(), 1.0, "calls are unaffected");
+    }
+
+    #[test]
+    fn the_mic_remembers_whether_the_key_opened_it() {
+        let mut mic = MicState {
+            available: true,
+            ..Default::default()
+        };
+        mic.key_down();
+        assert!(mic.enabled && mic.key_held && mic.opened_by_key);
+        mic.key_up();
+        assert!(!mic.enabled && !mic.key_held);
+        assert!(mic.opened_by_key, "the closing chime still follows the key");
+
+        mic.request_enabled(true);
+        assert!(mic.enabled && !mic.opened_by_key);
+        mic.key_down();
+        assert!(
+            mic.key_held && !mic.opened_by_key,
+            "a press with the mic open did not open it"
+        );
+        mic.key_up();
+        assert!(!mic.enabled && !mic.opened_by_key);
     }
 
     #[test]
@@ -3569,32 +4614,25 @@ mod tests {
     #[test]
     fn vsync_caps_the_target_at_the_refresh_rate() {
         let mut config = AppConfig::default();
-        let paced = |config: &AppConfig, session: Option<&SessionGraphics>, refresh| {
-            SessionGraphics::paced_fps(session, config, refresh)
-        };
-        let thirty = SessionGraphics {
-            fps_target: Some(30),
-            ..Default::default()
-        };
         config.graphics.vsync = true;
         config.graphics.fps_target = 60;
-        assert_eq!(paced(&config, None, Some(144)), 60);
-        assert_eq!(paced(&config, None, Some(50)), 50);
+        assert_eq!(config.paced_fps(Some(144)), 60);
+        assert_eq!(config.paced_fps(Some(50)), 50);
         // a 60 Hz monitor reads as 61: VSync sets the rate
-        assert_eq!(paced(&config, None, Some(61)), 61);
-        assert_eq!(paced(&config, Some(&thirty), Some(144)), 30);
-        assert_eq!(paced(&config, None, None), 60);
+        assert_eq!(config.paced_fps(Some(61)), 61);
+        assert_eq!(config.paced_fps(None), 60);
         config.graphics.fps_target = UNCAPPED_FPS;
-        assert_eq!(paced(&config, None, Some(144)), 144);
+        assert_eq!(config.paced_fps(Some(144)), 144);
         config.graphics.vsync = false;
-        assert_eq!(paced(&config, None, Some(144)), UNCAPPED_FPS);
-        assert_eq!(paced(&config, Some(&thirty), Some(144)), 30);
+        assert_eq!(config.paced_fps(Some(144)), UNCAPPED_FPS);
+        config.graphics.fps_target = 30;
+        assert_eq!(config.paced_fps(Some(144)), 30);
     }
 
     #[test]
     fn the_shown_rate_is_the_monitors_when_vsync_sets_it() {
         let mut config = AppConfig::default();
-        let shown = |config: &AppConfig, refresh| SessionGraphics::shown_fps(None, config, refresh);
+        let shown = |config: &AppConfig, refresh| config.shown_fps(refresh);
         config.graphics.vsync = true;
         config.graphics.fps_target = UNCAPPED_FPS;
         assert_eq!(shown(&config, Some(61)), 60);
@@ -3608,15 +4646,173 @@ mod tests {
     }
 
     #[test]
-    fn unlimited_avatars_lifts_the_cap_but_keeps_the_count_and_yields_to_the_session() {
+    fn a_run_override_is_used_and_disables_its_setting_but_saves_the_players_value() {
         let mut config = AppConfig::default();
-        let mut session = SessionGraphics::default();
-        assert_eq!(session.max_avatars(&config), 20);
+        config.graphics.fps_target = 60;
+        config.override_for_run(ConfigValue::FpsTarget(1000));
+
+        assert_eq!(config.graphics.fps_target, 1000);
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert!(!config.is_overridden(ConfigField::Vsync));
+        let saved = config.saved();
+        assert_eq!(saved.graphics.fps_target, 60);
+    }
+
+    #[test]
+    fn a_later_change_to_an_overridden_field_is_the_players_and_is_saved() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        config.override_for_run(ConfigValue::FpsTarget(1000));
+        // written directly, not as an override or the player's change
+        config.graphics.fps_target = 30;
+
+        assert!(!config.is_overridden(ConfigField::Fps));
+        assert_eq!(config.saved().graphics.fps_target, 30);
+    }
+
+    #[test]
+    fn the_players_change_to_an_overridden_field_is_saved_and_the_run_keeps_its_value() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        config.override_for_run(ConfigValue::FpsTarget(1000));
+        // a preset picked during the run
+        config.change_players(|players| {
+            players.graphics.fps_target = 30;
+            players.graphics.vsync = false;
+        });
+
+        assert_eq!(config.graphics.fps_target, 1000);
+        assert!(!config.graphics.vsync);
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert_eq!(config.saved().graphics.fps_target, 30);
+        let listed = config
+            .run_overrides()
+            .map(|(run, player)| (run.field(), serde_json::json!([run, player])))
+            .collect::<Vec<_>>();
+        assert_eq!(listed, [(ConfigField::Fps, serde_json::json!([1000, 30]))]);
+        config.end_override(ConfigField::Fps);
+        assert_eq!(config.graphics.fps_target, 30);
+    }
+
+    #[test]
+    fn unlimited_avatars_lifts_the_cap_but_keeps_the_count_and_yields_to_the_run() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.avatar_cap(), 20);
         config.max_avatars_unlimited = true;
-        assert_eq!(session.max_avatars(&config), SessionGraphics::NO_AVATAR_CAP);
+        assert_eq!(config.avatar_cap(), NO_AVATAR_CAP);
         assert_eq!(config.max_avatars, 20);
-        session.max_avatars = Some(5);
-        assert_eq!(session.max_avatars(&config), 5);
+        config.override_for_run(ConfigValue::MaxAvatars {
+            count: 5,
+            unlimited: false,
+        });
+        assert_eq!(config.avatar_cap(), 5);
+        let saved = config.saved();
+        assert!(saved.max_avatars_unlimited && saved.max_avatars == 20);
+    }
+
+    #[test]
+    fn a_second_override_replaces_the_owner_and_is_overridden_by_names_it() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+        config.override_for_run_as(OverrideOwner::AutoGraphics, ConfigValue::FpsTarget(30));
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::AutoGraphics));
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+
+        // the same value from a host is the host's override, over the same player value
+        config.override_for_run(ConfigValue::FpsTarget(30));
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::AutoGraphics));
+        assert_eq!(config.saved().graphics.fps_target, 60);
+        config.change_players(|players| players.graphics.vsync = !players.graphics.vsync);
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+    }
+
+    #[test]
+    fn one_override_per_field_ending_a_second_value_gives_the_players_back_not_the_first() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        // `--fps 1000`, then the host's `/session_graphics fps 30`
+        config.override_for_run(ConfigValue::FpsTarget(1000));
+        config.override_for_run(ConfigValue::FpsTarget(30));
+
+        assert_eq!(config.graphics.fps_target, 30);
+        assert_eq!(config.saved().graphics.fps_target, 60);
+        config.end_override(ConfigField::Fps);
+        assert_eq!(config.graphics.fps_target, 60);
+        assert!(!config.is_overridden(ConfigField::Fps));
+    }
+
+    #[test]
+    fn a_run_value_equal_to_the_players_still_holds_for_the_run() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 30;
+        // the perf panel's 30 FPS limit, for a player already at 30
+        config.override_for_run(ConfigValue::FpsTarget(30));
+        assert!(config.is_overridden(ConfigField::Fps));
+        // a preset that lands on the run's value keeps it, and the player's next change is saved
+        config.change_players(|players| players.graphics.fps_target = 30);
+        config.change_players(|players| players.graphics.fps_target = 60);
+
+        assert_eq!(config.graphics.fps_target, 30);
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert_eq!(config.saved().graphics.fps_target, 60);
+    }
+
+    #[test]
+    fn an_override_written_over_does_not_hold_again() {
+        let mut config = AppConfig::default();
+        config.graphics.spring_bones = true;
+        config.override_for_run(ConfigValue::SpringBones(false));
+        // written directly, then the player picks a preset that turns it off
+        config.graphics.spring_bones = true;
+        config.change_players(|players| players.graphics.spring_bones = false);
+
+        assert!(!config.is_overridden(ConfigField::SpringBones));
+        assert!(!config.saved().graphics.spring_bones);
+    }
+
+    #[test]
+    fn a_shadows_or_bloom_override_is_used_for_the_run_and_the_players_value_is_saved() {
+        let mut config = AppConfig::default();
+        config.graphics.shadow_settings = ShadowSetting::High;
+        config.graphics.bloom = BloomSetting::On;
+        config.override_for_run(ConfigValue::Shadows(ShadowSetting::Off));
+        config.override_for_run(ConfigValue::Bloom(BloomSetting::Off));
+
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::Off);
+        assert_eq!(config.graphics.bloom, BloomSetting::Off);
+        assert!(config.is_overridden(ConfigField::Shadows));
+        assert!(config.is_overridden(ConfigField::Bloom));
+        let saved = config.saved();
+        assert_eq!(saved.graphics.shadow_settings, ShadowSetting::High);
+        assert_eq!(saved.graphics.bloom, BloomSetting::On);
+
+        config.end_override(ConfigField::Shadows);
+        config.end_override(ConfigField::Bloom);
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::High);
+        assert_eq!(config.graphics.bloom, BloomSetting::On);
+        assert!(!config.is_overridden(ConfigField::Shadows));
+        assert!(!config.is_overridden(ConfigField::Bloom));
+    }
+
+    #[test]
+    fn no_avatar_cap_lists_as_all() {
+        let mut config = AppConfig::default();
+        config.override_for_run(ConfigValue::MaxAvatars {
+            count: NO_AVATAR_CAP,
+            unlimited: false,
+        });
+        let (run, player) = config.run_overrides().next().unwrap();
+        assert_eq!(
+            serde_json::to_value(run).unwrap(),
+            serde_json::json!({ "count": "all", "unlimited": false })
+        );
+        assert_eq!(
+            serde_json::to_value(player).unwrap(),
+            serde_json::json!({ "count": 20, "unlimited": false })
+        );
     }
 
     #[test]
@@ -3983,10 +5179,14 @@ mod tests {
         );
         // the legacy ShowProfile row is stripped, not merged back
         assert_eq!(get(&config, SystemAction::ShowProfile), None);
-        // quick emotes: old digit default remapped to the numpad, a rebind preserved
+        // quick emotes: old digit default remapped to the numpad, which then takes the digit
+        // beside it (generation 4); a rebind preserved
         assert_eq!(
             get(&config, SystemAction::QuickEmote3),
-            Some(vec![InputIdentifier::Key(KeyCode::Numpad3)])
+            Some(vec![
+                InputIdentifier::Key(KeyCode::Numpad3),
+                InputIdentifier::Key(KeyCode::Digit3)
+            ])
         );
         assert_eq!(
             get(&config, SystemAction::QuickEmote4),
@@ -4112,6 +5312,92 @@ mod tests {
         config.inputs_generation = INPUTS_GENERATION;
         config.migrate_inputs();
         assert_eq!(bindings_of(&config, SystemAction::Microphone), vec![v]);
+    }
+
+    #[test]
+    fn migrate_inputs_gives_quick_emotes_their_digit() {
+        let key = InputIdentifier::Key;
+        let scene_on =
+            |action: CommonInputAction, code: KeyCode| (Action::Scene(action), vec![key(code)]);
+
+        // on the numpad default: the digit joins it, for a digit a scene action shares by
+        // default (1 to 4) and for a free one alike
+        let mut config = input_table(
+            3,
+            &[
+                (SystemAction::QuickEmote3, Some(KeyCode::Numpad3)),
+                (SystemAction::QuickEmote7, Some(KeyCode::Numpad7)),
+            ],
+        );
+        config
+            .inputs
+            .0
+            .push(scene_on(CommonInputAction::IaAction5, KeyCode::Digit3));
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote3),
+            vec![key(KeyCode::Numpad3), key(KeyCode::Digit3)]
+        );
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote7),
+            vec![key(KeyCode::Numpad7), key(KeyCode::Digit7)]
+        );
+        assert_eq!(config.inputs_generation, INPUTS_GENERATION);
+
+        // a rebound or unbound quick emote keeps what the player chose
+        let mut config = input_table(
+            3,
+            &[
+                (SystemAction::QuickEmote3, Some(KeyCode::KeyX)),
+                (SystemAction::QuickEmote7, None),
+            ],
+        );
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote3),
+            vec![key(KeyCode::KeyX)]
+        );
+        assert_eq!(bindings_of(&config, SystemAction::QuickEmote7), vec![]);
+
+        // a digit the player gave another action stays that action's alone: a system action,
+        // or a scene action other than the one that shares the digit by default
+        let mut config = input_table(
+            3,
+            &[
+                (SystemAction::QuickEmote7, Some(KeyCode::Numpad7)),
+                (SystemAction::Map, Some(KeyCode::Digit7)),
+                (SystemAction::QuickEmote2, Some(KeyCode::Numpad2)),
+            ],
+        );
+        config
+            .inputs
+            .0
+            .push(scene_on(CommonInputAction::IaPrimary, KeyCode::Digit2));
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote7),
+            vec![key(KeyCode::Numpad7)]
+        );
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote2),
+            vec![key(KeyCode::Numpad2)]
+        );
+
+        // a table already at this generation is left alone: a player may take the digit off
+        let mut config = input_table(4, &[(SystemAction::QuickEmote3, Some(KeyCode::Numpad3))]);
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote3),
+            vec![key(KeyCode::Numpad3)]
+        );
+
+        // a table with no quick emote rows takes the defaults, both keys
+        let mut config = input_table(3, &[(SystemAction::Map, Some(KeyCode::KeyM))]);
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote1),
+            vec![key(KeyCode::Numpad1), key(KeyCode::Digit1)]
+        );
     }
 
     #[test]

@@ -116,9 +116,14 @@ async fn start_server(cfg: Settings, bans: &Bans) -> (u16, AppState, Jobs) {
 /// The connector beside `gatekeeper`, whose LiveKit mints its grants and evicts its kicks.
 async fn start_server_beside(cfg: Settings, gatekeeper: SharedState) -> (u16, AppState, Jobs) {
     let jobs = Jobs::new();
-    let state = connector::build_state(cfg, gatekeeper, &jobs)
-        .await
-        .expect("state");
+    let state = connector::build_state(
+        cfg,
+        gatekeeper,
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        &jobs,
+    )
+    .await
+    .expect("state");
     connector::spawn_jobs(&state, &jobs);
     state.gatekeeper.spawn_jobs(&jobs);
     let port = archipelago::serve(state.clone()).await;
@@ -278,6 +283,63 @@ async fn periodic_ban_sweep_evicts_without_manual_trigger() {
         other => panic!("the periodic sweep should kick the banned peer, got {other:?}"),
     }
     assert!(archipelago::peer(&state, &addr).is_none());
+    jobs.shutdown(Duration::from_secs(2)).await;
+    scratch.teardown().await;
+}
+
+#[tokio::test]
+async fn changing_the_recorded_device_evicts_an_idle_session() {
+    let Some(scratch) = scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let bans = Bans {
+        pool: scratch.pool.clone(),
+    };
+    let wallet = PrivateKeySigner::random();
+    let addr = format!("{:#x}", wallet.address());
+    let banned_wallet = format!("{:#x}", PrivateKeySigner::random().address());
+    let moderator = format!("{:#x}", PrivateKeySigner::random().address());
+    let initial_device = "af6ae252-2a7a-4943-ac77-4908ee2f964b";
+    let banned_device = "7074d3b8-ad19-4713-9ea2-a3ab1b2aea04";
+
+    sqlx::query("INSERT INTO social.player_connections (address, device_id) VALUES ($1, $2)")
+        .bind(&addr)
+        .bind(initial_device)
+        .execute(&scratch.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO social.user_bans (banned_address, banned_by, reason, banned_device_id) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&banned_wallet)
+    .bind(&moderator)
+    .bind("test device ban")
+    .bind(banned_device)
+    .execute(&scratch.pool)
+    .await
+    .unwrap();
+
+    let (port, _state, jobs) = start_server(config(1), &bans).await;
+    let mut ws = handshake(port, &wallet).await;
+    // Only the device association changes after welcome. The client stays idle.
+    let updated = sqlx::query(
+        "UPDATE social.player_connections SET device_id = $2 \
+         WHERE address = $1 AND device_id = $3",
+    )
+    .bind(&addr)
+    .bind(banned_device)
+    .bind(initial_device)
+    .execute(&scratch.pool)
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+
+    match recv_msg(&mut ws, Duration::from_secs(6)).await {
+        Some(server_packet::Message::Kicked(_)) => {}
+        other => panic!("expected eviction after the recorded device changed, got {other:?}"),
+    }
     jobs.shutdown(Duration::from_secs(2)).await;
     scratch.teardown().await;
 }

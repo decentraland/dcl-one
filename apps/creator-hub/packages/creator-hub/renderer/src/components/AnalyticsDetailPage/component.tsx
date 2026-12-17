@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import Button from '@ui/atoms/Button';
-import { SelectOption } from '@ui/atoms/Select';
-import { Tab, Tabs } from '@ui/atoms/Tabs';
-import Text from '@ui/atoms/Text';
+import Button from '/@/atoms/Button';
+import { SelectOption } from '/@/atoms/Select';
+import { Tab, Tabs } from '/@/atoms/Tabs';
+import Text from '/@/atoms/Text';
 import { Tooltip } from '@dcl/one-ui';
+import { LIGHT_REGULAR_TOOLTIP } from '/@/themes/tooltip';
 
-import { FileDownloadOutlinedIcon as DownloadIcon } from '@ui/atoms/icons-material';
+import { FileDownloadOutlinedIcon as DownloadIcon } from '/@/atoms/icons-material';
 
 import { MetricsWindow, PlaceAccess } from '/shared/types/place-analytics';
 
@@ -133,13 +134,13 @@ export function AnalyticsDetailPage() {
           {/* Enabled once there is an analytics API to export from. Until then the button stays
               focusable and takes the pointer, so its tip says why it does nothing. */}
           <Tooltip
+            {...LIGHT_REGULAR_TOOLTIP}
             className="ExportAction"
             label={t('analytics.actions.export_unavailable')}
             side="bottom"
             portal
             keepInViewport
             snap
-            tipClassName="AnalyticsTip"
           >
             <Button
               variant="outline"

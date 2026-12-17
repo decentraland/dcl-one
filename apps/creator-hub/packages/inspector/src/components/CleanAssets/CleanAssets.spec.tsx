@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
-import CleanAssets, { getCodeNote } from './CleanAssets';
+import CleanAssets, { getCodeNote, withPathBreaks } from './CleanAssets';
 import type { AssetFile } from './types';
 
 vi.mock('../../redux/hooks', () => ({ useAppDispatch: () => vi.fn() }));
@@ -13,15 +13,25 @@ const assets: AssetFile[] = [
   { path: 'assets/in-scene.glb', size: 1, unused: false },
 ];
 
-function renderModal(selected: string[], codeScanned = true) {
+function renderModal(
+  selected: string[],
+  codeScanned = true,
+  overrides: {
+    assets?: AssetFile[];
+    isScanning?: boolean;
+    scanFailed?: boolean;
+    onClose?: () => void;
+  } = {},
+) {
   render(
     <CleanAssets
       isOpen
-      assets={assets}
+      assets={overrides.assets ?? assets}
       codeScanned={codeScanned}
-      isScanning={false}
+      isScanning={overrides.isScanning ?? false}
+      scanFailed={overrides.scanFailed}
       selectedAssets={new Set(selected)}
-      onClose={vi.fn()}
+      onClose={overrides.onClose ?? vi.fn()}
       onScan={vi.fn()}
       onSelect={vi.fn()}
       onSelectAll={vi.fn()}
@@ -54,6 +64,64 @@ describe('CleanAssets', () => {
     });
   });
 
+  describe('when a file the scene uses is ticked and Remove selected is pressed', () => {
+    it('should ask for confirmation with Back and Remove', () => {
+      renderModal(['assets/in-scene.glb']);
+      fireEvent.click(screen.getByRole('button', { name: /Remove selected/ }));
+      expect(screen.getByText('Remove selected?')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
+    });
+  });
+
+  describe('when the scene is being scanned', () => {
+    it('should show the scanning status and disable both actions', () => {
+      renderModal([], true, { isScanning: true });
+      expect(screen.getByText('Scanning scene assets…')).toBeTruthy();
+      expect(screen.queryByText('assets/unused.png')).toBeNull();
+      expect(
+        (screen.getByRole('button', { name: 'Scan again' }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(
+        (screen.getByRole('button', { name: /Remove selected/ }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    });
+  });
+
+  describe('when no file is unused', () => {
+    it('should show the empty state with an OK button that closes the modal', () => {
+      const onClose = vi.fn();
+      renderModal([], true, { assets: assets.filter(asset => !asset.unused), onClose });
+      expect(screen.getByText('No unused assets')).toBeTruthy();
+      expect(screen.queryByText('assets/in-scene.glb')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Remove selected/ })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the scan failed', () => {
+    it('should say so instead of claiming that every file is in use', () => {
+      renderModal([], false, { assets: [], scanFailed: true });
+      expect(screen.getByRole('alert').textContent).toContain('Scan failed');
+      expect(screen.queryByText('No unused assets')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'OK' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Scan again' })).toHaveProperty('disabled', false);
+      expect(screen.getByRole('button', { name: /Remove selected/ })).toHaveProperty(
+        'disabled',
+        true,
+      );
+    });
+  });
+
+  describe('when some files are ticked', () => {
+    it('should show the select-all box as mixed', () => {
+      renderModal(['assets/unused.png']);
+      const selectAll = screen.getByRole('checkbox', { name: 'Select all files' });
+      expect((selectAll as HTMLInputElement).indeterminate).toBe(true);
+    });
+  });
+
   describe('when the code was not scanned', () => {
     it('should not say that named files are kept', () => {
       renderModal(['assets/unused.png'], false);
@@ -68,5 +136,15 @@ describe('getCodeNote', () => {
     expect(getCodeNote(true, false)).toMatch(
       /used by your scene or its code\. No scene code was read/,
     );
+  });
+});
+
+describe('withPathBreaks', () => {
+  describe('when the path has folders', () => {
+    it('should keep the text and allow a break after each slash', () => {
+      const { container } = render(<span>{withPathBreaks('assets/models/tree.glb')}</span>);
+      expect(container.textContent).toBe('assets/models/tree.glb');
+      expect(container.querySelectorAll('wbr')).toHaveLength(2);
+    });
   });
 });

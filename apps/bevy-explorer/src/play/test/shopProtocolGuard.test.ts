@@ -4,15 +4,15 @@ import { describe, expect, it } from 'vitest'
 import type { Hex } from 'viem'
 import { decodeAbiParameters, encodeAbiParameters, encodeFunctionData, getAbiItem, maxUint256, parseAbi } from 'viem'
 import { COLLECTION_STORE_ABI, ERC20_ABI } from '@shop/checkout/chain/abi'
-import { requireContracts } from '@ui/shop/checkout/chain/contracts'
-import { metaTxTypedData } from '@ui/shop/checkout/chain/metatx'
-import { createFakeWallet, creatorTrade } from '@ui/shop/checkout/fakes'
-import { buildStoreUseCreditsArgs, buildUseCreditsArgs, encodeUseCredits, type SpendableCredit, type StoreItemToBuy, type UseCreditsArgs } from '@ui/shop/checkout/purchase/encoding'
+import { requireContracts } from '@dcl/one-ui/apps/shop/checkout/chain/contracts'
+import { metaTxTypedData } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
+import { createFakeWallet, creatorTrade } from '@dcl/one-ui/apps/shop/checkout/fakes'
+import { buildStoreUseCreditsArgs, buildUseCreditsArgs, encodeUseCredits, type SpendableCredit, type StoreItemToBuy, type UseCreditsArgs } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
 import { BOOK, ITEM } from '@shop/payment/fixtures'
-import { ADDRESS, OPERATION_STATES, parseBuyNameRequest, parseBuyRequest, parseLines, parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL } from '@dcl/one-ui/apps/shop/shopProtocol'
-import { AMOY_ADD_PARAMS } from '@ui/shop/wallet/chain'
+import { ADDRESS, OPERATION_STATES, parseBuyNameRequest, parseBuyRequest, parseCartAck, parseLines, parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { AMOY_ADD_PARAMS } from '@shop/checkout/chain/wallet-network'
 import { guardedProvider, type PurchaseIntent } from '../shell/shop/walletGuard'
-import { RefusedBeforeWallet } from '@ui/shop/checkout/chain/wallet'
+import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const OTHER = '0x' + 'cc'.repeat(20)
@@ -32,6 +32,14 @@ describe('the shop.buy request', () => {
     expect(parseBuyRequest(ok)).toEqual({ v: 1, items: [{ contract: '0x' + 'ab'.repeat(20), itemId: '7', quantity: 1 }], method: 'credits' })
     expect(parseBuyRequest({ ...ok, input: 'keyboard' }).input).toBe('keyboard')
     expect(parseBuyRequest({ ...ok, cart: true }).cart).toBe(true)
+    expect(parseBuyRequest({ ...ok, cart: true, receipts: true }).receipts).toBe(true)
+    expect(() => parseBuyRequest({ ...ok, receipts: 'yes' })).toThrow()
+    // The cart's stamp, only on a cart request, as a bounded id.
+    expect(parseBuyRequest({ ...ok, cart: true, receipts: true, cartStamp: 'stamp-0001-abc' }).cartStamp).toBe('stamp-0001-abc')
+    expect(() => parseBuyRequest({ ...ok, cartStamp: 'stamp-0001-abc' })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 'no' })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 7 })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 'a'.repeat(65) })).toThrow(/cartStamp/)
     const cart = parseBuyRequest({ ...ok, items: [line, { ...line, itemId: '8', quantity: 3 }, { ...line, contract: '0x' + 'cd'.repeat(20) }] })
     expect(cart.items.map((l) => `${l.itemId}x${l.quantity}`)).toEqual(['7x1', '8x3', '7x1'])
     expect(() => parseBuyRequest({ ...ok, input: 'touch' })).toThrow()
@@ -74,7 +82,7 @@ describe('the shop.buyName request', () => {
 
   it('admits the NAME as typed, the mode the shell said, and how CLAIM NAME was pressed', () => {
     expect(parseBuyNameRequest(ok)).toEqual(ok)
-    expect(parseBuyNameRequest({ ...ok, mode: 'live' }).mode).toBe('live')
+    expect(parseBuyNameRequest({ ...ok, mode: 'live', method: 'mana' }).mode).toBe('live')
     expect(parseBuyNameRequest({ ...ok, input: 'pointer' }).input).toBe('pointer')
     expect(parseBuyNameRequest({ ...ok, name: 'ab' }).name).toBe('ab')
     expect(parseBuyNameRequest({ ...ok, name: 'Abcdefghij12345' }).name).toBe('Abcdefghij12345')
@@ -97,7 +105,8 @@ describe('the shop.buyName request', () => {
     ['a dot', { ...ok, name: 'mojito.dcl.eth' }],
     ['a NAME that isn’t text', { ...ok, name: 7 }],
     ['another version', { ...ok, v: 2 }],
-    ['MANA', { ...ok, method: 'mana' }],
+    ['simulated MANA', { ...ok, method: 'mana' }],
+    ['live Credits', { ...ok, mode: 'live' }],
     ['another input', { ...ok, input: 'touch' }],
     ['nothing', null]
   ])('refuses %s', (_, params) => {
@@ -109,6 +118,7 @@ describe('the operations the HUD reads', () => {
   const line = { contract: '0x' + 'ab'.repeat(20), itemId: '7', quantity: 1 }
   const item = { type: SHOP_EVENT, v: 1, operation: 'a', buyer: BUYER, state: 'succeeded', items: [line] }
   const name = { type: SHOP_EVENT, v: 1, operation: 'n', buyer: BUYER, state: 'succeeded', items: [], name: 'Mojito', mode: 'simulation' }
+  const RESTARTED = '0f0e0d0c-0000-4000-8000-000000000002'
 
   it('reads a NAME as its own variant: the NAME, no items, and its mode', () => {
     expect(parseOperationEvent(name)).toEqual({ v: 1, operation: 'n', buyer: BUYER, state: 'succeeded', items: [], name: 'Mojito', mode: 'simulation' })
@@ -116,6 +126,21 @@ describe('the operations the HUD reads', () => {
     expect(parseOperationEvent({ ...name, mode: 'live', next: 'assignName', txHash: '0xabc' })).toMatchObject({ mode: 'live', next: 'assignName', txHash: '0xabc' })
     expect(parseOperationEvent({ ...name, txHash: null })).toMatchObject({ txHash: null })
     expect(parseOperationEvent({ ...item, next: 'backpack' })).toMatchObject({ next: 'backpack' })
+  })
+
+  it('reads the purchase that carries on one the buyer started again from its dialog, as it ends', () => {
+    for (const state of ['cancelled', 'failed']) expect(parseOperationEvent({ ...item, state, restartedAs: RESTARTED })).toMatchObject({ state, restartedAs: RESTARTED })
+    expect(parseOperationEvent({ ...item, state: 'cancelled' })).not.toHaveProperty('restartedAs')
+  })
+
+  /** A checkout of two operations, said Go to backpack on its last part. */
+  const PARTS = ['0f0e0d0c-0000-4000-8000-000000000010', '0f0e0d0c-0000-4000-8000-000000000011']
+  const lastPart = { ...item, operation: PARTS[1], next: 'backpack', parts: PARTS }
+
+  it("reads a checkout's Go to backpack naming its parts, said on its last one", () => {
+    expect(parseOperationEvent(lastPart)).toMatchObject({ operation: PARTS[1], next: 'backpack', parts: PARTS })
+    expect(parseOperationEvent({ ...lastPart, parts: [RESTARTED, ...PARTS] })).toMatchObject({ parts: [RESTARTED, ...PARTS] })
+    expect(parseOperationEvent({ ...item, next: 'backpack' })).not.toHaveProperty('parts')
   })
 
   it.each([
@@ -137,9 +162,64 @@ describe('the operations the HUD reads', () => {
     ['items assigned as a NAME', { ...item, next: 'assignName' }],
     ['items sent to the Backpack before they were bought', { ...item, state: 'pending', next: 'backpack' }],
     ['a cart flag that isn’t true', { ...item, cart: false }],
-    ['a transaction that isn’t text', { ...item, txHash: 7 }]
+    ['a transaction that isn’t text', { ...item, txHash: 7 }],
+    ...['reviewing', 'processing', 'pending', 'succeeded'].map((state): [string, Record<string, unknown>] => [`items carried on by another purchase while ${state}`, { ...item, state, restartedAs: RESTARTED }]),
+    ['items carried on by something that isn’t an operation', { ...item, state: 'cancelled', restartedAs: 'not an id' }],
+    ['items carried on by no text', { ...item, state: 'cancelled', restartedAs: 7 }],
+    ['items carried on by themselves', { ...item, operation: RESTARTED, state: 'cancelled', restartedAs: RESTARTED }],
+    ['a NAME carried on by another purchase', { ...name, state: 'cancelled', restartedAs: RESTARTED }],
+    ['parts without a Go to backpack', { ...lastPart, next: undefined }],
+    ['parts before it was bought', { ...lastPart, state: 'pending' }],
+    ['parts of one operation', { ...lastPart, parts: [PARTS[1]] }],
+    ['parts not ending with this one', { ...lastPart, parts: [PARTS[1], PARTS[0]] }],
+    ['parts named twice', { ...lastPart, parts: [PARTS[1], PARTS[1]] }],
+    ['a part that isn’t an operation', { ...lastPart, parts: ['not an id', PARTS[1]] }],
+    ['parts that aren’t a list', { ...lastPart, parts: PARTS[1] }],
+    ['parts with a hole', { ...lastPart, parts: Object.assign(new Array(2), { 1: PARTS[1] }) }],
+    ['a NAME with parts', { ...name, parts: PARTS }]
   ])('refuses %s', (_, message) => {
     expect(parseOperationEvent(message as Record<string, unknown>)).toBeNull()
+  })
+
+  describe('a mixed checkout part with its cart receipt', () => {
+    const OP = '0f3a9c2e-0001'
+    const receipt = { buyer: BUYER, operation: OP, items: [line], boughtAt: 1_800_000_000_000, acked: false, auto: true }
+    const part = { ...item, operation: OP, cartReceipt: receipt }
+
+    it('reads it bound to its succeeded operation: the same buyer and id, its lines, when it was bought and both flags', () => {
+      expect(parseOperationEvent(part)).toMatchObject({ operation: OP, cartReceipt: { ...receipt, items: [{ ...line }] } })
+      // The same lines in another order are the same lines.
+      const two = [line, { ...line, itemId: '8', quantity: 2 }]
+      expect(parseOperationEvent({ ...part, items: two, cartReceipt: { ...receipt, items: [...two].reverse() } })).not.toBeNull()
+      expect(parseOperationEvent({ ...part, cartReceipt: { ...receipt, buyer: BUYER.toUpperCase().replace('0X', '0x'), acked: true, auto: false } })).toMatchObject({ cartReceipt: { buyer: BUYER, acked: true, auto: false } })
+    })
+
+    it.each([
+      ['beside a cart flag', { ...part, cart: true }],
+      ['before it succeeded', { ...part, state: 'pending' }],
+      ['for another buyer', { ...part, cartReceipt: { ...receipt, buyer: OTHER } }],
+      ['for no buyer', { ...part, buyer: null }],
+      ['for another operation', { ...part, cartReceipt: { ...receipt, operation: '0f3a9c2e-0002' } }],
+      ['on an operation no acknowledgement can name', { ...part, operation: 'a', cartReceipt: { ...receipt, operation: 'a' } }],
+      ['naming more units than the operation bought', { ...part, cartReceipt: { ...receipt, items: [{ ...line, quantity: 2 }] } }],
+      ['naming another item than the operation bought', { ...part, cartReceipt: { ...receipt, items: [{ ...line, itemId: '8' }] } }],
+      ['naming fewer lines than the operation bought', { ...part, items: [line, { ...line, itemId: '8' }], cartReceipt: receipt }],
+      ['without lines', { ...part, cartReceipt: { ...receipt, items: [] } }],
+      ['without the time it was bought', { ...part, cartReceipt: { ...receipt, boughtAt: undefined } }],
+      ['bought at no time', { ...part, cartReceipt: { ...receipt, boughtAt: 0 } }],
+      ['with a flag that isn’t one', { ...part, cartReceipt: { ...receipt, auto: 'yes' } }],
+      ['with a field it doesn’t know', { ...part, cartReceipt: { ...receipt, credits: 3 } }],
+      ['on a NAME', { ...name, cartReceipt: receipt }]
+    ])('refuses one %s', (_, message) => {
+      expect(parseOperationEvent(message as Record<string, unknown>)).toBeNull()
+    })
+
+    it('takes an acknowledgement of exactly a version and an operation id', () => {
+      expect(parseCartAck({ v: 1, operation: '0f3a9c2e-0001' })).toBe('0f3a9c2e-0001')
+      for (const bad of [{ operation: '0f3a9c2e-0001' }, { v: 2, operation: '0f3a9c2e-0001' }, { v: 1, operation: 'not one' }, { v: 1, operation: '0f3a9c2e-0001', buyer: BUYER }, null]) {
+        expect(() => parseCartAck(bad)).toThrow()
+      }
+    })
   })
 
   // The parser a HUD built before NAMEs runs, as it shipped: anything it can't read as items is no operation.

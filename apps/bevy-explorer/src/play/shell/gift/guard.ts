@@ -5,7 +5,8 @@
 
 import { decodeFunctionData, type Hex } from 'viem'
 import { ERC721_ABI } from '@shop/market/lib/contracts'
-import type { Eip1193Provider } from '@ui/data/auth/wallet'
+import { confirmIntent, intentProvider } from '@shop/market/lib/intentProvider'
+import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import { guardedMetaTxProvider, lower, refuse } from '../metaTxGuard'
 
 export interface GiftIntent {
@@ -41,8 +42,13 @@ function checkTransfer(data: unknown, intent: GiftIntent): void {
 }
 
 export function guardedGiftProvider(provider: Eip1193Provider, intent: GiftIntent): Eip1193Provider {
-  return guardedMetaTxProvider(provider, { from: intent.from, chainId: intent.chainId, contract: intent.collection, nonce: intent.nonce, current: intent.current }, {
+  // An email account's in-app wallet signs a transfer only against the transfer confirmed (intentProvider); a
+  // browser wallet asks the player as before.
+  const confirmed = confirmIntent({ kind: 'transfer', account: intent.from, chainId: intent.chainId, contract: intent.collection.address, tokenId: intent.tokenId, to: intent.to })
+  const bound = intentProvider(provider, confirmed, intent.current)
+  return guardedMetaTxProvider(bound, { from: intent.from, chainId: intent.chainId, contract: intent.collection, nonce: intent.nonce, current: intent.current }, {
     feature: 'Gift',
+    action: 'send this gift',
     only: 'Gift only signs the item you confirmed.',
     changed: 'Your sign-in changed, or the gift was closed, meanwhile. Open Gift again to send it.',
     checkCall: (data) => checkTransfer(data, intent)

@@ -1,13 +1,16 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react'
+import { sectionField } from '@dcl/one-ui'
 import SitesLayout from '../components/chrome/SitesLayout'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { MaintenancePage } from './components/MaintenancePage'
 import { SubNav } from './components/SubNav'
 import { Toasts } from './components/Toasts'
 import { useFailureReports } from './hooks/useFailureReports'
+import { useHelpChat } from './hooks/useHelpChat'
 import { useFeatureFlag } from './hooks/useFeatureFlag'
 import { useWallet } from './store/wallet'
 import { setTrackContext } from '@/data/lib/creators/analytics'
+import { nodeEnvUnknown } from '@/data/lib/creators/config'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
 import NotFoundPage from '../not-found/NotFoundPage'
 import './styles/index.css'
@@ -61,18 +64,20 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
     return () => setTrackContext(null)
   }, [page, sid])
 
+  const closed = maintenance.enabled || nodeEnvUnknown
   const gated = page === 'livePreview' && !livePreview.enabled
-  const fullscreen = FULLSCREEN.includes(page) && !maintenance.enabled && !gated
+  const fullscreen = FULLSCREEN.includes(page) && !closed && !gated
+  useHelpChat(fullscreen)
   const Page = PAGES[page]
 
   let content: ReactNode
   if (!inBrowser || (gated && livePreview.isLoading)) content = <Loading />
-  else if (maintenance.enabled) content = <MaintenancePage />
+  else if (closed) content = <MaintenancePage />
   else if (gated) content = <NotFoundPage />
   else content = <Page />
 
   const body = (
-    <div className={styles.root} data-creators data-fullscreen={fullscreen || undefined}>
+    <div className={`${styles.root} ${sectionField}`} data-creators data-fullscreen={fullscreen || undefined}>
       {!fullscreen && <SubNav />}
       <main className={styles.page}>
         <ErrorBoundary>

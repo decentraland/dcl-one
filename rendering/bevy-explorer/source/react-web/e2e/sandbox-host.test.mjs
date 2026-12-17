@@ -3,11 +3,16 @@ import { test } from 'node:test'
 
 globalThis.self = globalThis
 globalThis.location = { origin: 'https://example.com' }
-globalThis.fetch = async input => String(input).endsWith('.wasm')
-  ? new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), {
+// What the host loads before a worker: its wasm modules, and the rewrite's tables and library as text.
+globalThis.fetch = async input => {
+  const url = String(input)
+  if (url.endsWith('.wasm')) {
+    return new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), {
       headers: { 'Content-Type': 'application/wasm' },
     })
-  : new Response(null, { status: 404 })
+  }
+  return url.includes('/pkg-rewrite/') ? new Response('') : new Response(null, { status: 404 })
+}
 
 const { createSandboxHost } = await import('../../deploy/web/engine/sandbox_host.js')
 
@@ -56,4 +61,42 @@ test('a sandbox retries on worker takeover and reports unresolved policy failure
   await host.spawn()
   assert.deepEqual(attempts, [true, false, false, false])
   assert.deepEqual(failures, ['policy missing'])
+})
+
+test('a late kill for an exited scene does not arm shutdown on the next use of its ID', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const shutdowns = []
+  let reply
+  globalThis.Worker = class {
+    postMessage({ type, payload }) {
+      if (type === 'SHUTDOWN') {
+        shutdowns.push(this)
+        return
+      }
+      reply = (type, sceneId) => this.onmessage({ data: { type, sceneId, killToken: payload.killToken } })
+      queueMicrotask(() => reply('INIT_COMPLETE'))
+    }
+  }
+  const host = createSandboxHost({ compiledModule: {}, sharedMemory: {}, onWorkerCrash: error => assert.fail(error) })
+  await host.spawn()
+  reply('SCENE_READY', 42n)
+  reply('SHUTDOWN_COMPLETE', 42n)
+  host.terminate(42n)
+
+  // Reusing the ID makes any stale pending kill observable at the host boundary.
+  await host.spawn()
+  reply('SCENE_READY', 42n)
+  t.mock.timers.tick(5000)
+  assert.equal(shutdowns.length, 0)
+
+  // In the opposite order, the exit must not swallow a later kill for the same ID.
+  host.terminate(42n)
+  reply('SHUTDOWN_COMPLETE', 42n)
+
+  // A real kill before readiness must still escalate if the worker stays alive.
+  host.terminate(42n)
+  await host.spawn()
+  reply('SCENE_READY', 42n)
+  t.mock.timers.tick(5000)
+  assert.equal(shutdowns.length, 1)
 })

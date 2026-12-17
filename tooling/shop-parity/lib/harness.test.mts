@@ -10,7 +10,7 @@ import { deflateSync } from "node:zlib";
 import { assertFreshBuild, buildSites, dclOneIdentity, isCommitted, localEnvFiles, stampFile } from "./build.mts";
 import type { Collected, Node } from "./collect.mts";
 import { foreignRequest, guardLoopback } from "./guard.mts";
-import { referencePin, SITES, UI3 } from "./paths.mts";
+import { referencePin, SITES } from "./paths.mts";
 import { decodePng, encodePng, imageSize, pasteTile, placeholderPng, type Rgba } from "./png.mts";
 import { pixelDiff } from "./pixeldiff.mts";
 import { entryKey, fillMisses, learnable, Recording, savingAfter } from "./recording.mts";
@@ -200,6 +200,7 @@ describe("services", () => {
     assert.deepEqual(fromShopApi("GET", "/v1/outfits"), { service: "shop-server", path: "/v1/outfits" });
     assert.deepEqual(fromShopApi("POST", "/v1/purchase-offers"), { service: "offers", path: "/v1/purchase-offers" });
     assert.deepEqual(fromNodePath("GET", "/lambdas/profiles/0x1"), { service: "peer", path: "/lambdas/profiles/0x1" });
+    assert.deepEqual(fromNodePath("POST", "/shop-api/v1/profiles/faces"), { service: "peer", path: "/lambdas/profiles" });
   });
   it("answers the node's camera reel, and the gateway's alias of it, from the recorded camera-reel service", () => {
     const upstream = { service: "camera-reel", path: "/api/wearables/0xabc-0/images" };
@@ -1003,15 +1004,21 @@ describe("Inter on the sites reference", () => {
   it("moves inter.css's rules under the mount and keeps everything else they declare", () => {
     const css = readFileSync(INTER_CSS, "utf8");
     const faces = interFontFaces(css);
-    const rules = faces.split("\n");
+    const rules = faces.match(/@font-face\s*\{[^}]*\}/g) ?? [];
     assert.equal(rules.length, (css.match(/@font-face/g) ?? []).length);
     assert.ok(rules.length >= 3, "a rule per weight at least");
     for (const rule of rules) {
-      const url = rule.match(/url\("([^"]+)"\)/)?.[1];
+      const url = rule.match(/url\(['"]?([^'")]+)['"]?\)/)?.[1];
       assert.ok(url?.startsWith(FONTS_MOUNT), rule);
       assert.ok(existsSync(join(FONTS_DIR, url!.slice(FONTS_MOUNT.length))), `${url} is one of dcl-one's files`);
     }
-    assert.equal(faces.replaceAll(`url("${FONTS_MOUNT}`, `url("${FONTS_URL}`), (css.match(/@font-face\s*\{[^}]*\}/g) ?? []).join("\n"));
+    assert.equal(faces.replaceAll(FONTS_MOUNT, FONTS_URL), (css.match(/@font-face\s*\{[^}]*\}/g) ?? []).join("\n"));
+    for (const quote of ["'", '"', ""]) {
+      const local = `@font-face { src: url(${quote}${FONTS_URL}inter.woff2${quote}); }`;
+      assert.equal(interFontFaces(local), local.replace(FONTS_URL, FONTS_MOUNT));
+      const external = local.replace(FONTS_URL, "https://example.org/fonts/");
+      assert.equal(interFontFaces(external), external);
+    }
     assert.throws(() => interFontFaces("body { color: red }"), /no @font-face/);
   });
 

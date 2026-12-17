@@ -42,15 +42,23 @@ pub(super) async fn resolve<'e>(
     write: PosterWrite<'_>,
 ) -> Result<String, ApiError> {
     let invalid = || ApiError::bad_request("Upload the image through the poster endpoint");
-    let input =
-        node_assets::event_poster_input(image, settings, expected_kind).ok_or_else(invalid)?;
-    // Retain the legacy policy for another spelling of an existing local poster.
-    if let PosterWrite::Replace(Some(stored)) = write
-        && matches!(input, PosterInput::Local(_) | PosterInput::Default)
-        && node_assets::event_poster_input(stored, settings, expected_kind) == Some(input)
-    {
-        return Ok(stored.to_owned());
+    let input = node_assets::event_poster_input(image, settings, expected_kind);
+    if let PosterWrite::Replace(Some(stored)) = write {
+        // A retired URL is equivalent to the bundle only for an existing default.
+        let previous = if node_assets::is_legacy_event_default(stored.trim()) {
+            Some(PosterInput::Default)
+        } else {
+            node_assets::event_poster_input(stored, settings, expected_kind)
+        };
+        if (matches!(input, Some(PosterInput::Local(_) | PosterInput::Default))
+            && previous == input)
+            || (previous == Some(PosterInput::Default)
+                && node_assets::is_legacy_event_default(image.trim()))
+        {
+            return Ok(stored.to_owned());
+        }
     }
+    let input = input.ok_or_else(invalid)?;
     let path = match input {
         PosterInput::Default => return Ok(DEFAULT_EVENT_IMAGE.into()),
         PosterInput::Upstream(_) if matches!(write, PosterWrite::Replace(_)) => {
@@ -81,15 +89,6 @@ pub(super) async fn resolve<'e>(
     Err(ApiError::bad_request("Poster upload not found"))
 }
 
-#[cfg(test)]
-pub(super) fn default_image_url(settings: &Settings) -> String {
-    format!(
-        "{}{}",
-        settings.events_asset_base_url.trim_end_matches('/'),
-        DEFAULT_EVENT_IMAGE
-    )
-}
-
 /// Bundled first-party fallback, independent of the optional upstream mirror.
 /// Source: events@770e43f8baaf47844bf4ff5768e5493a380508bc,
 /// public/images/event-default.jpg (its encoded format is WebP).
@@ -102,7 +101,7 @@ pub async fn default_image() -> axum::response::Response {
         ],
         include_bytes!(concat!(
             env!("DCL_ONE_ROOT"),
-            "/apps/ui3/public/assets/event-default.webp"
+            "/apps/sites/public/assets/event-default.webp"
         ))
         .as_slice(),
     )
@@ -219,9 +218,15 @@ fn bucket_unavailable(operation: &str, options: Value, message: &str) -> ApiErro
 
 const POSTER_UPLOADS_PER_HOUR: u32 = 30;
 
-static POSTER_UPLOADS: std::sync::LazyLock<crate::rate::WindowLimiter> =
+/// One budget per signer for the node.
+static POSTER_UPLOADS: std::sync::LazyLock<crate::shared::fleet_limit::FleetLimiter> =
     std::sync::LazyLock::new(|| {
-        crate::rate::WindowLimiter::new(std::time::Duration::from_secs(3600), 100_000)
+        crate::shared::fleet_limit::FleetLimiter::new(
+            "explore.poster_uploads",
+            POSTER_UPLOADS_PER_HOUR,
+            std::time::Duration::from_secs(3600),
+        )
+        .with_max_buckets(100_000)
     });
 
 async fn upload(
@@ -236,10 +241,7 @@ async fn upload(
     state.user_writes()?;
     let signer = state.signer(&headers, method.as_str(), path).await?;
     super::profiles::require_profile(&state, &signer).await?;
-    if !POSTER_UPLOADS.try_acquire(&[(
-        signer.to_ascii_lowercase().as_str(),
-        POSTER_UPLOADS_PER_HOUR,
-    )]) {
+    if !POSTER_UPLOADS.allow(&state.pool, &signer).await {
         return Err(ApiError::http(429, "too many poster uploads, retry later"));
     }
     let poster = read_poster(multipart, kind).await?;

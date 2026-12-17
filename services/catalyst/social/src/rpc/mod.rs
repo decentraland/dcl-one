@@ -50,6 +50,7 @@ mod metrics;
 pub(crate) fn metrics_builder() -> anyhow::Result<dcl_metrics::PrometheusBuilder> {
     dcl_metrics::Registry::new(&[FAMILIES])?.builder(dcl_metrics::PrometheusBuilder::new())
 }
+mod private_rings;
 pub mod profiles;
 pub mod proto;
 pub mod pubsub;
@@ -94,7 +95,7 @@ use crate::shared::rpc::ws::{AxumWsTransport, OrdinaryQueueConfig};
 /// The socket's settings (the old `catalyrst-social-rpc` env, minus its
 /// database and gatekeeper URLs, which the ONE pool and the voice seam
 /// replace).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// `AUTH_WINDOW_SECS`: how long the first frame may take to arrive, and how
     /// old its signature may be, when the `WS_AUTH_*` settings are unset.
@@ -137,6 +138,12 @@ pub struct Settings {
     pub commit_hash: Option<String>,
     pub current_version: Option<String>,
     pub profile_source: Option<Arc<crate::communities::profiles::RegistryReader>>,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
 }
 
 impl Default for Settings {
@@ -292,15 +299,21 @@ impl State {
             });
         }
         let limiter_ctx = self.ctx.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "friendship-mutation-limit-expiry",
             PeriodicCfg::every(Duration::from_secs(1)),
             move |_job| {
                 let ctx = limiter_ctx.clone();
                 async move {
-                    ctx.friendship_limiter().cleanup_expired().await?;
-                    ctx.profiles().cleanup_expired().await?;
-                    Ok(())
+                    let limits = ctx.friendship_limiter().cleanup_expired().await?;
+                    let profiles = ctx.profiles().cleanup_expired().await?;
+                    // A productive sweep may have more due rows. Reads enforce expiry
+                    // independently, so an empty sweep can wait longer.
+                    Ok(Duration::from_secs(if limits == 0 && profiles == 0 {
+                        30
+                    } else {
+                        1
+                    }))
                 }
             },
         );
@@ -309,21 +322,10 @@ impl State {
         let batch_size = self.settings.private_voice_chat_expiration_batch_size;
         let interval =
             Duration::from_millis(self.settings.private_voice_chat_job_interval_ms.max(1));
-        let community_context = self.ctx.clone();
-        jobs.spawn_periodic_leased(
-            "community-voice-chat-notifications",
-            PeriodicCfg::every(Duration::from_millis(
-                self.settings
-                    .community_voice_chat_polling_job_interval_ms
-                    .max(1),
-            )),
-            move |_job| {
-                let ctx = community_context.clone();
-                async move {
-                    ctx.poll_community_voice_notifications().await;
-                    Ok(())
-                }
-            },
+        register_voice_notifications(
+            jobs,
+            self.ctx.clone(),
+            self.settings.community_voice_chat_polling_job_interval_ms,
         );
         jobs.spawn_periodic_leased(
             "private-voice-chat-expiry",
@@ -338,6 +340,18 @@ impl State {
             },
         );
     }
+}
+
+fn register_voice_notifications(jobs: &Jobs, context: Context, interval_ms: u64) {
+    jobs.register_delivery(
+        "community-voice-chat-notifications",
+        PeriodicCfg::every(Duration::from_millis(interval_ms.max(1)))
+            .with_wake(crate::shared::notifications::wake::VOICE),
+        move |_| {
+            let ctx = context.clone();
+            async move { ctx.poll_community_voice_notifications().await }
+        },
+    );
 }
 
 /// The close every socket gets at shutdown (upstream `src/logic/ws-pool/component.ts:85`).

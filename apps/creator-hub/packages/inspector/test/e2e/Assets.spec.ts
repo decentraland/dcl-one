@@ -19,11 +19,12 @@ test.describe('Assets', () => {
     // There should not be an entity in the Hierarchy tree with the name example.glb at the start
     await expect(Hierarchy.getId('example.glb')).rejects.toThrow();
 
+    // The tab opens on the assets folder.
     await Assets.selectTab(AssetsTab.FileSystem);
-    await Assets.openFolder('Models');
-    await Assets.openFolder('Models/example');
+    await Assets.openFolder('assets/Models');
+    await Assets.openFolder('assets/Models/example');
 
-    await Assets.addFileSystemAsset('Models/example/model.glb');
+    await Assets.addFileSystemAsset('assets/Models/example/model.glb');
 
     // There should be an entity in the Hierarchy tree with the name model.glb
     await expect(Hierarchy.getId('model.glb')).resolves.toBeGreaterThanOrEqual(152);
@@ -35,7 +36,7 @@ test.describe('Assets', () => {
     const before = await entities.count();
 
     await Assets.selectTab(AssetsTab.FileSystem);
-    await Assets.addFileSystemAssetFromTree('Models/example/model.glb');
+    await Assets.addFileSystemAssetFromTree('assets/Models/example/model.glb');
 
     await entities.nth(before).waitFor({ state: 'attached', timeout: 10_000 });
     await expect(entities.count()).resolves.toBe(before + 1);
@@ -53,14 +54,21 @@ test.describe('Assets', () => {
     await expect(Hierarchy.getId('Pebbles')).resolves.toBeGreaterThanOrEqual(152);
   });
 
-  test('Name tooltip sits right above the tile in search results, as in the category view', async () => {
+  test('Name tooltip hugs the tile in search results, as in the category view', async () => {
+    await Assets.selectTab(AssetsTab.AssetsPack);
+    await Assets.goToAssetPacks();
+    await Assets.selectAssetPack('Voxels Pack');
+
     const category = await Assets.getNameTooltipPlacement('Bookshelf');
     await Assets.search('Bookshelf');
     const search = await Assets.getNameTooltipPlacement('Bookshelf');
 
-    // It hugs the tile it labels, instead of floating up the stretched row (#1010)...
-    expect(Math.abs(search.gapAbove - category.gapAbove)).toBeLessThan(2);
-    // ...and still clears the panel header, which is what made it read as "too high".
+    // The tile sits in the first row in both views, so the tooltip opens on the same side...
+    expect(category.side).toBeDefined();
+    expect(search.side).toBe(category.side);
+    // ...hugs the tile it labels, instead of floating up the stretched row (#1010)...
+    expect(Math.abs(search.gap - category.gap)).toBeLessThan(2);
+    // ...and still clears the panel header and the asset pack path under it.
     expect(category.clearsHeaderBy).toBeGreaterThan(0);
     expect(search.clearsHeaderBy).toBeGreaterThan(0);
   });

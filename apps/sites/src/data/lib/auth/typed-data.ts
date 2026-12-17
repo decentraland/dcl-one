@@ -3,7 +3,8 @@ import {
   proxySignTypedData,
   type Eip712TypedData,
 } from "./thirdweb";
-import { signTypedData as injectedSignTypedData } from "./wallet";
+import { magicClient, magicSigningKeyFor, requireMagicAccount } from "./magic-session";
+import { signTypedData as walletSignTypedData, WalletError } from "./wallet";
 
 type TypedDataInput = {
   domain: Record<string, unknown> & { chainId?: string | number; salt?: string };
@@ -31,36 +32,47 @@ function resolveChainId(typedData: TypedDataInput): number {
   return DEFAULT_CHAIN_ID;
 }
 
+/** Signs with this browser's thirdweb in-app session for `from`; null when it has none, with nothing asked of anyone. */
+export function signWithInAppSession(
+  typedData: TypedDataInput,
+  from: string,
+): Promise<string> | null {
+  const tw = getThirdwebSession();
+  if (!tw || tw.address.toLowerCase() !== from.toLowerCase()) return null;
+  const types: Record<string, Array<{ name: string; type: string }>> = {
+    ...typedData.types,
+  };
+  delete types.EIP712Domain;
+  const enclaveTyped: Eip712TypedData = {
+    domain: typedData.domain,
+    types,
+    primaryType: typedData.primaryType,
+    message: typedData.message,
+  };
+  return proxySignTypedData(
+    tw.token,
+    from,
+    enclaveTyped,
+    resolveChainId(typedData),
+  );
+}
+
 export async function signTypedData(
   typedData: TypedDataInput,
   from: string,
 ): Promise<string> {
-  const tw = getThirdwebSession();
-  if (tw && tw.address.toLowerCase() === from.toLowerCase()) {
-    const types: Record<string, Array<{ name: string; type: string }>> = {
-      ...typedData.types,
-    };
-    delete types.EIP712Domain;
-    const enclaveTyped: Eip712TypedData = {
-      domain: typedData.domain,
-      types,
-      primaryType: typedData.primaryType,
-      message: typedData.message,
-    };
-    return proxySignTypedData(
-      tw.token,
-      from,
-      enclaveTyped,
-      resolveChainId(typedData),
-    );
-  }
-  try {
-    return await injectedSignTypedData(typedData, from);
-  } catch (err) {
+  const inApp = signWithInAppSession(typedData, from);
+  if (inApp) return inApp;
+  const key = magicSigningKeyFor(from);
+  if (key) {
+    const magic = await magicClient(key);
+    await requireMagicAccount(magic, from);
+    if (magicSigningKeyFor(from) === key) return walletSignTypedData(typedData, from, magic.rpcProvider);
+  } else {
     const dev = await import("./dev-identity")
       .then((m) => m.devSignTypedData(typedData, from))
       .catch(() => null);
     if (dev) return dev;
-    throw err;
   }
+  throw new WalletError("Your wallet sign-in has ended. Sign in again.", 4100);
 }

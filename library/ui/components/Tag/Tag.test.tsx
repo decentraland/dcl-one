@@ -57,6 +57,22 @@ describe('Tag', () => {
     })
   })
 
+  describe('when a privacy tag is large', () => {
+    it.each(['public', 'private'] as const)('marks a large %s tag and draws its mark at 14px', (variant) => {
+      render(<Tag variant={variant} size="lg" data-testid="tag" />)
+      const tag = screen.getByTestId('tag')
+      expect(tag).toHaveAttribute('data-size', 'lg')
+      expect(marks(tag)[0]).toHaveAttribute('width', '14')
+    })
+
+    it.each(['public', 'private'] as const)('keeps a %s tag at Figma’s size by default', (variant) => {
+      render(<Tag variant={variant} data-testid="tag" />)
+      const tag = screen.getByTestId('tag')
+      expect(tag).not.toHaveAttribute('data-size')
+      expect(marks(tag)[0]).toHaveAttribute('width', '10')
+    })
+  })
+
   describe('when it has a count', () => {
     it.each(['online', 'streaming', 'voiceStream', 'realm'] as const)('shows the count of a %s tag', (variant) => {
       render(<Tag variant={variant} count={24} data-testid="tag" />)
@@ -146,6 +162,31 @@ describe('when a community supplies a role label', () => {
   })
 })
 
+describe('when an item names its kind', () => {
+  it('should draw the caller icon, decorative, before the text', () => {
+    const { container } = render(
+      <Tag variant="item" icon={<svg data-testid="kind" />}>
+        Estate · 2 parcels
+      </Tag>
+    )
+    const tag = container.firstElementChild!
+    expect(tag).toHaveAttribute('data-variant', 'item')
+    expect(screen.getByTestId('kind').parentElement).toHaveAttribute('aria-hidden', 'true')
+    expect(tag).toHaveTextContent('Estate · 2 parcels')
+  })
+})
+
+describe('when a location sits over a map', () => {
+  it('should keep its pin and text in the overlay appearance', () => {
+    const { container } = render(<Tag variant="location" appearance="overlay">12, -4</Tag>)
+    const tag = container.firstElementChild!
+    expect(tag).toHaveAttribute('data-variant', 'location')
+    expect(tag).toHaveAttribute('data-appearance', 'overlay')
+    expect(tag.querySelector('svg')).not.toBeNull()
+    expect(tag).toHaveTextContent('12, -4')
+  })
+})
+
 describe('when a post category is shown as a pill', () => {
   it('should show the caller text in the medium about pill by default', () => {
     render(<Tag variant="category">About Decentraland</Tag>)
@@ -185,5 +226,44 @@ describe('when another variant is given a tone or a size', () => {
     const tag = screen.getByText('Owner')
     expect(tag).not.toHaveAttribute('data-tone')
     expect(tag).not.toHaveAttribute('data-size')
+  })
+})
+
+describe('when it is a generic label', () => {
+  it('shows the text on the light surface in primary text by default', () => {
+    render(<Tag variant="label">Processing</Tag>)
+    const tag = screen.getByText('Processing').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-container', 'light')
+    expect(tag).toHaveAttribute('data-emphasis', 'primary')
+    expect(tag).not.toHaveAttribute('data-tone')
+  })
+
+  it('takes the dark or no surface and the secondary text', () => {
+    render(
+      <Tag variant="label" container="dark" emphasis="secondary">
+        Pending
+      </Tag>
+    )
+    const tag = screen.getByText('Pending').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-container', 'dark')
+    expect(tag).toHaveAttribute('data-emphasis', 'secondary')
+  })
+
+  it('draws its icon before the text, hidden from assistive technology', () => {
+    render(
+      <Tag variant="label" icon={<svg data-testid="clock" />}>
+        Ends in 2d
+      </Tag>
+    )
+    const tag = screen.getByText('Ends in 2d').closest('[data-variant="label"]')!
+    const icon = screen.getByTestId('clock').parentElement!
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(tag.firstElementChild).toBe(icon)
+  })
+
+  it('draws no icon slot without one', () => {
+    render(<Tag variant="label">Processing</Tag>)
+    const tag = screen.getByText('Processing').closest('[data-variant="label"]')!
+    expect(tag.querySelector('[aria-hidden="true"]')).toBeNull()
   })
 })

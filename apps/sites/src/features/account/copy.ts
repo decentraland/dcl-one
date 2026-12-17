@@ -4,6 +4,8 @@ import type { SubscriptionGroupKey } from "@/data/lib/account/notifications";
 export const ACCOUNT_COPY = {
   title: "Account Settings",
   sections: { wallets: "Wallets", notifications: "Notifications", credits: "Credits Settings" },
+  /** Said to screen readers when the MANA notice leaves with no dialog on how the order ended (another window ended it). */
+  manaOrderEnded: "Your MANA order is no longer pending.",
   logout: "Logout",
   back: "back to Account Settings",
   close: "Close",
@@ -52,6 +54,8 @@ export const NOTIFICATIONS_COPY = {
     withEmail:
       "If you'd like to update your email address, edit it below. Make sure to check for the confirmation email in your inbox afterwards!",
     pendingApproval: "This email address is awaiting confirmation.",
+    saved: "Your email settings were saved.",
+    resending: "Sending confirmation email…",
     confirmationSent: "Confirmation email sent, check your inbox.",
     confirmedDescription: "Your email has been confirmed.",
     submit: "Submit",

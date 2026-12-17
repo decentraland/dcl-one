@@ -1,11 +1,13 @@
 import { Component, createContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ModalShell } from './Modal'
+import { ExplorerDialog } from './ExplorerDialog'
 import { useFocusTrap } from '../lib/useFocusTrap'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { nextLayerOrder } from '@explorer-core/lib/cancelLayers'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
-import { useEngineWindow, windowClip, type EngineWindow } from '../lib/engineWindow'
+import { OVER_EVERY_POPUP, useEngineWindow, windowClip, type EngineWindow } from '../lib/engineWindow'
 import { Button, ModalBackdrop } from '@dcl/one-ui'
+import { ConfirmationDialog, type ConfirmationDialogProps } from './ConfirmationDialog'
+import confirmation from './ConfirmationDialog.module.css'
 
 /** A popup is a render function given its own `close` callback; it returns the overlay to render. */
 type PopupRender = (close: () => void) => ReactNode
@@ -100,6 +102,18 @@ const requestCloseById = (id: number): void => {
  *  useEngineSession. Closes one layer at a time, so stacked popups dismiss in order. */
 export function closeTopPopup(): void {
   if (stack.length > 0) requestCloseById(stack[stack.length - 1].id)
+}
+
+/** The USER leaving every popup for another surface (a link in one that opens a page): asks each from the top down as
+ *  a deliberate close does (its `confirmClose` guard) and closes it. Resolves false, with the rest left open, once a
+ *  popup keeps itself; true when none is left. */
+export async function requestCloseAllPopups(): Promise<boolean> {
+  while (stack.length > 0) {
+    const { id, options } = stack[stack.length - 1]
+    if (options.confirmClose != null && !(await options.confirmClose())) return false
+    closeById(id)
+  }
+  return true
 }
 
 /** Subscribe to popup-stack changes — the module store changes outside React, so the session's
@@ -227,7 +241,8 @@ export function PopupHost(): React.JSX.Element {
   const snap = useSyncExternalStore(subscribe, getSnapshot)
   const locked = useSyncExternalStore(subscribeInputLock, isInputLocked)
   const engineWindow = useEngineWindow()
-  const owner = engineWindow == null ? -1 : snap.findIndex((n) => n.id === engineWindow.popup)
+  // A window over every popup (the shell's dialog) cuts every layer whole: each is under its owner.
+  const owner = engineWindow == null ? -1 : engineWindow.popup === OVER_EVERY_POPUP ? snap.length : snap.findIndex((n) => n.id === engineWindow.popup)
   // No DOM cancel handler here: the cancel key flows to the engine like any other input,
   // resolves to the 'Cancel' system action, and the session closes the top popup from the
   // action stream (one layered close for keyboard and gamepad alike). Pre-world, where the
@@ -243,6 +258,7 @@ export function PopupHost(): React.JSX.Element {
   )
 }
 
+// `secondary` is the Explorer modal's secondary-dark button (Figma explorer-modal): the HUD Button's `dark` fill.
 type DialogButtonVariant = 'primary' | 'secondary' | 'ghost'
 
 export interface DialogAction {
@@ -258,9 +274,7 @@ export interface DialogOptions {
   /** The footer buttons, left→right. One for an alert, two for a confirm, more for a custom dialog. */
   actions: DialogAction[]
   width?: number
-  /** Equal-width buttons (see ModalShell). Defaults on for a 2-button dialog. */
-  actionsEqual?: boolean
-  /** `false` → no × and a backdrop click does nothing, so a stray click can't make the choice; only
+  /** `false` → a backdrop click does nothing, so a stray click can't make the choice; only
    *  the actions and Escape (which resolves `null`) close it. Default true. */
   dismissible?: boolean
   /** See PopupOptions.fixed. */
@@ -270,8 +284,8 @@ export interface DialogOptions {
 }
 
 /**
- * Open a ModalShell dialog with arbitrary footer actions — confirm, alert (single OK), or a custom
- * set. Resolves the chosen action's `id`, or `null` if dismissed (Escape / scrim / X).
+ * Open an Explorer dialog with arbitrary footer actions — confirm, alert (single OK), or a custom
+ * set. Resolves the chosen action's `id`, or `null` if dismissed (Escape / scrim).
  */
 export function showDialog(opts: DialogOptions): Promise<string | null> {
   return new Promise((resolve) => {
@@ -286,17 +300,15 @@ export function showDialog(opts: DialogOptions): Promise<string | null> {
     if (opts.signal?.aborted) return resolve(null)
     const close = openPopup(
       (close) => (
-        <ModalShell
+        <ExplorerDialog
           title={opts.title}
-          ariaLabel={opts.title}
-          onClose={close}
-          closeButton={opts.dismissible ?? true}
-          width={opts.width ?? 420}
-          actionsEqual={opts.actionsEqual ?? opts.actions.length === 2}
-          actions={opts.actions.map((a) => (
+          width={opts.width}
+          actions={opts.actions.length === 0 ? undefined : opts.actions.map((a) => (
+            // The Explorer modal's buttons: 48px with 12px corners; a secondary or cancel one is its secondary-dark.
             <Button appearance="hud"
+              size="dialog"
               key={a.id}
-              variant={a.variant ?? 'primary'}
+              variant={a.variant === 'secondary' || a.variant === 'ghost' ? 'dark' : (a.variant ?? 'primary')}
               onClick={() => {
                 settle(a.id)
                 close()
@@ -307,11 +319,38 @@ export function showDialog(opts: DialogOptions): Promise<string | null> {
           ))}
         >
           {opts.body}
-        </ModalShell>
+        </ExplorerDialog>
       ),
       { onClose: () => settle(null), backdropClickCloses: opts.dismissible ?? true, fixed: opts.fixed ?? false } // default dim scrim from PopupHost
     )
     opts.signal?.addEventListener('abort', abort)
+  })
+}
+
+export type ConfirmationOptions = Omit<ConfirmationDialogProps, 'onCancel' | 'onConfirm'>
+
+/** Open the ConfirmationDialog. Resolves `true` for the answer, `false` for Cancel, the scrim or Escape. */
+export function showConfirmation(opts: ConfirmationOptions): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    const settle = (value: boolean): void => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    openPopup(
+      (close) => (
+        <ConfirmationDialog
+          {...opts}
+          onCancel={close}
+          onConfirm={() => {
+            settle(true)
+            close()
+          }}
+        />
+      ),
+      { className: confirmation.scrim, onClose: () => settle(false) }
+    )
   })
 }
 
@@ -320,18 +359,15 @@ export interface ConfirmOptions {
   body?: ReactNode
   confirmLabel?: string
   cancelLabel?: string
-  /** Variant of the confirm button (e.g. a destructive action). Defaults to primary. */
-  confirmVariant?: DialogButtonVariant
 }
 
-/** Sugar over showDialog for a two-button confirm. Resolves `true` if confirmed, `false` otherwise. */
+/** showConfirmation with no picture: `body` is the line under `title`, laid out as a block. */
 export function showConfirm(opts: ConfirmOptions): Promise<boolean> {
-  return showDialog({
-    title: opts.title,
-    body: opts.body,
-    actions: [
-      { id: 'cancel', label: opts.cancelLabel ?? 'Cancel', variant: 'ghost' },
-      { id: 'confirm', label: opts.confirmLabel ?? 'Confirm', variant: opts.confirmVariant ?? 'primary' }
-    ]
-  }).then((r) => r === 'confirm')
+  return showConfirmation({
+    text: opts.title,
+    subText: opts.body,
+    subTextBlock: true,
+    cancelLabel: opts.cancelLabel ?? 'Cancel',
+    confirmLabel: opts.confirmLabel ?? 'Confirm'
+  })
 }

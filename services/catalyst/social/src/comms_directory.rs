@@ -13,10 +13,19 @@ const STREAMING_NS: uuid::Uuid = uuid::Uuid::from_bytes([
 
 pub struct Directory {
     pool: PgPool,
+    notifications_cdn_url: String,
 }
 impl Directory {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            notifications_cdn_url: crate::notifications::DEFAULT_CDN_URL.into(),
+        }
+    }
+
+    pub fn with_notifications_cdn_url(mut self, base: String) -> Self {
+        self.notifications_cdn_url = base;
+        self
     }
 }
 
@@ -60,7 +69,8 @@ impl SocialDirectory for Directory {
             .await?;
         }
         let refresh: Vec<_> = refresh.into_iter().map(convert).collect();
-        crate::notifications::store::insert_notifications(transaction, &refresh).await?;
+        crate::notifications::store::insert_notifications_without_wake(transaction, &refresh)
+            .await?;
         Ok(())
     }
     async fn community_members(&self, community: CommunityId) -> Result<Vec<Address>, sqlx::Error> {
@@ -76,6 +86,11 @@ impl SocialDirectory for Directory {
     ) -> Result<(), sqlx::Error> {
         sqlx::query("INSERT INTO social.user_settings (address, private_messages_privacy, updated_at) VALUES ($1, $2, $3) ON CONFLICT (address) DO UPDATE SET private_messages_privacy = EXCLUDED.private_messages_privacy, updated_at = EXCLUDED.updated_at").bind(address).bind(privacy).bind(chrono::Utc::now().naive_utc()).execute(&self.pool).await?;
         Ok(())
+    }
+    async fn community_voice_rooms_closed(&self) {
+        // The leased sweep verifies the room and generation again before
+        // sending ENDED, including if the community has already reopened.
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::VOICE).await;
     }
     async fn record_community_voice_ended(
         &self,
@@ -100,6 +115,9 @@ impl SocialDirectory for Directory {
         &self,
         notification: &StreamingNotification,
     ) -> Result<(), sqlx::Error> {
+        // A cleanup retry can carry metadata saved before the node changed its icon base.
+        let mut metadata = notification.metadata.clone();
+        crate::notifications::assets::resolve_icon(&mut metadata, &self.notifications_cdn_url);
         let notice = crate::notifications::store::NewNotification {
             id: uuid::Uuid::new_v5(
                 &STREAMING_NS,
@@ -112,7 +130,7 @@ impl SocialDirectory for Directory {
             ),
             address: notification.recipient.clone(),
             kind: notification.kind.as_str().to_string(),
-            metadata: notification.metadata.clone(),
+            metadata,
             occurred_at: notification.occurred_at,
         };
         crate::notifications::store::insert_keyed_notification(
@@ -121,6 +139,7 @@ impl SocialDirectory for Directory {
             &notice,
         )
         .await?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(())
     }
 }
