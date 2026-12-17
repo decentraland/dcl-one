@@ -1424,7 +1424,9 @@ fn reconcile_scene_rooms(
         orch.removed
             .retain(|scene_id| present.contains(scene_id.as_str()));
     }
-    let OrchestratedScenes { wanted, removed } = &mut *orch;
+    let OrchestratedScenes {
+        wanted, removed, ..
+    } = &mut *orch;
     for (scene_id, wanted) in wanted.iter_mut() {
         if removed.contains(scene_id) {
             continue;
