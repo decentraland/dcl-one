@@ -44,6 +44,10 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   announcing the profile it held when the session's first edit was made; a realm read during the
   session replaces that profile and keeps the local look. Signing in with another account ends the
   local view.
+- **Photos record the published profile.** A photo can be taken and uploaded as usual; its metadata
+  names the local player and their wearables from the profile peers see, as a photo by another
+  player would. The picture itself shows the previewed look. An account that has never published a
+  profile is recorded as `Unknown`, with no wearables.
 - An account that has never published a profile stays unpublished: its first deploy is refused
   like any other, and comms announces no profile for it during the session.
 - Emotes are not filtered: playing a preview emote sends its URN to peers like any emote, and a
