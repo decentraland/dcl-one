@@ -35,11 +35,14 @@ export function isTxPending(e: unknown): e is TxPendingError {
   return (e as { name?: string } | null)?.name === "TxPendingError";
 }
 
-/** A buy dialog's answer when the sale went out and its wait ran out: it may still complete, and is never sent again. */
-export const SALE_STILL_PENDING = "The purchase was sent and is still confirming. It was not sent twice; check your activity in a moment.";
+/** A buy dialog's answer when the sale went out and its wait ran out: it may still complete, and is never sent again. The dialog keeps checking (`useTxWatch`). */
+export const SALE_STILL_PENDING = "Your purchase was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also close this: it goes on either way, and it is never sent twice.";
 
 /** A buy dialog's answer when the wait that ran out was the MANA approval's: the sale itself was never sent. */
-export const APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was bought yet. Close this and buy again once it confirms.";
+export const APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was bought yet. We'll keep checking here, and you can finish your purchase once it confirms.";
+
+/** What a buy dialog says over its Buy once that approval confirmed. */
+export const APPROVAL_CONFIRMED = "Your MANA approval confirmed. Press Buy to finish your purchase.";
 
 /** A buy dialog's answer when the MANA approval reverted: the sale was never sent. */
 export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";

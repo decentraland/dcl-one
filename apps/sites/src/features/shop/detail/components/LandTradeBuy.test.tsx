@@ -170,7 +170,7 @@ describe("LandTradeBuy", () => {
   it("a sale still confirming reads the balance and that LAND again too, and tells the page", async () => {
     vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
     await buy(LAND);
-    await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/);
+    await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/);
     expect(invalidated(stale)).toEqual(all(stale, true));
     expect(invalidated(untouched)).toEqual(all(untouched, false));
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
@@ -199,7 +199,7 @@ describe("LandTradeBuy", () => {
       throw new Error("the receipt read failed");
     });
     await buy(LAND);
-    await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/);
+    await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/);
     expect(invalidated(stale)).toEqual(all(stale, true));
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
   });

@@ -6,6 +6,9 @@ import { isPolygon, type ChainId } from "../../model/chain";
 /** Whether an allowance that falls short has to be cleared before another amount is approved. */
 export const clearsFirst = (chainId: number, allowance: bigint): boolean => allowance > 0n && !isPolygon(chainId as ChainId);
 
+/** What a wallet is asked first, while that step is asked for and confirms. */
+export const CLEARING_FIRST = "First, clear your earlier MANA authorization in your wallet, and wait for it to confirm…";
+
 /**
  * The earlier allowance was cleared and the new one didn't follow: the wallet declined it, it reverted, or what it was for
  * ended meanwhile. The spender can take nothing until the owner approves again, which takes one step from here.

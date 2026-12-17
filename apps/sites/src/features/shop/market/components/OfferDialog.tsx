@@ -5,6 +5,7 @@
 // buyer sets, then the MANA approval, the signature and the publication, then "Offer sent!". The page that opens it
 // owns the item; this owns the offer's reads and its write.
 
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
@@ -40,7 +41,7 @@ const DAY = 86_400_000;
 export const WALLETS_HREF = "/account/wallets";
 
 const PHASE_TEXT: Record<BidPhase, string> = {
-  clearing: "First, clear your earlier MANA authorization in your wallet…",
+  clearing: CLEARING_FIRST,
   approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
   signing: "Sign your bid in your wallet…",
   publishing: "Publishing your bid…",

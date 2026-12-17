@@ -87,7 +87,7 @@ describe("LegacyOrderBuy", () => {
       throw new TxPendingError(SALE, "The purchase");
     });
     await buy();
-    await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/);
+    await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/);
     expect(invalidated(balance)).toBe(true);
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
   });
