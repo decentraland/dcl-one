@@ -409,6 +409,7 @@ export function Sidebar({
           {/* the count shows only while the chat is closed */}
           <IconButton
             icon="chat"
+            data-rail-chat=""
             art={railArt(chatArt, chatOnArt, session.chat.open)}
             label="Chat"
             shortcut={keyHintFor(snap, 'ChatPanel')}
