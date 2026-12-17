@@ -947,12 +947,16 @@ def capture_side(label, binary, services, args, out):
                 body, _, code = got.stdout.rpartition(b"\n")
                 return {"status": int(code or 0), "headers": [], "body": body}
             return request(metrics, "GET", "/metrics", {}, timeout=8)
-        # The gauges are refreshed on a tick: scrape once the population's Genesis members show the
-        # final state (3 in the first phase, 4 at the end; both revisions export the series).
+        # The gauges are refreshed on ticks: the population's every second, the connector's every
+        # 15 s. Scrape once the Genesis members show the final state (3 in the first phase, 4 at
+        # the end; both revisions export the series) and a connector tick has seen the fed islands
+        # (the connector gauges read the same in both phases).
         end = time.time() + 60
+        def settled(body: bytes) -> bool:
+            return FINAL_GENESIS_GAUGE.encode() in body \
+                and f"dcl_connector_islands {len(ISLANDS)}\n".encode() in body
         scrape = scrape_once()
-        while scrape["status"] == 200 and FINAL_GENESIS_GAUGE.encode() not in scrape["body"] \
-                and time.time() < end:
+        while scrape["status"] == 200 and not settled(scrape["body"]) and time.time() < end:
             time.sleep(2)
             scrape = scrape_once()
         raw["GET /metrics (series)"] = {"status": scrape["status"], "headers": [], "body": scrape["body"]}
