@@ -28,6 +28,10 @@ describe("accountLabel", () => {
     ["one that hides a selector after it", "Ada#1234\ufe0f", "Ada"],
     ["one that hides a joiner inside it", "Ada#12\u200d34", "Ada"],
     ["one that writes it with a wide sign", "Ada\uff031234", "Ada"],
+    ["one that writes it with wide letters", "Ada#\uff43\uff44\uff43\uff44", "Ada"],
+    ["one with a mark drawn over it", "Ada#cdcd\u0301", "Ada"],
+    ["one whose own last letter has a mark", "Ade\u0301#1234", "Ade\u0301"],
+    ["one with a sign and fewer digits", "Ada#123", "Ada#123"],
     ["one with what turns the text around", "\u202eadA", "adA"],
   ])("should say %s with the end of the address", (_what, name, own) => {
     expect(accountLabel(ADDRESS, { name, claimed: false })).toBe(`${own}#0b0b`);
@@ -56,7 +60,9 @@ describe("accountLabel", () => {
 
   // Each ends in what makes a careless pattern try every way to split what comes before.
   it.each([
-    ["ends", "#1234 ".repeat(2000), SHORT],
+    ["ends", "#1234 ".repeat(20000), SHORT],
+    ["ends, after a letter", `Ada${"#1234 ".repeat(20000)}`, /^Ada#0b0b$/],
+    ["ends, before a letter", `Ada${"#1234 ".repeat(20000)}x`, /x#0b0b$/],
     ["hidden characters", `Ada#1234${"\ufe0f".repeat(5000)}!`, /!#0b0b$/],
     ["the dots of an address", `0x${"....".repeat(5000)}z`, /z#0b0b$/],
     ["the dots and digits of an address", `0x${"a.".repeat(5000)}z`, /z#0b0b$/],
@@ -70,6 +76,10 @@ describe("accountLabel", () => {
 });
 
 describe("accountName", () => {
+  it("should give an account one tag, however its address is written", () => {
+    expect(accountName("0x00000000000000000000000000000000000000Ab", { name: "Ada" }).tag).toBe("#00ab");
+  });
+
   it("should keep the tag apart, for a place that cuts a long name", () => {
     expect(accountName(ADDRESS, { name: "Ada#1234", claimed: false })).toEqual({ name: "Ada", tag: "#0b0b" });
   });

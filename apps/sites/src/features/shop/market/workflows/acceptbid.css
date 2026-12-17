@@ -92,10 +92,9 @@
   .shop-ta .shop-bids__offer {
     flex-wrap: wrap;
   }
-  /* A long name is cut within its column, so what can be done with the offer stays on screen. */
-  .shop-ta .shop-bids__table tbody th {
-    width: 50%;
-    max-width: 0;
-    padding-right: var(--dcl-space-8);
+  /* A long name is cut to what the paddings and an offer's two buttons leave it, so they stay on screen. */
+  .shop-ta .shop-bids__from {
+    display: block;
+    max-width: max(96px, calc(100vw - 270px));
   }
 }

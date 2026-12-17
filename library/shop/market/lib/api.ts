@@ -300,7 +300,7 @@ type BidTarget = Pick<Bid, "chainId" | "contractAddress" | "tokenId" | "itemId">
 export const bidAssetKey = (bid: BidTarget): string => `${bid.chainId}:${bid.tokenId ? "token" : "item"}:${assetId(bid)}`;
 
 /** The id the API gives an asset, which says no chain. */
-const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()}-${bid.tokenId || bid.itemId}`;
+const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()}-${bid.tokenId || bid.itemId || ""}`;
 
 /** Tokens asked for at once: each one's id and contract take up to 190 characters of the address. */
 const TOKENS_PER_READ = 40;

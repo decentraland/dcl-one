@@ -15513,7 +15513,7 @@
     },
     {
       "path": "library/shop/model/address.ts",
-      "sha256": "07fcdee7c5517cdd18d53836a2174802f1bccc8bf57f32089d504b7ce1c32977"
+      "sha256": "2d873a19f1226f471779795e901a1e2593a4f3db4777bdeb17799d3aae027133"
     },
     {
       "path": "library/shop/model/chain.ts",

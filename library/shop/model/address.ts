@@ -27,15 +27,40 @@ type NamedProfile = { name?: string | null; claimed?: boolean | null } | null | 
 
 // What draws nothing of its own. The joiners and selectors among it shape the characters beside them (an emoji of several),
 // so a name keeps those, and is read without them.
-const UNSEEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\u2800]/gu;
+const UNSEEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\u2800]/u;
+const ALL_UNSEEN = new RegExp(UNSEEN.source, "gu");
 const SHAPES = /[\u200c\u200d\ufe00-\ufe0f\u{e0020}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
-/** "#b0b1" at the end of a name, with whatever is unseen in it or after it. */
-const ENDING_TAG = new RegExp(String.raw`[#\uff03\ufe5f]U*(?:[0-9a-f]U*){3}[0-9a-f](?:\s|U)*$`.replaceAll("U", UNSEEN.source), "iu");
 /** An address, whole or short: "0x5a5a…b0b1". Not "0xAlice". */
 const ADDRESS_SHAPED = /^0x[0-9a-f\s.\u2025\u2026\u22ef\u00b7*_-]*$/i;
 
-const reads = (name: string) => name.replace(UNSEEN, "").trim();
+const reads = (name: string) => name.replace(ALL_UNSEEN, "").trim();
 const isSeen = (name: string) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(reads(name));
+
+/** What a character reads as: "c" for a wide or a bold one. */
+const plain = (char: string) => char.normalize("NFKC").toLowerCase();
+const isSpace = (char: string) => char.trim() === "" || UNSEEN.test(char);
+const isOver = (char: string) => UNSEEN.test(char) || /\p{M}/u.test(char);
+
+/**
+ * A name without the tags at its end ("#b0b1"), whatever spaces are between them and whatever is unseen or drawn over their
+ * characters. It walks back from the end once: the name is somebody else's to write, however long.
+ */
+function withoutTags(name: string): string {
+  const chars = Array.from(name);
+  let end = chars.length;
+  let at = end;
+  for (;;) {
+    while (at > 0 && isSpace(chars[at - 1]!)) at--;
+    // "#b0b1" read backwards: four digits, then the sign.
+    for (const part of ["digit", "digit", "digit", "digit", "sign"]) {
+      while (at > 0 && isOver(chars[at - 1]!)) at--;
+      const char = at > 0 ? plain(chars[at - 1]!) : "";
+      if (!(part === "sign" ? char === "#" : /^[0-9a-f]$/.test(char))) return chars.slice(0, end).join("").trim();
+      at--;
+    }
+    end = at;
+  }
+}
 
 /**
  * What an account is called: the name of its profile, or its short address without one. Only a claimed NAME is one account's,
@@ -44,10 +69,10 @@ const isSeen = (name: string) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(reads(name));
  * counts as none.
  */
 export function accountName(address: string, profile: NamedProfile): { name: string; tag: string } {
-  let name = (profile?.name ?? "").replace(UNSEEN, (unseen) => (SHAPES.test(unseen) ? unseen : "")).trim();
-  if (profile?.claimed && isSeen(name)) return { name, tag: "" };
-  for (let bare = name; (bare = name.replace(ENDING_TAG, "").trim()) !== name; ) name = bare;
-  return !isSeen(name) || ADDRESS_SHAPED.test(reads(name)) ? { name: shortAddress(address), tag: "" } : { name, tag: `#${address.slice(-4)}` };
+  const given = (profile?.name ?? "").replace(ALL_UNSEEN, (unseen) => (SHAPES.test(unseen) ? unseen : "")).trim();
+  if (profile?.claimed && isSeen(given)) return { name: given, tag: "" };
+  const name = withoutTags(given);
+  return !isSeen(name) || ADDRESS_SHAPED.test(reads(name)) ? { name: shortAddress(address), tag: "" } : { name, tag: `#${address.slice(-4).toLowerCase()}` };
 }
 
 /** `accountName` in one text: "Ada", "Ada#b0b1" or "0x5a5a…b0b1". */
