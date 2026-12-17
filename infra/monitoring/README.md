@@ -142,6 +142,16 @@ for two minutes. These starting thresholds exclude client errors and retryable
 503s. Tune them to local traffic. Check individual failures during low-volume
 canaries because the warning has a volume floor.
 
+`CatalystCameraUploadsUnavailable` warns if 503 responses exceed half of
+the combined 2xx, 500 and 503 outcomes for ten consecutive minutes. It
+checks a rolling five-minute window on each route and instance. A blocked
+route can trigger this warning even if it has never served a successful
+upload. A window without attempts interrupts the ten-minute period, so
+check individual responses on quiet routes. Check that writes reach an
+enabled writer, then inspect store
+collection and database lock waits during moderation. Clients may stop
+retrying even when the response includes `Retry-After`.
+
 Pause the rollout and inspect upload errors. Check storage failures, ranking
 writes and Credits trial receipt errors. A 500 alone cannot identify the
 failing dependency. Confirm both routes accept a new photo and its event
