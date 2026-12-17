@@ -2534,6 +2534,7 @@ fn signed_token(key: &str, secret: &str, identity: &str, room: &str) -> String {
 }
 
 mod load;
+mod media;
 
 async fn start_livekit(
     server_bin: &str,
