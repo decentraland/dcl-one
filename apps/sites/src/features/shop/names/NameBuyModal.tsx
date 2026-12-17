@@ -68,9 +68,9 @@ import "./names.css";
 
 type Rail = "credits" | "mana" | "mixed";
 /** Confirm; Buy Credits (`packs`), its order being created (`ordering`) and, back from the checkout, Credits added
- *  (`added`); the purchase (`completing`) and how it ended: `pending`, the registration was sent and is confirming;
- *  `approval-pending`, only its MANA approval was. */
-type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "approval-pending" | "error";
+ *  (`added`); the purchase (`completing`) and how it ended: `pending`, paid and being registered; `unconfirmed`, sent
+ *  with no receipt yet, so it can still fail; `approval-pending`, only its MANA approval was sent. */
+type Phase = "confirm" | "packs" | "ordering" | "added" | "completing" | "success" | "pending" | "unconfirmed" | "approval-pending" | "error";
 
 const POLYGON_MANA: Record<number, string> = { 137: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", 80002: "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0" };
 
@@ -405,7 +405,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase(out.status === "registered" ? "success" : "pending");
+        setPhase(out.status === "registered" ? "success" : out.status);
       } else {
         const managed = wallet.session.kind !== "web3";
         const creditsChain = creditsChainFor(landChainId());
@@ -448,11 +448,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           onProgress: setStage,
         });
         setTxHash(out.originTxHash);
-        setPhase(out.status === "registered" ? "success" : "pending");
+        setPhase(out.status === "registered" ? "success" : out.status);
         readBalanceAgain();
       }
     } catch (e) {
-      // A registration that was sent is answered as `pending`: what is thrown as still confirming is the MANA approval.
+      // A purchase that was sent is answered as `unconfirmed`: what is thrown as still confirming is the MANA approval.
       if (e instanceof TxPendingError) {
         setTxHash(e.txHash);
         setPhase("approval-pending");
@@ -498,9 +498,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         ? "Purchase complete!"
         : phase === "pending"
           ? "Your NAME is being registered"
-          : phase === "error"
-            ? "Something went wrong"
-            : "Buy NAME";
+          : phase === "unconfirmed"
+            ? "Waiting for confirmation"
+            : phase === "error"
+              ? "Something went wrong"
+              : "Buy NAME";
 
   // The header's balance line, read from the balance and hidden while it loads (a reload after a purchase or a 402
   // included), so the dialog never shows a stale one.
@@ -753,7 +755,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         </div>
       ) : null}
 
-      {phase === "success" || phase === "pending" || phase === "approval-pending" ? (
+      {phase === "success" || phase === "pending" || phase === "unconfirmed" || phase === "approval-pending" ? (
         <div className={styles.done}>
           <div className={styles.doneArt}>
             <ShopNameCardArt name={name} size="regular" />
@@ -763,6 +765,10 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           ) : phase === "approval-pending" ? (
             <p className={styles.doneText} role="status">
               {APPROVAL_STILL_PENDING}
+            </p>
+          ) : phase === "unconfirmed" ? (
+            <p className={styles.doneText} role="status">
+              Your purchase was sent, and the network hasn&apos;t confirmed it yet. If it goes through, your NAME will appear in My items: check there before you buy it again.
             </p>
           ) : (
             <p className={styles.doneText} role="status">
@@ -860,7 +866,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           }}
         />
       </div>
-    ) : phase === "pending" ? (
+    ) : phase === "pending" || phase === "unconfirmed" ? (
       myItems
     ) : phase === "approval-pending" ? (
       // No Try again: while the approval confirms, it would ask for a second one.

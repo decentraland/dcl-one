@@ -239,10 +239,21 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
   });
 
-  it("keeps the reservation and reports pending when the origin transaction has not confirmed", async () => {
+  it("keeps the reservation and reports unconfirmed when the origin transaction has no receipt yet", async () => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi], autoMine: false });
     const client = creditsServer();
     const out = await registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client, wait: pollCountedWait(10) });
+    expect(out.status).toBe("unconfirmed");
+    expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
+  });
+
+  it.each([
+    ["is still crossing", { status: "pending" }],
+    ["was filled with no word on its registration", { status: "filled" }],
+  ])("keeps the reservation and reports pending once the origin transaction confirmed and the bridge %s", async (_, across) => {
+    const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
+    const client = creditsServer();
+    const out = await registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client, acrossPoll: fill(across), wait: pollCountedWait(20) });
     expect(out.status).toBe("pending");
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
   });
@@ -423,7 +434,7 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
     const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: NAME_PRICE_WEI }), writes: [controllerAbi], autoMine: false });
     const first = await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) });
     const hash = [...wallet.receipts.keys()][0]!;
-    expect(first).toEqual({ status: "pending", originTxHash: hash });
+    expect(first).toEqual({ status: "unconfirmed", originTxHash: hash });
     wallet.receipts.set(hash, 1);
     const out = await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) });
     expect(out.originTxHash).toBe(hash);

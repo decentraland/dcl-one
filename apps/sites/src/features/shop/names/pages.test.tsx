@@ -567,7 +567,7 @@ describe("the NAME buy dialog", () => {
       const wallet = await buyWithMana(allowance, mined);
       expect(await screen.findByText(APPROVAL_STILL_PENDING)).toHaveRole("status");
       const dialog = screen.getByRole("dialog", { name: "Buy NAME" });
-      expect(dialog).not.toHaveTextContent(/went through|being registered/);
+      expect(dialog).not.toHaveTextContent(/went through|being registered|Waiting for confirmation/);
       expect(within(dialog).getByRole("link", { name: TX_LINK })).toHaveAttribute("href", `https://etherscan.io/tx/0x${sent.length.toString(16).padStart(64, "0")}`);
       expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
       expect(wallet.sent.map((t) => t.fn)).toEqual(sent);
@@ -576,9 +576,14 @@ describe("the NAME buy dialog", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     });
 
-    it("says that the NAME is being registered once its registration was sent", async () => {
+    it("says that a registration it sent waits for confirmation, and never that it was paid", async () => {
       const wallet = await buyWithMana(50n * MANA, 2);
-      expect(await screen.findByRole("dialog", { name: "Your NAME is being registered" })).not.toHaveTextContent(APPROVAL_STILL_PENDING);
+      const dialog = await screen.findByRole("dialog", { name: "Waiting for confirmation" });
+      expect(within(dialog).getByText(/the network hasn't confirmed it yet/)).toHaveRole("status");
+      expect(dialog).not.toHaveTextContent(/went through|being registered/);
+      expect(within(dialog).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\/0x0*3$/);
+      expect(within(dialog).getByRole("button", { name: "My items" })).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "approve", "register"]);
     });
   });
@@ -1283,6 +1288,19 @@ describe("the NAME buy dialog", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("a Credits purchase with no receipt yet waits for confirmation, and never says that it was paid", async () => {
+    const { wallet } = setup({ session: "web3", chainId: 137, extra: creditRoute().extra });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => (req.method === "eth_getTransactionReceipt" ? null : ask(req));
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const waiting = await screen.findByRole("dialog", { name: "Waiting for confirmation" });
+    expect(waiting).not.toHaveTextContent(/went through|being registered/);
+    expect(within(waiting).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/polygonscan\.com\/tx\//);
+    expect(wallet.sent.map((t) => t.fn)).toEqual(["useCredits"]);
+  });
+
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {
     // The balance answers 1,000 Credits until the purchase is authorized, then 100: below the 500-Credit price, while
     // Ethereum MANA still covers the NAME, so the rows would now pick MANA.
@@ -1307,7 +1325,10 @@ describe("the NAME buy dialog", () => {
     expect((await rows(dialog))[0]).toBeChecked();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
-    const link = await within(await screen.findByRole("dialog", { name: "Your NAME is being registered" })).findByRole("link", { name: TX_LINK });
+    const crossed = await screen.findByRole("dialog", { name: "Your NAME is being registered" });
+    // Its Polygon transaction confirmed: here the payment did go through.
+    expect(crossed).toHaveTextContent("Your payment went through.");
+    const link = await within(crossed).findByRole("link", { name: TX_LINK });
     // The reload has answered: the header shows the new balance (the figure, then its read text), and the link still
     // names the purchase's network.
     expect(await within(dialog).findByText("My Credits Balance:", { exact: false })).toHaveTextContent(/^My Credits Balance:\s*100100 Credits$/);
