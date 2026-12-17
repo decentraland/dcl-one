@@ -261,6 +261,10 @@ impl<Q: AnalyticsEventQueue> AnalyticsEventQueue for HorizonQueue<Q> {
     fn consume(&mut self, id: u64) -> Result<(), StoreError> {
         self.inner.consume(id)
     }
+
+    fn count(&self) -> Result<u64, StoreError> {
+        self.inner.count()
+    }
 }
 
 /// Removes from a batch the events stamped before `oldest` (Unix seconds); `false` when none is
@@ -317,6 +321,13 @@ impl AnalyticsEventQueue for WebQueue {
         match self {
             Self::Opfs(queue) => queue.consume(id),
             Self::InMemory(queue) => queue.consume(id),
+        }
+    }
+
+    fn count(&self) -> Result<u64, StoreError> {
+        match self {
+            Self::Opfs(queue) => queue.count(),
+            Self::InMemory(queue) => queue.count(),
         }
     }
 }
