@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { act } from '@testing-library/react'
+import { act, waitFor } from '@testing-library/react'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import { enterAsGuest, renderSession, type Harness } from '../harness'
 
@@ -76,6 +76,31 @@ describe('the chat stays open while other panels open and close', () => {
     act(() => h.session().chat.toggle())
     act(() => h.session().notifications.toggle())
     act(() => h.session().notifications.toggle())
+    expect(h.session().chat.open).toBe(false)
+  })
+})
+
+describe('the chat on entering the world', () => {
+  it('shows with its messages on joining, with no word from the engine', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    expect(h.session().chat.open).toBe(true)
+  })
+
+  it('shows on joining even if it was closed before the world', async () => {
+    const h = renderSession()
+    await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
+    act(() => h.session().chat.toggle())
+    expect(h.session().chat.open).toBe(false)
+    await enterAsGuest(h)
+    expect(h.session().chat.open).toBe(true)
+  })
+
+  it('a later playerReady (a realm change) leaves a chat the player closed closed', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().chat.toggle())
+    act(() => h.driver.emit({ kind: 'event', name: 'playerReady' }))
     expect(h.session().chat.open).toBe(false)
   })
 })

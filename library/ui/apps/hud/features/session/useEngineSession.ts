@@ -2306,6 +2306,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       switch (msg.kind) {
         case 'event':
           if (msg.name === 'playerReady') {
+            // Entering the world for the first time this sign-in shows the chat with its messages,
+            // whatever closed it before (only its own controls close it from here on).
+            if (!playerReadyRef.current) setChatOpen(true)
             playerReadyRef.current = true
             setPlayerReady(true)
             portableToasts.current = portableStates.current != null
@@ -5479,7 +5482,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setSignInEmail(null)
     setStatus('sign-in-or-guest')
     closeAllPanels()
-    // the next sign-in starts with the chat closed until the world opens it (chatVisibility)
+    // the next sign-in starts with the chat closed until the player is in the world (playerReady)
     setChatOpen(false)
     setPlayerReady(false)
     setSubmitted(false) // back to the login screen
