@@ -392,7 +392,7 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     let cfg = PeriodicCfg::every(Duration::from_secs(900))
         .with_jitter(Duration::from_secs(60))
         .with_error_backoff(Duration::from_secs(1800));
-    jobs.spawn_periodic_leased("community-content-gc", cfg, move |_ctx| {
+    jobs.register_file_sweep("community-content-gc", cfg, move |_ctx| {
         let state = content.clone();
         async move {
             collect(&state).await?;

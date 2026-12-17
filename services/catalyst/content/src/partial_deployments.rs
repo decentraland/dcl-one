@@ -2144,7 +2144,7 @@ fn run_result(removed: usize, failed: usize) -> anyhow::Result<usize> {
 pub fn spawn(jobs: &Jobs, pool: PgPool, storage: Arc<Storage>, limits: Limits) {
     // `Limits::from_config` keeps it positive.
     let interval = Duration::from_millis(limits.cleanup_interval_ms.unsigned_abs());
-    jobs.spawn_periodic_leased(JOB_NAME, PeriodicCfg::every(interval), move |ctx| {
+    jobs.register_file_sweep(JOB_NAME, PeriodicCfg::every(interval), move |ctx| {
         let (pool, storage, limits) = (pool.clone(), storage.clone(), limits.clone());
         async move {
             let removed = cleanup_expired(&pool, &storage, &limits).await?;

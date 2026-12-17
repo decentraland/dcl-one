@@ -2313,7 +2313,7 @@ pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_file_sweep(
         HOLDING_SWEEP_JOB,
         PeriodicCfg::every(HOLDING_SWEEP_INTERVAL)
             .with_jitter(Duration::from_secs(300))

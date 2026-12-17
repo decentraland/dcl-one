@@ -329,6 +329,20 @@ One `file-maintenance` dispatcher runs on each pod with eligible work. It
 uses the same scheduler as notification delivery, with independent operations,
 deadlines and reports. A slow mount delays only its own next pass.
 
+- **Shared cleanup.** The dispatcher also runs four fleet operations under
+  their original lease names. A rolling upgrade can hand off each one
+  independently between a dedicated loop and the dispatcher. The operator
+  console shows each operation and its latest result alongside the parent.
+  - `storage-staging-sweep` checks the last successful walk of each CID
+    tree on acquisition and schedules the earliest next walk.
+  - `content-partial-uploads-cleanup` reclaims expired uploads on nodes
+    taking writes, using the configured cleanup interval.
+  - `community-content-gc` collects orphaned community bodies every 15
+    minutes with startup jitter and a 30-minute maximum error backoff.
+  - `ab-cdn-holding-sweep` retires obsolete published files after its
+    first hourly interval and startup jitter, then hourly.
+  These operations still run when there are no requests. They keep
+  their own deadlines so a long storage walk can overlap another sweep.
 - **Local caches.** Every serving pod, including an API-only pod, maintains
   its own asset bundle, satellite map and imposter caches where configured.
   Every ten minutes it clears abandoned temporary files, flushes access times

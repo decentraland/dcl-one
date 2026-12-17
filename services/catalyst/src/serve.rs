@@ -1167,7 +1167,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let mut files = jobs::file_maintenance::FileMaintenance::default();
     explorer_api.register_file_maintenance(&mut files);
     stage5_ops.imposters.register_file_maintenance(&mut files);
-    files.spawn(&jobs);
     stage5_ops
         .credits
         .attach_publications(Arc::new(adapters::BuilderPublications(builder.clone())));
@@ -1820,6 +1819,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             snapshot_gen,
         },
     );
+    // Collect all domain sweeps before starting the file dispatcher.
+    files.spawn(&jobs);
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
@@ -1874,7 +1875,7 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 
 /// A new lease holder checks each CID tree's last completed walk before listing shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_file_sweep_with_delay(
         storage::STAGING_SWEEP_JOB,
         jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
         move |ctx| {
@@ -1932,12 +1933,14 @@ mod staging_sweep_tests {
         assert_eq!(stale.len(), 2, "the content and item-files trees");
         let jobs = jobs::Jobs::new();
         spawn_staging_sweep(&jobs, storage);
+        jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+        assert_eq!(jobs.report()[0].name, "file-maintenance");
 
-        let report = jobs.report();
+        let report = jobs.file_maintenance_reports();
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].name, "storage-staging-sweep");
         assert!(
-            crate::shared::test_wait::until(async || jobs.report()[0].passes >= 1).await,
+            crate::shared::test_wait::until(async || jobs.file_maintenance_reports()[0].passes >= 1).await,
             "the sweep never ran a pass"
         );
         for path in stale.iter().flatten() {

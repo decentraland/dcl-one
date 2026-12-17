@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::dispatch::Scope;
-use crate::{JobBody, JobContext, Jobs, PeriodicCfg, boxed_body};
+use crate::{JobBody, JobContext, Jobs, PeriodicCfg, boxed_body, fixed_periodic_body};
 
 pub(super) const NAME: &str = "file-maintenance";
 
@@ -17,6 +17,32 @@ struct Operation {
     cfg: PeriodicCfg,
     scope: Scope,
     run: JobBody<String>,
+}
+
+impl Jobs {
+    /// Register a fleet sweep before calling [`FileMaintenance::spawn`].
+    /// Keep its existing lease name for rolling upgrades.
+    pub fn register_file_sweep<F, Fut>(&self, name: &'static str, cfg: PeriodicCfg, run: F)
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let pass = fixed_periodic_body(cfg.interval, run);
+        self.register_route(&self.files, Scope::Fleet, name.into(), cfg, pass);
+    }
+
+    /// A successful walk can choose the next delay from durable store state.
+    pub fn register_file_sweep_with_delay<F, Fut>(
+        &self,
+        name: &'static str,
+        cfg: PeriodicCfg,
+        run: F,
+    ) where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        self.register_route(&self.files, Scope::Fleet, name.into(), cfg, boxed_body(run));
+    }
 }
 
 impl FileMaintenance {
@@ -69,10 +95,8 @@ impl FileMaintenance {
         });
     }
 
+    /// Start both the collected operations and sweeps registered directly on Jobs.
     pub fn spawn(self, jobs: &Jobs) {
-        if self.work.is_empty() {
-            return;
-        }
         for Operation {
             name,
             cfg,
@@ -110,6 +134,30 @@ mod tests {
     async fn tick(duration: Duration) {
         advance(duration).await;
         tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn registered_sweeps_share_one_task_and_keep_independent_delays() {
+        let jobs = Jobs::new();
+        let cfg = PeriodicCfg::every(HOUR);
+        jobs.register_file_sweep_with_delay("adaptive", cfg.clone(), |_| async { Ok(CACHE) });
+        jobs.register_file_sweep("hourly", cfg.after_first_interval(), |_| async { Ok(()) });
+        FileMaintenance::default().spawn(&jobs);
+        tick(Duration::ZERO).await;
+        let passes = || {
+            jobs.file_maintenance_reports()
+                .iter()
+                .map(|r| r.passes)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, NAME);
+        assert_eq!(passes(), [1, 0]);
+        tick(CACHE).await;
+        assert_eq!(passes(), [2, 0]);
+        tick(HOUR - CACHE).await;
+        assert_eq!(passes(), [3, 1]);
+        assert!(jobs.shutdown(CACHE).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
