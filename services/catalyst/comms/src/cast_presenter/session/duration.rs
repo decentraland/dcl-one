@@ -87,7 +87,11 @@ async fn probe(video: &ClientVideo) -> Option<Duration> {
         ] {
             let response = drive::open(id, Some(range.parse().ok()?)).await?;
             let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-            if let Some(length) = movie_duration(&body(response).await?) {
+            let bytes = body(response).await?;
+            if bytes.starts_with(b"\x1a\x45\xdf\xa3") {
+                return webm_duration(&bytes);
+            }
+            if let Some(length) = movie_duration(&bytes) {
                 return Some(length);
             }
             if !partial {
@@ -132,6 +136,91 @@ fn movie_duration(bytes: &[u8]) -> Option<Duration> {
     };
     let millis = ticks.checked_mul(1000)?.checked_div(u64::from(scale))?;
     Some(Duration::from_millis(millis))
+}
+
+// Skip whole EBML elements, never searching media payloads for a matching
+// tag. Only the Segment may have unknown size or extend beyond the range.
+fn element<'a>(input: &mut &'a [u8]) -> Option<(u64, &'a [u8])> {
+    fn vint(input: &mut &[u8], id: bool) -> Option<u64> {
+        let first = *input.first()?;
+        let width = usize::try_from(first.leading_zeros()).ok()? + 1;
+        if width > if id { 4 } else { 8 } {
+            return None;
+        }
+        let (bytes, rest) = input.split_at_checked(width)?;
+        *input = rest;
+        let mut value = u64::from(if id {
+            first
+        } else {
+            first & (0x7f >> (width - 1))
+        });
+        for byte in &bytes[1..] {
+            value = (value << 8) | u64::from(*byte);
+        }
+        if !id && value == (1_u64 << (7 * width)) - 1 {
+            return Some(u64::MAX);
+        }
+        Some(value)
+    }
+    let id = vint(input, true)?;
+    let size = vint(input, false)?;
+    let length = if id == 0x18538067 {
+        usize::try_from(size).unwrap_or(usize::MAX).min(input.len())
+    } else {
+        usize::try_from(size).ok()?
+    };
+    let (data, rest) = input.split_at_checked(length)?;
+    *input = rest;
+    Some((id, data))
+}
+
+fn find_element(mut bytes: &[u8], wanted: u64) -> Option<&[u8]> {
+    for _ in 0..128 {
+        let (id, value) = element(&mut bytes)?;
+        if id == wanted {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn webm_duration(mut bytes: &[u8]) -> Option<Duration> {
+    let (0x1a45dfa3, header) = element(&mut bytes)? else {
+        return None;
+    };
+    if find_element(header, 0x4282)? != b"webm" {
+        return None;
+    }
+    let segment = find_element(bytes, 0x18538067)?;
+    let mut info = find_element(segment, 0x1549a966)?;
+    let mut scale = Duration::from_millis(1);
+    let mut ticks = None;
+    for _ in 0..128 {
+        if info.is_empty() {
+            return Duration::try_from_secs_f64(ticks? * scale.as_secs_f64())
+                .ok()
+                .filter(|d| !d.is_zero());
+        }
+        match element(&mut info)? {
+            (0x2ad7b1, value) => {
+                if !(1..=8).contains(&value.len()) {
+                    return None;
+                }
+                let mut nanos = [0; 8];
+                nanos[8 - value.len()..].copy_from_slice(value);
+                scale = Duration::from_nanos(u64::from_be_bytes(nanos));
+            }
+            (0x4489, value) => {
+                ticks = Some(match value.len() {
+                    4 => f64::from(f32::from_be_bytes(value.try_into().ok()?)),
+                    8 => f64::from_be_bytes(value.try_into().ok()?),
+                    _ => return None,
+                });
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 async fn playlist(url: &Url) -> Option<String> {
@@ -226,6 +315,30 @@ mod tests {
             assert_eq!(movie_duration(&bytes), Some(Duration::from_millis(2345)));
             bytes.pop();
             assert_eq!(movie_duration(&bytes), None);
+        }
+    }
+
+    #[test]
+    fn webm_reads_segment_info_with_default_or_explicit_timestamp_scale() {
+        let prefix = b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67";
+        // An unknown-size Segment, a Void and an Info with a 32-bit Duration.
+        let mut bytes = prefix.to_vec();
+        bytes.extend_from_slice(b"\xff\xec\x80\x15\x49\xa9\x66\x87\x44\x89\x84");
+        bytes.extend_from_slice(&2500_f32.to_be_bytes());
+        assert_eq!(webm_duration(&bytes), Some(Duration::from_millis(2500)));
+        for end in 0..bytes.len() {
+            assert_eq!(webm_duration(&bytes[..end]), None);
+        }
+        // Segment extends beyond the prefix. TimestampScale follows Duration.
+        let mut bytes = prefix.to_vec();
+        bytes.extend_from_slice(b"\x41\x00\x15\x49\xa9\x66\x92\x44\x89\x88");
+        let offset = bytes.len();
+        bytes.extend_from_slice(&1250.5_f64.to_be_bytes());
+        bytes.extend_from_slice(b"\x2a\xd7\xb1\x83\x1e\x84\x80");
+        assert_eq!(webm_duration(&bytes), Some(Duration::from_millis(2501)));
+        for invalid in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+            bytes[offset..offset + 8].copy_from_slice(&invalid.to_be_bytes());
+            assert_eq!(webm_duration(&bytes), None);
         }
     }
 
