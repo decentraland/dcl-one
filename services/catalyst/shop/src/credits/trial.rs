@@ -63,6 +63,22 @@ impl TrialBuyers {
     }
 }
 
+/// A trial open to every buyer (`CREDITS_TRIAL_ALL_BUYERS`) relays for every wallet too
+/// (`CREDITS_TRIAL_RELAY_ALL_WALLETS`): otherwise the relay would refuse the purchases of the
+/// buyers it doesn't list. Outside a trial both switches are ignored. Names variables only.
+pub fn refuse_all_buyers_without_relay(
+    trial_mode: bool,
+    all_buyers: bool,
+    relay_all_wallets: bool,
+) -> anyhow::Result<()> {
+    if trial_mode && all_buyers && !relay_all_wallets {
+        anyhow::bail!(
+            "CREDITS_TRIAL_ALL_BUYERS needs CREDITS_TRIAL_RELAY_ALL_WALLETS=true: the relay would refuse the new buyers' purchases"
+        );
+    }
+    Ok(())
+}
+
 /// Under a trial the revoker and the relay never sign with one key. The relayer nonce lock
 /// (`DirectSigner::with_nonce_lock`) would serialize their sends, but each reads `pending` from
 /// its own endpoint (the usage index's RPC and `RPC_ENDPOINT_POLYGON`), which need not agree on a
@@ -92,6 +108,20 @@ mod tests {
 
     const A: &str = "0x00000000000000000000000000000000000000aa";
     const B: &str = "0x00000000000000000000000000000000000000BB";
+
+    #[test]
+    fn a_trial_open_to_every_buyer_needs_the_relay_open_to_every_wallet() {
+        let why = refuse_all_buyers_without_relay(true, true, false)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("CREDITS_TRIAL_RELAY_ALL_WALLETS"), "{why}");
+        assert!(refuse_all_buyers_without_relay(true, true, true).is_ok());
+        assert!(refuse_all_buyers_without_relay(true, false, false).is_ok());
+        assert!(
+            refuse_all_buyers_without_relay(false, true, false).is_ok(),
+            "outside a trial both are ignored"
+        );
+    }
 
     #[test]
     fn the_list_is_parsed_deduplicated_and_compared_as_addresses() {

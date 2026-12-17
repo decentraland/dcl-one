@@ -930,13 +930,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             })
             .transpose()?,
         trial_relay_all_wallets: {
-            // Credits for every wallet are spendable only where the relay serves every wallet too.
-            anyhow::ensure!(
-                !(config.shop.credits_trial_mode
-                    && config.shop.credits_trial_all_buyers
-                    && !config.shop.credits_trial_relay_all_wallets),
-                "CREDITS_TRIAL_ALL_BUYERS needs CREDITS_TRIAL_RELAY_ALL_WALLETS=true: the relay would refuse the new buyers' purchases"
-            );
+            shop::credits::trial::refuse_all_buyers_without_relay(
+                config.shop.credits_trial_mode,
+                config.shop.credits_trial_all_buyers,
+                config.shop.credits_trial_relay_all_wallets,
+            )?;
             config.shop.credits_trial_relay_all_wallets
         },
         oz_relayer_url: Config::non_empty(&config.economy.oz_relayer_url),
