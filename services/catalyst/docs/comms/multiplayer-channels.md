@@ -258,8 +258,14 @@ so an engine event alone cannot authorize a stop. The lookup has a one-second ti
 A terminating renewal also checks the deletion budget. Without confirmation it requests
 immediate removal, as does a signal sent directly to the supervisor.
 
-The first notice fixes a monotonic deadline. The engine can end the wait early when
-the last player leaves. The 90 s pod limit allows time for the 60 s notice, the
+The engine waits up to two seconds after observing SIGTERM for the supervisor's
+response. If none arrives, the fallback deadline is ten seconds from that same
+observation, including time spent waiting for the lookup. The first notice fixes
+a monotonic deadline. Only players with live LiveKit transports for the closing
+scene count toward occupancy. Pulse-only participants cannot keep the scene open
+after the last such player leaves.
+
+The 90 s pod limit allows time for the 60 s notice, the
 supervisor's 65 s wait and cleanup. Only supersession uses the full limit among
 controller deletions. Revocation, failure recovery and empty-room cleanup retain a
 15 s deletion limit.
