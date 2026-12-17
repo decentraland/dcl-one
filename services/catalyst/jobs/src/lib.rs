@@ -14,12 +14,14 @@
 //! polling for the lock while another process holds it, and is cancelled and
 //! sent back to standby when the lease connection is lost. A process built
 //! with [`Jobs::with_fleet_jobs`] false stands fleet-wide jobs down unless
-//! [`Jobs::with_standby_jobs`] explicitly enables their leases. One built
-//! with [`Jobs::new`] and no leases (tests, a node
-//! that never runs a second process) runs them unconditionally.
+//! [`Jobs::with_standby_jobs`] explicitly enables their leases or the
+//! operation allows every configured replica to contend. With leases
+//! disabled, fleet-enabled processes run their shared jobs without a
+//! fence. Database-only work explicitly open to every configured replica
+//! runs on each of them, including API-only processes.
 //!
-//! The local notification dispatcher runs fleet-wide handlers registered
-//! through [`Jobs::register_delivery`]. Each handler follows the same lease
+//! Separate notification and expiry dispatchers run handlers registered with
+//! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
 //! rules as an independent periodic job.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
@@ -38,7 +40,9 @@
 //! guard (a durable claim on the row, a compare against a value read).
 
 mod dispatch;
+pub mod file_maintenance;
 mod instrumentation;
+pub mod shared_cache;
 mod wake;
 pub use instrumentation::FAMILIES;
 pub use wake::notify;
@@ -83,6 +87,9 @@ pub struct JobReport {
 struct Trace {
     // A healthy standby poll clears a lease error independently of pass errors.
     lease_error: Option<String>,
+    // An operation keeps its history across ownership changes. The parent
+    // only reports pass errors from the current lease.
+    awaiting_first_pass: bool,
     progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,
@@ -329,11 +336,15 @@ pub struct Jobs {
     leases: Option<Arc<Leases>>,
     /// The lease names this process spawned jobs under.
     leased: Mutex<Vec<String>>,
+    nested_parents: Mutex<HashMap<String, String>>,
     fleet_jobs: bool,
     standby_jobs: &'static [&'static str],
     first_pass_now: bool,
     wakes: wake::Wakes,
+    caches: Mutex<shared_cache::Caches>,
     deliveries: Mutex<dispatch::Deliveries>,
+    files: Mutex<dispatch::FileOperations>,
+    expiries: Mutex<dispatch::Expiries>,
 }
 
 impl Default for Jobs {
@@ -349,12 +360,16 @@ impl Jobs {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: None,
             fleet_jobs: true,
             standby_jobs: &[],
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
             deliveries: Mutex::default(),
+            files: Mutex::default(),
+            expiries: Mutex::default(),
         }
     }
 
@@ -367,12 +382,16 @@ impl Jobs {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: Some(leases.clone()),
             fleet_jobs: true,
             standby_jobs: &[],
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
             deliveries: Mutex::default(),
+            files: Mutex::default(),
+            expiries: Mutex::default(),
         }
         .with_wake_pool(pool);
         let keepalive = leases.settings.keepalive;
@@ -437,6 +456,22 @@ impl Jobs {
 
     pub fn leases(&self) -> Option<&Arc<Leases>> {
         self.leases.as_ref()
+    }
+
+    /// Include a lease taken inside a job in startup collision checks without
+    /// registering another task. Only replicas eligible for the parent use it.
+    pub fn register_nested_lease(&self, parent: &str, name: &str) {
+        if self.leases.is_some() && self.eligible_for_lease(parent) {
+            self.leased.lock().push(name.to_owned());
+            self.nested_parents
+                .lock()
+                .insert(name.to_owned(), parent.to_owned());
+        }
+    }
+
+    /// The owning job of a lease acquired for one operation inside that job.
+    pub fn nested_lease_parent(&self, name: &str) -> Option<String> {
+        self.nested_parents.lock().get(name).cloned()
     }
 
     /// Fails when two leased jobs spawned so far have one lock key: they
@@ -681,6 +716,30 @@ impl Jobs {
         self.spawn_periodic_boxed(name.into(), cfg, task, None)
     }
 
+    /// Run a local pass with an adaptive delay. A permit posted during the
+    /// pass or the idle wait ends that wait once `interval` has elapsed since
+    /// the pass finished. Both waits stay outside the measured pass and
+    /// failures retain the active retry interval.
+    pub fn spawn_periodic_with_local_wake<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        interval: Duration,
+        wake: Arc<tokio::sync::Notify>,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        let name = name.into();
+        let mut cfg = PeriodicCfg::every(interval);
+        cfg.wake_min_gap = interval;
+        let task = Arc::new(tokio::sync::Mutex::new(boxed_body(task)));
+        self.spawn(name.clone(), move |ctx| {
+            run_periodic(ctx, name, cfg, task, None, Some(wake))
+        })
+    }
+
     /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
     pub fn spawn_periodic_at<F, Fut>(
         &self,
@@ -871,6 +930,23 @@ impl Jobs {
 type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
 type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
 
+/// Record an independently timed operation inside another job without
+/// replacing the parent job's progress or error report.
+pub async fn measure_pass<T, E>(
+    name: &'static str,
+    pass: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let metrics = instrumentation::PeriodicJob::new(name);
+    let observation = metrics.begin();
+    let started = tokio::time::Instant::now();
+    let result = pass.await;
+    observation.finish(
+        if result.is_ok() { "success" } else { "error" },
+        started.elapsed(),
+    );
+    result
+}
+
 /// Erases a job body so the job machinery is compiled once, not per caller.
 fn boxed_body<F, Fut, T>(mut body: F) -> JobBody<T>
 where
@@ -980,7 +1056,7 @@ async fn run_periodic(
         };
         ctx.pass_done();
         let signal = wake.as_deref().filter(|_| failures == 0);
-        if ticks.is_none() && !wake::wait(&ctx.cancel, wait, signal).await {
+        if ticks.is_none() && !wake::wait(&ctx.cancel, wait, signal, cfg.wake_min_gap).await {
             return Ok(());
         }
     }
@@ -2073,6 +2149,21 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+    #[tokio::test]
+    async fn nested_lease_uses_parent_eligibility_for_the_startup_check() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool, LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["parent"]);
+        jobs.register_nested_lease("other", "skipped");
+        jobs.register_nested_lease("parent", "nested");
+        assert_eq!(*jobs.leased.lock(), ["nested"]);
+        jobs.verify_lease_names().await.unwrap();
+        jobs.shutdown(Duration::from_secs(5)).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn jobs_report_progress_and_stop_under_one_deadline() {
         let jobs = Jobs::new();
@@ -2216,6 +2307,28 @@ mod tests {
         aligned.sort_unstable();
         assert_eq!(aligned, ["fast", "slow"]);
         jobs.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_wake_keeps_idle_time_outside_completed_passes() {
+        let jobs = Jobs::new();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let idle = Duration::from_secs(60);
+        let active = Duration::from_millis(500);
+        let (tx, mut rx) = unbounded_channel();
+        jobs.spawn_periodic_with_local_wake("socket", active, wake.clone(), move |_| {
+            tx.send(tokio::time::Instant::now()).unwrap();
+            std::future::ready(Ok(idle))
+        });
+        let first = rx.recv().await.unwrap();
+        assert_eq!(jobs.report()[0].passes, 1);
+        let second = rx.recv().await.unwrap();
+        assert_eq!(second - first, idle);
+        wake.notify_one();
+        let third = rx.recv().await.unwrap();
+        assert_eq!(third - second, active);
+        assert_eq!(jobs.report()[0].passes, 3);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

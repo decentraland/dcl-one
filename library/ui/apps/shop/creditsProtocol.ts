@@ -19,12 +19,12 @@ export const CREDITS_BUSY = 'credits.busy'
 /** The code `credits.open` answers with when this session can't buy Credits here. */
 export const CREDITS_UNAVAILABLE = 'credits.unavailable'
 
-/** Whether the signed-in session can buy Credits here, and why not when it can't. */
+/** Whether the signed-in session can open Buy Credits here, and why not when it can't. Card purchases paused on the
+ *  node are no reason: the dialog opens and says so. */
 export interface CreditsCapabilities {
   v: typeof CREDITS_PROTOCOL
   available: boolean
-  /** `paused`: the node's card switch (`dapps-shop-credits-card`) is off. */
-  reason?: 'signedOut' | 'guest' | 'paused'
+  reason?: 'signedOut' | 'guest'
 }
 
 export interface CreditsOpenRequest {

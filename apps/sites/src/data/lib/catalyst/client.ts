@@ -1,5 +1,6 @@
 import type { AuthIdentity, SignedFetchMetadata } from "../auth/types";
 import { catalystUrl, worldsUrl } from "./bases";
+import { countFrom, populationState, type PopulationState } from "@explorer-core/features/places/population";
 
 async function signedFetch(
   ...args: Parameters<typeof import("../auth/signer").signedFetch>
@@ -77,7 +78,10 @@ export type GetOptions = {
   headers?: Record<string, string>;
 };
 
-type Fetched = { status: number; text: string };
+// The `X-Population-State` reading is the explorer core's: one helper for every client of the places service.
+export { countFrom, populationState, type PopulationState };
+
+type Fetched = { status: number; text: string; population: PopulationState | null };
 
 const inflightByRequest = new WeakMap<AbortSignal, Map<string, Promise<Fetched>>>();
 
@@ -106,7 +110,7 @@ async function fetchText(
     );
   }
   try {
-    return { status: res.status, text: await res.text() };
+    return { status: res.status, text: await res.text(), population: populationState(res.headers) };
   } catch (err) {
     throw new CatalystError(
       `Catalyst returned invalid JSON: ${(err as Error)?.message ?? "parse error"}`,
@@ -142,12 +146,17 @@ function fetchShared(
 }
 
 export async function getJSON<T>(path: string, opts: GetOptions = {}): Promise<T> {
+  return (await getJSONWithState<T>(path, opts)).body;
+}
+
+/** `getJSON` that also returns the population state the response carried. */
+export async function getJSONWithState<T>(path: string, opts: GetOptions = {}): Promise<{ body: T; population: PopulationState | null }> {
   const base = catalystBase(opts.base);
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   const url = `${base}${cleanPath}${buildQuery(opts.query)}`;
   const doFetch = opts.fetchImpl ?? fetch;
 
-  const { status, text } = await fetchShared(
+  const { status, text, population } = await fetchShared(
     url,
     {
       signal: opts.signal,
@@ -160,7 +169,7 @@ export async function getJSON<T>(path: string, opts: GetOptions = {}): Promise<T
   );
 
   try {
-    return JSON.parse(text) as T;
+    return { body: JSON.parse(text) as T, population };
   } catch (err) {
     throw new CatalystError(
       `Catalyst returned invalid JSON: ${(err as Error)?.message ?? "parse error"}`,
@@ -190,10 +199,14 @@ export type SignedGetOptions = {
   signPath?: string;
 };
 
-export async function signedGetJSON<T>(
+export async function signedGetJSON<T>(path: string, opts: SignedGetOptions): Promise<T> {
+  return (await signedGetJSONWithState<T>(path, opts)).body;
+}
+
+export async function signedGetJSONWithState<T>(
   path: string,
   opts: SignedGetOptions,
-): Promise<T> {
+): Promise<{ body: T; population: PopulationState | null }> {
   const base = catalystBase(opts.base);
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   const url = `${base}${cleanPath}${buildQuery(opts.query)}`;
@@ -217,7 +230,7 @@ export async function signedGetJSON<T>(
     throw await errorFromResponse(res, url);
   }
   try {
-    return (await res.json()) as T;
+    return { body: (await res.json()) as T, population: populationState(res.headers) };
   } catch (err) {
     throw new CatalystError(
       `Catalyst returned invalid JSON: ${(err as Error)?.message ?? "parse error"}`,

@@ -2406,6 +2406,12 @@ async fn only_a_write_capable_builder_with_a_warehouse_registers_the_terms_forwa
         assert_eq!(
             jobs.report()
                 .iter()
+                .any(|j| j.name == "builder-validation-requests"),
+            writes
+        );
+        assert_eq!(
+            jobs.report()
+                .iter()
                 .any(|j| j.name == "builder-terms-forward"),
             registered
         );

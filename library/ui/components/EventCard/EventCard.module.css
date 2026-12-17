@@ -610,7 +610,7 @@
     margin: var(--dcl-space-12) 0 var(--dcl-space-4);
   }
 
-  .day .actions > a:not(.action),
+  .day .actions > :is(a, button):not(.action),
   .day .labelled {
     flex: 1 1 0;
     min-width: 0;
@@ -776,6 +776,10 @@
       transition: opacity var(--event-card-motion);
     }
 
+    .day.hasActions .community {
+      transition: top var(--event-card-motion);
+    }
+
     /* A small card folds the host away (and a live one its time) and opens the 32px actions row under
        the time, each row's height and opacity changing together; the actions also rise 8px.
        A folded row clips its content. */
@@ -838,6 +842,10 @@
 
       &.day .cover {
         height: calc(100% - var(--dcl-space-64));
+      }
+
+      &.day .community {
+        top: calc(100cqw * 9 / 16 - 31.25px - var(--dcl-space-64));
       }
 
       &.day .cover img {
@@ -960,6 +968,208 @@
     border-radius: var(--dcl-radius-xl);
   }
 
+  /* The title as a button, for a host with no page to link to: the link's look and hit area, set in the
+     heading's one line. */
+  .openButton {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    background: none;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  /* The design's community-thumbnail: a 36px logo (its 3px Brand/Purple Dark border included) 18px from
+     the leading edge, set over the cover's lower edge (31.25px above it), so it rises with the cover when
+     the actions open. Above the card link, so the pointer reaches its tooltip. */
+  .community {
+    position: absolute;
+    z-index: 1;
+    top: calc(100cqw * 9 / 16 - 31.25px);
+    left: 18px; /* the design's inset, no spacing token */
+  }
+
+  .communityThumb {
+    display: block;
+    box-sizing: border-box;
+    width: 36px; /* the design's logo, no token */
+    height: 36px;
+    overflow: hidden;
+    border: 3px solid var(--dcl-brand-purple-dark);
+    border-radius: var(--dcl-radius-sm);
+    background: var(--dcl-brand-purple-dark);
+  }
+
+  .communityThumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* The community's and the faces' names: the design's toast (TextOnly), set on the tip through the
+     tooltip's own custom properties (the tip is in a portal, outside the card's clip). */
+  .toast {
+    --tooltip-pad: var(--dcl-space-12) var(--dcl-space-16);
+    --tooltip-radius: var(--dcl-radius-md);
+    --tooltip-bg: var(--dcl-neutrals-shadow);
+    --tooltip-text: var(--dcl-neutrals-snow);
+    --tooltip-size: var(--dcl-font-size-body-sm-strong);
+    --tooltip-weight: 600;
+    --tooltip-line-height: 1.5;
+    --tooltip-shadow: inset 0 0 0 1px var(--dcl-neutrals-pale-black), 0 4px 16px rgb(0 0 0 / 0.5);
+  }
+
+  /* Faces with names take the pointer above the card link. */
+  .namedAttendees {
+    position: relative;
+    z-index: 1;
+    pointer-events: auto;
+  }
+
+  /* The design's size=large slot with no event: the day card's size (a 16:9 cover over a 96px text block),
+     White 10. The create slot shows its plus and label, and a 4px White 10 ring, on hover or keyboard
+     focus, and always on a device that does not hover. */
+  .slot {
+    --event-card-motion: 250ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+
+    display: grid;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--dcl-radius-lg);
+    background: var(--dcl-transparencies-white-10);
+    color: var(--dcl-neutrals-snow);
+    transition: box-shadow var(--event-card-motion);
+  }
+
+  .slot::before {
+    content: '';
+    grid-area: 1 / 1;
+    padding-top: calc(56.25% + var(--dcl-space-96));
+  }
+
+  .createSlot {
+    cursor: pointer;
+  }
+
+  .slotContent {
+    display: flex;
+    grid-area: 1 / 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--dcl-space-16);
+    opacity: 0;
+    transition: opacity var(--event-card-motion);
+  }
+
+  .createSlot:is(:hover, :focus-visible) {
+    box-shadow: inset 0 0 0 4px var(--dcl-transparencies-white-10);
+  }
+
+  .createSlot:is(:hover, :focus-visible) .slotContent {
+    opacity: 1;
+  }
+
+  .createSlot:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
+
+  @media (hover: none) {
+    .createSlot {
+      box-shadow: inset 0 0 0 4px var(--dcl-transparencies-white-10);
+    }
+
+    .createSlot .slotContent {
+      opacity: 1;
+    }
+  }
+
+  /* The design's 60px add glyph: a 47.5px plus with 4.64px arms in Gradients/Cerise. */
+  .plus {
+    width: 47.5px;
+    height: 47.5px;
+    margin: 6.25px;
+    background: var(--dcl-gradient-cerise);
+    mask:
+      linear-gradient(#000 0 0) center / 100% 4.64px no-repeat,
+      linear-gradient(#000 0 0) center / 4.64px 100% no-repeat;
+  }
+
+  .createLabel {
+    composes: text6c6162656c2f6d642d63617073 from '../../foundations/typography/text-styles.module.css';
+  }
+
+  @media (forced-colors: active) {
+    .slot {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .plus {
+      background: CanvasText;
+    }
+  }
+
+  /* The design's size=large loading card: Black 40 under a skeleton cover (radius/md) and a 200px and a
+     140px bar, 12px apart, centred in the 96px text block. */
+  .skeleton {
+    display: flex;
+    box-sizing: border-box;
+    flex-direction: column;
+    width: 100%;
+    overflow: hidden;
+    border-radius: var(--dcl-radius-lg);
+    background: var(--dcl-transparencies-black-40);
+  }
+
+  .skeletonCover {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--dcl-radius-md);
+  }
+
+  .skeletonBody {
+    display: flex;
+    box-sizing: border-box;
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--dcl-space-12);
+    min-height: var(--dcl-space-96);
+    padding: 0 var(--dcl-space-16) var(--dcl-space-4);
+  }
+
+  .skeletonTitle,
+  .skeletonLine {
+    display: block;
+    max-width: 100%;
+    border-radius: var(--dcl-radius-full);
+  }
+
+  .skeletonTitle {
+    width: 200px;
+    height: 20px;
+  }
+
+  .skeletonLine {
+    width: 140px;
+    height: 14px;
+  }
+
   /* Under reduced motion every state changes at once, in place. */
   @media (prefers-reduced-motion: reduce) {
     .action,
@@ -968,6 +1178,9 @@
     .day.hasActions .cover img,
     .day.hasActions .body,
     .day.hasActions .decor,
+    .day.hasActions .community,
+    .slot,
+    .slotContent,
     .small .body:has(> .reveal)::before,
     .day .showOnHover .revealInner,
     .web::before,

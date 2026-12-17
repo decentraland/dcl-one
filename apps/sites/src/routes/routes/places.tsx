@@ -52,6 +52,7 @@ import { PlaceCardActions, type ActionNotice } from "@/features/places/PlaceCard
 import { PLACES_PAGE_VIEW } from "@/features/places/page-view";
 import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators, usePlacesHydrated } from "@/features/places/hooks";
 
+import { includeQuietScenes } from "../lib/live-min-users";
 import { PLACES_SECTION, destinationMeta, parcelCard, sectionCard, worldCard } from "../lib/destination-meta";
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/places";
@@ -301,7 +302,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (heldKey !== null && heldKey !== viewKey) setHeldKey(null);
   }, [heldKey, viewKey]);
   const browse = useBrowsePlaces({ category: view.category, search: view.search }, view.section === "all" && !held);
-  const live = useLiveRail(showsLive(view), liveMinUsers);
+  const live = useLiveRail(showsLive(view), includeQuietScenes(params) ? 0 : liveMinUsers);
   const member = useMemberPlaces(view.section, hydrated ? identity : null);
 
   const liveRail = showsLive(view) ? live.rail : [];
@@ -402,7 +403,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     const place = places.get(card.id);
-    const inPlace = opens === "modal" || (opens === "busy-navigates" && (place?.user_count ?? 0) === 0);
+    const inPlace = opens === "modal" || (opens === "busy-navigates" && place?.user_count === 0);
     if (place && inPlace && platform.kind !== "mobile") setModal({ place, card });
     else void navigate(card.href, { state: { fromPlaces: true } });
   };

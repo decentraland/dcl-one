@@ -151,15 +151,54 @@
   color: var(--dcl-system-green);
   text-shadow: 0 0 8px color-mix(in srgb, var(--dcl-system-green) 30%, transparent);
 }
+/* Filters and Sort, 150px each (the design's). Where the header is short of room (the lobby's modal, a running campaign's
+   toggle, the Lands tab, long balances) it is taken in this order: the search down to its least width, then Filters down to
+   its icon, then Sort down to "Sort", so the balances, the cart and the modal's Close always show. */
+.filtersWrap {
+  flex: 0 100 150px;
+  min-width: 48px;
+}
+.sortWrap {
+  flex: 0 1 150px;
+  min-width: 62px;
+}
+/* The lobby's modal has the least room: its tools stand a little closer, and Sort starts at its own label's width. */
+.inModal .tools {
+  gap: 10px;
+}
+.inModal .sortWrap {
+  flex-basis: 116px;
+}
 .toolBtn {
-  width: 150px;
+  container: tool / inline-size;
+  width: 100%;
   justify-content: center;
   gap: 8px;
   padding: 6px 6px 6px 14px;
   text-transform: uppercase;
 }
 .sortBtn {
+  container-name: sort;
   justify-content: space-between;
+}
+/* Too narrow for the whole label: Filters keeps its icon and Sort its first word, centred (the button's padding is 8px
+   wider on its left). */
+@container tool (max-width: 119px) {
+  .toolLabel,
+  .toolChevron {
+    display: none;
+  }
+  .toolIcon {
+    margin-right: 8px;
+  }
+}
+@container sort (max-width: 93px) {
+  .sortMore {
+    display: none;
+  }
+  .sortLabel {
+    margin-left: -4px;
+  }
 }
 .menu {
   position: absolute;
@@ -167,17 +206,17 @@
   top: 52px;
   z-index: 5;
 }
-/* The search gives way first where the header is short of room (a narrower frame, more tabs or balances), so the
-   balances, the cart and the modal's Close always show. */
+/* The search gives way first where the header is short of room (a narrower frame, more tabs or balances), before
+   Filters and Sort. */
 .searchWrap {
   position: relative;
-  flex: 0 1 396px;
+  flex: 0 10000 396px;
   min-width: 180px;
 }
-/* The lobby's 1740px modal leaves the header 82px short for its close: there the search gives way further, so a
-   four-figure balance still leaves the cart clear of the close. */
+/* The lobby's 1740px modal leaves the header 82px short for its close: there the search gives way further, down to its
+   icon and its placeholder. */
 .inModal .searchWrap {
-  min-width: 120px;
+  min-width: 112px;
 }
 .cart {
   display: flex;

@@ -393,7 +393,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const asked = useQuery({ ...homeQueries.askedItem(askedUrn ?? '', creatorSales), enabled: shop.open && askedUrn != null && flagsKnown })
   const grid = useShopCatalogue(filters, page, { creatorSales, marketplace: marketplaceFlag, enabled: shop.open && flagsKnown && isCatalogue(section) })
   // The buyer's saved ids are read where a heart or Favourites shows them; only Favourites' page of them is read whole.
-  const favouriteIds = useFavoriteIds(loginAddress, shop.open && (section === 'favourites' || selected != null))
+  const favouriteIds = useFavoriteIds(loginAddress, shop.open && (section === 'favourites' || selected != null || cartOpen))
   const favouritesPages = pageCount(favouriteIds.data?.length ?? 0)
   // Removing the last items of the last page shows the page before it.
   const favouritesShown = Math.min(favouritesPage, favouritesPages - 1)
@@ -1263,20 +1263,22 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             {/* Filters and Sort are the catalogue's: its rarities, prices and orders mean nothing to a NAME or a LAND. */}
             {isCatalogue(section) && (
             <>
-                <div className={styles.menuWrap}>
-                  <Button appearance="hud" variant="light" className={styles.toolBtn} aria-expanded={menu === 'filters'} onClick={() => setMenu((m) => (m === 'filters' ? null : 'filters'))}>
-                    <MaskIcon src={filterIcon} size={24} />
-                    Filters
-                    <ChevronDown size={18} />
+                <div className={`${styles.menuWrap} ${styles.filtersWrap}`}>
+                  <Button appearance="hud" variant="light" className={styles.toolBtn} aria-label="Filters" aria-expanded={menu === 'filters'} onClick={() => setMenu((m) => (m === 'filters' ? null : 'filters'))}>
+                    <MaskIcon src={filterIcon} size={24} className={styles.toolIcon} />
+                    <span className={styles.toolLabel}>Filters</span>
+                    <ChevronDown size={18} className={styles.toolChevron} />
                   </Button>
                   {menu === 'filters' && (
                     <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} />
                   )}
                 </div>
-                <div className={styles.menuWrap}>
+                <div className={`${styles.menuWrap} ${styles.sortWrap}`}>
                   <Button appearance="hud" variant="light" className={`${styles.toolBtn} ${styles.sortBtn}`} aria-label={`Sort by: ${sortLabel}`} aria-expanded={menu === 'sort'} onClick={() => setMenu((m) => (m === 'sort' ? null : 'sort'))}>
-                    Sort by
-                    <ChevronDown size={18} />
+                    <span className={styles.sortLabel}>
+                      Sort<span className={styles.sortMore}> by</span>
+                    </span>
+                    <ChevronDown size={18} className={styles.sortMore} />
                   </Button>
                   {menu === 'sort' && (
                     <OptionMenu className={styles.menu} onClose={() => setMenu(null)} sections={[{ label: 'Sort by', options: CATALOGUE_SORTS, value: filters.sort, onChange: pickSort }]} />
@@ -1286,11 +1288,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             )}
             {/* LAND and RESALE NAME filter by their own browse's filters (their FILTERS popovers). */}
             {(section === 'lands' || (section === 'names' && namesTab === 'resale')) && (
-              <div className={styles.menuWrap}>
-                <Button appearance="hud" variant="light" className={styles.toolBtn} aria-expanded={menu === 'filters'} onClick={() => setMenu((m) => (m === 'filters' ? null : 'filters'))}>
-                  <MaskIcon src={filterIcon} size={24} />
-                  Filters
-                  <ChevronDown size={18} />
+              <div className={`${styles.menuWrap} ${styles.filtersWrap}`}>
+                <Button appearance="hud" variant="light" className={styles.toolBtn} aria-label="Filters" aria-expanded={menu === 'filters'} onClick={() => setMenu((m) => (m === 'filters' ? null : 'filters'))}>
+                  <MaskIcon src={filterIcon} size={24} className={styles.toolIcon} />
+                  <span className={styles.toolLabel}>Filters</span>
+                  <ChevronDown size={18} className={styles.toolChevron} />
                 </Button>
                 {menu === 'filters' &&
                   (section === 'lands' ? (
@@ -1337,9 +1339,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 wallet is read there (shown as any balance is: none under a hundredth); Polygon's elsewhere, and where no
                 Ethereum balance was read. One MANA pill, so the header still fits the lobby's modal. */}
             {(section === 'names' || section === 'lands') && ethereumMana.read ? (
-              ethereumMana.mana != null && <ManaPill mana={ethereumMana.mana} network="ethereum" />
+              ethereumMana.mana != null && <ManaPill mana={ethereumMana.mana} network="ethereum" short={modal} />
             ) : (
-              mana != null && <ManaPill mana={mana} />
+              mana != null && <ManaPill mana={mana} short={modal} />
             )}
             <div ref={cartArea} className={styles.cartArea}>
               <button
@@ -1363,17 +1365,24 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               {cartOpen && (
                 <ShopCart
                   className={styles.cartPopover}
-                  lines={cart.map((l) => ({
-                    key: `${l.contract}:${l.itemId}`,
-                    name: l.name,
-                    creator: <CreatorName address={l.creator} />,
-                    thumbnail: l.thumbnail,
-                    rarity: l.rarity,
-                    categoryIcon: categoryGlyph(l.category, 16),
-                    quantity: l.quantity,
-                    credits: l.credits,
-                    canIncrement: inWorldCart.canAdd(l)
-                  }))}
+                  lines={cart.map((l) => {
+                    const item = { contractAddress: l.contract, itemId: l.itemId }
+                    const saved = isSaved(favouriteIds.data, item)
+                    return {
+                      key: `${l.contract}:${l.itemId}`,
+                      name: l.name,
+                      creator: <CreatorName address={l.creator} />,
+                      thumbnail: l.thumbnail,
+                      rarity: l.rarity,
+                      categoryIcon: categoryGlyph(l.category, 16),
+                      quantity: l.quantity,
+                      credits: l.credits,
+                      canIncrement: inWorldCart.canAdd(l),
+                      saved,
+                      // As the item panel's: it waits for the saved ids.
+                      onSave: favouriteIds.data != null ? toggleFavourite(item, saved) : undefined
+                    }
+                  })}
                   total={cart.reduce((n, l) => n + l.credits * l.quantity, 0)}
                   onClose={() => closeCart(true)}
                   onQuantity={(key, quantity) => {

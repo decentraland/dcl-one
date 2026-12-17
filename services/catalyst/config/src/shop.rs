@@ -557,6 +557,12 @@ pub struct ShopConfig {
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
 
+    /// Accept wallet flags only through the audited admin API. Enable on every
+    /// serving replica after all producers have stopped sending PostgreSQL
+    /// notifications. Any remaining writer with this disabled can take the lease.
+    #[arg(long, env = "CREDITS_WALLET_FLAGS_API_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_wallet_flags_api_only: bool,
+
     /// Wallets whose signed requests may read the credits reports (the
     /// cross-wallet credits list and its grant reasons), comma-separated: the
     /// old credits server's `READ_ONLY_ADMIN_ADDRESSES` and
@@ -766,6 +772,11 @@ pub struct ShopConfig {
     /// then open with OPS_WRITES_ENABLED, the credits switch, instead of DATA_WRITES_ENABLED.
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_mode: bool,
+
+    /// Stop the photo goal scan after every Camera publisher (including repair) has
+    /// been upgraded to write receipts in a Credits trial. Keep false during rollout.
+    #[arg(long, env = "CREDITS_TRIAL_PHOTO_SCAN_DISABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_trial_photo_scan_disabled: bool,
 
     /// The trial's buyers, comma-separated addresses (or `_FILE`): the root signer of a request's
     /// auth chain must be one of them. Empty or unset under CREDITS_TRIAL_MODE: no new credit is

@@ -1704,6 +1704,103 @@ async fn assert_lambdas_profile_dependency_failure(state: &SharedState, layer: &
 }
 
 #[tokio::test]
+async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publication() {
+    use super::catalogue::owning;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    // The old mirror passes have no chain binding. Only Ethereum has published.
+    owning::own(&db.pool, "ethereum", 1, 100, 0).await;
+    let reader = || {
+        let mut settings = Settings::for_tests();
+        settings.market.indexes.collections_enabled = true;
+        settings.market.indexes.collections_owned = super::chain_walk::ChainNet::ALL.to_vec();
+        Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ))
+    };
+    let path = "/lambdas/collections/wearables";
+    let filters = format!(
+        "collectionId=urn%3Adecentraland%3Aoff-chain%3Abase-avatars&collectionId=urn%3Adecentraland%3Amatic%3Acollections-v2%3A{COFFEE}&limit=1"
+    );
+    let start = format!("{path}?{filters}");
+    let state = reader();
+    let (status, first) = get(&state, &start).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["wearables"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first["wearables"][0]["id"],
+        "urn:decentraland:off-chain:base-avatars:BaseFemale"
+    );
+    assert_eq!(
+        first["wearables"][0]["thumbnail"],
+        "http://localhost/content/contents/bafythumb"
+    );
+    assert_eq!(
+        first["pagination"]["next"],
+        format!("?{filters}&lastId=urn%3Adecentraland%3Aoff-chain%3Abase-avatars%3ABaseFemale")
+    );
+    let second_uri = format!("{path}{}", first["pagination"]["next"].as_str().unwrap());
+    let emotes = "/lambdas/collections/emotes?textSearch=Dance&limit=1";
+    drop(state);
+
+    let restarted = reader();
+    assert_eq!(get(&restarted, &start).await, (StatusCode::OK, first));
+    // The last base item alone cannot tell us whether to return a next link.
+    for uri in [second_uri.as_str(), emotes] {
+        let (code, body) = get(&restarted, uri).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+        assert_eq!(body["source"], "collections-index", "{uri}: {body}");
+    }
+    owning::own(&db.pool, "matic", 137, 100, 0).await;
+    let (code, second) = get(&restarted, &second_uri).await;
+    assert_eq!(code, StatusCode::OK, "{second}");
+    assert_eq!(
+        second["wearables"][0]["id"],
+        "urn:decentraland:off-chain:base-avatars:eyes_00"
+    );
+    assert_eq!(
+        second["pagination"]["lastId"],
+        "urn:decentraland:off-chain:base-avatars:basefemale"
+    );
+    let third_uri = format!("{path}{}", second["pagination"]["next"].as_str().unwrap());
+    let (code, third) = get(&restarted, &third_uri).await;
+    assert_eq!(code, StatusCode::OK, "{third}");
+    assert_eq!(
+        third["wearables"][0]["id"],
+        format!("urn:decentraland:matic:collections-v2:{COFFEE}:1")
+    );
+    assert!(third["pagination"].get("next").is_none());
+    let (code, dance) = get(&restarted, emotes).await;
+    assert_eq!(code, StatusCode::OK, "{dance}");
+    assert_eq!(
+        dance["emotes"][0]["id"],
+        format!("urn:decentraland:matic:collections-v2:{COFFEE}:2")
+    );
+    assert_eq!(dance["filters"], json!({"textSearch": "dance"}));
+    assert_eq!(dance["pagination"], json!({"limit": 1}));
+
+    // A cached emote page must also respect a withdrawn publication.
+    owning::rewind(&db.pool, "matic").await;
+    assert_eq!(
+        get(&restarted, emotes).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    drop(restarted);
+    let rebuilding = reader();
+    assert_eq!(
+        get(&rebuilding, emotes).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    owning::own(&db.pool, "matic", 137, 101, 0).await;
+    assert_eq!(get(&rebuilding, emotes).await, (StatusCode::OK, dance));
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn cold_wearables_answer_the_base_leg_on_a_one_connection_pool() {
     // The base wearables read the pool before the catalogue read holds its
     // connection: on a one-connection pool, cold, the base leg must not
