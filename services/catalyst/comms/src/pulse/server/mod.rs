@@ -273,6 +273,9 @@ pub struct PulseServer {
     // Keep the transport reservation after early application cleanup, until the
     // driver actually releases the peer ID.
     admitted_connections: HashSet<u32>,
+
+    /// The transport of each admitted connection, until it is released.
+    connection_transports: HashMap<u32, Transport>,
     /// Admitted connections per transport, indexed by [`Transport::index`].
     open_connections: [usize; 2],
 
@@ -386,6 +389,7 @@ impl PulseServer {
             ban_snapshots: None,
             attempt_policy: HandshakeAttemptPolicy::new(DEFAULT_MAX_HANDSHAKE_ATTEMPTS),
             admitted_connections: HashSet::new(),
+            connection_transports: HashMap::new(),
             open_connections: [0; 2],
             hardening: HardeningTallies::default(),
             disconnects_counted: HashSet::new(),
@@ -2000,6 +2004,13 @@ impl PulseServer {
                 if let Some(state) = self.peers.get_mut(&held.peer) {
                     state.connection_state = PeerConnectionState::PendingDisconnect;
                 }
+                // A held refusal already recorded its own outcome; an admission is refused here.
+                if matches!(
+                    held.action,
+                    Action::Authenticated { .. } | Action::AuthenticatedListener { .. }
+                ) {
+                    crate::pulse::metrics::handshake("legacy", "replay_storage");
+                }
                 held.action = Action::Reject {
                     reply: None,
                     reason: DisconnectReason::ServerFull,
@@ -2100,7 +2111,7 @@ impl PulseServer {
         lifecycle::connection_opened(transport);
         let mut state = PeerState::new(PeerConnectionState::PendingAuth, now);
         state.ip = Some(ip);
-        state.transport = transport;
+        self.connection_transports.insert(peer, transport);
         self.peers.insert(peer, state);
         Ok(())
     }
@@ -2251,6 +2262,7 @@ impl PulseServer {
 
     fn release_connection(&mut self, peer: u32, transport: Transport) {
         self.disconnects_counted.remove(&peer);
+        self.connection_transports.remove(&peer);
         if self.admitted_connections.remove(&peer) {
             let open = &mut self.open_connections[transport.index()];
             *open = open.saturating_sub(1);
@@ -2268,9 +2280,10 @@ impl PulseServer {
     }
 
     fn peer_transport(&self, peer: u32) -> Transport {
-        self.peers
+        self.connection_transports
             .get(&peer)
-            .map_or(Transport::Enet, |state| state.transport)
+            .copied()
+            .unwrap_or(Transport::Enet)
     }
 
     fn count_corrupted(&mut self, peer: u32) {
@@ -2290,6 +2303,9 @@ impl PulseServer {
     fn unready_reason(&self, peer: u32) -> IgnoredReason {
         match self.peers.get(&peer).map(|state| state.connection_state) {
             Some(PeerConnectionState::PendingDisconnect) => IgnoredReason::PendingDisconnect,
+            // The server ended it and removed its state, but the transport has not released the
+            // slot yet: what still arrives from it races the disconnect.
+            None if self.admitted_connections.contains(&peer) => IgnoredReason::PendingDisconnect,
             _ => IgnoredReason::Unauthenticated,
         }
     }

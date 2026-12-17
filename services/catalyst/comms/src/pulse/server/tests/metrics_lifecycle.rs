@@ -362,7 +362,7 @@ async fn replay_capacity_and_storage_are_counted_apart() {
     ));
     assert_outcomes(
         &handle.render(),
-        &[("replay_capacity", 1), ("replay_storage", 1)],
+        &[("replay_capacity", 1), ("replay_storage", 2)],
     );
 }
 
@@ -479,5 +479,72 @@ fn webtransport_drops_record_deltas_across_flushes() {
             reading(&rendered, "pulse_disconnects_total{reason=\"server_full\"}"),
             1
         );
+    });
+}
+
+#[test]
+fn input_queued_behind_an_ended_peer_counts_pending_disconnect_on_its_transport() {
+    let (handle, _guard) = recorder();
+    let listening = testing::listen(1);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async move {
+        let (mut transports, connected) = testing::connect(listening, 1).await;
+        let wt_peer = connected[0].0;
+        let mut server = PulseServer::new();
+        server
+            .on_connect(&mut transports, 0, Some(IP.into()), None, 0)
+            .await
+            .unwrap();
+        server
+            .on_connect(&mut transports, wt_peer, None, None, 0)
+            .await
+            .unwrap();
+        // The same wallet logs in on the enet peer: the WebTransport incumbent is ended and its
+        // state removed while the transport still holds events queued for it.
+        let login = Action::Authenticated {
+            wallet: "0xabc".into(),
+            session: "session".into(),
+            duplicate_of: Some(wt_peer),
+            initial_state: None,
+            features: 0,
+        };
+        server.apply(&mut transports, 0, login, 0).await.unwrap();
+        assert!(!server.peers.contains_key(&wt_peer));
+
+        let input = client_msg(client_message::Message::Input(PlayerStateInput {
+            state: Some(PlayerState::default()),
+        }));
+        assert_eq!(
+            server.dispatch(wt_peer, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
+            Action::Ignore
+        );
+        assert_eq!(
+            server.dispatch(wt_peer, channel::RELIABLE, &[0x0A, 0xFF], 0, 0),
+            Action::Ignore
+        );
+        server.flush_metrics(&transports);
+
+        let rendered = handle.render();
+        for (series, want) in [
+            (
+                "pulse_messages_ignored_total{transport=\"webtransport\",reason=\"pending_disconnect\"}",
+                1,
+            ),
+            (
+                "pulse_messages_ignored_total{transport=\"webtransport\",reason=\"unauthenticated\"}",
+                0,
+            ),
+            (
+                "pulse_messages_ignored_total{transport=\"enet\",reason=\"unauthenticated\"}",
+                0,
+            ),
+            (
+                "pulse_corrupted_packets_total{transport=\"webtransport\"}",
+                1,
+            ),
+            ("pulse_corrupted_packets_total{transport=\"enet\"}", 0),
+        ] {
+            assert_eq!(reading(&rendered, series), want, "{series}");
+        }
     });
 }
