@@ -13,7 +13,7 @@ use collectibles::{
     wearables::{Wearable, WearableUrn},
     Collectibles,
 };
-use common::self_preview::SelfPreview;
+use common::{self_preview::SelfPreview, sets::SceneSets};
 use comms::profile::{outfits::OutfitsState, CurrentUserProfile};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use input_manager::SystemActionStreams;
@@ -29,7 +29,10 @@ pub(crate) struct SelfPreviewPlugin;
 
 impl Plugin for SelfPreviewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PreviewCollections>()
+        // the offline renderers run without comms' profile plugin, which the session gates
+        app.init_resource::<SelfPreview>()
+            .init_resource::<OutfitsState>()
+            .init_resource::<PreviewCollections>()
             .init_resource::<builder::EventSenders>()
             .add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
             .add_console_command::<SelfPreviewCommand, _>(self_preview_command)
@@ -69,6 +72,7 @@ impl Plugin for SelfPreviewPlugin {
                             resource_exists::<ForceOpenBackpack>
                                 .and(resource_changed::<HudFullscreen>),
                         )
+                        .in_set(SceneSets::RestrictedActions)
                         .after(track_explorer_ui),
                     // a headless server shows no collectibles, so it registers no draft and signs nothing
                     (
