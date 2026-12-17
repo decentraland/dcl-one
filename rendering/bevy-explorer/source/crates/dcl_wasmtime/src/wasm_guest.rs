@@ -2149,8 +2149,10 @@ mod tests {
     #[ignore = "needs the guest built, and the rewrite inputs built"]
     fn the_guest_takes_every_shape_a_rewritten_bundle_is_given() {
         prepare_runtime_files();
-        let file = format!("{GUESTS}/built/rewrite/ui-compare-7.24.3.core.js");
-        let bundle = std::fs::read_to_string(&file).expect("build the rewrite inputs first");
+        let file = format!("{GUESTS}/built/rewrite/ui-compare-7.24.3.prod.js");
+        let built = std::fs::read_to_string(&file).expect("build the rewrite inputs first");
+        // rewritten here, by the rewrite this guest is built with
+        let bundle = as_a_host_runs(built, &file);
         let given = bundle
             .split_once("(require(\"~system/EngineApi\"),")
             .and_then(|(_, after)| after.split_once(");"))

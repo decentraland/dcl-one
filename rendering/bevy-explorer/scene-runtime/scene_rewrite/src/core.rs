@@ -27,7 +27,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use crate::{
-    carried, codecs,
+    carried, codecs, grammar,
     print::{CLOSE, OPEN},
     read::Form,
     seams::{is, Script},
@@ -592,7 +592,7 @@ fn carried_known(tables: &str) -> Result<Vec<carried::Known>, String> {
 fn shaped<'s>(shapes: impl IntoIterator<Item = (&'s str, &'s str)>) -> String {
     let shapes = shapes
         .into_iter()
-        .map(|(name, shape)| format!("\"{name}\":\"{name}:{shape}\""))
+        .map(|(name, shape)| format!("\"{name}\":\"{}\"", grammar::named(name, shape)))
         .collect::<Vec<_>>()
         .join(",");
     format!(
@@ -636,8 +636,9 @@ pub(crate) fn unsupported(shapes: &codecs::Shapes) -> Option<String> {
     const MAX_UNSUPPORTED_BYTES: usize = 1024;
     let mut said = support::supported(&shapes.read, false).err()?;
     if said.len() > MAX_UNSUPPORTED_BYTES {
-        said.truncate(said.floor_char_boundary(MAX_UNSUPPORTED_BYTES));
-        said.push('…');
+        const CUT: char = '…';
+        said.truncate(said.floor_char_boundary(MAX_UNSUPPORTED_BYTES - CUT.len_utf8()));
+        said.push(CUT);
     }
     Some(said)
 }
@@ -1184,13 +1185,13 @@ mod tests {
     fn the_engine_shape_of_a_component_has_nothing_retired() {
         let shape = support::engine_shape("PBAnimator").unwrap();
         let fields = shape
-            .split([crate::grammar::MESSAGES, crate::grammar::FIELDS])
+            .split([grammar::MESSAGES, grammar::FIELDS])
             .filter(|field| !field.is_empty())
-            .map(|field| crate::grammar::Field::of(field).expect(field))
+            .map(|field| grammar::Field::of(field).expect(field))
             .collect::<Vec<_>>();
         assert!(fields
             .iter()
-            .all(|field| field.how != crate::grammar::How::Retired));
+            .all(|field| field.how != grammar::How::Retired));
         assert!(fields.iter().any(|field| field.property.member == "states"));
         assert_eq!(support::engine_shape("PBNothing"), None);
     }

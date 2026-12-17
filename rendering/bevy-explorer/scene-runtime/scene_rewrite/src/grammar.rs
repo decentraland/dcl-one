@@ -108,6 +108,14 @@ impl<'s> Kind<'s> {
     }
 }
 
+impl Kind<'_> {
+    /// Whether a list of it is written as one packed field: a list of numbers is, one of text
+    /// or of messages is not.
+    pub fn packs(self) -> bool {
+        matches!(self, Kind::Scalar(method) if !matches!(method, "string" | "bytes"))
+    }
+}
+
 impl std::fmt::Display for Kind<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -151,6 +159,24 @@ impl std::fmt::Display for Field<'_> {
         } = self;
         write!(f, "{number}:{property}:{}:{kind}", how.said())
     }
+}
+
+/// Between a component's name and its shape where the guest's core is handed one to write in
+/// (`name:shape`).
+pub const NAMED: char = ':';
+
+/// A component's name and its shape, as the guest's core is handed them.
+pub fn named(name: &str, shape: &str) -> String {
+    format!("{name}{NAMED}{shape}")
+}
+
+/// What `named` makes, as the name and the shape.
+#[allow(
+    dead_code,
+    reason = "the guest's core reads it (`js-guest/src/ecs.rs`)"
+)]
+pub fn of_named(kind: &str) -> Option<(&str, &str)> {
+    kind.split_once(NAMED)
 }
 
 /// Between a component's name and its shape in a table of them, a line each (the engine's,
@@ -204,6 +230,18 @@ mod tests {
             "7:x:present:#x",
         ] {
             assert_eq!(Field::of(said), None, "{said}");
+        }
+        assert_eq!(
+            of_named(&named("PBA", "1:x:default:float|1:y:present:#1")),
+            Some(("PBA", "1:x:default:float|1:y:present:#1"))
+        );
+        assert!(Kind::Scalar("float").packs() && Kind::Scalar("int32").packs());
+        for kind in [
+            Kind::Scalar("string"),
+            Kind::Scalar("bytes"),
+            Kind::Message(1),
+        ] {
+            assert!(!kind.packs(), "{kind}");
         }
         let table = table("PBA\t1:x:default:float\nPBB\t1:y:present:#1|1:z:default:bool\n");
         assert_eq!(

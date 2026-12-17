@@ -1419,10 +1419,17 @@ mod unsupported_scene_tests {
     #[test]
     fn a_title_is_told_quoted_on_one_line_and_short() {
         assert_eq!(as_told(" Somewhere "), "\"Somewhere\"");
-        // nothing that ends the line or turns it round
-        for title in ["Some\nwhere", "Some\u{2028}where", "Some\u{202E}where"] {
+        // nothing that ends the line or turns it round, and no run of spaces
+        for title in [
+            "Some\nwhere",
+            " Some\nwhere\u{7}\t",
+            "Some\r\nwhere",
+            "Some\u{2028}where",
+            "Some\u{202E}where",
+        ] {
             assert_eq!(as_told(title), "\"Some where\"", "{title:?}");
         }
+        assert_eq!(as_told("\u{202E}\n\u{2066}"), "\"\"");
         let long = "x".repeat(100);
         assert_eq!(as_told(&long), format!("\"{}…\"", "x".repeat(40)));
     }
@@ -2201,9 +2208,10 @@ fn send_scene_updates(
 /// at most `TOLD_TITLE` characters of it.
 fn as_told(title: &str) -> String {
     const TOLD_TITLE: usize = 40;
-    use common::text::{capped, is_escaped_format_char};
-    let on_one_line = |c| if is_escaped_format_char(c) { ' ' } else { c };
-    format!("\"{}\"", capped(title.trim(), TOLD_TITLE, on_one_line))
+    use common::text::{capped, unbroken};
+    let title = title.chars().map(unbroken).collect::<String>();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("\"{}\"", capped(&title, TOLD_TITLE, |c| c))
 }
 
 // system to run the current active script

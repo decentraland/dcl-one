@@ -19,6 +19,16 @@ pub fn one_line(c: char) -> char {
     }
 }
 
+/// A character as it stands on one line and in its place in it: one that would break the line
+/// or reorder it is a space.
+pub fn unbroken(c: char) -> char {
+    if is_escaped_format_char(c) {
+        ' '
+    } else {
+        c
+    }
+}
+
 /// `text` at most `max` characters long, each as `on_one_line` makes it, ending in an ellipsis
 /// when cut. What a peer sends is bounded with it, before any of it is laid out.
 pub fn capped(text: &str, max: usize, on_one_line: impl Fn(char) -> char) -> String {
@@ -43,6 +53,9 @@ mod tests {
         // characters, not bytes
         assert_eq!(capped("名前😀名前", 3, one_line), "名前😀…");
         assert_eq!(capped("one\ntwo\r\nthree", 100, one_line), "one two  three");
+        // the stricter rule takes out what would turn the line round too
+        assert_eq!(capped("a\u{2028}b\u{202E}c", 100, unbroken), "a b c");
+        assert_eq!(capped("a\u{202E}c", 100, one_line), "a\u{202E}c");
         let long = capped(&"😀\n".repeat(5000), 100, one_line);
         assert_eq!(long.chars().count(), 100);
         assert!(!long.contains('\n'));

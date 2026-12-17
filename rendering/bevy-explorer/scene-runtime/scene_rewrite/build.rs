@@ -135,10 +135,8 @@ fn said(
         .filter(|_| !field.proto3_optional())
         .map(|at| message.oneof_decl[at as usize].name());
     // proto3 packs a list of numbers unless told not to
-    let packed = !matches!(
-        field.r#type(),
-        Type::Message | Type::String | Type::Bytes | Type::Group
-    ) && field.options.as_ref().and_then(|options| options.packed) != Some(false);
+    let packed =
+        kind.packs() && field.options.as_ref().and_then(|options| options.packed) != Some(false);
     let (union, how) = match (field.label(), union) {
         (Label::Repeated, _) if packed => (None, How::Packed),
         (Label::Repeated, _) => (None, How::Repeated),

@@ -521,27 +521,30 @@ fn shape_of(codecs: &[Vec<Field>]) -> Result<String, String> {
         let mut said = Vec::new();
         for field in fields {
             let kind = match &field.kind {
-                Kind::Scalar(method)
-                    if field.how == How::Repeated
-                        && !matches!(method.as_str(), "string" | "bytes") =>
-                {
-                    return Err(format!(
-                        "field {} is a list of numbers, not packed",
-                        field.number
-                    ));
-                }
                 Kind::Scalar(method) => grammar::Kind::Scalar(method),
                 Kind::Message(at) => grammar::Kind::Message(*at),
             };
+            if field.how == How::Repeated && kind.packs() {
+                return Err(format!(
+                    "field {} is a list of numbers, not packed",
+                    field.number
+                ));
+            }
             let property = match &field.path[..] {
+                [member] => grammar::Property {
+                    union: None,
+                    member,
+                },
                 [union, member] => grammar::Property {
                     union: Some(union),
                     member,
                 },
-                _ => grammar::Property {
-                    union: None,
-                    member: field.path.last().map_or("", String::as_str),
-                },
+                _ => {
+                    return Err(format!(
+                        "field {} is not a property of the message or a member of its oneof",
+                        field.number
+                    ))
+                }
             };
             let field = grammar::Field {
                 number: field.number,
@@ -970,6 +973,10 @@ mod tests {
             (
                 "message.a !== void 0 && other.encode(message.a, writer.uint32(10).fork()).ldelim();",
                 "other is not a codec",
+            ),
+            (
+                "message.a.b.c !== 0 && writer.uint32(13).float(message.a.b.c);",
+                "is not a property of the message or a member of its oneof",
             ),
         ] {
             let said = shape(writes).unwrap_err();

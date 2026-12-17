@@ -135,9 +135,7 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
             (How::Present | How::Default, None) => property.member,
             (How::Repeated | How::Packed, None) => {
                 proto.set_label(Label::Repeated);
-                // the writer packs every list of numbers, and no other
-                let numbers = !matches!(proto.r#type(), Type::Message | Type::String | Type::Bytes);
-                if numbers != (how == How::Packed) {
+                if kind.packs() != (how == How::Packed) {
                     return None;
                 }
                 property.member

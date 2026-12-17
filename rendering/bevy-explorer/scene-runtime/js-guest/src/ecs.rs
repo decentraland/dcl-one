@@ -28,7 +28,7 @@ use rquickjs::{
 use crate::{
     component_bytes,
     decode::Decoder,
-    shape,
+    grammar, shape,
     store::{self, Key, Mix, Odd, Ordered, Raw},
 };
 
@@ -89,7 +89,7 @@ impl Sent {
     /// it. A name alone is not enough: the core would have to take the bundle's fields to be
     /// the engine's, and the bundle's own encoder writes such a component instead.
     pub(crate) fn of(kind: &str) -> Option<Self> {
-        let (name, writer) = match kind.split_once(':') {
+        let (name, writer) = match grammar::of_named(kind) {
             _ if kind == "transform" => (kind, Writer::Transform),
             Some((name, shape)) => (name, Writer::Message(shape::descriptor(shape)?)),
             None => return None,
