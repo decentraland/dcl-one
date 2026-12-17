@@ -265,7 +265,11 @@ describe('selecting', () => {
     const onToggle = vi.fn()
     const onOpen = vi.fn()
     render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={onOpen} onVisibleIndex={vi.fn()} selection={selectionOf({ picked: new Set(['r0']), active: true, onToggle })} />)
-    const tiles = screen.getAllByRole('button', { name: /^Select photo\b/ })
+    // The photo is a pointer shortcut while selecting: the checkbox is the one control assistive tech gets.
+    expect(screen.queryAllByRole('button', { name: /^Select photo\b/ })).toHaveLength(0)
+    const tiles = [...document.querySelectorAll<HTMLButtonElement>('button[aria-hidden="true"][aria-label^="Select photo"]')]
+    expect(tiles).toHaveLength(2)
+    expect(tiles[1]).toHaveAttribute('tabindex', '-1')
     fireEvent.error(tiles[1].querySelector('img') as HTMLImageElement)
     await userEvent.click(tiles[1])
     expect(onToggle).toHaveBeenCalledWith(photos[1])

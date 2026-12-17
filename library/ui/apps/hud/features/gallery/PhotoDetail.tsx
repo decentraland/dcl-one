@@ -82,10 +82,16 @@ export function PhotoDetail({
     track('open_photo')
   }, [])
 
+  // Each photo shown is read once, and read again when an earlier read failed, which is the toast's "try again".
+  const asked = useRef<string | null>(null)
   useEffect(() => {
-    if (meta === undefined) onLoadMeta(photo.id)
+    if (asked.current !== photo.id && meta == null) {
+      asked.current = photo.id
+      onLoadMeta(photo.id)
+      return
+    }
     // The service answered nothing for it: the panel shows what the reel holds, and says the rest failed.
-    else if (meta === null) reelToast(REEL_MESSAGES.infoFailed, 'error')
+    if (meta === null) reelToast(REEL_MESSAGES.infoFailed, 'error')
   }, [photo.id, meta, onLoadMeta])
 
   useWindowKeyDown(

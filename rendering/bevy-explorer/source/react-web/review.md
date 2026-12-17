@@ -134,6 +134,12 @@ storage-full card and public hint, the grid, the select bar, the loading and emp
 `?mock=1&mockphotos=<n>` sets the reel's size and `mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
 tier-1, in `library/ui/apps/hud/test`: `hosted/gallery.page.test.tsx`, `reelGrid.test.tsx`.
 
+Not yet baselined: photo mode (`features/photoMode/PhotoModeOverlay.tsx`: the frame, its close button,
+the Gallery, Shoot and Camera Controls row, the controls panel and the full-Gallery message in Shoot's
+place; `?mock=1&mockphotos=500` fills the Gallery and `mocknoname=1` with `previousLogin=1` gives the
+player no NAME). Its contract is tier-1, in `library/ui/apps/hud/test/hosted`: `photoModeOverlay.test.tsx`
+and `photoMode.test.tsx`.
+
 **Updating baselines** (only when the change is intentional):
 ```bash
 pnpm run test:visual:update      # regenerates the PNGs
@@ -706,10 +712,11 @@ owns the mode as a surface. Expectations:
 - **The overlay** replaces the chrome (no rail, minimap or chat): the frame at 0.87 of the tighter
   screen dimension in 16:9 on 60% black, 4px white corners 90px long and a 2px thirds grid at 20%
   white, the shared filled `CloseButton` top right, and under the frame `GALLERY [K]` and
-  `CAMERA CONTROLS` (40% black, `button/md`) either side of `design/ShootButton` (220x46, the
-  shortcut under the label). The controls are drawn at their reference size and scaled by
-  `--ui-scale` from the corner they hold to; the frame follows the window. Gallery, Shoot and Camera
-  Controls grow on hover and bounce on press (off under reduced motion). The camera controls panel is
+  `CAMERA CONTROLS` (the shared `Button`, `secondaryDark`, `md`) either side of `design/ShootButton`
+  (220x46, the shortcut under the label). The controls are drawn at their reference size and scaled
+  by `--ui-scale` from the corner they hold to; the frame follows the window. Shoot grows on hover
+  and springs back on release (off under reduced motion); a pointer press leaves no focus on any of
+  the three, so Space, the shoot key, never presses one again. The camera controls panel is
   the menu surface, 299 wide, 12px above its button: a `CAMERA CONTROLS` caption, then the rows,
   whose keys follow the bindings (scene movement actions included), outlined with the key in orange.
   A press outside closes it. Shoot is named `Shoot`, stays focusable and is `aria-disabled` while a
@@ -926,7 +933,8 @@ Expectations:
   answers with a limit, then the counts over the shared `ProgressBar` (240x10, named `Storage`, with
   `N of M photos` as its value text). At the limit a warning button named `Your Gallery is full`
   shows right of the bar; pressing it opens `design/GalleryFullCard` beside it (with a fade), and a
-  press anywhere else closes it. The card tells a player who holds a NAME, or a guest, to clear
+  press anywhere else, or Escape (a cancel layer), closes it and leaves the Gallery open. Opened from
+  the keyboard, the card takes the focus; a pointer press leaves none on the warning. The card tells a player who holds a NAME, or a guest, to clear
   space; anyone else is offered `GET A NAME` to unlock 500 more photos, which opens the NAMEs page.
   Until it is dismissed once on the device (`PREF.galleryPublicHintDismissed`), a hint centred on
   the band says to set photos public to show them in the Profile and Places; it is the shared inline

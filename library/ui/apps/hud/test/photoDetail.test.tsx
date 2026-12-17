@@ -235,9 +235,9 @@ describe('PhotoDetail', () => {
     expect(loadWearables).not.toHaveBeenCalled()
   })
 
-  it("says so when the photo's details or a person's wearables fail to load", async () => {
+  it("says so when a person's wearables fail to load", async () => {
     const loadWearables = vi.fn(async () => null)
-    const view = render(
+    render(
       <>
         <PhotoDetail {...viewer({ loadWearables })} />
         <ToastHost />
@@ -245,13 +245,25 @@ describe('PhotoDetail', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: "Show Alice's wearables" }))
     expect(await screen.findByText("Couldn't load the wearables. Please try again!")).toBeInTheDocument()
-    view.rerender(
+  })
+
+  it("says so when the photo's details fail, and reads them again when the photo is opened again", async () => {
+    const onLoadMeta = vi.fn()
+    const shown = (meta: GalleryPhotoMeta | null | undefined): React.JSX.Element => (
       <>
-        <PhotoDetail {...viewer({ loadWearables, meta: null })} />
+        <PhotoDetail {...viewer({ onLoadMeta, meta })} />
         <ToastHost />
       </>
     )
+    const view = render(shown(undefined))
+    expect(onLoadMeta).toHaveBeenCalledTimes(1)
+    view.rerender(shown(null))
     expect(await screen.findByText("Couldn't load this photo's details. Please try again!")).toBeInTheDocument()
+    expect(onLoadMeta).toHaveBeenCalledTimes(1)
+    view.unmount()
+    // Opened again with the failure remembered: it asks again.
+    render(shown(null))
+    expect(onLoadMeta).toHaveBeenCalledTimes(2)
   })
 
   it('a guest has no passport to open and no wearables to list', () => {

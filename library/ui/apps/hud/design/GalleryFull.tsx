@@ -16,10 +16,16 @@ export interface GalleryFullProps {
 const CLEAR_SPACE = 'Clear space from your Gallery to keep capturing moments.'
 
 /** The card beside the storage warning, its arrow pointing left at it. */
-export function GalleryFullCard({ nameExtra, onGetName, id, className }: GalleryFullProps & { id?: string; className?: string }): React.JSX.Element {
+export function GalleryFullCard({
+  nameExtra,
+  onGetName,
+  id,
+  className,
+  ref
+}: GalleryFullProps & { id?: string; className?: string; ref?: React.Ref<HTMLDivElement> }): React.JSX.Element {
   const offer = nameExtra != null
   return (
-    <div id={id} className={className ? `${styles.card} ${className}` : styles.card} role="note" aria-labelledby={id != null ? `${id}-title` : undefined}>
+    <div ref={ref} tabIndex={-1} id={id} className={className ? `${styles.card} ${className}` : styles.card} role="note" aria-labelledby={id != null ? `${id}-title` : undefined}>
       <img className={styles.art} src={galleryFullArt} alt="" width={228} height={140} />
       <div className={styles.content}>
         <p className={styles.cardTitle} id={id != null ? `${id}-title` : undefined}>

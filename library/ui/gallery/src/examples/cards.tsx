@@ -479,7 +479,6 @@ const videoLabels = {
   loading: 'Loading video'
 }
 
-
 function PickedPhotos() {
   const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set([1]))
   const toggle = (n: number, on: boolean): void =>
@@ -500,7 +499,12 @@ function PickedPhotos() {
           label="Open gallery photo"
           onOpen={() => undefined}
           menu={{ label: 'Photo options', onClick: () => undefined }}
-          pick={{ label: `Select photo ${n + 1}`, checked: picked.has(n), shown: picked.size > 0, onChange: (on) => toggle(n, on) }}
+          pick={{
+            label: `Select photo ${n + 1}`,
+            checked: picked.has(n),
+            shown: picked.size > 0,
+            onChange: (on) => toggle(n, on)
+          }}
         />
       ))}
     </div>

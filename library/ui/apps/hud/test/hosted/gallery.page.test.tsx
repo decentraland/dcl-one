@@ -169,6 +169,24 @@ describe('GalleryPage', () => {
     expect(screen.queryByRole('note', { name: 'Your Gallery is full' })).toBeNull()
   })
 
+  it('Escape closes the full card, not the Gallery; from the keyboard the card takes the focus', async () => {
+    renderPage(gallery(photos, { fetchPage: vi.fn(async (): Promise<ReelPage> => ({ ok: true, photos, total: 2, max: 2 })) }))
+    const mark = await screen.findByRole('button', { name: 'Your Gallery is full' })
+    mark.focus()
+    await userEvent.keyboard('{Enter}')
+    const card = screen.getByRole('note', { name: 'Your Gallery is full' })
+    expect(card).toHaveFocus()
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(screen.queryByRole('note', { name: 'Your Gallery is full' })).toBeNull()
+    expect(screen.getByText('Storage 2/2 photos taken')).toBeInTheDocument()
+    // A pointer press opens it with no focus left on the warning.
+    await userEvent.click(mark)
+    expect(screen.getByRole('note', { name: 'Your Gallery is full' })).not.toHaveFocus()
+    expect(mark).not.toHaveFocus()
+  })
+
   it('offers a player without a NAME the photos a NAME unlocks, and opens the NAMEs page', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     const unnamed = fakeProfileState({ data: { address: '0xme', name: 'Guest', hasClaimedName: false, isGuest: false } })
@@ -635,7 +653,7 @@ describe('selecting', () => {
     mountPage(gallery(photos))
     await startSelecting()
     await userEvent.click(boxes()[0])
-    await userEvent.click(screen.getAllByRole('button', { name: /^Select photo\b/ })[1])
+    await userEvent.click(document.querySelectorAll<HTMLButtonElement>('button[aria-hidden="true"][aria-label^="Select photo"]')[1])
     expect(screen.getByText('2 photos selected')).toBeInTheDocument()
     expect(screen.queryByRole('dialog', { name: 'Photo' })).toBeNull()
   })

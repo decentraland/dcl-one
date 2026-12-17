@@ -16,7 +16,7 @@
   cursor: pointer;
   transition:
     background-color var(--dur-fast) ease,
-    transform var(--dur-mid) cubic-bezier(0.34, 1.56, 0.64, 1); /* springs back past its size on release; no token */
+    transform var(--dur-mid) var(--ease-spring); /* springs back past its size on release */
 }
 .root:hover:not([aria-disabled='true']) {
   background: var(--dcl-action-primary-hover);
@@ -45,7 +45,7 @@
   text-transform: uppercase;
 }
 .shortcut {
-  font-size: 12px; /* body/xs-caps; no token */
+  font-size: var(--dcl-font-size-label-xs-caps);
   line-height: 1.5;
   letter-spacing: 0.5px;
   text-transform: uppercase;

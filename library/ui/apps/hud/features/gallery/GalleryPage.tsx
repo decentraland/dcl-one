@@ -1,11 +1,13 @@
 import { CloseButton, EmptyState, GeneralCamera, GeneralGallery, MaskIcon, MenusDelete, MenusDownload, ProgressBar, Spinner, Switch, Toast } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { track } from '@explorer-core/lib/analytics'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { ControlButton, GalleryFullCard, showConfirm } from '../../design'
 import warningIcon from '../../assets/startup/warning.png'
 import { useShopLinks } from '../shop/whereShopOpens'
+import { pressedWith, releasePointerFocus } from '../../lib/pressedWith'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
 import { usePhotoViewer, type PhotoViewerProps } from './usePhotoViewer'
@@ -33,7 +35,7 @@ const GALLERY_LAYOUT: ReelGridLayout = {
 }
 const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, tileWidth: 292, tileHeight: 219, paddingTop: 30, paddingBottom: 30, paddingLeft: 30 }
 
-/** The photos a NAME adds to the Gallery, offered to a player who has none when it is full. */
+/** No photo picked. */
 const NONE: ReadonlySet<string> = new Set()
 
 export function GalleryPage({
@@ -202,8 +204,8 @@ export function GalleryPage({
       current: () => onScreen.current && openedRef.current === at
     })
     if (openedRef.current !== at) return
-    // The photos that stayed come back selected. Selecting ends once everything is gone, unless
-    // something else was picked meanwhile; a Cancel pressed during the batch stays cancelled.
+    // The photos that stayed come back selected, also after a Cancel pressed during the batch. Selecting
+    // ends once everything is gone, unless something else was picked meanwhile.
     setPicked((cur) => {
       if (failed.length > 0) return new Set([...(cur ?? []), ...failed.map((p) => p.id)])
       return cur == null || cur.size === 0 ? null : cur
@@ -307,7 +309,7 @@ export function GalleryPage({
             <ControlButton size="lg" variant="ghost" aria-pressed={undefined} aria-label="Download selected photos" disabled={busy} onClick={() => void downloadChosen()}>
               <MenusDownload size={20} aria-hidden="true" />
             </ControlButton>
-            <ControlButton size="lg" variant="ghost" aria-pressed={undefined} aria-label="Delete selected photos" disabled={busy} onClick={() => void deleteChosen()}>
+            <ControlButton size="lg" variant="ghost" aria-pressed={undefined} aria-label="Delete selected photos" disabled={busy || busyPublic} onClick={() => void deleteChosen()}>
               <MenusDelete size={20} aria-hidden="true" />
             </ControlButton>
           </div>
@@ -427,14 +429,25 @@ function GalleryFullNotice({
 }): React.JSX.Element {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
+  const card = useRef<HTMLDivElement>(null)
+  // Opened from the keyboard, the card takes the focus so it is read; from the pointer, nothing keeps it.
+  const [focusCard, setFocusCard] = useState(false)
   useEffect(() => {
     if (!open) return
     const away = (event: PointerEvent): void => {
       if (!root.current?.contains(event.target as Node)) onOpenChange(false)
     }
     document.addEventListener('pointerdown', away, true)
-    return () => document.removeEventListener('pointerdown', away, true)
+    // Escape closes the card, not the Gallery under it.
+    const unregister = registerCancelLayer(() => onOpenChange(false))
+    return () => {
+      document.removeEventListener('pointerdown', away, true)
+      unregister()
+    }
   }, [open, onOpenChange])
+  useEffect(() => {
+    if (open && focusCard) card.current?.focus()
+  }, [open, focusCard])
   return (
     <div ref={root} className={styles.full}>
       <ControlButton
@@ -445,11 +458,15 @@ function GalleryFullNotice({
         aria-pressed={undefined}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        onClick={() => onOpenChange(!open)}
+        onClick={(event) => {
+          setFocusCard(pressedWith(event) === 'keyboard')
+          releasePointerFocus(event)
+          onOpenChange(!open)
+        }}
       >
         <MaskIcon src={warningIcon} size={20} />
       </ControlButton>
-      {open && <GalleryFullCard id={id} className={styles.fullCard} nameExtra={nameExtra} onGetName={onGetName} />}
+      {open && <GalleryFullCard ref={card} id={id} className={styles.fullCard} nameExtra={nameExtra} onGetName={onGetName} />}
     </div>
   )
 }

@@ -721,7 +721,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     phase: 'idle',
     // the reel as the Gallery reads it, so `mockphotos=500` fills the camera too
     storageCurrent: mockGallery.length,
-    storageMax: 500,
+    storageMax: mockReelMax,
     storageLoaded: true,
     event: 'none',
     eventSeq: 0,
@@ -2145,7 +2145,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'deleteGalleryPhoto') {
       const i = mockGallery.findIndex((p) => p.id === msg.id)
       const refused = mockReelFlaky() && Number(/^g(\d+)$/.exec(msg.id)?.[1]) % 5 === 0
-      if (i >= 0 && !refused) mockGallery.splice(i, 1)
+      if (i >= 0 && !refused) {
+        mockGallery.splice(i, 1)
+        // The camera counts the same reel.
+        mockPhotoMode = { ...mockPhotoMode, storageCurrent: mockGallery.length }
+      }
       reply({ kind: 'galleryWrite', requestId: msg.requestId, ok: i >= 0 && !refused, current: mockGallery.length, max: mockReelMax })
       return
     }

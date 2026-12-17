@@ -168,9 +168,8 @@
   }
 
   /* The trigger keeps the default tile's 32px square, 10px in from the photo's corner, on Figma's button-icon fill
-     (Squared Dark: 40% black, 60% under the pointer). */
+     (Squared Dark: the base 40% black, 60% under the pointer). */
   .root[data-appearance='hud'] .menu {
-    background: var(--dcl-transparencies-black-40);
     transition: background-color 100ms linear;
   }
 
@@ -184,10 +183,6 @@
   .root[data-appearance='hud'] button.open:focus-visible::after {
     outline: 2px solid var(--dcl-neutrals-snow);
     outline-offset: -5px;
-  }
-
-  .root[data-appearance='hud'] .menu:hover {
-    background: var(--dcl-transparencies-black-60);
   }
 
   .root[data-appearance='hud'] .menu:active {

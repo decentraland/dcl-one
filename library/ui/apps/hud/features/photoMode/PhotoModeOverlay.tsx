@@ -12,8 +12,9 @@ import type { ActionWire } from '@explorer-core/engine/protocol'
 import type { PhotoModeState } from '../session/useEngineSession'
 import { normalizedFrameSize } from '@explorer-core/features/photoMode/frame'
 import { useShopLinks } from '../shop/whereShopOpens'
+import { releasePointerFocus } from '../../lib/pressedWith'
 import styles from './PhotoModeOverlay.module.css'
-import { CloseButton, GeneralGallery, GeneralKeyboard } from '@dcl/one-ui'
+import { Button, CloseButton, GeneralGallery, GeneralKeyboard } from '@dcl/one-ui'
 
 const SPLASH_MS = 500
 const PAUSE_MS = 100
@@ -164,14 +165,23 @@ export function PhotoModeOverlay({ photoMode, onOpenGallery, nameExtra }: Props)
 
           <div className={styles.row} style={{ left: frameRect.left, width: frameRect.width, top: bottom }}>
             <div className={`${styles.slot} ${styles.start}`}>
-              <button type="button" className={styles.cta} aria-label="Gallery" onClick={openGallery}>
-                <span ref={galleryIcon} className={styles.ctaIcon}>
-                  <GeneralGallery size={20} aria-hidden="true" />
-                </span>
-                <span className={styles.ctaLabel}>
-                  Gallery <span className={styles.key}>[{key(snap, 'Gallery', 'K')}]</span>
-                </span>
-              </button>
+              <Button
+                variant="secondaryDark"
+                size="md"
+                aria-label="Gallery"
+                startIcon={
+                  // The taken photo flies into this icon.
+                  <span ref={galleryIcon} className={styles.ctaIcon}>
+                    <GeneralGallery size={20} aria-hidden="true" />
+                  </span>
+                }
+                onClick={(event) => {
+                  releasePointerFocus(event)
+                  openGallery()
+                }}
+              >
+                Gallery [{key(snap, 'Gallery', 'K')}]
+              </Button>
             </div>
             <div className={`${styles.slot} ${styles.center}`}>
               {storageFull ? (
@@ -206,12 +216,19 @@ export function PhotoModeOverlay({ photoMode, onOpenGallery, nameExtra }: Props)
                   </ul>
                 </div>
               )}
-              <button type="button" className={styles.cta} aria-expanded={controlsOpen} onClick={() => setControlsOpen((open) => !open)}>
-                <span className={styles.ctaIcon}>
-                  <GeneralKeyboard size={20} aria-hidden="true" />
-                </span>
-                <span className={styles.ctaLabel}>Camera Controls</span>
-              </button>
+              <Button
+                variant="secondaryDark"
+                size="md"
+                aria-expanded={controlsOpen}
+                startIcon={<GeneralKeyboard size={20} aria-hidden="true" />}
+                onClick={(event) => {
+                  // A click keeps no focus: Space, the shoot key, would press it again.
+                  releasePointerFocus(event)
+                  setControlsOpen((open) => !open)
+                }}
+              >
+                Camera Controls
+              </Button>
             </div>
           </div>
         </div>

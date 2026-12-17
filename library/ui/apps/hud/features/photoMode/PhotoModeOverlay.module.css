@@ -113,52 +113,9 @@
   transform-origin: right center;
 }
 
-/* Figma GalleryCTA, secondary-dark: Black 40, radius/md, 16px padding, a 20px icon and the label in button/md */
-.cta {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-8);
-  box-sizing: border-box;
-  height: 46px;
-  padding: 0 var(--dcl-space-16);
-  border: 0;
-  border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-40);
-  color: var(--dcl-text-primary);
-  font-family: inherit;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) ease,
-    transform var(--dur-mid) cubic-bezier(0.34, 1.56, 0.64, 1); /* springs back past its size on release; no token */
-}
-.cta:hover {
-  background: var(--dcl-transparencies-black-60);
-  transform: scale(1.04);
-}
-.cta:active {
-  background: var(--black-80);
-  transform: scale(0.94);
-}
-.cta[aria-expanded='true'] {
-  background: var(--dcl-transparencies-black-60);
-}
-.cta:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
-}
+/* The Gallery button's icon, which a taken photo flies into */
 .ctaIcon {
   display: inline-flex;
-}
-.ctaLabel {
-  font-size: var(--dcl-font-size-button-md);
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.key {
-  color: var(--dcl-text-secondary);
 }
 
 /* Figma gallery-full-message, in Shoot's place: at most 680px, never wider than the frame allows */
@@ -247,13 +204,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cta {
-    transition: none;
-  }
-  .cta:hover,
-  .cta:active {
-    transform: none;
-  }
   .panel {
     animation: none;
   }

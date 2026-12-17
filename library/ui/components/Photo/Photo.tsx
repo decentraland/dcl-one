@@ -31,7 +31,8 @@ export type PhotoProps = {
   /**
    * A checkbox in the top-left corner that picks the photo for a selection (Figma photo-entry, context gallery). With
    * `shown` (select mode) it is always drawn; otherwise it shows with the hover outline, as the menu trigger does. A
-   * picked photo is dimmed and keeps its outline.
+   * picked photo is dimmed and keeps its outline. While `shown`, the photo itself leaves the tab order and the
+   * accessibility tree: pressing it with a pointer still reaches `onOpen`, and the checkbox is the control.
    */
   pick?: {
     label: string
@@ -118,6 +119,9 @@ function PhotoContent({
             className={styles.open}
             aria-label={accessibleName}
             disabled={!src || (waitForImage && !ready)}
+            // While picking, the photo is a pointer shortcut to its checkbox, which is the control assistive tech gets.
+            tabIndex={pick?.shown ? -1 : undefined}
+            aria-hidden={pick?.shown ? true : undefined}
             onClick={onOpen}
           >
             {image}
