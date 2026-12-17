@@ -6305,6 +6305,18 @@ retained. The existing retired-scene table supplies mappings during its configur
 retention period; a live world scene whose deployment is positively absent is
 removed during maintenance. Authority errors remain undecided.
 
+Voice expiry inserts `social.voice_room_cleanup` in the same statement that
+removes the expired rows. The key is `(community, room_id)`. A due index
+orders each kind by `due_at` then room ID. A bounded page claimed with
+`SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
+The media worker holds at most four cleanup transactions concurrently.
+Each deletes the matching revision and commits after the bounded provider
+call. Rollback restores the retry. For a reusable name, the community row
+lock conflicts with the foreign-key check on a new admission. A fresh check
+for existing users retires obsolete cleanup without deleting the new room.
+Community joins may wait for the five-second provider deadline. Unconfigured
+workers leave queue entries for a configured successor.
+
 Access edits commit a unique revision and database-clock cutoff to
 `social.world_access_rechecks` in the same transaction. Community closures persist
 retry intent before their advisory wakeups: Worlds reads the allow-list worlds
