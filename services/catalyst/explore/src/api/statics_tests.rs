@@ -1331,14 +1331,18 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
             serde_json::from_value::<map::tiles::Tile>(t).unwrap(),
         )
     };
-    node.map.set(map::Grid::from_tiles(
+    node.map.set(map::Grid::from_tiles_with_estates(
         [
             tile(-3, 7, None, Some("Corner")),
-            tile(5, 5, Some("42"), Some("Estate Town")),
+            tile(5, 5, Some("42"), Some("Parcel label")),
             tile(5, 6, Some("42"), None),
         ]
         .into_iter()
         .collect(),
+        map::build::EstateDocuments {
+            names: [("42".into(), "Estate Town".into())].into(),
+            descriptions: [("42".into(), "Town square".into())].into(),
+        },
         1,
         now(),
     ));
@@ -1398,10 +1402,9 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
         &[],
     )
     .await;
-    assert_eq!(
-        serde_json::from_slice::<Value>(&body).unwrap()["nft"]["name"],
-        "Estate Town"
-    );
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["nft"]["name"], "Estate Town");
+    assert_eq!(v["nft"]["description"], "Town square");
 
     sqlx::query(
         "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
