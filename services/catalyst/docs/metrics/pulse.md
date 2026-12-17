@@ -127,10 +127,13 @@ is decoded, and so counted, when it is replayed; one dropped while held is never
 `player_state_delta_batch`, `player_state_delta_batch_baseline`, `application_join_result`,
 `application_peer_joined`, `application_peer_left`, `application_data`, `application_send_failed`
 and `scene_content_key`. ENet takes a message when it queues it to a connected peer and does not
-refuse it; WebTransport takes it when its thread accepts it. A message to a peer that is gone, or
-that ENet refused, is not counted here (a refusal is a `rejected` send failure). This is the rule of
-`pulse_transport_sent_packets_total`, and it holds for the player and the application paths alike. A
-batch is one message.
+refuse it, the point at which `pulse_transport_sent_packets_total` counts the packet; a message to a
+peer that is not connected, or that ENet refused, is not counted here (a refusal is a `rejected`
+send failure). WebTransport takes a message when it is queued to the WebTransport thread, before that
+thread sends it, while `pulse_transport_sent_packets_total` counts the packet when its datagram is
+sent or its stream write completes. So a message to a peer whose session ended before the thread
+reached it counts here and also as an `unknown_peer` send failure. These rules hold for the player
+and the application paths alike. A batch is one message.
 
 `pulse_deltas_sent_total{tier}` counts the player state deltas sent, for each area-of-interest tier
 (`0`, `1`, `2`), whether sent alone or inside a batch, including deltas answering a resync. A delta
