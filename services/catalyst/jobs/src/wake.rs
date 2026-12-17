@@ -150,7 +150,7 @@ impl Jobs {
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        let observer = self.wake_observer(topic, recovery, refresh);
+        let observer = self.wake_observer(topic, recovery, refresh, None);
         let cancel = self.root_token();
         self.observe(topic, async move {
             tokio::select! {
@@ -168,7 +168,11 @@ impl Jobs {
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.observe(topic, self.wake_observer(topic, recovery, refresh));
+        let report = self.reader_report(topic);
+        self.observe(
+            topic,
+            self.wake_observer(topic, recovery, refresh, Some(report)),
+        );
     }
 
     fn wake_observer<F, Fut>(
@@ -176,6 +180,7 @@ impl Jobs {
         topic: &'static str,
         recovery: Duration,
         mut refresh: F,
+        report: Option<crate::shared_cache::ReaderLifetime>,
     ) -> impl Future<Output = ()> + Send + 'static + use<F, Fut>
     where
         F: FnMut() -> Fut + Send + 'static,
@@ -187,10 +192,14 @@ impl Jobs {
             while !cancel.is_cancelled() {
                 // Every signal received through the start of this read is covered.
                 let _ = signal.notified().now_or_never();
-                match crate::catch_panic(async { refresh().await }).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(topic, %error, "wake observer failed"),
-                    Err(error) => tracing::error!(topic, %error, "wake observer panicked"),
+                if let Some(report) = &report {
+                    report.run(async { refresh().await.map(|()| None) }).await;
+                } else {
+                    match crate::catch_panic(async { refresh().await }).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::warn!(topic, %error, "wake observer failed"),
+                        Err(error) => tracing::error!(topic, %error, "wake observer panicked"),
+                    }
                 }
                 if !wait(&cancel, recovery, Some(&signal), Duration::from_secs(1)).await {
                     return;
@@ -596,6 +605,31 @@ mod tests {
         assert!(aborted.is_empty());
         assert_eq!(events.recv().await, Some("finish"));
         assert_eq!(events.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn draining_observer_reports_failure_and_recovery() {
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        let mut fail = true;
+        jobs.on_wake_draining("policy", Duration::from_secs(30), move || {
+            tx.send(()).unwrap();
+            std::future::ready(if std::mem::take(&mut fail) {
+                Err(anyhow::anyhow!("policy unavailable"))
+            } else {
+                Ok(())
+            })
+        });
+        passes.recv().await.unwrap();
+        let first = &jobs.cache_reports()[0];
+        assert_eq!(first.name, "policy");
+        assert_eq!(first.last_error.as_deref(), Some("policy unavailable"));
+        assert_eq!(first.passes, 1);
+        passes.recv().await.unwrap();
+        let next = &jobs.cache_reports()[0];
+        assert!(next.last_error.is_none());
+        assert_eq!(next.passes, 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

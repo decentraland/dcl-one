@@ -71,13 +71,14 @@ impl Enforcement {
         }
     }
 
-    pub async fn ban_sweep_once(&self) {
+    pub async fn check_connected_bans(&self) -> anyhow::Result<()> {
         let addrs = self.registry.wallets();
         if addrs.is_empty() {
-            return;
+            return Ok(());
         }
         let checker = Arc::clone(&self.ban_checker);
-        let banned = futures::stream::iter(checker.candidates(addrs).await)
+        let (candidates, status) = checker.candidates(addrs).await;
+        let banned = futures::stream::iter(candidates)
             .map(|addr| {
                 let checker = Arc::clone(&checker);
                 async move { checker.is_banned(&addr).await.then_some(addr) }
@@ -89,6 +90,7 @@ impl Enforcement {
             tracing::info!(addr = %addr, "evicting banned peer from comms");
             self.kick_peer(&addr, "banned");
         }
+        status
     }
 
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
@@ -96,10 +98,7 @@ impl Enforcement {
         let period = Duration::from_millis(self.cfg.ban_sweep_interval_ms.max(1));
         jobs.on_wake_draining(crate::interfaces::CONNECTED_BANS, period, move || {
             let this = this.clone();
-            async move {
-                this.ban_sweep_once().await;
-                Ok(())
-            }
+            async move { this.check_connected_bans().await }
         });
     }
 

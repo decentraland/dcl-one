@@ -396,6 +396,12 @@ mod tests {
             assert!(registered("archipelago-feed"));
             assert!(registered("archipelago-metrics"));
             assert!(!registered("archipelago-ban-sweep"));
+            assert_eq!(
+                jobs.cache_reports()
+                    .iter()
+                    .any(|r| r.name == crate::interfaces::CONNECTED_BANS),
+                primary
+            );
             assert!(!registered("archipelago-login-credits"));
 
             state.logins.credit("wallet", "challenge");
@@ -422,7 +428,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn primary_sweeps_connected_wallets_across_terms_with_social_writes_off() {
+    async fn primary_checks_connected_wallets_across_terms_with_social_writes_off() {
         use super::test_support::{comms_state, lazy_pool};
         use crate::gatekeeper::admission::cluster::ConnectorTerm;
         use crate::gatekeeper::moderation::test_support::StubBanStatus;
@@ -447,7 +453,7 @@ mod tests {
             assert!(!link.was_kicked());
             tokio::time::timeout(Duration::from_secs(2), link.cancelled())
                 .await
-                .expect("sweep left the banned socket open");
+                .expect("ban check left the banned socket open");
             assert!(link.was_kicked());
             state
                 .registry

@@ -64,9 +64,9 @@ impl Bans {
     }
 }
 
-fn config(ban_sweep_interval_secs: u64) -> Settings {
+fn config(recovery_secs: u64) -> Settings {
     let mut settings = archipelago::settings();
-    settings.cluster.ban_sweep_interval_ms = ban_sweep_interval_secs * 1000;
+    settings.cluster.ban_sweep_interval_ms = recovery_secs * 1000;
     settings
 }
 
@@ -229,7 +229,7 @@ async fn send_heartbeat(ws: &mut WsStream) {
 }
 
 #[tokio::test]
-async fn mid_session_ban_sweep_kicks_and_closes_socket() {
+async fn mid_session_ban_kicks_and_closes_socket() {
     let Some(scratch) = scratch_database().await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
@@ -247,7 +247,7 @@ async fn mid_session_ban_sweep_kicks_and_closes_socket() {
     wait_for_peer(&state, &addr).await;
 
     bans.ban(&addr).await;
-    state.enforcement.ban_sweep_once().await;
+    state.enforcement.check_connected_bans().await.unwrap();
 
     match recv_msg(&mut ws, Duration::from_secs(3)).await {
         Some(server_packet::Message::Kicked(k)) => {
@@ -420,7 +420,7 @@ async fn changing_the_recorded_device_evicts_an_idle_session() {
 }
 
 #[tokio::test]
-async fn the_sweep_kicks_every_session_of_the_banned_wallet_and_drops_it() {
+async fn the_ban_check_kicks_every_session_of_the_banned_wallet_and_drops_it() {
     let Some(scratch) = scratch_database().await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
@@ -443,7 +443,7 @@ async fn the_sweep_kicks_every_session_of_the_banned_wallet_and_drops_it() {
     peers.set_island(wallet, "island-test");
 
     bans.ban(wallet).await;
-    peers.ban_sweep_once().await;
+    peers.check_connected_bans().await.unwrap();
 
     assert!(
         matches!(desktop_events.try_recv(), Ok(SocketEvent::Kicked)),
@@ -452,13 +452,13 @@ async fn the_sweep_kicks_every_session_of_the_banned_wallet_and_drops_it() {
     assert!(matches!(mobile_events.try_recv(), Ok(SocketEvent::Kicked)));
     assert!(
         peers.island_of(wallet).is_none(),
-        "the sweep removes the banned peer"
+        "the ban check removes the banned peer"
     );
 
     peers.set_island(wallet, "island-test");
     assert!(
         peers.island_of(wallet).is_some(),
-        "a later heartbeat re-admits the wallet; the ban gate is the sweep and the handshake, \
+        "a later heartbeat re-admits the wallet; the ban gate is the ban check and the handshake, \
          not a local kicked set"
     );
     scratch.teardown().await;
@@ -749,7 +749,7 @@ async fn remove_participant_calls_livekit_room_service() {
 }
 
 #[tokio::test]
-async fn the_sweep_evicts_the_livekit_participant_of_a_wallet_that_never_heartbeat() {
+async fn the_ban_check_evicts_the_livekit_participant_of_a_wallet_that_never_heartbeat() {
     let Some(scratch) = scratch_database().await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
