@@ -172,7 +172,7 @@ MV-1 to MV-4 (Cast routes, watcher token, the `apps/sites` streamer and watcher,
 Toolkit's base URLs) are done; see the Cast table and the client notes above.
 
 5. **MV-5: Presenter service.** P1 for slides, M–L. Upstream: `decentraland/cast-presenter-server` @
-   `cae7861`. Served for PDF and PPTX at `POST <node>/cast-presenter-service/presentations`, the path the Admin
+   `96178887`. Served for PDF and PPTX at `POST <node>/cast-presenter-service/presentations`, the path the Admin
    Toolkit calls (`C/comms/src/cast_presenter/`; the gateway admits a 101 MiB body there). The bot's
    LiveKit connection is a `cast-bot` process per session (`C/cast-bot`, the Explorer's LiveKit SDK
    rev; [ADR](../../../../../../docs/adr/2026-11-17-cast-presenter-bot-process.md)) at `CAST_BOT_BIN`.
@@ -225,6 +225,9 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
      `presenterIdentity` pattern nor the Unity Explorer's 128-character limit, and that client draws
      the slide without the camera.
    Media contract (`cast-presenter-server` at `96178887`):
+   - See [state construction](https://github.com/decentraland/cast-presenter-server/blob/961788876ce018e0b04e46531b1590f55168c179/src/logic/presentation-manager/component.ts#L1005-L1048)
+     for `videoErrorCode`, `videoErrorReason`, `videoPositionMs` and `videoPositionAt`.
+     ONE retains its existing JSON order and gates the picture and presenter on a public picture URL.
    - PresentationML rendering resolves slide order, images, text and embedded clips locally.
      Complex PowerPoint layouts can differ. A corrupt ZIP still fails rendering.
    - Embedded clips use `presentation-video` and `presentation-audio`. Clients play supported

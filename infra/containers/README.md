@@ -184,7 +184,13 @@ are external. Explorer images: pipeline.
   commit `a545de4` pins (the archive's tag, `webrtc-a545de4-prefixed-2`). `cast-bot` itself is
   built from this tree, so it can be relinked against a modified libwebrtc.
 - Cast media uses the image's `CAST_FFMPEG_BIN` and `CAST_FFPROBE_BIN` for
-  clips embedded in PPTX. The bot needs writable temporary storage for one
+  clips embedded in PPTX. The headless FFmpeg executables come from the
+  locked nixpkgs input. They provide container probing and local audio and
+  video decoding in a separate process. The statically linked WebRTC codecs
+  do not provide these executables. The standalone FFmpeg 9.0.2 bin closure
+  measured 218 MiB on arm64 Darwin with `nix path-info -Sh`. Shared runtime
+  dependencies and platform differences affect the Linux image size.
+  The bot needs writable temporary storage for one
   anonymous clip per playing session (up to 100 MiB each). Allow room for the
   decoder and its audio and video tracks when setting `MAX_CONCURRENT_PRESENTATIONS`.
   The presenter renders slides on demand. Complex Office effects can differ.
@@ -193,7 +199,7 @@ are external. Explorer images: pipeline.
 - The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
   a single forward byte range for a public video active in a presentation.
   An operator can authorize additional public file IDs with the comma-separated
-  `DRIVE_VIDEO_ALLOWED_FILE_IDS`. Leave this empty to require active playback.
+  `DRIVE_VIDEO_ALLOWED_FILE_IDS` or its `_FILE` setting. Leave this empty to require active playback.
   `DRIVE_VIDEO_CORS_ORIGIN` optionally restricts browser reads to one origin.
   Preserve Range and Content-Range through the edge and bypass shared caches.
 - Cast client composition: `CAST_PRESENTER_PUBLIC_URL=https://cast-presenter-service.<base domain>`

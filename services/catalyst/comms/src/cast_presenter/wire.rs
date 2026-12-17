@@ -1,6 +1,6 @@
 //! What clients parse: the data-channel packet, the bot's participant
 //! metadata and the state broadcasts, as upstream cast-presenter-server
-//! (`decentraland/cast-presenter-server` @ cae78612) writes them.
+//! (`decentraland/cast-presenter-server` @ 96178887) writes them.
 //!
 //! - Packet (`src/adapters/livekit-publisher/comms.ts:1-86`): every message is
 //!   UTF-8 JSON on the `presentation` topic, framed `[3][topic length, u16
@@ -10,19 +10,15 @@
 //!   message on another topic, is dropped.
 //! - Presenters (`comms.ts:35-48`): the room metadata's `presenters` array,
 //!   non-empty strings lowercased; the bot obeys only those identities
-//!   (`component.ts:83-107`), compared lowercased.
-//! - Bot metadata (`component.ts:62` and `208-211`): `{"role":"presentation",
-//!   "presentationId":<id>}` on connect, then that object followed by the
-//!   state's fields after every broadcast.
-//! - State (`src/logic/presentation-manager/component.ts:1432-1448`): `id`,
-//!   `fileName`, `slideCount`, `currentSlide`, `fileType`, `slideVideos`,
-//!   `videoState`, `overlay`, in that order; broadcast as
-//!   `{"type":"presentation:state", ...state}` (`component.ts:320-335`), and
-//!   `{"type":"presentation:stopped","id":<id>}` on stop
-//!   (`component.ts:1405`). Numbers print as `JSON.stringify` prints them.
-//! - Client composition (`component.ts:1450-1476`): after `overlay`, `slide`,
-//!   `presenterIdentity`, and `playingVideoIndex`, `videoPositionMs` and
-//!   `videoPositionAt`. Only clients playing external media need a position anchor.
+//!   after normalizing case.
+//! - Metadata carries the presentation role and ID. See
+//!   `src/logic/presentation-manager/component.ts:265-276` for state updates.
+//! - State and stop packets follow `component.ts:265-276,982,1005-1048`.
+//!   `types.ts:41-59` defines the optional error fields and the position in
+//!   milliseconds with its server timestamp. The local wire order preserves
+//!   `slideVideos` before `videoState`. Upstream adds it with the other v2
+//!   fields. The picture and presenter depend on the public picture host here.
+//!   Numbers print as `JSON.stringify` prints them.
 
 use prost::Message;
 use serde::Serialize;

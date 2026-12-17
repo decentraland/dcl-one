@@ -1,6 +1,6 @@
 //! The presenter's wire contract, checks and session behavior, against a
 //! fake bot. Upstream references are `decentraland/cast-presenter-server`
-//! @ cae78612.
+//! @ 96178887.
 
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -496,7 +496,7 @@ fn sample_state() -> PresentationState {
 
 #[test]
 fn the_state_broadcast_and_bot_metadata_include_video_sources_without_slide_pictures() {
-    // component.ts:320-335, 1432-1448; livekit-publisher/component.ts:62, 208-211.
+    // presentation-manager/component.ts:265-276, 1005-1048.
     let state = sample_state();
     assert_eq!(
         state_message(&state),
@@ -1010,7 +1010,7 @@ async fn a_composing_session_serves_each_slide_it_names() {
     let intruder = |s: &Value| s["presenterIdentity"] == "0xSomeoneElse";
     assert!(!states(&bot).iter().any(intruder));
     let sent = bot.sent.lock().clone();
-    // On the wire the fields follow `overlay` (component.ts:1450-1476).
+    // On the wire the fields follow `overlay` (component.ts:1022-1048).
     let Some(Sent::Metadata(last)) = sent.last() else {
         panic!("{sent:?}")
     };
