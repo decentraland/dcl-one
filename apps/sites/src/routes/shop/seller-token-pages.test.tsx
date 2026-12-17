@@ -3,7 +3,7 @@ import "@/features/shop/test-setup";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
@@ -21,9 +21,12 @@ let relayOk = true;
 /** What the relay answers while `relayOk` is off: it sent nothing, unless a test says otherwise. */
 let refusal: () => Response | Promise<Response>;
 let relayed: Hex[] = [];
+/** Whether the Marketplace may already move the collection's items. */
+let approved = true;
 
 beforeEach(() => {
   relayOk = true;
+  approved = true;
   refusal = () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_disabled", not_sent: true }), { status: 503 });
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -36,7 +39,7 @@ beforeEach(() => {
   restoreChain = fakeChain({
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? true : 0n) },
+      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
   });
@@ -55,8 +58,15 @@ describe("List a token for sale: a resale, MANA only", () => {
   // The token's page is under the dialog, with alerts and retries of its own.
   const dialog = () => within(screen.getByTestId("shop-sell"));
   const price = async (typed: string) => fireEvent.change(await screen.findByRole("textbox", { name: "Price" }), { target: { value: typed } });
+  /** Sets the price and confirms it on the next step. */
+  const sell = async (typed: string) => {
+    await price(typed);
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: /^(Sell for .* MANA|Put up for sale)$/ }));
+  };
   const boots = (wallet: ReturnType<typeof fakeWallet>) => nfts(nftRow({ tokenId: "105313", itemId: "8", name: "Cyber Boots", owner: wallet.address }));
   const publish = (posted: unknown[] = []): FakeRoute => ({ method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "list-1", contract: MARKET } } }) });
+  const signatures = (wallet: ReturnType<typeof fakeWallet>) => wallet.signed.map((data) => (data as { primaryType: string }).primaryType);
 
   it("signs a MANA public_nft_order for the owner, over the token's page, and never sets or shows a credit price", async () => {
     const wallet = fakeWallet();
@@ -70,11 +80,18 @@ describe("List a token for sale: a resale, MANA only", () => {
       await price(typed);
       expect(dialog().getByRole("textbox", { name: "Price" })).toHaveValue(typed);
       expect(dialog().getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
-      expect(dialog().getByRole("button", { name: "Put up for sale" })).toBeDisabled();
+      expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
     }
     await price("7.25");
-    // The button says what will be signed.
-    fireEvent.click(dialog().getByRole("button", { name: "Sell for 7.25 MANA" }));
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    const confirm = await screen.findByTestId("shop-sell-confirm");
+    expect(within(confirm).getByTestId("shop-sell-price")).toHaveTextContent("7.25 MANA");
+    expect(confirm).toHaveTextContent("Anyone can buy it at this price, so check it before you go on.");
+    // Back keeps what was typed, and nothing was signed yet.
+    fireEvent.click(within(confirm).getByRole("button", { name: "Back" }));
+    expect(dialog().getByRole("textbox", { name: "Price" })).toHaveValue("7.25");
+    expect(wallet.signed).toHaveLength(0);
+    await sell("7.25");
     const done = await screen.findByTestId("shop-sell-done");
     expect(done).toHaveTextContent("Cyber Boots is now on sale for 7.25 MANA. You can manage it from My items.");
     expect(posted[0]).toMatchObject({ type: "public_nft_order", sent: [{ assetType: 3, tokenId: "105313" }], received: [{ assetType: 1, amount: MANA("7.25"), beneficiary: wallet.address }] });
@@ -82,12 +99,17 @@ describe("List a token for sale: a resale, MANA only", () => {
     await waitFor(() => expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/105313`));
   });
 
-  it("spells out over the button an amount too long for it", async () => {
+  it("shows a long price whole before it is signed, and signs exactly it", async () => {
     const wallet = fakeWallet();
-    mountShop({ path: page("105313"), who: "web3", wallet, routes: [boots(wallet)] });
-    await price("1234567.8901");
-    expect(dialog().getByTestId("shop-sell-amount")).toHaveTextContent("Price: 1,234,567.8901");
-    expect(dialog().getByRole("button", { name: "Put up for sale" })).toBeEnabled();
+    const posted: unknown[] = [];
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [boots(wallet), publish(posted)] });
+    await price("1234567.890000000000000001");
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    const confirm = await screen.findByTestId("shop-sell-confirm");
+    expect(within(confirm).getByTestId("shop-sell-price")).toHaveTextContent("1,234,567.890000000000000001 MANA");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Put up for sale" }));
+    await screen.findByTestId("shop-sell-done");
+    expect(posted[0]).toMatchObject({ received: [{ amount: "1234567890000000000000001" }] });
   });
 
   it("a date that isn't after today can't be listed", async () => {
@@ -96,26 +118,31 @@ describe("List a token for sale: a resale, MANA only", () => {
     await price("5");
     fireEvent.change(dialog().getByLabelText("Expiration date"), { target: { value: "2020-01-01" } });
     expect(dialog().getByText("Choose a date after today.")).toBeInTheDocument();
-    expect(dialog().getByRole("button", { name: "Sell for 5 MANA" })).toBeDisabled();
+    expect(dialog().getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
-  const repriced = async (wallet: ReturnType<typeof fakeWallet>, more: FakeRoute[]) => {
-    const old = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 1n, expiresAtMs: Date.now() + 1000 });
-    return [
-      nfts(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, onSale: { price: MANA(1), tradeId: "old-1" } })),
-      { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: MARKET } } }) },
-      ...more,
-    ];
+  const jacket = (wallet: ReturnType<typeof fakeWallet>, tradeId: string | null = "old-1") => {
+    const row = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, onSale: { price: MANA(1), tradeId: tradeId ?? "x" } });
+    if (tradeId === null) row.order!.tradeId = null;
+    return row;
   };
+  const trades = async (wallet: ReturnType<typeof fakeWallet>, over: object = {}): Promise<FakeRoute> => {
+    const old = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 1n, expiresAtMs: Date.now() + 1000 });
+    wallet.signed.length = 0;
+    return { method: "GET", path: /^\/v1\/trades\/old-\d$/, reply: ({ url }) => ({ body: { ok: true, data: { ...old, id: url.pathname.split("/").at(-1), contract: MARKET, ...over } } }) };
+  };
+  const repriced = async (wallet: ReturnType<typeof fakeWallet>, more: FakeRoute[]) => [nfts(jacket(wallet)), await trades(wallet), ...more];
 
   it("repricing starts from the current price and takes the old signed listing down first", async () => {
     const wallet = fakeWallet();
     mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
     expect(await screen.findByRole("dialog", { name: /^Edit price/ })).toBeInTheDocument();
-    expect(dialog().getByRole("textbox", { name: "Price" })).toHaveValue("1");
-    expect(dialog().getByTestId("shop-sell-replaces")).toHaveTextContent("Your wallet takes the current listing down first");
+    await waitFor(() => expect(dialog().getByRole("textbox", { name: "Price" })).toHaveValue("1"));
     await price("3");
-    fireEvent.click(dialog().getByRole("button", { name: "Sell for 3 MANA" }));
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    const confirm = await screen.findByTestId("shop-sell-confirm");
+    expect(within(confirm).getByTestId("shop-sell-warning")).toHaveTextContent("Your wallet takes the current listing down first, and then signs the new one.");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Sell for 3 MANA" }));
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! }).args![1] as Hex }).functionName).toBe("cancelSignature");
   });
@@ -123,7 +150,6 @@ describe("List a token for sale: a resale, MANA only", () => {
   it("says that the item isn't for sale when it fails after the old listing went down, and doesn't take it down again", async () => {
     const wallet = fakeWallet();
     mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
-    await price("3");
     let asked = 0;
     const ask = wallet.request.bind(wallet);
     wallet.request = async (request: { method: string; params?: unknown }) => {
@@ -131,38 +157,157 @@ describe("List a token for sale: a resale, MANA only", () => {
       if (request.method === "eth_signTypedData_v4" && ++asked === 2) throw Object.assign(new Error("User rejected the request."), { code: 4001 });
       return ask(request as never);
     };
-    fireEvent.click(dialog().getByRole("button", { name: "Sell for 3 MANA" }));
+    await sell("3");
     expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. The earlier listing was taken down, so Neon Jacket isn't for sale now.");
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
-    expect(dialog().queryByTestId("shop-sell-replaces")).toBeNull();
-    fireEvent.click(dialog().getByRole("button", { name: "Sell for 3 MANA" }));
+    await sell("3");
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
     expect(relayed).toHaveLength(1);
+  });
+
+  it.each<[string, () => Response | Promise<Response>]>([
+    ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a refusal that may have landed", () => new Response(JSON.stringify({ ok: false, error: "relay_unknown", message: "User rejected the request." }), { status: 409 })],
+  ])("after %s to the cancellation it stops: nothing more is signed, sent or published, and it offers no retry", async (_what, answer) => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    const routes = await repriced(wallet, [publish(posted)]);
+    relayOk = false;
+    refusal = answer;
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await sell("3");
+    expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("We couldn't tell whether the current listing of Neon Jacket was taken down");
+    expect(dialog().queryByRole("button", { name: /try again|sell|fee/i })).toBeNull();
+    expect([wallet.sent.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction"], 0]);
+  });
+
+  it("asks before paying the fee of the cancellation when the relay sent nothing, then goes on to the new listing", async () => {
+    const wallet = fakeWallet();
+    const routes = await repriced(wallet, [publish()]);
+    relayOk = false;
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await sell("3");
+    const pays = await screen.findByTestId("shop-sell-pays");
+    expect(pays).toHaveTextContent("pay the fee on Polygon");
+    expect(wallet.sent).toHaveLength(0);
+    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and go on" }));
+    expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+    expect(wallet.sent.map((tx) => decodeFunctionData({ abi: MARKETPLACE_ABI, data: tx.data }).functionName)).toEqual(["cancelSignature"]);
+  });
+
+  describe("when the Marketplace has no permission yet", () => {
+    beforeEach(() => void (approved = false));
+
+    it.each<[string, () => Response | Promise<Response>]>([
+      ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+      ["a refusal that may have landed", () => new Response(JSON.stringify({ ok: false, error: "relay_unknown" }), { status: 504 })],
+    ])("after %s to the approval it stops, and keeps saying that the earlier listing is down", async (_what, answer) => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const routes = await repriced(wallet, [publish(posted)]);
+      // The cancellation goes through; the approval's answer doesn't.
+      let posts = 0;
+      const before = globalThis.fetch;
+      globalThis.fetch = (async (url: string, init?: RequestInit) => (String(url).endsWith("/transactions") && ++posts === 2 ? answer() : before(url, init))) as typeof fetch;
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      await sell("3");
+      const unknown = await screen.findByTestId("shop-sell-unknown");
+      expect(unknown).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so Neon Jacket wasn't listed.");
+      expect(unknown).toHaveTextContent("The earlier listing was taken down, so it isn't for sale now.");
+      expect(dialog().queryByRole("button", { name: /try again|sell/i })).toBeNull();
+      expect([wallet.sent.length, posted.length]).toEqual([0, 0]);
+    });
+
+    it("reads a decline of the approval as one, after a cancellation that the wallet sent itself", async () => {
+      const wallet = fakeWallet();
+      const legacy = { id: "order-105312", contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, owner: wallet.address, marketplaceAddress: `0x${"5e".repeat(20)}`, price: MANA(1) };
+      const row = jacket(wallet, null);
+      legacy.id = row.order!.id;
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [legacy], total: 1 } }) }, publish()] });
+      await price("3");
+      fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+      expect(await screen.findByTestId("shop-sell-warning")).toHaveTextContent("Your wallet pays the network fee on Polygon.");
+      wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+      fireEvent.click(dialog().getByRole("button", { name: "Sell for 3 MANA" }));
+      expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. The earlier listing was taken down, so Neon Jacket isn't for sale now.");
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      await sell("3");
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(1);
+    });
+  });
+
+  it("never takes down another listing than the one it opened on, even at the same price", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    let tradeId = "old-1";
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: [{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [jacket(wallet, tradeId)], total: 1 } }) }, await trades(wallet), publish(posted)] });
+    await price("3");
+    tradeId = "old-2";
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    fireEvent.click(await dialog().findByRole("button", { name: "Sell for 3 MANA" }));
+    expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing.");
+    expect(dialog().getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"))).toEqual(["Close", "Close"]);
+    expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
+  });
+
+  it.each<[string, object]>([
+    ["another token's", { sent: [{ assetType: 3, contractAddress: BOOK.collection, tokenId: "999", extra: "" }] }],
+    ["somebody else's", { signer: BOOK.reseller }],
+  ])("never takes down a listing that turns out to be %s", async (_whose, over) => {
+    const wallet = fakeWallet();
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(jacket(wallet)), await trades(wallet, over), publish()] });
+    await sell("3");
+    expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
+  it("an item put up for sale elsewhere meanwhile isn't listed twice", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    let onSale = false;
+    const row = () => (onSale ? jacket(wallet, "old-1") : nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address }));
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: [{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [row()], total: 1 } }) }, publish(posted)] });
+    await price("3");
+    onSale = true;
+    await sell("3");
+    expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+    expect([wallet.signed.length, posted.length]).toEqual([0, 0]);
   });
 
   it("a wallet that declines lists nothing, and can be asked again", async () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];
     mountShop({ path: page("105313"), who: "web3", wallet, routes: [boots(wallet), publish(posted)] });
-    await price("5");
     wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
-    fireEvent.click(dialog().getByRole("button", { name: "Sell for 5 MANA" }));
+    await sell("5");
     expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Nothing was listed.");
     expect(posted).toHaveLength(0);
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
     expect(dialog().getByRole("textbox", { name: "Price" })).toHaveValue("5");
   });
 
-  it.each([
-    ["the Shop doesn't answer", 503, "shop-sell-unknown"],
-    ["the Shop refuses it", 400, "buy-error"],
-  ])("a signed listing, when %s, is offered again only if it was refused", async (_when, status, shown) => {
+  it.each<[string, number, unknown, boolean]>([
+    ["the Shop refuses it", 400, { ok: false, message: "User rejected the request." }, true],
+    ["a gateway times out", 408, "timeout", false],
+    ["a gateway refuses it", 403, "<html>forbidden</html>", false],
+    ["the Shop already holds it", 409, { ok: false, message: "a trade with this signature already exists" }, false],
+    ["the Shop doesn't answer", 503, { ok: false, message: "retry later" }, false],
+  ])("a signed listing, when %s, is offered again only if it surely wasn't published", async (_when, status, body, retry) => {
     const wallet = fakeWallet();
-    mountShop({ path: page("105313"), who: "web3", wallet, routes: [boots(wallet), { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status, body: { error: "no" } }) }] });
-    await price("5");
-    fireEvent.click(dialog().getByRole("button", { name: "Sell for 5 MANA" }));
-    expect(await dialog().findByTestId(shown)).toBeInTheDocument();
-    expect(dialog().queryAllByRole("button", { name: "Try again" })).toHaveLength(status === 400 ? 1 : 0);
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [boots(wallet), { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status, body }) }] });
+    // On a 409 the same signed listing is posted again for a while, as the index clears the earlier one.
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    await sell("5");
+    if (status === 409) await act(() => vi.advanceTimersByTimeAsync(60_000));
+    if (retry) {
+      expect(await dialog().findByRole("alert")).toHaveTextContent("The Shop didn't accept the listing. Nothing was listed.");
+      expect(dialog().getByRole("button", { name: "Try again" })).toBeEnabled();
+    } else {
+      expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("You signed the listing of Cyber Boots, and we couldn't tell whether it was published.");
+      expect(dialog().queryByRole("button", { name: /try again|sell/i })).toBeNull();
+    }
   });
 
   it("strangers get no form; web2 sessions and a node without resales never reach the page (market/access.tsx)", async () => {
