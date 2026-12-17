@@ -323,7 +323,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       });
       const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
       const done = acceptRentalListing({ review: reviewAttempt(), provider: wallet, account: TENANT, asset, rental: listing(), periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, reader: readerOf(wallet), client: stubClient({}), poll, wait, onStage: (s) => s === "approving" && (every = false) });
-      await expect(done).rejects.toThrow("The rental wasn't sent.");
+      await expect(done).rejects.toThrow("The rental wasn't sent, and your MANA authorization stays.");
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
@@ -380,7 +380,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     it("sends no rental when they change while the approval is on its way", async () => {
       readEstateAsShown.mockResolvedValueOnce({ fingerprint: FP, asShown: true }).mockResolvedValue({ fingerprint: FP, asShown: false });
       const { wallet, done } = rent(0n, PARCELS);
-      await expect(done).rejects.toThrow("The rental wasn't sent.");
+      await expect(done).rejects.toThrow("The rental wasn't sent, and your MANA authorization stays.");
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
   });

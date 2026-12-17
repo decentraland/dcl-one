@@ -7,12 +7,13 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
-import { Button, CheckboxLabel, InputWebCreatorTools, Radio } from "@dcl/one-ui";
+import { Button, CheckboxLabel, InputWebCreatorTools, Radio, Spinner } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
-import { chainLabel } from "@shop/model/chain";
+import { chainLabel, type ChainId } from "@shop/model/chain";
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
@@ -22,7 +23,9 @@ import ManaGuidance, { type GuidanceRevalidation } from "../wallet/ManaGuidance"
 import { BackLink, LandTokenDetails, LandTokenHighlights, LandTokenMap } from "../detail/components/LandBranch";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { erc20Abi, readContract, rpcReader, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { erc20Abi, readContract, rpcReader, txHref, TxRevertedError, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { lookAtReceipt, useTxWatch } from "../market/components/useTxWatch";
+import { lookAtApproval } from "../market/purchase/lookAtPurchase";
 import { Mana, shortDateText } from "./format";
 import { CREATOR_HUB_HREF } from "./ManageAsset";
 import {
@@ -70,19 +73,24 @@ export type RentPageProps = {
   contractAddress?: string;
   tokenId?: string;
   now?: () => number;
-  timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
+  timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number }; watchMs?: number };
 };
 
 type Phase =
-  | { kind: "select" }
+  | { kind: "select"; approved?: true }
   | { kind: "confirm" }
   | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
   | { kind: "done"; rental: RentalListing; txHash: string }
   | { kind: "outcome"; outcome: TxOutcome; txHash: string | null };
 
+/** What was sent and is still confirming, while the page keeps looking at it. */
+const RENTAL_STILL_PENDING = "Your rental was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also leave: it goes on either way.";
+const RENT_APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was rented yet. We'll keep checking here, and you can finish your rental once it confirms.";
+const RENT_APPROVAL_CONFIRMED = "Your MANA approval confirmed. Press Rent to finish your rental.";
+
 const STAGE_TEXT: Record<RentalTxStage, string> = {
   checking: "Checking your MANA allowance…",
-  clearing: "First, clear your earlier MANA authorization in your wallet, and wait for it to confirm.",
+  clearing: CLEARING_FIRST,
   "awaiting-approval": "Approve MANA for the Rentals contract in your wallet.",
   approving: "Waiting for the MANA approval to confirm…",
   "awaiting-confirmation": "Confirm the rental in your wallet.",
@@ -144,7 +152,30 @@ export default function RentPage(props: RentPageProps) {
     [wallet.account, wallet.session.kind, chainId, reader],
   );
   // Unread, it doesn't hold the page: a rental reads it again before the wallet is asked anything.
-  const taken = useResource<boolean>(reader && rental && isRentalOpen(rental) ? (signal) => rentalsCanTake(reader, rental, signal) : null, [reader, rental?.id, wallet.revision]);
+  const taken = useResource<{ id: string; can: boolean }>(
+    reader && rental && isRentalOpen(rental) ? async (signal) => ({ id: rental.id, can: await rentalsCanTake(reader, rental, signal) }) : null,
+    [reader, rental?.id, wallet.revision],
+  );
+  const pending = phase.kind === "outcome" && phase.outcome.kind === "pending" ? { rental: phase.txHash !== null, txHash: phase.outcome.txHash } : null;
+  useTxWatch(
+    pending && wallet.account ? `${pending.txHash}:${wallet.account}` : null,
+    () => {
+      const period = rental && periodIndex !== null ? rental.periods[periodIndex] : undefined;
+      if (pending!.rental || !period) return lookAtReceipt(chainId as ChainId, pending!.txHash);
+      return lookAtApproval(chainId as ChainId, pending!.txHash, wallet.account!, landNetwork(chainId).rentals, pricePerRent(period));
+    },
+    (end) => {
+      const { rental: rented, txHash } = pending!;
+      if (end === "reverted") setPhase({ kind: "outcome", outcome: txOutcome(new TxRevertedError(txHash)), txHash: rented ? txHash : null });
+      else if (rented && rental) setPhase({ kind: "done", rental, txHash });
+      else {
+        // The rental itself is the tenant's to confirm again: the LAND may have changed while the approval confirmed.
+        taken.reload();
+        setPhase({ kind: "select", approved: true });
+      }
+    },
+    props.timing?.watchMs,
+  );
 
   if (asset.status === "loading" && !result) {
     return (
@@ -214,8 +245,8 @@ export default function RentPage(props: RentPageProps) {
 
   const open = isRentalOpen(rental);
   const partOfEstate = d.kind === "parcel" && !!d.estate;
-  // A failed read keeps the answer before it, which may be of another listing.
-  const notTaken = taken.status !== "error" && taken.data === false;
+  // A failed read keeps the answer before it, and a new one shows it meanwhile: only this listing's own counts.
+  const notTaken = taken.status !== "error" && taken.data?.id === rental?.id && taken.data?.can === false;
   const unavailable =
     d.kind === "estate" && d.parcels.length === 0
       ? "This Estate has no parcels, so there is no land to rent."
@@ -264,7 +295,7 @@ export default function RentPage(props: RentPageProps) {
                 </p>
               ) : unavailable ? (
                 <p>
-                  {unavailable} <Link to={tokenHref}>See its page</Link>
+                  {phase.kind === "outcome" ? phase.outcome.text : unavailable} <Link to={tokenHref}>See its page</Link>
                 </p>
               ) : rental ? (
                 <>
@@ -362,6 +393,7 @@ export default function RentPage(props: RentPageProps) {
                   ) : manaOption && manaOption.state.kind !== "ready" && total !== null ? (
                     <p role="status">{manaOption.state.kind === "insufficientMana" ? "You don't have enough MANA to rent this LAND for that period." : optionStateText("mana", manaOption.state)}</p>
                   ) : null}
+                  {phase.kind === "select" && phase.approved ? <p role="status">{RENT_APPROVAL_CONFIRMED}</p> : null}
                   {phase.kind === "select" ? (
                     <div className="shop-land-actions">
                       <Button size="md" onClick={() => setPhase({ kind: "confirm" })} disabled={!canRent}>
@@ -422,9 +454,10 @@ export default function RentPage(props: RentPageProps) {
                   ) : null}
                   {phase.kind === "outcome" ? (
                     <div className={`shop-land-note ${phase.outcome.kind === "failed" ? "shop-land-note--error" : "shop-land-note--warn"}`} role={phase.outcome.kind === "failed" ? "alert" : "status"}>
-                      <p>{phase.outcome.text}</p>
-                      {phase.txHash ? (
-                        <a href={txHref(chainId, phase.txHash)} target="_blank" rel="noreferrer">
+                      {pending ? <Spinner variant="light" size={24} label="Checking with the network" /> : null}
+                      <p>{pending ? (pending.rental ? RENTAL_STILL_PENDING : RENT_APPROVAL_STILL_PENDING) : phase.outcome.text}</p>
+                      {(pending?.txHash ?? phase.txHash) ? (
+                        <a href={txHref(chainId, (pending?.txHash ?? phase.txHash)!)} target="_blank" rel="noreferrer">
                           View transaction
                         </a>
                       ) : null}
@@ -433,7 +466,12 @@ export default function RentPage(props: RentPageProps) {
                           Try again
                         </Button>
                       ) : null}
-                      {phase.outcome.kind === "indexing" || phase.outcome.kind === "pending" ? (
+                      {phase.outcome.kind === "failed" && !phase.outcome.retry ? (
+                        <Button size="sm" variant="secondary" onClick={() => setPhase({ kind: "select" })}>
+                          Back to the periods
+                        </Button>
+                      ) : null}
+                      {phase.outcome.kind === "indexing" ? (
                         <Button size="sm" variant="secondary" onClick={asset.reload}>
                           Refresh
                         </Button>

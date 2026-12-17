@@ -360,7 +360,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     return held.fingerprint;
   };
   await rentable("Nothing was sent.");
-  await ensureAllowance(provider, {
+  const approval = await ensureAllowance(provider, {
     chainId: asset.chainId,
     token: network.mana,
     owner: input.account,
@@ -371,7 +371,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     wait: input.wait,
     review: input.review,
   });
-  const fingerprint = await rentable("The rental wasn't sent.");
+  const fingerprint = await rentable(approval ? "The rental wasn't sent, and your MANA authorization stays." : "The rental wasn't sent.");
   const data = encodeCall(rentalsAbi, "acceptListing", [listingTuple(rental), input.operator, BigInt(input.periodIndex), BigInt(period.maxDays), fingerprint]);
   const hash = await send(input, data);
   input.onStage?.("indexing", hash);

@@ -176,9 +176,22 @@ export async function waitForReceipt(
 export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "approving";
 
 /**
+ * The approval each owner sent for each spender whose end this page hasn't seen. While it may still mine, another one isn't
+ * asked for: behind it, it would change one allowance into another and revert on Ethereum. It lives in this page's memory.
+ */
+const unconfirmedApprovals = new Map<string, string>();
+
+/** Whether a transaction has a receipt, good or bad. A read that fails says no. */
+async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolean> {
+  const receipt = (await provider.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null)) as Receipt;
+  return receipt != null;
+}
+
+/**
  * Makes sure `spender` may pull `required` of `token` from `owner`: skips a sufficient allowance, else
  * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
- * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`.
+ * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`. While one it sent
+ * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing.
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -197,6 +210,22 @@ export async function ensureAllowance(
 ): Promise<string | null> {
   const reader = opts.reader ?? walletReader(provider, opts.chainId);
   opts.onStage?.("checking");
+  const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
+  const earlier = unconfirmedApprovals.get(key);
+  if (earlier) {
+    if (!(await hasEnded(provider, earlier))) throw new TxPendingError(earlier);
+    unconfirmedApprovals.delete(key);
+  }
+  const settled = async (hash: string) => {
+    unconfirmedApprovals.set(key, hash);
+    try {
+      await waitForReceipt(provider, hash, opts.wait);
+    } catch (e) {
+      if (!(e instanceof TxPendingError)) unconfirmedApprovals.delete(key);
+      throw e;
+    }
+    unconfirmedApprovals.delete(key);
+  };
   const allowance = await readContract<bigint>(reader, opts.token, erc20Abi, "allowance", [opts.owner, opts.spender]);
   if (allowance >= opts.required) return null;
   const approve = (amount: bigint) =>
@@ -204,13 +233,13 @@ export async function ensureAllowance(
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     opts.onStage?.("clearing");
-    await waitForReceipt(provider, await approve(0n), opts.wait);
+    await settled(await approve(0n));
   }
   try {
     opts.onStage?.("awaiting-approval");
     const hash = await approve(opts.required);
     opts.onStage?.("approving");
-    await waitForReceipt(provider, hash, opts.wait);
+    await settled(hash);
     return hash;
   } catch (e) {
     // One still confirming says so with its own hash.
