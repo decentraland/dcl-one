@@ -9,8 +9,11 @@ import { createPortal } from "react-dom";
 
 import { accountLabel, accountName, shortAddress } from "@shop/model/address";
 import { chainLabel, type ChainId } from "@shop/model/chain";
+import type { ManaWei } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
-import { useShopProvider } from "./kit";
+import { useManaRate } from "../../credits/hooks";
+import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
+import { manaInUsd } from "./OfferDialog";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -18,8 +21,11 @@ const KIND: Record<string, string> = { wearable: "Wearable", emote: "Emote", ens
 export const tokenKind = (token: Pick<TokenRecord, "category">) => KIND[token.category] ?? "Item";
 export const tokenName = (token: Pick<TokenRecord, "category" | "name">) => (token.category === "ens" ? `${token.name}.dcl.eth` : token.name);
 
+/** What a dialog draws and names of a token, or of an item that an offer is on. */
+export type DialogAsset = Pick<TokenRecord, "category" | "name" | "image"> & { rarity?: string | null; issuedId?: string | null };
+
 /** The token as the purchase modals draw an item. */
-export function TokenAsset({ token, price = null }: { token: TokenRecord; price?: ReactNode }) {
+export function TokenAsset({ token, price = null }: { token: DialogAsset; price?: ReactNode }) {
   if (token.category === "ens")
     return <CartItem art={<ShopNameCardArt name={token.name} size="regular" />} title={tokenName(token)} creator={{ name: "Decentraland NAMEs", avatar: <DclLogo size={20} /> }} price={price} />;
   return (
@@ -66,11 +72,24 @@ export function AddressName({ address }: { address: string }) {
 }
 
 /** A token's name in a sentence. */
-export function TokenNameText({ token }: { token: TokenRecord }) {
+export function TokenNameText({ token }: { token: Pick<DialogAsset, "category" | "name"> }) {
   return (
     <b className={styles.strong}>
       <bdi dir="auto">{tokenName(token)}</bdi>
     </b>
+  );
+}
+
+/** A price and what it is worth, for the one who gets it. */
+export function WorthPrice({ wei, chainId, testId }: { wei: ManaWei; chainId: number; testId: string }) {
+  const usd = manaInUsd(wei, useManaRate().data);
+  return (
+    <span className={styles.worth}>
+      <span data-testid={testId}>
+        <ManaAmount wei={wei} network={manaNetworkOf(chainId)} />
+      </span>
+      {usd ? <span className={styles.usd}>{usd}</span> : null}
+    </span>
   );
 }
 

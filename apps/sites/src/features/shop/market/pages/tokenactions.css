@@ -2,7 +2,6 @@
    ConfirmInputValueModal/ConfirmInputValueModal.css}. */
 
 .shop-ta {
-  --ta-danger: #ff2d55;
   --ta-text: #fcfcfc;
   --ta-secondary: #cfcdd4;
   --ta-muted: #a09ba8;
@@ -51,25 +50,7 @@
   background: none;
 }
 
-.shop-ta .shop-ta-done {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 16px;
-  color: var(--ta-secondary);
-  font-size: 16px;
-  line-height: 24px;
-}
-.shop-ta .shop-ta-done a {
-  color: var(--ta-danger);
-  text-decoration: none;
-  font-weight: 600;
-}
 .shop-ta .mk-write {
-  margin: 16px 0 0;
-}
-
-.shop-ta-confirm .mk-write {
   margin: 16px 0 0;
 }
 
@@ -77,21 +58,4 @@
   .shop-ta .mk-action-layout__media {
     width: 100%;
   }
-}
-
-.shop-ta-confirm .shop-ta-confirm__hint {
-  margin: 8px 0;
-  font-size: 14px;
-  opacity: 0.75;
-}
-
-/* A whole address, in as many lines as it takes. */
-.shop-ta-confirm .shop-ta-confirm__address {
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-
-.shop-ta-confirm .shop-ta-confirm__hint a {
-  color: inherit;
-  text-decoration: underline;
 }

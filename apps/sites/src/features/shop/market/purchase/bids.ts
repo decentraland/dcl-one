@@ -19,6 +19,7 @@ import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
 import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { guardStep } from "./outcome";
 import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
@@ -171,6 +172,9 @@ async function checkLegacyBid(bid: Bid, contract: string): Promise<void> {
   if (!Number.isSafeInteger(bid.expiresAt) || expiresAt !== BigInt(wholeSeconds(bid.expiresAt))) throw new OfferMismatchError();
 }
 
+/** `approve`: the marketplace may take the collection's tokens. `accept`: the token goes to the bidder. */
+export type AcceptStep = "approve" | "accept";
+
 /**
  * ACCEPT_BID: the owner sends the token and receives the bid's MANA. An off-chain bid needs the marketplace
  * approved for the collection first (once); a legacy bid is accepted by transferring the token to the Bid
@@ -183,6 +187,8 @@ export async function acceptBid(opts: {
   bid: Bid;
   /** The token its owner is giving, as the page names it. */
   token: { contractAddress: string; tokenId: string; chainId: number };
+  /** Which of its two writes the wallet is about to be asked for. */
+  onStep?: (step: AcceptStep) => void;
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
@@ -201,47 +207,70 @@ export async function acceptBid(opts: {
     const { expiration } = trade.checks;
     if (!Number.isSafeInteger(expiration)) throw new OfferMismatchError();
     if (wholeSeconds(expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
-    await ensureApproval({ provider: opts.provider, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait });
-    return acceptTrade({ provider: opts.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait });
+    opts.onStep?.("approve");
+    await guardStep(opts.provider, (to) => ensureApproval({ ...to, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait }));
+    opts.onStep?.("accept");
+    return guardStep(opts.provider, (to) => acceptTrade({ provider: to.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait }));
   }
   const owner = await walletAccount(opts.provider);
   // The token is sent to this contract, so it is the one the Shop knows and never another the bid names.
   const bidContract = LEGACY_BID[bid.chainId]?.address;
   if (!bidContract || !bid.tokenId || !bid.blockchainId) throw new Error("This bid cannot be accepted from the Shop: it names no Bid contract or bid id.");
   if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
+  const { tokenId, blockchainId } = bid;
   await checkLegacyBid(bid, bidContract);
-  const hash = await sendCall(opts.provider, { review: opts.review,
-    chainId: bid.chainId,
-    to: bid.contractAddress,
-    abi: LEGACY_ACCEPT_BID_ABI,
-    functionName: "safeTransferFrom",
-    args: [owner, bidContract, BigInt(bid.tokenId), bid.blockchainId],
+  opts.onStep?.("accept");
+  return guardStep(opts.provider, async (to) => {
+    const hash = await sendCall(to.provider, { review: opts.review,
+      chainId: bid.chainId,
+      to: bid.contractAddress,
+      abi: LEGACY_ACCEPT_BID_ABI,
+      functionName: "safeTransferFrom",
+      args: [owner, bidContract, BigInt(tokenId), blockchainId],
+    });
+    opts.onSubmitted?.(hash);
+    return waitForReceipt(bid.chainId, hash, "Accepting the bid", opts.wait);
   });
-  opts.onSubmitted?.(hash);
-  return waitForReceipt(bid.chainId, hash, "Accepting the bid", opts.wait);
 }
 
-/** CANCEL_BID: only the bidder cancels; an off-chain bid's signature is invalidated on the marketplace. */
+/** Whether `trade` is the signed offer `bid` names: its bidder's, for that token or item on that chain. Its price may be one that can't be read. */
+function isOffersTrade(trade: Trade, bid: Bid): boolean {
+  const wanted = (asset: Trade["received"][number]) =>
+    sameAddress(asset.contractAddress, bid.contractAddress) && (bid.tokenId ? asset.assetType === TRADE_ASSET.ERC721 && asset.tokenId === bid.tokenId : asset.assetType === TRADE_ASSET.COLLECTION_ITEM && asset.itemId === bid.itemId);
+  return trade.id === bid.tradeId && trade.type === "bid" && trade.chainId === bid.chainId && sameAddress(trade.signer, bid.bidder) && trade.received.some(wanted);
+}
+
 /**
- * Cancel the bidder's own bid. `mode` "gasless-only" (an in-app signer, which sends no transaction) cancels an off-chain
- * bid through the relay alone and never falls back to a transaction; it refuses a legacy on-chain bid outright.
+ * CANCEL_BID: the bidder's own offer. A signed one's signature is invalidated on the marketplace: `gasless-only` does it
+ * through the relay alone, `direct` from the wallet, for its fee. A legacy one lives on the Bid contract, so it is always the
+ * wallet's to send. Failures read as `guardStep` says.
  */
-export async function cancelBid(opts: { provider: Eip1193Provider; review: ReviewToken; bid: Bid; mode?: CancelMode; wait?: WaitOptions }): Promise<string> {
+export async function cancelBid(opts: { provider: Eip1193Provider; review: ReviewToken; bid: Bid; mode: Exclude<CancelMode, "auto">; onAnswered?: () => void; wait?: WaitOptions }): Promise<string> {
   const { bid } = opts;
   const bidder = await walletAccount(opts.provider);
   if (bidder !== bid.bidder.toLowerCase()) throw new Error("Only the account that placed this bid can cancel it.");
-  if (isBidTrade(bid)) return cancelTrade({ provider: opts.provider, review: opts.review, trade: await fetchTrade(bid.tradeId!), mode: opts.mode, wait: opts.wait });
+  if (isBidTrade(bid)) {
+    const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+      throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+    });
+    if (!isOffersTrade(trade, bid)) throw new OfferMismatchError();
+    return guardStep(opts.provider, (to) => cancelTrade({ ...to, review: opts.review, trade, mode: opts.mode, wait: opts.wait }), opts.onAnswered);
+  }
   if (opts.mode === "gasless-only") throw new Error("This bid can only be cancelled from a web3 wallet.");
-  const bidContract = bid.bidAddress ?? LEGACY_BID[bid.chainId]?.address;
+  const bidContract = LEGACY_BID[bid.chainId]?.address;
   if (!bidContract || !bid.tokenId) throw new Error("This bid cannot be cancelled from the Shop: it names no Bid contract.");
-  const hash = await sendCall(opts.provider, { review: opts.review,
-    chainId: bid.chainId,
-    to: bidContract,
-    abi: LEGACY_BID_ABI,
-    functionName: "cancelBid",
-    args: [bid.contractAddress, BigInt(bid.tokenId)],
-  });
-  return waitForReceipt(bid.chainId, hash, "Cancelling the bid", opts.wait);
+  if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
+  const { tokenId } = bid;
+  return guardStep(opts.provider, async (to) => {
+    const hash = await sendCall(to.provider, { review: opts.review,
+      chainId: bid.chainId,
+      to: bidContract,
+      abi: LEGACY_BID_ABI,
+      functionName: "cancelBid",
+      args: [bid.contractAddress, BigInt(tokenId)],
+    });
+    return waitForReceipt(bid.chainId, hash, "Cancelling the bid", opts.wait);
+  }, opts.onAnswered);
 }
 
 /** marketplace `checkFingerprint`: an estate bid is only valid against the fingerprint it named. */

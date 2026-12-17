@@ -7,6 +7,9 @@ import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
+import { formatMana } from "@shop/model/money";
+import { bidPrice } from "@/features/shop/market/purchase/bids";
+import { resetCancelledOffersForTests } from "@/features/shop/market/store/cancelledOffers";
 import { BOOK, RATE } from "@shop/payment/fixtures";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { resetArchivedBidsForTests } from "@/features/shop/market/store/archivedBids";
@@ -460,8 +463,7 @@ describe("old links naming a bid", () => {
       ],
     });
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    expect(confirm).toHaveTextContent("receive");
-    expect(confirm).toHaveTextContent("9.75");
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent("9.75 MANA");
   });
 
   it("a bid that is no longer open says so on My items", async () => {
@@ -669,10 +671,18 @@ describe("Place a bid: MANA only", () => {
     const cancel = await screen.findByRole("button", { name: "Cancel bid" });
     expect(cancel).toBeEnabled();
     fireEvent.click(cancel);
-    await waitFor(() => expect(relayed).toHaveLength(1));
+    expect(relayed).toHaveLength(0);
+    fireEvent.click(within(await screen.findByTestId("shop-cancel-offer-confirm")).getByRole("button", { name: "Cancel the offer" }));
+    const done = await screen.findByTestId("shop-cancel-offer-done");
+    expect(relayed).toHaveLength(1);
     const outer = decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! });
     expect(outer.functionName).toBe("executeMetaTransaction");
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: outer.args![1] as Hex }).functionName).toBe("cancelSignature");
+    fireEvent.click(within(done).getByRole("button", { name: "Done" }));
+    // Until the list learns of it, the row says so and can't be cancelled again.
+    onTestFinished(resetCancelledOffersForTests);
+    expect(await screen.findByText("Cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
   });
 
   it("a web2 account sees no Review on a bid it received: reviewing and accepting stay a web3 wallet's", async () => {
@@ -1443,23 +1453,21 @@ describe("Accept a bid", () => {
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    expect(confirm).toHaveTextContent("receive");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    // Kept as typed, with what is wrong: a comma doesn't drop out to make another amount match.
-    fireEvent.change(typed, { target: { value: `${typed.placeholder},0` } });
-    expect(typed).toHaveValue(`${typed.placeholder},0`);
-    expect(within(confirm).getByText(/with a point for decimals/)).toBeInTheDocument();
-    expect(within(confirm).getByRole("button", { name: "Proceed" })).toBeDisabled();
-    fireEvent.change(typed, { target: { value: typed.placeholder } });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
-    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent(`${price} MANA`);
+    expect(confirm).toHaveTextContent("This can't be undone, so check the price and the address. The MANA goes to your wallet, which pays the network fee on Polygon.");
+    expect(wallet.sent).toHaveLength(0);
+    fireEvent.click(within(confirm).getByRole("button", { name: `Accept ${price} MANA` }));
+    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("Neon Jacket is on its way to");
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
+    // The list still has the offers until it learns of the sale: no other can be accepted.
+    expect(within(row).queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
   /** The owner's offers page with one bid, by hand or from a link to it. */
   async function offersWith(over: Record<string, unknown>, linked = false) {
     let read = 0;
-    const wallet = fakeWallet();
+    const wallet = fakeWallet({ chainId: (over.chainId as number | undefined) ?? CHAIN.POLYGON });
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const bid = { ...LEGACY_BID_ROW, seller: wallet.address, ...over };
     chain({ legacy: bid });
@@ -1513,11 +1521,11 @@ describe("Accept a bid", () => {
     const { wallet, row, reads } = await offersWith({ tradeId: "t-gone", tradeContractAddress: MARKET });
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    fireEvent.change(typed, { target: { value: typed.placeholder } });
     const before = reads();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
-    expect(await within(confirm).findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
+    fireEvent.click(within(confirm).getByRole("button", { name: /^Accept/ }));
+    const failed = within(await screen.findByTestId("shop-accept"));
+    expect(await failed.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so nothing was sent.");
+    expect(failed.queryByRole("button", { name: "Try again" })).toBeNull();
     await waitFor(() => expect(reads()).toBe(before + 1));
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
   });
@@ -1541,11 +1549,9 @@ describe("Accept a bid", () => {
     const address = within(confirm).getByTestId("shop-accept-bidder");
     expect(address.textContent).toBe(bidder);
     expect(address).toHaveAttribute("dir", "ltr");
-    const who = within(confirm).getByTitle(bidder);
-    expect([who.tagName, who.textContent]).toEqual(["BDI", shown]);
+    const who = within(confirm).queryByTestId("shop-accept-bidder-name");
+    expect(who && [who.tagName, who.textContent]).toEqual(name === null ? null : ["BDI", shown]);
     expect(address).not.toContainElement(who);
-    // The rest of the warning is outside the name's element.
-    expect([who.previousSibling?.textContent, who.nextSibling?.textContent].join("|")).toBe(" goes to | and you receive the MANA. This cannot be undone.");
   });
 
   it("says nothing of an approval for a legacy offer, which needs none", async () => {
@@ -1561,17 +1567,13 @@ describe("Accept a bid", () => {
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 
-  it("takes only the exact price of a bid: one wei less doesn't confirm it", async () => {
+  it("shows the exact price of a bid, to its last digit, before it is accepted", async () => {
     const { wallet, row } = await offersWith({ price: "14000000000000000001" });
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price");
-    const proceed = within(confirm).getByRole("button", { name: "Proceed" });
-    expect(proceed).toBeDisabled();
-    fireEvent.change(typed, { target: { value: "14" } });
-    expect(proceed).toBeDisabled();
-    fireEvent.change(typed, { target: { value: "14.000000000000000001" } });
-    fireEvent.click(proceed);
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent("14.000000000000000001 MANA");
+    // Too long for its button, which says what it does instead of a shorter price.
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
   });
@@ -1624,7 +1626,7 @@ describe("Accept a bid", () => {
 
     asked.length = 0;
     const linked = visit("?bid=b100");
-    expect(await screen.findByTestId("shop-accept-confirm")).toHaveTextContent("for 1");
+    expect(await screen.findByRole("button", { name: "Accept 1 MANA" })).toBeInTheDocument();
     expect(asked).toEqual(["100@0", "100@100"]);
     linked.unmount();
 
@@ -1638,7 +1640,7 @@ describe("Accept a bid", () => {
     const before = asked.length;
     down = false;
     fireEvent.click(retry);
-    expect(await screen.findByTestId("shop-accept-confirm")).toHaveTextContent("for 1");
+    expect(await screen.findByRole("button", { name: "Accept 1 MANA" })).toBeInTheDocument();
     expect(asked.slice(before)).toEqual(["100@100"]);
   });
 
@@ -1665,8 +1667,6 @@ describe("Accept a bid", () => {
     const first = (await screen.findAllByTestId("shop-token-bid"))[0]!.closest("tr")!;
     fireEvent.click(within(first).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    fireEvent.change(typed, { target: { value: "5" } });
     if (back) fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
 
     await act(async () => answer());
@@ -1676,9 +1676,8 @@ describe("Accept a bid", () => {
       return;
     }
     const still = screen.getByTestId("shop-accept-confirm");
-    expect(still).toHaveTextContent(`goes to ${BOOK.reseller.slice(0, 6)}…${BOOK.reseller.slice(-4)}`);
-    expect(within(still).getByLabelText("Confirm the price")).toHaveValue("5");
-    expect(within(still).getByRole("button", { name: "Proceed" })).toBeEnabled();
+    expect(within(still).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.reseller);
+    expect(within(still).getByRole("button", { name: "Accept 5 MANA" })).toBeEnabled();
   });
 
   it("keeps who offers and how much on a phone", async () => {
