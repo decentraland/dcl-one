@@ -12,7 +12,7 @@ use bevy::{
 use chrono::Utc;
 use common::{
     structs::AppConfig,
-    util::{TaskCompat, TaskExt},
+    util::{JsThread, TaskCompat, TaskExt},
 };
 use segment::{
     queue::{
@@ -65,7 +65,8 @@ struct OpenQueue {
 }
 
 /// Every [`SegmentMetricTimer`] tick once the terms are accepted: opens the queue, then hands it
-/// the held events (on the web, then writes the queue's file).
+/// the held events (on the web, then writes the queue's file). On the web it runs on the engine
+/// worker, whose event loop runs the daemon.
 pub(crate) fn queue_segment_events(
     time: Res<Time>,
     mut timer: ResMut<SegmentMetricTimer>,
@@ -73,6 +74,7 @@ pub(crate) fn queue_segment_events(
     mut queue: ResMut<SegmentQueue>,
     config: Res<SegmentConfig>,
     app_config: Res<AppConfig>,
+    _js: JsThread,
 ) {
     if !timer.0.tick(time.delta()).just_finished() || !app_config.terms_accepted() {
         return;
