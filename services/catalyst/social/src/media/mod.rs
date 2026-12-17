@@ -9,9 +9,9 @@
 //! or an OpenAI-compatible chat endpoint (`llm`). Without one the route
 //! answers 503 `translation backend not configured` instead of the old
 //! default, which silently echoed the source text back as its "translation"
-//! (`mock`, still selectable for tests and demos). The cache never expired in
-//! the old service; `TRANSLATE_CACHE_TTL_DAYS` bounds it with a periodic
-//! prune ([`MediaState::spawn_jobs`]), 0 keeping the old forever.
+//! (`mock`, still selectable for tests and demos). A positive
+//! `TRANSLATE_CACHE_TTL_DAYS` expires entries on read. Periodic pruning
+//! ([`MediaState::spawn_jobs`]) reclaims idle rows. Zero disables both.
 //!
 //! `GET /convert` and `/media/convert` ([`convert`]) are the old crate's
 //! stand-in for `metamorph-api.decentraland.org`: a proxy-and-resize of
@@ -173,8 +173,12 @@ impl Settings {
             char_limit: crate::casts::to_usize(char_limit),
             batch_limit: crate::casts::to_usize(batch_limit),
             request_timeout: Duration::from_secs(timeout_secs),
-            cache_ttl: (raw.cache_ttl_days > 0)
-                .then(|| Duration::from_secs(raw.cache_ttl_days * 86_400)),
+            cache_ttl: match raw.cache_ttl_days {
+                0 => None,
+                days => Some(Duration::from_secs(days.checked_mul(86_400).ok_or_else(
+                    || anyhow::anyhow!("TRANSLATE_CACHE_TTL_DAYS is too large"),
+                )?)),
+            },
         })
     }
 
@@ -301,7 +305,7 @@ impl MediaState {
     }
 
     /// `translation-cache-prune`: with `TRANSLATE_CACHE_TTL_DAYS` set, deletes
-    /// rows older than the TTL in bounded batches every
+    /// expired rows in bounded batches every
     /// [`CACHE_PRUNE_INTERVAL`]; the current time is a bind, never an index
     /// predicate.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
@@ -313,7 +317,7 @@ impl MediaState {
         let cfg = PeriodicCfg::every(CACHE_PRUNE_INTERVAL)
             .with_jitter(Duration::from_secs(60))
             .with_error_backoff(Duration::from_secs(6 * 3600));
-        jobs.spawn_periodic_leased("translation-cache-prune", cfg, move |ctx| {
+        jobs.register_expiry("translation-cache-prune", cfg, move |ctx| {
             let state = state.clone();
             async move {
                 let now = chrono::Utc::now().naive_utc();
@@ -529,6 +533,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s.cache_ttl, Some(Duration::from_secs(30 * 86_400)));
+        assert!(
+            Settings::parse(RawSettings {
+                cache_ttl_days: u64::MAX,
+                ..raw()
+            })
+            .is_err()
+        );
     }
 
     #[tokio::test]

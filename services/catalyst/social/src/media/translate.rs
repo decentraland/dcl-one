@@ -177,7 +177,15 @@ async fn run(
 
     let hashes: Vec<Vec<u8>> = texts.iter().map(|t| cache::hash_text(t)).collect();
 
-    let cached = match cache::fetch(&state.pool, backend_label, &target, &hashes).await {
+    let cached = match cache::fetch(
+        &state.pool,
+        backend_label,
+        &target,
+        &hashes,
+        state.settings.cache_ttl,
+    )
+    .await
+    {
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(error = %e, "translation cache fetch failed; serving without cache");
@@ -481,7 +489,14 @@ mod tests {
         )
         .await;
         let backend = Backend::Http(HttpBackend::new(client(), format!("http://{addr}"), None));
-        let app = app(backend, BackendKind::Http, pool.clone());
+        let mut settings = Settings::for_tests(BackendKind::Http);
+        settings.cache_ttl = Some(std::time::Duration::from_secs(86_400));
+        let state = Arc::new(MediaState::with_backend(pool.clone(), settings, backend));
+        let jobs = crate::jobs::Jobs::new();
+        state.spawn_jobs(&jobs);
+        assert_eq!(jobs.expiry_names(), ["translation-cache-prune"]);
+        assert!(jobs.report().is_empty());
+        let app = router(state);
         let scope = uuid::Uuid::new_v4().simple().to_string();
         let (t1, t2, t3) = (
             format!("{scope} one"),
@@ -526,6 +541,23 @@ mod tests {
             json!([t2, t3]),
             "only the distinct misses reach the engine"
         );
+
+        // No dispatcher is running. The request must refresh the stale row
+        // once and update its timestamp so the next request hits the cache.
+        sqlx::query(
+            "UPDATE social.translation_cache SET created_at = created_at - interval '2 days' \
+             WHERE backend = 'http' AND target_lang = 'en' AND text_sha256 = $1",
+        )
+        .bind(cache::hash_text(&t1))
+        .execute(&pool)
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            let (status, body) = post_json(&app, json!({ "q": t1, "target": "en" })).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["translatedText"], format!("{t1}!"));
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+        }
 
         let hashes: Vec<Vec<u8>> = [&t1, &t2, &t3]
             .iter()

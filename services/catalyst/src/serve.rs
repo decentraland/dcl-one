@@ -1864,7 +1864,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 /// Shared rate limit buckets that are full again, deleted by one process.
 fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use crate::shared::fleet_limit;
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_expiry_with_delay(
         fleet_limit::SWEEP_JOB,
         jobs::PeriodicCfg::every(fleet_limit::SWEEP_INTERVAL),
         move |_ctx| {

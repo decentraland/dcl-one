@@ -28,6 +28,7 @@ pub async fn fetch(
     backend: &str,
     target: &str,
     hashes: &[Vec<u8>],
+    ttl: Option<Duration>,
 ) -> Result<Vec<CachedRow>, sqlx::Error> {
     if hashes.is_empty() {
         return Ok(Vec::new());
@@ -35,11 +36,14 @@ pub async fn fetch(
     let rows = sqlx::query_as::<_, (Vec<u8>, String, String, f32)>(
         "SELECT text_sha256, translated_text, detected_language, detected_confidence \
          FROM social.translation_cache \
-         WHERE backend = $1 AND target_lang = $2 AND text_sha256 = ANY($3)",
+         WHERE backend = $1 AND target_lang = $2 AND text_sha256 = ANY($3) \
+           AND ($4::bigint IS NULL OR \
+                extract(epoch FROM timezone('UTC', statement_timestamp()) - created_at) <= $4)",
     )
     .bind(backend)
     .bind(target)
     .bind(hashes)
+    .bind(ttl.map(|age| i64::try_from(age.as_secs()).unwrap_or(i64::MAX)))
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -82,7 +86,8 @@ pub async fn store(
          ON CONFLICT (backend, target_lang, text_sha256) DO UPDATE SET \
            translated_text = EXCLUDED.translated_text, \
            detected_language = EXCLUDED.detected_language, \
-           detected_confidence = EXCLUDED.detected_confidence",
+           detected_confidence = EXCLUDED.detected_confidence, \
+           created_at = EXCLUDED.created_at",
     )
     .bind(backend)
     .bind(target)
@@ -111,7 +116,9 @@ pub async fn prune_older_than(
     ttl: Duration,
     ctx: &JobContext,
 ) -> anyhow::Result<u64> {
-    let cutoff = now - chrono::Duration::from_std(ttl)?;
+    let Some(cutoff) = now.checked_sub_signed(chrono::Duration::from_std(ttl)?) else {
+        return Ok(0);
+    };
     let mut total = 0u64;
     for _ in 0..PRUNE_MAX_BATCHES {
         if ctx.is_cancelled() {
@@ -119,9 +126,9 @@ pub async fn prune_older_than(
         }
         let deleted = sqlx::query(
             "WITH victims AS (\
-               SELECT ctid FROM social.translation_cache WHERE created_at < $1 LIMIT $2\
+               SELECT ctid FROM social.translation_cache WHERE created_at < $1 LIMIT $2 FOR UPDATE SKIP LOCKED\
              ) \
-             DELETE FROM social.translation_cache t USING victims WHERE t.ctid = victims.ctid",
+             DELETE FROM social.translation_cache t USING victims WHERE t.ctid = victims.ctid AND t.created_at < $1",
         )
         .bind(cutoff)
         .bind(PRUNE_BATCH)
@@ -192,6 +199,7 @@ mod tests {
             &backend,
             "es",
             &[a.clone(), b.clone(), hash_text("three")],
+            None,
         )
         .await
         .unwrap();
@@ -201,18 +209,23 @@ mod tests {
         assert_eq!(rows[1].translated_text, "uno");
         assert_eq!(rows[1].detected_language, "en");
         assert!(
-            fetch(&pool, &backend, "fr", std::slice::from_ref(&a))
+            fetch(&pool, &backend, "fr", std::slice::from_ref(&a), None)
                 .await
                 .unwrap()
                 .is_empty(),
             "the language is part of the key"
         );
-        assert!(fetch(&pool, &backend, "es", &[]).await.unwrap().is_empty());
+        assert!(
+            fetch(&pool, &backend, "es", &[], None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         store(&pool, &backend, "es", &[(a.clone(), &item("UNO"))])
             .await
             .unwrap();
-        let rows = fetch(&pool, &backend, "es", std::slice::from_ref(&a))
+        let rows = fetch(&pool, &backend, "es", std::slice::from_ref(&a), None)
             .await
             .unwrap();
         assert_eq!(
@@ -229,12 +242,34 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let now = chrono::Utc::now().naive_utc();
-        let deleted = prune_older_than(&pool, now, Duration::from_secs(30 * 86_400), &ctx().await)
+        let stale = fetch(&pool, &backend, "es", std::slice::from_ref(&a), None)
             .await
             .unwrap();
+        assert_eq!(stale.len(), 1, "without a TTL old translations remain hits");
+        let now = chrono::Utc::now().naive_utc();
+        let ttl = Duration::from_secs(30 * 86_400);
+        let ctx = ctx().await;
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM social.translation_cache \
+             WHERE backend = $1 AND text_sha256 = $2 FOR UPDATE",
+        )
+        .bind(&backend)
+        .bind(&a)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            prune_older_than(&pool, now, ttl, &ctx),
+        )
+        .await
+        .expect("a refresh in progress must not block cleanup")
+        .unwrap();
+        lock.rollback().await.unwrap();
+        let deleted = prune_older_than(&pool, now, ttl, &ctx).await.unwrap();
         assert!(deleted >= 1, "the aged row is pruned ({deleted})");
-        let left: Vec<CachedRow> = fetch(&pool, &backend, "es", &[a.clone(), b.clone()])
+        let left: Vec<CachedRow> = fetch(&pool, &backend, "es", &[a.clone(), b.clone()], None)
             .await
             .unwrap();
         assert_eq!(left.len(), 1);

@@ -407,7 +407,16 @@ impl RegistryReader {
     /// Bounded expiry work, using the same shared job lifecycle as other social facts.
     pub async fn cleanup_expired(&self) -> Result<u64, sqlx::Error> {
         let Some(pool) = &self.pool else { return Ok(0) };
-        Ok(sqlx::query("DELETE FROM social.registry_profile_cache WHERE ctid=ANY(ARRAY(SELECT ctid FROM social.registry_profile_cache WHERE expires_at<=timezone('UTC',statement_timestamp()) ORDER BY expires_at,profile_key LIMIT 1000))").execute(pool).await?.rows_affected())
+        Ok(sqlx::query(
+            "DELETE FROM social.registry_profile_cache WHERE ctid = ANY(ARRAY( \
+                 SELECT ctid FROM social.registry_profile_cache \
+                 WHERE expires_at <= timezone('UTC', statement_timestamp()) \
+                 ORDER BY expires_at, profile_key LIMIT 1000 FOR UPDATE SKIP LOCKED \
+             ))",
+        )
+        .execute(pool)
+        .await?
+        .rows_affected())
     }
     #[cfg(test)]
     async fn clear_seen(&self) {

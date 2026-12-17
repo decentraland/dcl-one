@@ -157,8 +157,15 @@ impl FriendshipMutationLimiter {
 
     pub(crate) async fn cleanup_expired(&self) -> Result<u64, sqlx::Error> {
         Ok(sqlx::query(
-            "DELETE FROM social.friendship_mutation_limits WHERE ctid = ANY(ARRAY(SELECT ctid FROM social.friendship_mutation_limits WHERE expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint ORDER BY expires_at_ms, key LIMIT 1000)) AND expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
-            .execute(&self.pool).await?.rows_affected())
+            "DELETE FROM social.friendship_mutation_limits WHERE ctid = ANY(ARRAY( \
+                 SELECT ctid FROM social.friendship_mutation_limits \
+                 WHERE expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint \
+                 ORDER BY expires_at_ms, key LIMIT 1000 FOR UPDATE SKIP LOCKED \
+             )) AND expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
     }
 }
 
