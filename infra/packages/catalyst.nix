@@ -79,5 +79,8 @@ in craneLib.buildPackage (common // {
     inherit cargoArtifacts cargoVendorDir vendorGit;
     workspace = { inherit (common) src version cargoToml cargoLock postUnpack; };
   };
+  postInstall = ''
+    install -Dm444 ${src}/rendering/bevy-explorer/source/crates/ui_core/src/fonts/OFL.txt "$out/share/licenses/catalyst/NotoSans-OFL.txt"
+  '';
   meta.mainProgram = "catalyst";
 })
