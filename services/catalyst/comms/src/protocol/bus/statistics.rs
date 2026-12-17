@@ -1,20 +1,12 @@
-//! Internal legacy statistics observations and atomic full-state transfers.
+//! Pulse's statistics stream: the native member table, the island topology and the discovery
+//! beacon, as revisioned changes and atomic full-state transfers.
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-pub const OBSERVATIONS_SUBJECT: &str = "archipelago.statistics.observations.v2";
-pub const PRODUCER_SUBJECT: &str = "archipelago.statistics.producer.v2";
 pub const SNAPSHOTS_SUBJECT: &str = "archipelago.statistics.snapshots.v1";
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Peer {
-    pub address: String,
-    #[serde(with = "position_bits")]
-    pub position: [f64; 3],
-    pub time: i64,
-}
 /// One online wallet as Pulse knows it: a live native session, however many it holds.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Member {
@@ -88,113 +80,22 @@ fn report_dropped(dropped: usize, last_warning: &mut Option<std::time::Instant>)
         );
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub enum Event {
-    Heartbeat {
-        address: String,
-        #[serde(with = "position_bits")]
-        position: [f64; 3],
-    },
-    Disconnect {
-        address: String,
-    },
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Observation {
-    pub version: u8,
-    pub incarnation: uuid::Uuid,
-    pub generation: u64,
-    /// One random UUID per connector process lifetime, not a wallet or room authority.
-    pub producer: uuid::Uuid,
-    /// Strictly increasing across all events from this producer; gaps are allowed.
-    pub sequence: u64,
-    pub event: Event,
-}
-impl Observation {
-    pub fn encode(&self) -> Option<Vec<u8>> {
-        if self.version != 2 || self.generation == 0 || self.sequence == 0 {
-            return None;
-        }
-        let bytes = serde_json::to_vec(self).ok()?;
-        (bytes.len() <= MAX_FRAME_BYTES).then_some(bytes)
-    }
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() > MAX_FRAME_BYTES {
-            return None;
-        }
-        let message: Self = serde_json::from_slice(bytes).ok()?;
-        (message.version == 2 && message.generation > 0 && message.sequence > 0).then_some(message)
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProducerGrant {
-    pub incarnation: uuid::Uuid,
-    pub producer: uuid::Uuid,
-    pub generation: u64,
-    pub challenge: uuid::Uuid,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum ProducerRequest {
-    Status,
-    Begin {
-        incarnation: uuid::Uuid,
-        producer: uuid::Uuid,
-    },
-    Confirm(ProducerGrant),
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub enum ProducerReply {
-    Status { incarnation: uuid::Uuid },
-    Grant(ProducerGrant),
-    Active(ProducerGrant),
-    Rejected { incarnation: uuid::Uuid },
-}
-impl ProducerRequest {
-    pub fn encode(&self) -> Option<Vec<u8>> {
-        bounded_encode(self)
-    }
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        bounded_decode(bytes)
-    }
-}
-impl ProducerReply {
-    pub fn encode(&self) -> Option<Vec<u8>> {
-        bounded_encode(self)
-    }
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        bounded_decode(bytes)
-    }
-}
-fn bounded_encode(value: &impl Serialize) -> Option<Vec<u8>> {
-    let bytes = serde_json::to_vec(value).ok()?;
-    (bytes.len() <= MAX_FRAME_BYTES).then_some(bytes)
-}
-fn bounded_decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
-    (bytes.len() <= MAX_FRAME_BYTES)
-        .then(|| serde_json::from_slice(bytes).ok())
-        .flatten()
-}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Snapshot {
-    pub peers: Vec<Peer>,
     /// Exact protobuf topology, including order, unknown peers and geometry.
     pub islands: Vec<u8>,
     /// Exact protobuf discovery; no receipt-time substitution.
     pub discovery: Vec<u8>,
-    /// Native Pulse sessions, one record per wallet. A producer that does not publish
-    /// members leaves this empty.
-    #[serde(default)]
+    /// Native Pulse sessions, one record per wallet.
     pub members: Vec<Member>,
-    /// Pulse's wall clock, in milliseconds, when `members` was taken; zero when absent.
-    #[serde(default)]
+    /// Pulse's wall clock, in milliseconds, when `members` was taken; zero before the first
+    /// member pass.
     pub taken_at_ms: i64,
 }
 /// A recovery transfer is all-or-nothing above this supported byte budget.
 pub const MAX_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
 /// Retired Pulse snapshot incarnation fences per reader; the oldest is forgotten at
-/// capacity, so a new incarnation is never *permanently* refused. Connector generations
-/// are separate.
+/// capacity, so a new incarnation is never *permanently* refused.
 pub const MAX_PRODUCERS: usize = 4096;
 pub const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 pub const PRODUCER_QUIET: std::time::Duration = std::time::Duration::from_secs(15);
@@ -211,8 +112,6 @@ pub fn frame_producer(frame: &[u8]) -> Option<uuid::Uuid> {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Change {
-    Peer(Peer),
-    Remove(String),
     Islands(Vec<u8>),
     Discovery(Vec<u8>),
     /// Joins, realm or parcel changes (`upserts`) and leaves (`removes`) since the last
@@ -235,7 +134,7 @@ impl Update {
         }
     }
     /// Remove malformed member records, keeping the rest of the update; returns how many
-    /// were dropped. One bad record never costs the other members, peers or islands.
+    /// were dropped. One bad record never costs the other members or the islands.
     fn sanitize(&mut self) -> usize {
         match self {
             Self::Snapshot { state, .. } => retain_members(&mut state.members),

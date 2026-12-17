@@ -28,6 +28,8 @@ pub(crate) const PUBLIC_TTL: Duration = Duration::from_secs(90);
 pub(crate) const ADMISSION_TTL: Duration = Duration::from_secs(5);
 const AUTHORITATIVE_SERVER_IDENTITY: &str = "authoritative-server";
 
+/// The LiveKit World rooms and players [`Presence::comms_stats`] reads.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy)]
 pub struct CommsStats {
     pub rooms: i64,
@@ -477,12 +479,16 @@ impl Presence {
             .map(|(world, members)| (world, crate::casts::len_i64(members)))
             .collect())
     }
-    /// LiveKit lobby occupancy per World, read by the presence archive until it moves to
-    /// the population view; no public answer reads it.
+    // Test inspection of the LiveKit room model that admission and the badge sweeper read.
+    // No answer counts from it: online counts come from the population view.
+
+    /// LiveKit lobby occupancy per World.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn world_counts(&self) -> Vec<(String, i64)> {
         self.visible()
             .map_or_else(|_| Vec::new(), |view| Self::counts_of(&view))
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn counts_of(complete: &Complete) -> Vec<(String, i64)> {
         let mut counts = HashMap::new();
         for room in &complete.rooms {
@@ -494,6 +500,8 @@ impl Presence {
         out.sort();
         out
     }
+    /// LiveKit World rooms with a player, and their distinct players.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn comms_stats(&self) -> CommsStats {
         let Ok(view) = self.visible() else {
             return CommsStats { rooms: 0, users: 0 };
@@ -512,7 +520,8 @@ impl Presence {
             users: crate::casts::len_i64(identities.len()),
         }
     }
-    /// Public lobby projection only. Admission must use the bounded async API.
+    /// LiveKit lobby occupancy of one World.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn world_participant_count(&self, world: &str) -> i64 {
         self.world_counts()
             .into_iter()

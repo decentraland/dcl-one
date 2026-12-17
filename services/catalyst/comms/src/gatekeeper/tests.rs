@@ -3872,9 +3872,6 @@ async fn the_island_feed_needs_no_switch() {
 
     #[async_trait::async_trait]
     impl NatsBus for Recorded {
-        async fn statistics_control(&self, payload: Vec<u8>) -> Result<Vec<u8>, RequestError> {
-            self.bus.statistics_control(payload).await
-        }
         fn is_enabled(&self) -> bool {
             self.bus.is_enabled()
         }
@@ -4409,218 +4406,6 @@ async fn server_adapter_missing_signed_context_preserves_error_precedence() {
 }
 
 #[tokio::test]
-async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses() {
-    use handlers::ParticipantsQuery;
-    let mut state = comms_state(lazy_pool(), Settings::for_tests());
-    state.scenes = Arc::new(StubScenes {
-        room: Ok(crate::rooms::ResolvedRoom {
-            realm: crate::world_identity::RealmId::Shared("main".to_string()),
-            scene_id: Some(crate::world_identity::SceneId::parse("SignedScene").unwrap()),
-            deployment: None,
-            room: "unused-worlds-contract".to_string(),
-        }),
-        scene: Ok(None),
-    });
-    for (realm, pointer) in [
-        (None, Some("0,0")),
-        (Some("LocalPreview"), Some("0,0")),
-        (Some("Foo.dcl.eth"), Some("0,0")),
-        (Some("Foo.dcl.eth"), None),
-    ] {
-        assert!(
-            handlers::participants(
-                &state,
-                ParticipantsQuery {
-                    realm_name: realm.map(str::to_string),
-                    pointer: pointer.map(str::to_string),
-                    room: None,
-                }
-            )
-            .await
-            .unwrap()
-            .is_empty()
-        );
-    }
-    for (realm, pointer, code) in [
-        (None, None, 400),
-        (Some("main"), None, 400),
-        (None, Some(""), 400),
-        (None, Some("bad"), 404),
-        (None, Some("00,0"), 404),
-        (None, Some(" 0,0"), 404),
-        (Some(" foo.eth"), Some("0,0"), 404),
-        (Some("foo/bar.eth"), Some("0,0"), 404),
-    ] {
-        let error = handlers::participants(
-            &state,
-            ParticipantsQuery {
-                realm_name: realm.map(str::to_string),
-                pointer: pointer.map(str::to_string),
-                room: None,
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, code, "{realm:?} {pointer:?}");
-    }
-    state.scenes = Arc::new(StubScenes {
-        room: Err(crate::rooms::ResolveError::NoSceneAtParcel {
-            realm: "main".to_string(),
-            parcel: "0,0".to_string(),
-        }),
-        scene: Ok(None),
-    });
-    assert_eq!(
-        handlers::participants(
-            &state,
-            ParticipantsQuery {
-                realm_name: None,
-                pointer: Some("0,0".to_string()),
-                room: None
-            }
-        )
-        .await
-        .unwrap_err()
-        .code,
-        404
-    );
-    // A store validation failure is an unavailable answer, never an empty room.
-    state.scenes = Arc::new(StubScenes {
-        room: Err(crate::rooms::ResolveError::NoParcels {
-            scene: "broken".to_string(),
-        }),
-        scene: Ok(None),
-    });
-    assert_eq!(
-        handlers::participants(
-            &state,
-            ParticipantsQuery {
-                realm_name: None,
-                pointer: Some("0,0".to_string()),
-                room: None
-            }
-        )
-        .await
-        .unwrap_err()
-        .code,
-        500
-    );
-    for world in ["missing.eth", " foo.eth", "foo/bar.eth"] {
-        let error = scene::resolve_listing_place_id(
-            &state,
-            Some(world.to_string()),
-            &serde_json::json!({}),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, 400);
-        assert_eq!(
-            error.message,
-            format!("Failed to resolve scene ID for world {world}")
-        );
-    }
-    state.scenes = Arc::new(StubScenes {
-        room: Err(crate::rooms::ResolveError::SceneNotInWorld {
-            world: "missing.eth".into(),
-            scene: "explicit".into(),
-        }),
-        scene: Ok(None),
-    });
-    assert_eq!(
-        scene::resolve_world_scene_id(&state, "missing.eth", "explicit")
-            .await
-            .unwrap_err()
-            .code,
-        404
-    );
-    assert_eq!(
-        scene::resolve_world_scene_id(&state, "foo/bar.eth", "explicit")
-            .await
-            .unwrap_err()
-            .code,
-        400
-    );
-}
-
-/// A room no node hosts answers `ListParticipants` 503 only after the psrpc timeout, and LiveKit
-/// lists every occupied room: the live rosters share one `ListRooms` and read only listed rooms,
-/// whatever count the listing reports. A roster LiveKit cannot give is unknown, never empty.
-#[tokio::test(flavor = "current_thread")]
-async fn live_rosters_read_only_listed_rooms_and_are_unknown_without_an_answer() {
-    use crate::shared::livekit::test_support::FakeLivekit;
-    let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
-    let wallet =
-        serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_1"});
-    let livekit = Arc::new(FakeLivekit::default());
-    livekit.host("world-busy.eth", vec![wallet.clone()]);
-    // Joined before the stored count followed.
-    livekit.host("world-joined.eth", vec![wallet]);
-    livekit.list("world-joined.eth", 0);
-    // Listed, but no node answers for it.
-    livekit.list("world-orphaned.eth", 1);
-    let (api_url, server) = livekit.serve().await;
-    let mut state = comms_state(lazy_pool(), Settings::for_tests());
-    state.livekit.configured = true;
-    state.livekit.api_url = api_url;
-    let state = Arc::new(state);
-    let (busy, joined, absent, orphaned) = tokio::join!(
-        state.live_participants(true, "busy.eth"),
-        state.live_participants(true, "joined.eth"),
-        state.live_participants(true, "absent.eth"),
-        state.live_participants(true, "orphaned.eth"),
-    );
-    let expected = Some(vec![
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-    ]);
-    assert_eq!(busy, expected);
-    assert_eq!(joined, expected);
-    assert_eq!(absent, Some(Vec::new()));
-    assert_eq!(orphaned, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 1);
-    let mut read = livekit.rooms_asked("ListParticipants");
-    read.sort();
-    assert_eq!(
-        read,
-        vec!["world-busy.eth", "world-joined.eth", "world-orphaned.eth"]
-    );
-    // A failed listing is unknown, without a participant read, and kept for the TTL.
-    *livekit.list_reply.lock() = Some((500, r#"{"code":"internal"}"#.into()));
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, None);
-    assert_eq!(state.live_participants(true, "joined.eth").await, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 2);
-    // A 200 without the `rooms` array is no listing either.
-    *livekit.list_reply.lock() = Some((200, "{}".into()));
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 3);
-    assert_eq!(livekit.rooms_asked("ListParticipants").len(), 3);
-    *livekit.list_reply.lock() = None;
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, expected);
-    // A room that closed after it was listed is empty, not unknown.
-    *livekit.participants_reply.lock() = Some((
-        404,
-        r#"{"code":"not_found","msg":"requested room does not exist"}"#.into(),
-    ));
-    assert_eq!(
-        state.live_participants(true, "busy.eth").await,
-        Some(Vec::new())
-    );
-    let logged = logs.text();
-    assert_eq!(
-        logged.matches("ListRooms failed").count(),
-        1,
-        "one warning per failure streak: {logged}"
-    );
-    assert!(
-        logged.contains("no node answered its participant read"),
-        "{logged}"
-    );
-    server.abort();
-}
-
-#[tokio::test]
 async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure() {
     let livekit = Arc::new(crate::shared::livekit::test_support::FakeLivekit::default());
     for room in [
@@ -4688,31 +4473,12 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         .unwrap();
         assert_eq!(addresses, expected);
     }
-    state.scenes = Arc::new(StubScenes {
-        room: Ok(crate::rooms::ResolvedRoom {
-            realm: crate::world_identity::RealmId::Shared("main".into()),
-            scene_id: Some(crate::world_identity::SceneId::parse("SignedScene").unwrap()),
-            deployment: None,
-            room: "scene:main:SignedScene".into(),
-        }),
-        scene: Ok(None),
-    });
-    assert_eq!(
-        state.live_participants(false, "0,0").await,
-        Some(expected.clone())
-    );
-    assert_eq!(
-        state.live_participants(true, "Foo.eth").await,
-        Some(expected)
-    );
     assert_eq!(
         livekit.rooms_asked("ListParticipants"),
         vec![
             "w1:7:foo.ethSignedScene",
             "scene:LocalPreview:SignedScene",
             "world-foo.eth",
-            "scene:main:SignedScene",
-            "world-foo.eth"
         ]
     );
     server.abort();

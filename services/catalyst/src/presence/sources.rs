@@ -146,20 +146,24 @@ pub async fn observe(
     Ok(Some(Observation {
         realm: population.genesis_realm().to_string(),
         peers: peers(&population),
-        islands: stats::render::public_islands(&snapshot)
-            .into_iter()
-            .map(|island| {
-                Ok(Island {
-                    island_id: island.id,
-                    peer_count: i32::try_from(island.peers.len())?,
-                    max_peers: Some(i32::try_from(island.max_peers)?),
-                    center_x: island.center[0].is_finite().then_some(island.center[0]),
-                    center_y: island.center[1].is_finite().then_some(island.center[1]),
-                    center_z: island.center[2].is_finite().then_some(island.center[2]),
-                    radius: island.radius.is_finite().then_some(island.radius),
-                })
+        // The islands of the Genesis members, as `/islands` lists them.
+        islands: stats::render::public_islands(&stats::render::Roster::genesis(
+            &snapshot,
+            population.genesis_realm(),
+        ))
+        .into_iter()
+        .map(|island| {
+            Ok(Island {
+                island_id: island.id,
+                peer_count: i32::try_from(island.peers.len())?,
+                max_peers: Some(i32::try_from(island.max_peers)?),
+                center_x: island.center[0].is_finite().then_some(island.center[0]),
+                center_y: island.center[1].is_finite().then_some(island.center[1]),
+                center_z: island.center[2].is_finite().then_some(island.center[2]),
+                radius: island.radius.is_finite().then_some(island.radius),
             })
-            .collect::<anyhow::Result<Vec<_>>>()?,
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?,
         hot_scenes,
         occupancy,
         worlds: worlds(&population),

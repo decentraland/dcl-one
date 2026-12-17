@@ -104,7 +104,7 @@ fn gatekeeper(bans: &Bans, livekit: LiveKit) -> SharedState {
             },
         )
         .unwrap()
-        .with_bus(archipelago::statistics_bus()),
+        .with_bus(archipelago::in_process_bus()),
     )
 }
 
@@ -194,12 +194,22 @@ async fn handshake(port: u16, wallet: &PrivateKeySigner) -> WsStream {
 
 async fn wait_for_peer(state: &AppState, addr: &str) {
     for _ in 0..60 {
-        if archipelago::peer(state, addr).is_some() {
+        if state.registry.has_peer(addr) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("the heartbeat never reached the complete statistics reader");
+    panic!("the peer never registered");
+}
+
+async fn wait_for_departure(state: &AppState, addr: &str) {
+    for _ in 0..60 {
+        if !state.registry.has_any_peer(addr) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the peer stayed registered");
 }
 
 async fn send_heartbeat(ws: &mut WsStream) {
@@ -250,10 +260,7 @@ async fn mid_session_ban_sweep_kicks_and_closes_socket() {
         recv_msg(&mut ws, Duration::from_secs(3)).await.is_none(),
         "socket is closed after the kick"
     );
-    assert!(
-        archipelago::peer(&state, &addr).is_none(),
-        "banned peer removed from statistics after socket disconnect"
-    );
+    wait_for_departure(&state, &addr).await;
     jobs.shutdown(Duration::from_secs(2)).await;
     scratch.teardown().await;
 }
@@ -282,7 +289,7 @@ async fn periodic_ban_sweep_evicts_without_manual_trigger() {
         Some(server_packet::Message::Kicked(_)) => {}
         other => panic!("the periodic sweep should kick the banned peer, got {other:?}"),
     }
-    assert!(archipelago::peer(&state, &addr).is_none());
+    wait_for_departure(&state, &addr).await;
     jobs.shutdown(Duration::from_secs(2)).await;
     scratch.teardown().await;
 }
@@ -704,10 +711,6 @@ async fn the_sweep_evicts_the_livekit_participant_of_a_wallet_that_never_heartbe
         Some(server_packet::Message::IslandChanged(m)) => assert_eq!(m.island_id, mock.room),
         other => panic!("expected the island assignment, got {other:?}"),
     }
-    assert!(
-        archipelago::peer(&state, &addr).is_none(),
-        "no heartbeat has arrived"
-    );
     assert_eq!(
         state.enforcement.island_of(&addr).as_deref(),
         Some(mock.room.as_str())
@@ -724,7 +727,7 @@ async fn the_sweep_evicts_the_livekit_participant_of_a_wallet_that_never_heartbe
         recv_msg(&mut ws, Duration::from_secs(3)).await.is_none(),
         "socket closes after kick"
     );
-    assert!(archipelago::peer(&state, &addr).is_none());
+    wait_for_departure(&state, &addr).await;
     assert!(
         state.enforcement.island_of(&addr).is_none(),
         "assignment is evicted without a heartbeat"

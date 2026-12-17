@@ -258,7 +258,9 @@ throughout, except what "Public shapes stay" lists.
 - **Exit condition.** The exception ends with the pull request that deletes
   `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
   producer feeds. From then on the atomic rule applies again, and no pair of old
-  and new forms remains.
+  and new forms remains. Met on 2026-12-17: that pull request also made the
+  member table a required field of the snapshot and retired the
+  `dcl_connector_peers` gauge.
 - **Rollout.** The pull requests merge in order, but the series is deployed as a
   whole, and this stage accepts what a mixed deployment shows: while some process
   still runs the old code, counts may be stale, missing or zero, and social may mark

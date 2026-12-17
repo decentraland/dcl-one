@@ -22,8 +22,7 @@
 //! implements), the one revocation entry point ([`CommsState::revoke`],
 //! onto which worlds' core maps its permission and block revocations), the
 //! social RPC's voice runtime ([`voice::rooms::VoiceRooms`],
-//! implemented by [`CommsState`]) and a scene's live participants
-//! (`CommsState::live_participants`, which `serve` hands Explore). Social's MLS delivery service
+//! implemented by [`CommsState`]). Social's MLS delivery service
 //! (`social::messaging`, on its own state) is mounted beside these routes
 //! with its own signed-fetch and community-binding authorization.
 //!
@@ -551,12 +550,6 @@ crate::shared::send_sync_once! {
         /// The dapps flags document whose `platform_user_moderators` variant
         /// lists the moderator wallets; `serve` attaches it once.
         platform_moderator_flags: std::sync::OnceLock<Arc<crate::shared::feature_flags::Snapshot>>,
-        /// The listed rooms the destinations feed's live rosters read (`live_participants`);
-        /// `None` keeps a failed listing.
-        listed_rooms:
-            crate::shared::cache::TtlMap<(), Option<Arc<std::collections::HashSet<String>>>>,
-        /// The last listing failed: the next failure is not warned again.
-        listing_failing: std::sync::atomic::AtomicBool,
     }
 }
 
@@ -612,11 +605,6 @@ impl CommsState {
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
-            listed_rooms: crate::shared::cache::TtlMap::bounded(
-                admission::handlers::LISTED_ROOMS_TTL,
-                1,
-            ),
-            listing_failing: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

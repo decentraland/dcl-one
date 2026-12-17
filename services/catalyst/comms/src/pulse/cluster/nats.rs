@@ -158,9 +158,7 @@ impl NatsClusterFeed {
             control: std::sync::Mutex::new(ControlPositions::default()),
             control_enabled: Notify::new(),
             control_poison_logged: AtomicBool::new(false),
-            statistics: Mutex::new(crate::pulse::statistics::Statistics::with_incarnation(
-                statistics_epoch,
-            )),
+            statistics: Mutex::new(crate::pulse::statistics::Statistics::new()),
             statistics_epoch,
             statistics_sequence: AtomicU64::new(0),
             statistics_pending: Notify::new(),
@@ -411,61 +409,10 @@ async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
     }
 }
 
-/// Reuses Pulse's connection. Subscription is installed before the first full
-/// snapshot so readers can use that first snapshot as the producer-ready fence.
-/// `OBSERVATIONS_SUBJECT` is subscribed before `PRODUCER_SUBJECT` on the same
-/// client, so a producer reply also proves observations are subscribed; the
-/// live-Pulse test in `tests/archipelago_socket_bounds.rs` relies on that order.
+/// Publishes the statistics stream on Pulse's connection: changes as they arrive, a full
+/// checkpoint every few seconds, and a recovery snapshot after a reconnect.
 async fn serve_statistics(shared: &Shared, client: &async_nats::Client) {
-    use crate::protocol::bus::statistics::{
-        OBSERVATIONS_SUBJECT, Observation, PRODUCER_SUBJECT, ProducerRequest,
-    };
-    let Ok(Ok(observations)) =
-        tokio::time::timeout(REQUEST_DEADLINE, client.subscribe(OBSERVATIONS_SUBJECT)).await
-    else {
-        return;
-    };
-    let Ok(Ok(control)) =
-        tokio::time::timeout(REQUEST_DEADLINE, client.subscribe(PRODUCER_SUBJECT)).await
-    else {
-        return;
-    };
-    let mut observations = futures::stream::select(observations, control);
-    let receive = async {
-        while let Some(message) = observations.next().await {
-            if message.subject.as_str() == PRODUCER_SUBJECT {
-                let Some(reply) = message.reply.filter(|reply| private_reply(reply.as_str()))
-                else {
-                    continue;
-                };
-                let Some(request) = ProducerRequest::decode(&message.payload) else {
-                    continue;
-                };
-                let response = shared.statistics.lock().control(request).encode();
-                if let Some(response) = response {
-                    let _ = tokio::time::timeout(
-                        REQUEST_DEADLINE,
-                        client.publish(reply, response.into()),
-                    )
-                    .await;
-                }
-                continue;
-            }
-            let Some(observation) = Observation::decode(&message.payload) else {
-                crate::pulse::metrics::statistics_observation_rejected();
-                continue;
-            };
-            shared
-                .statistics
-                .lock()
-                .observe(observation, chrono::Utc::now().timestamp_millis());
-            shared.statistics_pending.notify_one();
-        }
-    };
-    tokio::select! {
-        _ = receive => {}
-        _ = publish_statistics(shared, client) => {}
-    }
+    publish_statistics(shared, client).await;
 }
 
 async fn publish_statistics(shared: &Shared, client: &async_nats::Client) {
