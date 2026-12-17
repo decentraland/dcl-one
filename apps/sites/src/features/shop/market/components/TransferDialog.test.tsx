@@ -20,7 +20,7 @@ const HASH = `0x${"1".padStart(64, "0")}`;
 const all = { has: () => true } as unknown as Set<string>;
 
 /** A NAME on Ethereum, which the wallet sends itself, or `item`, a Polygon collection's, which the relay sends; up to the last confirmation. */
-async function ready({ chainId, network = {}, item = false }: { chainId?: number; network?: Parameters<typeof fakeChain>[0]; item?: boolean } = {}) {
+async function ready({ chainId, network = {}, item = false, managed = false }: { chainId?: number; network?: Parameters<typeof fakeChain>[0]; item?: boolean; managed?: boolean } = {}) {
   const wallet = fakeWallet({ chainId: chainId ?? (item ? 137 : 1) });
   onTestFinished(fakeChain(network));
   const token = item ? nftRow({ tokenId: "66", name: "Neon Jacket", owner: wallet.address }) : nftRow({ tokenId: "66", name: "pepin", category: "ens", owner: wallet.address });
@@ -29,7 +29,7 @@ async function ready({ chainId, network = {}, item = false }: { chainId?: number
   const onClose = vi.fn();
   const host = (signer: string): ShopWalletHost => ({
     identity: { signer, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
-    walletKind: "web3",
+    walletKind: managed ? "managed" : "web3",
     provider: () => wallet,
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -96,10 +96,10 @@ describe("TransferDialog", () => {
     expect(within(await screen.findByTestId("shop-transfer-confirm")).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
   });
 
-  it("should say that it's still theirs when the network rejects it", async () => {
+  it("should say where to check when the network rejects it: it may have moved from another tab", async () => {
     await ready({ network: { reverted: all } });
     await confirm();
-    expect(await screen.findByRole("alert")).toHaveTextContent("The network rejected it, so pepin.dcl.eth is still yours.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The network rejected it. Check that pepin.dcl.eth is still in your items before you try again.");
   });
 
   it.each<[string, (wallet: ReturnType<typeof fakeWallet>) => void]>([
@@ -138,6 +138,16 @@ describe("TransferDialog", () => {
     signInAs(wallet.address);
     expect(screen.getByTestId("shop-transfer-unknown")).toBeInTheDocument();
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
+  });
+
+  it.each([
+    ["0x0000000000000000000000000000000000000000", "That address can't receive items."],
+    [fakeWallet().address, "That's your own address. Enter a different one."],
+  ])("should not go on with %s", async (address, says) => {
+    await ready();
+    fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: address } });
+    expect(screen.getByText(says)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
   it("should start over for another account while nothing was sent", async () => {
@@ -179,6 +189,20 @@ describe("TransferDialog", () => {
       const blocked = await screen.findByTestId("shop-transfer-blocked");
       expect(blocked).toHaveTextContent("Your wallet is on Ethereum. Transferring Neon Jacket runs on Polygon.");
       expect(within(blocked).getByTestId("token-dialog-switch")).toBeEnabled();
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("should never ask an email account to pay, nor send it to a wallet it doesn't have", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network, managed: true });
+      await confirm("There is no network fee.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("The transfer didn't go through.");
+      expect(screen.queryByTestId("shop-transfer-pays")).toBeNull();
+      relay(() => Promise.reject(new TypeError("Failed to fetch")));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Transfer" }));
+      expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("Check whether it's still in My items before you try again.");
+      expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(0);
     });
 

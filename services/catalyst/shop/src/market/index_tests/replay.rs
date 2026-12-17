@@ -319,6 +319,44 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
     let replay = Replay::new(&db.pool, &POLYGON, block, vec![], index_settings(100, 100)).await;
     assert!(replay.run().await.unwrap().published);
     replay.assert_published(block).await;
+    let version = || async {
+        sqlx::query_scalar::<_, String>("SELECT xmin::text FROM shop.chain_cursor WHERE indexer = 'committee' AND network = 'matic'")
+            .fetch_one(&db.pool).await.unwrap()
+    };
+    assert!(replay.run().await.unwrap().published);
+    let first = version().await;
+    let idle = replay.run().await.unwrap();
+    assert!(idle.published && idle.blocks() == 0);
+    assert_eq!(first, version().await);
+
+    // Renew well before the reader window expires, even at a stable tip.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '61 seconds' WHERE indexer = 'committee'")
+        .execute(&db.pool).await.unwrap();
+    let due = replay.cursor().await;
+    assert!(replay.run().await.unwrap().published);
+    assert!(replay.cursor().await.folded_at > due.folded_at);
+    let renewed = version().await;
+
+    // Even a same-height repair must run the acknowledgement trigger.
+    sqlx::query(
+        "INSERT INTO shop.projection_write (indexer, network, projection, pending, written_through)
+         VALUES ('committee', 'matic', 'repair', true, $1)",
+    )
+    .bind(block as i64)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(replay.run().await.unwrap().published);
+    assert_ne!(renewed, version().await);
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT pending FROM shop.projection_write WHERE projection = 'repair'"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    );
+
     sqlx::raw_sql(
         "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '1 day'
          WHERE indexer = 'committee' AND network = 'matic';
@@ -330,6 +368,7 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
     .execute(&db.pool)
     .await
     .unwrap();
+    let aged = version().await;
     let stale = replay.cursor().await;
     assert_eq!(members(&db.pool, POLYGON.chain_id()).await.unwrap(), None);
     let idle = replay.run().await.unwrap();
@@ -338,6 +377,7 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
     assert_eq!(fresh.owner_generation, stale.owner_generation);
     assert_eq!(fresh.fold_through, stale.fold_through);
     assert!(fresh.folded_at > stale.folded_at);
+    assert_ne!(aged, version().await);
     assert_eq!(
         members(&db.pool, POLYGON.chain_id()).await.unwrap(),
         Some(vec![])
@@ -360,6 +400,133 @@ async fn idle_committee_renews_publication_without_rewriting_fold_progress() {
         1
     );
     assert_eq!(replay.cursor().await, before);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn cursor_only_publication_wakes_sales_on_renewal_but_not_reuse_or_miss() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let ix = &POLYGON_SALES;
+    let owner = chain_walk::test_owner(pool, ix, &index_settings(100, 100)).await;
+    let block = ix.start_block() as i64;
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET last_block = $1, last_block_hash = '0x' || repeat('1', 64),
+         full_history = true, fold_through = $1 WHERE indexer = $2 AND network = 'matic'",
+    )
+    .bind(block)
+    .bind(ix.indexer())
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut listener = sqlx::postgres::PgListener::connect_with(pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let publish = async |height| {
+        chain_walk::mark_folded(pool, ix, &owner, height)
+            .await
+            .unwrap()
+    };
+    assert!(publish(block).await);
+    crate::jobs::notify(pool, "after_renewal").await;
+    assert!(publish(block).await);
+    assert!(!publish(block - 1).await);
+    // A later notification bounds the sequence without a timing-based silence check.
+    crate::jobs::notify(pool, "end_of_test").await;
+    for expected in [
+        crate::shared::notifications::wake::SALES,
+        "after_renewal",
+        "end_of_test",
+    ] {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.payload(), expected);
+    }
+    drop(listener);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn cursor_only_publication_fences_stale_owners_and_rejects_ineligible_rows() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    assert!(POLYGON.cursor_only_publication());
+    let block = POLYGON.start_block();
+    let replay = Replay::new(&db.pool, &POLYGON, block, vec![], index_settings(100, 100)).await;
+    assert!(replay.run().await.unwrap().published);
+    let block = block as i64;
+    let old = chain_walk::test_owner(&db.pool, &POLYGON, &replay.settings).await;
+    chain_walk::unpublish(&db.pool, &old, block).await.unwrap();
+    let current = chain_walk::test_owner(&db.pool, &POLYGON, &replay.settings).await;
+    let before = replay.cursor().await;
+    assert_eq!(before.folded_block, None);
+    let mut wrong = current.clone();
+    wrong.chain_id = AMOY.chain_id();
+    for owner in [&old, &wrong] {
+        let err = chain_walk::mark_folded(&db.pool, &POLYGON, owner, block)
+            .await
+            .unwrap_err();
+        assert!(fenced(&err), "{err:#}");
+    }
+    assert!(
+        !chain_walk::mark_folded(&db.pool, &POLYGON, &current, block - 1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(replay.cursor().await, before);
+    let set_evidence = async |whole: bool, hashed: bool, folded: i64| {
+        sqlx::query("UPDATE shop.chain_cursor SET full_history = $1, last_block_hash = $2, fold_through = $3 WHERE indexer = 'committee'")
+            .bind(whole)
+            .bind(before.last_block_hash.as_deref().filter(|_| hashed))
+            .bind(folded)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    };
+    for (whole, hashed, folded) in [
+        (false, true, block),
+        (true, false, block),
+        (true, true, block - 1),
+    ] {
+        set_evidence(whole, hashed, folded).await;
+        let ineligible = replay.cursor().await;
+        assert!(
+            !chain_walk::mark_folded(&db.pool, &POLYGON, &current, block)
+                .await
+                .unwrap()
+        );
+        assert_eq!(replay.cursor().await, ineligible);
+    }
+    set_evidence(true, true, block).await;
+    assert!(
+        chain_walk::mark_folded(&db.pool, &POLYGON, &current, block)
+            .await
+            .unwrap()
+    );
+    replay.assert_published(POLYGON.start_block()).await;
+    for owner in [&old, &wrong] {
+        assert!(fenced(
+            &chain_walk::mark_folded(&db.pool, &POLYGON, owner, block)
+                .await
+                .unwrap_err()
+        ));
+    }
+
+    // Leave the recent publication visible to exercise the reuse fence.
+    sqlx::query("UPDATE shop.chain_cursor SET quarantine_reason = 'test', quarantined_at = now() WHERE indexer = 'committee'")
+        .execute(&db.pool).await.unwrap();
+    let quarantined = replay.cursor().await;
+    let err = chain_walk::mark_folded(&db.pool, &POLYGON, &current, block)
+        .await
+        .unwrap_err();
+    assert!(fenced(&err), "{err:#}");
+    assert_eq!(replay.cursor().await, quarantined);
     db.drop().await;
 }
 

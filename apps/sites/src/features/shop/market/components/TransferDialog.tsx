@@ -68,7 +68,7 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       kind: "error",
       message: (
         <>
-          The network rejected it, so <TokenNameText token={token} /> is still yours.
+          The network rejected it. Check that <TokenNameText token={token} /> is still in your items before you try again.
         </>
       ),
     };
@@ -156,6 +156,8 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
       setPhase({ kind: "done", txHash });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
+      // It may have moved from another tab: another try starts from the token as it is now.
+      if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       setPhase(transferFailure(error, sent, token, web3));
     }
   }
@@ -178,7 +180,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
     working: `Transfer ${tokenKind(token)}`,
     pays: "Check the address",
     pending: "Still confirming",
-    unknown: "Check your wallet",
+    unknown: web3 ? "Check your wallet" : "Check your items",
     error: "Oops! Something went wrong",
     done: "Transfer complete!",
   };
@@ -201,7 +203,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
       phase={phase.kind}
       status={status[phase.kind] ?? ""}
     >
-      {(phase.kind === "address" || pays) && block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-transfer-blocked" /> : null}
+      {(phase.kind === "address" || phase.kind === "review" || pays) && block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-transfer-blocked" /> : null}
 
       {phase.kind === "address" && !block ? (
         <DialogBody>
@@ -234,7 +236,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
         </DialogBody>
       ) : null}
 
-      {phase.kind === "review" ? (
+      {phase.kind === "review" && !block ? (
         <DialogBody testId="shop-transfer-confirm">
           <TokenAsset token={token} />
           <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
@@ -245,7 +247,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
             <DialogButton variant="secondary" onClick={() => setPhase({ kind: "address" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void send()} disabled={!!block}>
+            <DialogButton variant="primary" onClick={() => void send()}>
               Transfer
             </DialogButton>
           </DialogCtas>
@@ -293,7 +295,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
           testId="shop-transfer-unknown"
           text={
             <>
-              We couldn&apos;t tell whether the transfer of {named} went out. Check your wallet&apos;s activity, and whether it&apos;s still in My items, before you try again.
+              We couldn&apos;t tell whether the transfer of {named} went out. Check {web3 ? "your wallet's activity, and whether it's still in My items," : "whether it's still in My items"} before you try again.
             </>
           }
         >

@@ -9,6 +9,7 @@
 // (`/shop-api/v1/rentals-listings`, legacy `/signatures-api/v1/...`).
 
 import {
+  DAY_MS,
   daysByPeriod,
   pricePerRent,
   RENTAL_MIN_PRICE_MANA,
@@ -40,6 +41,10 @@ import {
   type ChainReader,
 } from "@dcl/one-ui/apps/shop/land/evm";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import type { ChainId } from "@shop/model/chain";
+import type { TxLook } from "../market/components/useTxWatch";
+import { lookAt } from "../market/purchase/lookAtPurchase";
+import { readContract as readMarketContract } from "../market/lib/rpc";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -47,10 +52,22 @@ export const rentalsAbi = parseAbi([
   "function getAssetIndex(address _contractAddress, uint256 _tokenId, address _signer) view returns (uint256)",
   "function getSignerIndex(address _signer) view returns (uint256)",
   "function getContractIndex() view returns (uint256)",
+  "function getRental(address _contractAddress, uint256 _tokenId) view returns (address lessor, address tenant, uint256 endDate)",
   "function claim(address[] _contractAddresses, uint256[] _tokenIds)",
   "function bumpAssetIndex(address _contractAddress, uint256 _tokenId)",
   "function acceptListing((address signer, address contractAddress, uint256 tokenId, uint256 expiration, uint256[3] indexes, uint256[] pricePerDay, uint256[] maxDays, uint256[] minDays, address target, bytes signature) _listing, address _operator, uint256 _conditionIndex, uint256 _rentalDays, bytes32 _fingerprint)",
 ]);
+
+/**
+ * How a rental sent for `days` went: the Rentals contract has the tenant on that LAND until about then, which an earlier
+ * rental of theirs wouldn't reach.
+ */
+export const lookAtRental = (rental: RentalListing, hash: string, tenant: string, days: number): Promise<TxLook> =>
+  lookAt(rental.chainId as ChainId, hash, async (block) => {
+    const args = [rental.contractAddress as Hex, BigInt(rental.tokenId)];
+    const [, current, end] = (await readMarketContract({ chainId: rental.chainId as ChainId, address: landNetwork(rental.chainId).rentals, abi: rentalsAbi, functionName: "getRental", args, block })) as [string, string, bigint];
+    return sameAddress(current, tenant) && Number(end) * 1000 > Date.now() + (days - 1) * DAY_MS;
+  });
 
 /** Some wallets sign with v = 0/1; the contract wants 27/28. */
 export function generateECDSASignatureWithValidV(signature: string): string {
@@ -360,7 +377,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     return held.fingerprint;
   };
   await rentable("Nothing was sent.");
-  await ensureAllowance(provider, {
+  const approval = await ensureAllowance(provider, {
     chainId: asset.chainId,
     token: network.mana,
     owner: input.account,
@@ -371,7 +388,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     wait: input.wait,
     review: input.review,
   });
-  const fingerprint = await rentable("The rental wasn't sent.");
+  const fingerprint = await rentable(approval ? "The rental wasn't sent, and your MANA authorization stays." : "The rental wasn't sent.");
   const data = encodeCall(rentalsAbi, "acceptListing", [listingTuple(rental), input.operator, BigInt(input.periodIndex), BigInt(period.maxDays), fingerprint]);
   const hash = await send(input, data);
   input.onStage?.("indexing", hash);

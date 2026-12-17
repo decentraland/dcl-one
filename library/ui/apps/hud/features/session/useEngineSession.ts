@@ -870,6 +870,8 @@ export interface NotificationsState {
   unread: number
   open: boolean
   toggle: () => void
+  /** Closes the panel and leaves every other panel as it is (toggle opens exclusively). */
+  close: () => void
   markAllRead: () => void
 }
 
@@ -4080,7 +4082,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [showOnly, send]
   )
   const toggleProfile = useCallback(() => exclusive(setProfileOpen, () => ensure('getProfile')), [exclusive, ensure])
-  const toggleNotifications = useCallback(() => exclusive(setNotificationsOpen, () => send('getNotifications')), [exclusive, send])
+  // Opening them brings back the UI the HideUi key hid, as a panel shortcut does: a toast clicked
+  // while the HUD is hidden shows the panel it opens. Photo mode and the scene editor draw no
+  // in-world notifications, so they don't open there (see notificationsDrawable below).
+  const toggleNotifications = useCallback(() => {
+    if (!notificationsOpen) {
+      if (!lobbyOpen && (photoModeActiveRef.current || editorMode !== 'off')) return
+      showUiRef.current()
+    }
+    exclusive(setNotificationsOpen, () => send('getNotifications'))
+  }, [exclusive, send, notificationsOpen, lobbyOpen, editorMode])
+  const closeNotifications = useCallback(() => setNotificationsOpen(false), [])
   const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
   const loadLook = useCallback(() => ensure('getWearables'), [ensure])
   const loadBackpack = useCallback(() => {
@@ -6289,6 +6301,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // photo mode reserves all input like a page; the engine reads the camera's keys above that
   const photoModeActive = photoMode?.active ?? false
   const uiFocus = anyPanelOpen || popupOpen || locked || photoModeActive
+  // The App draws the notifications under the in-world lobby's bell, or beside the rail, which shows
+  // only with the HUD up and neither photo mode nor the scene editor on. Panels the rail can't show
+  // close, so none keeps the UI's focus undrawn: leaving the lobby with the HUD hidden, for one.
+  const notificationsDrawable = lobbyOpen || (uiHidden === 'none' && !photoModeActive && editorMode === 'off')
+  useEffect(() => {
+    if (notificationsOpen && !notificationsDrawable) setNotificationsOpen(false)
+  }, [notificationsOpen, notificationsDrawable])
   // a popup opening on top of photo mode ends it
   useEffect(() => {
     if (popupOpen && photoModeActive) setPhotoModeEnabled(false, 'button')
@@ -6416,6 +6435,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return
     }
     if (action === 'HideUi') {
+      // the in-world notifications hide with the rail, so they close with it rather than keep the
+      // UI's focus while nothing is drawn; the lobby shows them under its own bell
+      if (uiHiddenRef.current === 'none' && !lobbyOpen) setNotificationsOpen(false)
       setUiHidden(uiHiddenRef.current === 'none' ? 'explorer' : uiHiddenRef.current === 'explorer' ? 'all' : 'none')
       return
     }
@@ -6620,6 +6642,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       unread: notifications.reduce((n, x) => n + (x.read ? 0 : 1), 0),
       open: notificationsOpen,
       toggle: toggleNotifications,
+      close: closeNotifications,
       markAllRead: markNotificationsRead
     },
     emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },

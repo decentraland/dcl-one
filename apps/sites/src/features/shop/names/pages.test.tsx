@@ -12,12 +12,15 @@ import { LAND_NETWORKS } from "@shop/land/contracts";
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import { NET, nameResult } from "../land/fixtures";
 import { fakeWallet, stubClient, type Answer } from "../land/testkit";
-import { APPROVAL_STILL_PENDING } from "../market/lib/tx";
+import { setRpcTransport } from "../market/lib/rpc";
+import { resetSentForTests } from "@shop/market/lib/sent";
+import { APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED } from "../market/lib/tx";
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import type { ShopSigner } from "@shop/api/signer";
 import { ShopHarness, type SessionKind } from "../land/testkit-react";
 import { marketplaceOn } from "../market/testing-flags";
 import { CHAIN } from "@shop/model/chain";
-import { controllerAbi, NAME_PRICE_WEI, registrarAbi, useCreditsAbi } from "./names";
+import { controllerAbi, NAME_PRICE_WEI, registrarAbi, resetNameApprovalsForTests, useCreditsAbi } from "./names";
 import NamesHub from "./NamesHub";
 import NamesPage from "./NamesPage";
 import { interimNameOffer, NameAlreadyRegisteredError } from "./offer";
@@ -89,11 +92,13 @@ type Setup = {
   /** The Shop client's request signer, in place of the stub's (one that waits, to hold a request while it is signed). */
   sign?: ShopSigner["sign"];
   /** The registration's waits and the Across poll, in place of the default (filled at once). */
-  timing?: typeof timing;
+  timing?: typeof timing & { watchMs?: number };
   /** The dialog's Ethereum MANA balance answers once this settles, so a test can answer it after the Credits one. */
   ethManaGate?: Promise<void>;
   /** What the NAMEs' controller may already take of the wallet's MANA; none unless said. */
-  allowance?: bigint;
+  allowance?: bigint | (() => bigint);
+  /** Who the registrar says the NAME is of; the buyer unless said. */
+  owner?: () => string;
   /** A web2 account's purchase: the host's provider is the fake wallet, and `useCredits` is relayed as `RELAYED_TX`. */
   relayed?: boolean;
   /** A web2 account's purchase signed and relayed as the dialog does it: the host's provider is the fake wallet. */
@@ -117,9 +122,9 @@ function setup(o: Setup) {
     chainId: o.chainId ?? 1,
     reads: [
       { abi: registrarAbi, name: "available", answer: () => o.available ?? true },
-      { abi: registrarAbi, name: "ownerOf", answer: () => BUYER },
+      { abi: registrarAbi, name: "ownerOf", answer: () => o.owner?.() ?? BUYER },
       { abi: erc20Abi, name: "balanceOf", answer: (_args, to) => (to === MAINNET.mana ? (o.ethMana ?? 500n * MANA) : (o.polygonMana ?? 0n)) },
-      { abi: erc20Abi, name: "allowance", answer: () => o.allowance ?? 0n },
+      { abi: erc20Abi, name: "allowance", answer: () => (typeof o.allowance === "function" ? o.allowance() : (o.allowance ?? 0n)) },
       { abi: controllerAbi, name: "PRICE", answer: () => NAME_PRICE_WEI },
       { abi: controllerAbi, name: "acceptedToken", answer: () => MAINNET.mana },
       { abi: controllerAbi, name: "registrar", answer: () => MAINNET.nameRegistrar },
@@ -161,7 +166,11 @@ function setup(o: Setup) {
 
 const type = (value: string) => fireEvent.change(screen.getByRole("textbox", { name: "Search for a NAME" }), { target: { value } });
 
-beforeEach(() => sessionStorage.clear());
+beforeEach(() => {
+  sessionStorage.clear();
+  resetNameApprovalsForTests();
+  resetSentForTests();
+});
 afterEach(() => vi.restoreAllMocks());
 
 
@@ -539,7 +548,7 @@ describe("the NAME buy dialog", () => {
     fireEvent.click(mana!);
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
-    expect(await screen.findByText("First, clear your earlier MANA authorization in your wallet…")).toHaveRole("status");
+    expect(await screen.findByText(CLEARING_FIRST)).toHaveRole("status");
     confirm();
     await screen.findByRole("dialog", { name: "Purchase complete!" });
     expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 0n], ["approve", NAME_PRICE_WEI], ["register", BUYER]]);
@@ -565,7 +574,7 @@ describe("the NAME buy dialog", () => {
       ["the approval", 0n, 0, ["approve"]],
     ])("says that nothing was bought while %s is still confirming, and only closes", async (_, allowance, mined, sent) => {
       const wallet = await buyWithMana(allowance, mined);
-      expect(await screen.findByText(APPROVAL_STILL_PENDING)).toHaveRole("status");
+      expect(await screen.findByText(APPROVAL_STILL_PENDING, { exact: false })).toHaveRole("status");
       const dialog = screen.getByRole("dialog", { name: "Buy NAME" });
       expect(dialog).not.toHaveTextContent(/went through|being registered|Waiting for confirmation/);
       expect(within(dialog).getByRole("link", { name: TX_LINK })).toHaveAttribute("href", `https://etherscan.io/tx/0x${sent.length.toString(16).padStart(64, "0")}`);
@@ -585,6 +594,177 @@ describe("the NAME buy dialog", () => {
       expect(within(dialog).getByRole("button", { name: "My items" })).toBeInTheDocument();
       expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "approve", "register"]);
+    });
+  });
+
+  describe("while it waits for the network", () => {
+    /**
+     * A buyer with `pay`'s rail whose transactions have no receipt until the test gives them one, read again every few
+     * milliseconds from the Shop's node. `across`: what the bridge answers. `mined`: how many of the buyer's nonces are
+     * used, null while the node tells no nonce.
+     */
+    const waiting = (pay: "mana" | "credits", from: { allowance?: bigint } = {}) => {
+      const chain = { allowance: from.allowance ?? 0n, owner: OTHER as string, receipt: new Map<string, "0x0" | "0x1">(), across: { status: "pending" } as Record<string, unknown>, mined: null as number | null };
+      const timed = { wait: timing.wait, acrossPoll: { ...timing.acrossPoll, fetchImpl: async () => new Response(JSON.stringify(chain.across)) }, watchMs: 5 };
+      const { wallet } = setup({
+        session: "web3",
+        chainId: pay === "mana" ? 1 : 137,
+        allowance: () => chain.allowance,
+        owner: () => chain.owner,
+        timing: timed,
+        ...(pay === "credits" ? { extra: creditRoute().extra } : {}),
+      });
+      const ask = wallet.request.bind(wallet);
+      wallet.request = async (req) => {
+        const [hash] = (req.params ?? []) as string[];
+        if (chain.mined !== null && req.method === "eth_getTransactionByHash") return { hash, from: BUYER, nonce: `0x${(Number(hash) - 1).toString(16)}` };
+        if (chain.mined !== null && req.method === "eth_blockNumber") return "0x10";
+        if (chain.mined !== null && req.method === "eth_getTransactionCount") return `0x${chain.mined.toString(16)}`;
+        if (req.method !== "eth_getTransactionReceipt") return ask(req);
+        const status = chain.receipt.get(hash!);
+        return status ? { status } : null;
+      };
+      // The Shop's node, whatever network the wallet is on: calls are the wallet's scripted answers.
+      onTestFinished(setRpcTransport(async (_chain, method, params) => wallet.request({ method, params })));
+      const buy = async () => {
+        const dialog = await open();
+        if (pay === "mana") fireEvent.click((await rows(dialog))[1]!);
+        reenter(dialog, "Nacho");
+        fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      };
+      /** The nth transaction sent, from 1. */
+      const end = (n: number, status: "0x0" | "0x1") => void chain.receipt.set(`0x${n.toString(16).padStart(64, "0")}`, status);
+      return { wallet, chain, buy, end };
+    };
+    const checking = () => screen.findByRole("progressbar", { name: "Checking with the network" });
+
+    it("ends a registration as bought once it confirms, and a later purchase doesn't follow it", async () => {
+      const { buy, end, chain } = waiting("mana", { allowance: NAME_PRICE_WEI });
+      await buy();
+      await checking();
+      expect(screen.getByRole("dialog")).toHaveAccessibleName("Waiting for confirmation");
+      expect(Object.keys(sessionStorage)).toContainEqual(expect.stringContaining("dcl-shop-name-register"));
+      chain.owner = BUYER;
+      end(1, "0x1");
+      await screen.findByRole("dialog", { name: "Purchase complete!" });
+      expect(screen.queryByRole("progressbar", { name: "Checking with the network" })).toBeNull();
+      expect(Object.keys(sessionStorage)).not.toContainEqual(expect.stringContaining("dcl-shop-name-register"));
+    });
+
+    it("ends a registration that reverted as an error, whose next try sends a new one", async () => {
+      const { wallet, buy, end } = waiting("mana", { allowance: NAME_PRICE_WEI });
+      await buy();
+      await checking();
+      end(1, "0x0");
+      const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+      expect(failed).toHaveTextContent("reverted");
+      fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Buy" }));
+      await waitFor(() => expect(wallet.sent.map((t) => t.fn)).toEqual(["register", "register"]));
+    });
+
+    it.each([
+      ["the approval confirms", 0n, APPROVAL_CONFIRMED, NAME_PRICE_WEI, ["approve", "register"], true],
+      ["the clearing confirms", 50n * MANA, "Your earlier MANA authorization was cleared.", 0n, ["approve", "approve"], true],
+      ["the approval lands under another hash", 0n, APPROVAL_CONFIRMED, NAME_PRICE_WEI, ["approve", "register"], false],
+      ["the clearing lands under another hash", 50n * MANA, "Your earlier MANA authorization was cleared.", 0n, ["approve", "approve"], false],
+    ])("goes back to Confirm once %s, and sends nothing until Buy is pressed again", async (_, allowance, line, after, sent, receipt) => {
+      const { wallet, chain, buy, end } = waiting("mana", { allowance });
+      await buy();
+      await checking();
+      chain.allowance = after;
+      if (receipt) end(1, "0x1");
+      expect(await screen.findByText(line, { exact: false })).toBeInTheDocument();
+      const dialog = screen.getByRole("dialog", { name: "Buy NAME" });
+      expect((await rows(dialog))[1]).toBeChecked();
+      expect(wallet.sent).toHaveLength(1);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      await waitFor(() => expect(wallet.sent.map((t) => t.fn)).toEqual(sent));
+    });
+
+    it.each([
+      ["an approval", 0n, APPROVAL_DROPPED, ["approve", "approve"]],
+      ["a clearing", 50n * MANA, APPROVAL_DROPPED, ["approve", "approve"]],
+      ["a purchase", NAME_PRICE_WEI, SALE_DROPPED, ["register", "register"]],
+    ])("ends %s the wallet cancelled as an error, never as bought, and the next try sends a new one", async (_, allowance, text, sent) => {
+      const { wallet, chain, buy } = waiting("mana", { allowance });
+      chain.mined = 0;
+      await buy();
+      await checking();
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("If you cancelled it");
+      chain.mined = 1;
+      const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+      expect(failed).toHaveTextContent(text);
+      fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Buy" }));
+      await waitFor(() => expect(wallet.sent.map((t) => t.fn)).toEqual(sent));
+    });
+
+    it("says neither paid nor cancelled for a Credits payment replaced in the wallet, and offers no second try", async () => {
+      const { chain, buy } = waiting("credits");
+      chain.mined = 0;
+      await buy();
+      await checking();
+      chain.mined = 1;
+      const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+      expect(failed).toHaveTextContent("We couldn't confirm whether the purchase went through.");
+      expect(within(failed).queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it.each([
+      ["an approval", "mana", 0n, RELOAD_IF_CANCELLED.trim()],
+      ["a purchase with MANA", "mana", NAME_PRICE_WEI, "If you cancelled it in your wallet, close this tab and open the Shop again to try again."],
+      ["a purchase with Credits", "credits", 0n, null],
+    ] as const)("says what to do about %s cancelled in the wallet when it can't tell by itself", async (_, pay, allowance, hint) => {
+      const { buy } = waiting(pay, { allowance });
+      await buy();
+      await checking();
+      const dialog = screen.getByRole("dialog");
+      if (hint) expect(dialog).toHaveTextContent(hint);
+      else expect(dialog).not.toHaveTextContent("If you cancelled it");
+    });
+
+    it("says that nothing was bought when the approval reverts", async () => {
+      const { wallet, buy, end } = waiting("mana");
+      await buy();
+      await checking();
+      end(1, "0x0");
+      expect(await screen.findByRole("dialog", { name: "Something went wrong" })).toHaveTextContent(APPROVAL_REVERTED);
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+
+    it("follows a Credits purchase through its payment and its crossing to the NAME", async () => {
+      const { wallet, chain, buy, end } = waiting("credits");
+      await buy();
+      await checking();
+      expect(screen.getByRole("dialog")).toHaveAccessibleName("Waiting for confirmation");
+      end(1, "0x1");
+      const crossing = await screen.findByRole("dialog", { name: "Your NAME is being registered" });
+      expect(crossing).toHaveTextContent("Your payment went through.");
+      await checking();
+      chain.across = { status: "filled", actionsSucceeded: true, fillTx: "0xfill" };
+      await screen.findByRole("dialog", { name: "Purchase complete!" });
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["useCredits"]);
+    });
+
+    it("offers no second try for a Credits purchase that paid and whose NAME couldn't be registered", async () => {
+      const { chain, buy, end } = waiting("credits");
+      await buy();
+      await checking();
+      end(1, "0x1");
+      await screen.findByRole("dialog", { name: "Your NAME is being registered" });
+      chain.across = { status: "refunded" };
+      const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+      expect(failed).toHaveTextContent("The NAME could not be registered on Ethereum.");
+      expect(within(failed).queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("ends a Credits payment that reverted as an error, never as paid", async () => {
+      const { buy, end } = waiting("credits");
+      await buy();
+      await checking();
+      end(1, "0x0");
+      expect(await screen.findByRole("dialog", { name: "Something went wrong" })).not.toHaveTextContent("went through");
     });
   });
 
