@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::protocol::pulse::decentraland::pulse::{HandshakeRequest, ParcelRect};
+use crate::pulse::metrics::lifecycle::HandshakeOutcome;
 use crate::pulse::metrics::register_all_series;
 use crate::pulse::transport::multi::testing;
 use dcl_metrics::PrometheusHandle;
@@ -209,9 +210,22 @@ fn handshake_outcome(rendered: &str, outcome: &str) -> u64 {
     )
 }
 
-/// Asserts that each of the new handshake outcomes reads as listed and every other reads 0.
+/// The handshake outcomes that admit or refuse a connection, each recorded once.
+const DECISIONS: [HandshakeOutcome; 9] = [
+    HandshakeOutcome::PlayerAccepted,
+    HandshakeOutcome::ListenerAccepted,
+    HandshakeOutcome::VerifyFailed,
+    HandshakeOutcome::ReplayForgotten,
+    HandshakeOutcome::ReplayFutureDated,
+    HandshakeOutcome::AttemptsExceeded,
+    HandshakeOutcome::ReplayCapacity,
+    HandshakeOutcome::ReplayStorage,
+    HandshakeOutcome::ListenerBuildFailed,
+];
+
+/// Asserts that each decision outcome reads as listed and every other decision reads 0.
 fn assert_outcomes(rendered: &str, expected: &[(&str, u64)]) {
-    for outcome in crate::pulse::metrics::NEW_HANDSHAKE_OUTCOMES {
+    for outcome in DECISIONS.map(HandshakeOutcome::label) {
         let want = expected
             .iter()
             .find(|(name, _)| *name == outcome)

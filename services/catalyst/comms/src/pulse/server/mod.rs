@@ -559,7 +559,7 @@ impl PulseServer {
         req: crate::protocol::pulse::decentraland::pulse::HandshakeRequest,
         now_ms: i64,
     ) -> Action {
-        crate::pulse::metrics::handshake("legacy", "player_attempt");
+        crate::pulse::metrics::handshake("legacy", lifecycle::HandshakeOutcome::PlayerAttempt);
         if self.is_authenticated(peer) {
             return self.ignore(peer, IgnoredReason::AlreadyAuthenticated);
         }
@@ -608,7 +608,10 @@ impl PulseServer {
                 Some(next) => state.handshake_attempts = next,
                 None => {
                     state.connection_state = PeerConnectionState::PendingDisconnect;
-                    crate::pulse::metrics::handshake("legacy", "attempts_exceeded");
+                    crate::pulse::metrics::handshake(
+                        "legacy",
+                        lifecycle::HandshakeOutcome::AttemptsExceeded,
+                    );
                     return Admission::Deny(Box::new(Action::Reject {
                         reply: None,
                         reason: DisconnectReason::AuthFailed,
@@ -620,7 +623,10 @@ impl PulseServer {
         let verified = match verify_handshake_bytes(auth_chain, now_ms) {
             Ok(v) => v,
             Err(e) => {
-                crate::pulse::metrics::handshake("legacy", "verify_failed");
+                crate::pulse::metrics::handshake(
+                    "legacy",
+                    lifecycle::HandshakeOutcome::VerifyFailed,
+                );
                 return Admission::Deny(Box::new(Action::Reply(handshake_response(
                     false,
                     Some(e.message()),
@@ -657,7 +663,10 @@ impl PulseServer {
         {
             Ok(()) => {}
             Err(ReplayRejection::Forgotten) => {
-                crate::pulse::metrics::handshake("legacy", "replay_forgotten");
+                crate::pulse::metrics::handshake(
+                    "legacy",
+                    lifecycle::HandshakeOutcome::ReplayForgotten,
+                );
                 return Admission::Deny(Box::new(Action::Reply(handshake_response(
                     false,
                     Some(
@@ -666,7 +675,10 @@ impl PulseServer {
                 ))));
             }
             Err(ReplayRejection::FutureDated) => {
-                crate::pulse::metrics::handshake("legacy", "replay_future_dated");
+                crate::pulse::metrics::handshake(
+                    "legacy",
+                    lifecycle::HandshakeOutcome::ReplayFutureDated,
+                );
                 return Admission::Deny(Box::new(Action::Reply(handshake_response(
                     false,
                     Some(
@@ -683,15 +695,24 @@ impl PulseServer {
                     reply: None,
                     reason: match rejection {
                         ReplayRejection::Capacity => {
-                            crate::pulse::metrics::handshake("legacy", "replay_capacity");
+                            crate::pulse::metrics::handshake(
+                                "legacy",
+                                lifecycle::HandshakeOutcome::ReplayCapacity,
+                            );
                             DisconnectReason::ServerFull
                         }
                         ReplayRejection::Storage => {
-                            crate::pulse::metrics::handshake("legacy", "replay_storage");
+                            crate::pulse::metrics::handshake(
+                                "legacy",
+                                lifecycle::HandshakeOutcome::ReplayStorage,
+                            );
                             DisconnectReason::ServerFull
                         }
                         ReplayRejection::SourceQuota => {
-                            crate::pulse::metrics::handshake("legacy", "replay_source_quota");
+                            crate::pulse::metrics::handshake(
+                                "legacy",
+                                lifecycle::HandshakeOutcome::ReplaySourceQuota,
+                            );
                             tracing::debug!(
                                 source = crate::shared::client_ip::source_key(
                                     ip.as_deref().unwrap_or_default()
@@ -701,7 +722,10 @@ impl PulseServer {
                             DisconnectReason::PreAuthIpLimitExhausted
                         }
                         ReplayRejection::WhitelistedQuota => {
-                            crate::pulse::metrics::handshake("legacy", "replay_whitelisted_quota");
+                            crate::pulse::metrics::handshake(
+                                "legacy",
+                                lifecycle::HandshakeOutcome::ReplayWhitelistedQuota,
+                            );
                             tracing::debug!(
                                 "Pulse handshake refused: whitelisted sources hold their replay-table quota"
                             );
@@ -710,7 +734,10 @@ impl PulseServer {
                         // A retryable pre-auth refusal: the wallet's entries leave the table
                         // within two freshness windows, and its client is then admitted again.
                         ReplayRejection::WalletQuota => {
-                            crate::pulse::metrics::handshake("legacy", "replay_wallet_quota");
+                            crate::pulse::metrics::handshake(
+                                "legacy",
+                                lifecycle::HandshakeOutcome::ReplayWalletQuota,
+                            );
                             tracing::debug!(
                                 "Pulse handshake refused: wallet holds its replay-table quota"
                             );
@@ -739,7 +766,7 @@ impl PulseServer {
         req: SceneListenerHandshakeRequest,
         now_ms: i64,
     ) -> Action {
-        crate::pulse::metrics::handshake("legacy", "listener_attempt");
+        crate::pulse::metrics::handshake("legacy", lifecycle::HandshakeOutcome::ListenerAttempt);
         if self.peers.get(&peer).map(|s| s.connection_state)
             != Some(PeerConnectionState::PendingAuth)
         {
@@ -775,13 +802,16 @@ impl PulseServer {
             ) {
                 Ok(scope) => Some(Arc::new(scope)),
                 Err(error) => {
-                    crate::pulse::metrics::handshake("legacy", error.label());
+                    crate::pulse::metrics::handshake("legacy", error.into());
                     return self
                         .reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
                 }
             },
             None if self.scene_listener_wallets.is_some() => {
-                crate::pulse::metrics::handshake("legacy", "listener_not_allowed");
+                crate::pulse::metrics::handshake(
+                    "legacy",
+                    lifecycle::HandshakeOutcome::ListenerNotAllowed,
+                );
                 return self.reject_gameplay(peer, DisconnectReason::AuthFailed);
             }
             None => None,
@@ -789,7 +819,10 @@ impl PulseServer {
 
         // before pricing: an AoI outside the grant is the grant's refusal, not a field's
         if scope.as_ref().is_some_and(|scope| !scope.admits(&req.aoi)) {
-            crate::pulse::metrics::handshake("legacy", "grant_out_of_scope");
+            crate::pulse::metrics::handshake(
+                "legacy",
+                lifecycle::HandshakeOutcome::GrantOutOfScope,
+            );
             return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
         }
 
@@ -799,14 +832,20 @@ impl PulseServer {
             .as_ref()
             .is_some_and(|scope| scope.overlap(&req.aoi) > scope.parcels())
         {
-            crate::pulse::metrics::handshake("legacy", "grant_overlap_over_area");
+            crate::pulse::metrics::handshake(
+                "legacy",
+                lifecycle::HandshakeOutcome::GrantOverlapOverArea,
+            );
             return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
         }
 
         let enforce_budget =
             self.enforces_listener_budget(peer, Some(&admitted.wallet), scope.is_some(), &req.aoi);
         let Some(listener) = self.build_listener(&req.aoi, enforce_budget) else {
-            crate::pulse::metrics::handshake("legacy", "listener_build_failed");
+            crate::pulse::metrics::handshake(
+                "legacy",
+                lifecycle::HandshakeOutcome::ListenerBuildFailed,
+            );
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
             }
@@ -1350,7 +1389,10 @@ impl PulseServer {
                 if !self.peers.contains_key(&peer) {
                     return Ok(());
                 }
-                crate::pulse::metrics::handshake("legacy", "player_accepted");
+                crate::pulse::metrics::handshake(
+                    "legacy",
+                    lifecycle::HandshakeOutcome::PlayerAccepted,
+                );
                 if let Some(dup) = duplicate_of {
                     self.pre_auth.release_on_disconnect(dup);
                     self.end_connection(transports, dup, DisconnectReason::DuplicateSession)
@@ -1386,7 +1428,10 @@ impl PulseServer {
                 if !self.peers.contains_key(&peer) {
                     return Ok(());
                 }
-                crate::pulse::metrics::handshake("legacy", "listener_accepted");
+                crate::pulse::metrics::handshake(
+                    "legacy",
+                    lifecycle::HandshakeOutcome::ListenerAccepted,
+                );
                 if let Some(dup) = duplicate_of {
                     self.pre_auth.release_on_disconnect(dup);
                     self.end_connection(transports, dup, DisconnectReason::DuplicateSession)
@@ -1956,7 +2001,10 @@ impl PulseServer {
             if held.packets.len() >= MAX_HELD_PACKETS || held.held_bytes > MAX_HELD_BYTES {
                 held.overflowed = true;
                 held.packets = Vec::new();
-                crate::pulse::metrics::handshake("legacy", "held_packets_overflow");
+                crate::pulse::metrics::handshake(
+                    "legacy",
+                    lifecycle::HandshakeOutcome::HeldPacketsOverflow,
+                );
                 tracing::debug!(
                     peer,
                     "Pulse peer sent too much while its handshake was held"
@@ -2009,7 +2057,10 @@ impl PulseServer {
                     held.action,
                     Action::Authenticated { .. } | Action::AuthenticatedListener { .. }
                 ) {
-                    crate::pulse::metrics::handshake("legacy", "replay_storage");
+                    crate::pulse::metrics::handshake(
+                        "legacy",
+                        lifecycle::HandshakeOutcome::ReplayStorage,
+                    );
                 }
                 held.action = Action::Reject {
                     reply: None,
@@ -2188,7 +2239,10 @@ impl PulseServer {
         now_ms: i64,
     ) -> anyhow::Result<()> {
         for peer in self.expired_listener_grants(now_ms) {
-            crate::pulse::metrics::handshake("legacy", "grant_session_expired");
+            crate::pulse::metrics::handshake(
+                "legacy",
+                lifecycle::HandshakeOutcome::GrantSessionExpired,
+            );
             tracing::info!(peer, "scene listener grant expired; ending its session");
             self.pre_auth.release_on_disconnect(peer);
             self.end_connection(transports, peer, DisconnectReason::AuthFailed)

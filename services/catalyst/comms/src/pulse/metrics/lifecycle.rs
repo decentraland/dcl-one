@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use super::labels::Transport;
 use super::tally::Tally;
 use crate::pulse::hardening::DisconnectReason;
+use crate::pulse::listener_grant::GrantError;
 use crate::pulse::transport::webtransport::WtMetrics;
 
 const DISCONNECTS: &str = "pulse_disconnects_total";
@@ -61,10 +62,116 @@ impl IgnoredReason {
 
     /// Position in [`IgnoredReason::ALL`].
     fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|reason| *reason == self)
-            .expect("every reason is listed in ALL")
+        match self {
+            IgnoredReason::Unauthenticated => 0,
+            IgnoredReason::PendingDisconnect => 1,
+            IgnoredReason::RelayNotEnabled => 2,
+            IgnoredReason::NotPendingAuth => 3,
+            IgnoredReason::AlreadyAuthenticated => 4,
+            IgnoredReason::WrongChannel => 5,
+            IgnoredReason::SceneContentRate => 6,
+            IgnoredReason::AvatarNotAdmitted => 7,
+            IgnoredReason::EmptyMessage => 8,
+        }
+    }
+}
+
+/// A step of the handshake path, the `outcome` label of `pulse_handshakes_total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeOutcome {
+    PlayerAttempt,
+    ListenerAttempt,
+    PlayerAccepted,
+    ListenerAccepted,
+    VerifyFailed,
+    ReplayForgotten,
+    ReplayFutureDated,
+    AttemptsExceeded,
+    ReplayCapacity,
+    ReplayStorage,
+    ReplaySourceQuota,
+    ReplayWhitelistedQuota,
+    ReplayWalletQuota,
+    ListenerBuildFailed,
+    ListenerNotAllowed,
+    GrantOutOfScope,
+    GrantOverlapOverArea,
+    GrantSessionExpired,
+    HeldPacketsOverflow,
+    GrantMalformed,
+    GrantSignature,
+    GrantSigner,
+    GrantExpired,
+    GrantSession,
+}
+
+impl HandshakeOutcome {
+    pub const ALL: [HandshakeOutcome; 24] = [
+        HandshakeOutcome::PlayerAttempt,
+        HandshakeOutcome::ListenerAttempt,
+        HandshakeOutcome::PlayerAccepted,
+        HandshakeOutcome::ListenerAccepted,
+        HandshakeOutcome::VerifyFailed,
+        HandshakeOutcome::ReplayForgotten,
+        HandshakeOutcome::ReplayFutureDated,
+        HandshakeOutcome::AttemptsExceeded,
+        HandshakeOutcome::ReplayCapacity,
+        HandshakeOutcome::ReplayStorage,
+        HandshakeOutcome::ReplaySourceQuota,
+        HandshakeOutcome::ReplayWhitelistedQuota,
+        HandshakeOutcome::ReplayWalletQuota,
+        HandshakeOutcome::ListenerBuildFailed,
+        HandshakeOutcome::ListenerNotAllowed,
+        HandshakeOutcome::GrantOutOfScope,
+        HandshakeOutcome::GrantOverlapOverArea,
+        HandshakeOutcome::GrantSessionExpired,
+        HandshakeOutcome::HeldPacketsOverflow,
+        HandshakeOutcome::GrantMalformed,
+        HandshakeOutcome::GrantSignature,
+        HandshakeOutcome::GrantSigner,
+        HandshakeOutcome::GrantExpired,
+        HandshakeOutcome::GrantSession,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HandshakeOutcome::PlayerAttempt => "player_attempt",
+            HandshakeOutcome::ListenerAttempt => "listener_attempt",
+            HandshakeOutcome::PlayerAccepted => "player_accepted",
+            HandshakeOutcome::ListenerAccepted => "listener_accepted",
+            HandshakeOutcome::VerifyFailed => "verify_failed",
+            HandshakeOutcome::ReplayForgotten => "replay_forgotten",
+            HandshakeOutcome::ReplayFutureDated => "replay_future_dated",
+            HandshakeOutcome::AttemptsExceeded => "attempts_exceeded",
+            HandshakeOutcome::ReplayCapacity => "replay_capacity",
+            HandshakeOutcome::ReplayStorage => "replay_storage",
+            HandshakeOutcome::ReplaySourceQuota => "replay_source_quota",
+            HandshakeOutcome::ReplayWhitelistedQuota => "replay_whitelisted_quota",
+            HandshakeOutcome::ReplayWalletQuota => "replay_wallet_quota",
+            HandshakeOutcome::ListenerBuildFailed => "listener_build_failed",
+            HandshakeOutcome::ListenerNotAllowed => "listener_not_allowed",
+            HandshakeOutcome::GrantOutOfScope => "grant_out_of_scope",
+            HandshakeOutcome::GrantOverlapOverArea => "grant_overlap_over_area",
+            HandshakeOutcome::GrantSessionExpired => "grant_session_expired",
+            HandshakeOutcome::HeldPacketsOverflow => "held_packets_overflow",
+            HandshakeOutcome::GrantMalformed => "grant_malformed",
+            HandshakeOutcome::GrantSignature => "grant_signature",
+            HandshakeOutcome::GrantSigner => "grant_signer",
+            HandshakeOutcome::GrantExpired => "grant_expired",
+            HandshakeOutcome::GrantSession => "grant_session",
+        }
+    }
+}
+
+impl From<GrantError> for HandshakeOutcome {
+    fn from(error: GrantError) -> Self {
+        match error {
+            GrantError::Malformed => HandshakeOutcome::GrantMalformed,
+            GrantError::Signature => HandshakeOutcome::GrantSignature,
+            GrantError::Signer => HandshakeOutcome::GrantSigner,
+            GrantError::Expired => HandshakeOutcome::GrantExpired,
+            GrantError::Session => HandshakeOutcome::GrantSession,
+        }
     }
 }
 
@@ -294,6 +401,39 @@ mod tests {
     }
 
     #[test]
+    fn every_grant_error_maps_to_the_outcome_of_its_label() {
+        for error in [
+            GrantError::Malformed,
+            GrantError::Signature,
+            GrantError::Signer,
+            GrantError::Expired,
+            GrantError::Session,
+        ] {
+            assert_eq!(HandshakeOutcome::from(error).label(), error.label());
+        }
+    }
+
+    #[test]
+    fn handshake_outcome_labels_are_unique_snake_case() {
+        let mut labels = HandshakeOutcome::ALL.map(HandshakeOutcome::label).to_vec();
+        assert!(
+            labels
+                .iter()
+                .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        );
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), HandshakeOutcome::ALL.len());
+    }
+
+    #[test]
+    fn ignored_reason_indices_follow_the_all_order() {
+        for (position, reason) in IgnoredReason::ALL.into_iter().enumerate() {
+            assert_eq!(reason.index(), position, "{reason:?}");
+        }
+    }
+
+    #[test]
     fn hardening_series_render_at_zero_before_any_event() {
         let rendered = render_recorded(crate::pulse::metrics::register_all_series);
         let mut expected = Vec::new();
@@ -313,9 +453,10 @@ mod tests {
         for kind in WtDrop::ALL {
             expected.push(format!("{WT_DROPS}{{kind=\"{}\"}} 0", kind.label()));
         }
-        for outcome in crate::pulse::metrics::NEW_HANDSHAKE_OUTCOMES {
+        for outcome in HandshakeOutcome::ALL {
             expected.push(format!(
-                "pulse_handshakes_total{{protocol=\"legacy\",outcome=\"{outcome}\"}} 0"
+                "pulse_handshakes_total{{protocol=\"legacy\",outcome=\"{}\"}} 0",
+                outcome.label()
             ));
         }
         for series in expected {

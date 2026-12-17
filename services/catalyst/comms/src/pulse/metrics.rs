@@ -20,45 +20,53 @@ pub const FAMILY_SETS: &[&[Descriptor]] = &[FAMILIES, lifecycle::FAMILIES];
 pub fn register_all_series() {
     register_resync_seq_gap_series();
     register_handshake_series();
+    register_avatar_admission_series();
     lifecycle::register_series();
 }
 
-/// Handshake outcomes that record a connection's admission or refusal, each recorded once.
-pub(crate) const NEW_HANDSHAKE_OUTCOMES: [&str; 9] = [
-    "player_accepted",
-    "listener_accepted",
-    "verify_failed",
-    "replay_forgotten",
-    "replay_future_dated",
-    "attempts_exceeded",
-    "replay_capacity",
-    "replay_storage",
-    "listener_build_failed",
-];
+/// What an avatar admission check settled on, the `outcome` label of
+/// `pulse_avatar_admissions_total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvatarAdmissionOutcome {
+    /// The realm is public, so no check is made.
+    Public,
+    Allowed,
+    Denied,
+    /// The authority gave no answer, or allowed a lease that had already run out.
+    Unavailable,
+    /// A lease ran out before it was renewed.
+    Expired,
+}
 
-/// Every other outcome the handshake path records, all under the `legacy` protocol. The grant
-/// outcomes are the labels of `listener_grant::GrantError`.
-const HANDSHAKE_OUTCOMES: [&str; 15] = [
-    "player_attempt",
-    "listener_attempt",
-    "replay_source_quota",
-    "replay_whitelisted_quota",
-    "replay_wallet_quota",
-    "listener_not_allowed",
-    "grant_out_of_scope",
-    "grant_overlap_over_area",
-    "grant_session_expired",
-    "held_packets_overflow",
-    "grant_malformed",
-    "grant_signature",
-    "grant_signer",
-    "grant_expired",
-    "grant_session",
-];
+impl AvatarAdmissionOutcome {
+    pub const ALL: [AvatarAdmissionOutcome; 5] = [
+        AvatarAdmissionOutcome::Public,
+        AvatarAdmissionOutcome::Allowed,
+        AvatarAdmissionOutcome::Denied,
+        AvatarAdmissionOutcome::Unavailable,
+        AvatarAdmissionOutcome::Expired,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AvatarAdmissionOutcome::Public => "public",
+            AvatarAdmissionOutcome::Allowed => "allowed",
+            AvatarAdmissionOutcome::Denied => "denied",
+            AvatarAdmissionOutcome::Unavailable => "unavailable",
+            AvatarAdmissionOutcome::Expired => "expired",
+        }
+    }
+}
 
 fn register_handshake_series() {
-    for outcome in NEW_HANDSHAKE_OUTCOMES.into_iter().chain(HANDSHAKE_OUTCOMES) {
-        let _ = counter!(HANDSHAKES, "protocol" => "legacy", "outcome" => outcome);
+    for outcome in lifecycle::HandshakeOutcome::ALL {
+        let _ = counter!(HANDSHAKES, "protocol" => "legacy", "outcome" => outcome.label());
+    }
+}
+
+fn register_avatar_admission_series() {
+    for outcome in AvatarAdmissionOutcome::ALL {
+        let _ = counter!(AVATAR_ADMISSIONS, "outcome" => outcome.label());
     }
 }
 
@@ -116,12 +124,12 @@ const CLUSTER_PEERS: &str = "pulse_cluster_peers";
 const CLUSTER_SIZE: &str = "pulse_cluster_size";
 const CLUSTER_SIZE_MAX: &str = "pulse_cluster_size_max";
 
-pub fn handshake(protocol: &'static str, outcome: &'static str) {
-    counter!(HANDSHAKES, "protocol" => protocol, "outcome" => outcome).increment(1);
+pub fn handshake(protocol: &'static str, outcome: lifecycle::HandshakeOutcome) {
+    counter!(HANDSHAKES, "protocol" => protocol, "outcome" => outcome.label()).increment(1);
 }
 
-pub(crate) fn avatar_admission(outcome: &'static str) {
-    counter!(AVATAR_ADMISSIONS, "outcome" => outcome).increment(1);
+pub(crate) fn avatar_admission(outcome: AvatarAdmissionOutcome) {
+    counter!(AVATAR_ADMISSIONS, "outcome" => outcome.label()).increment(1);
 }
 
 /// A send or receive on the ENet UDP socket failed and cost one datagram; the server kept serving.
@@ -345,21 +353,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_grant_outcome_is_registered() {
-        use crate::pulse::listener_grant::GrantError;
-        for error in [
-            GrantError::Malformed,
-            GrantError::Signature,
-            GrantError::Signer,
-            GrantError::Expired,
-            GrantError::Session,
-        ] {
+    fn every_avatar_admission_outcome_renders_at_zero_from_start() {
+        let rendered = render_recorded(register_all_series);
+        for outcome in AvatarAdmissionOutcome::ALL {
+            let series = format!(
+                "pulse_avatar_admissions_total{{outcome=\"{}\"}} 0",
+                outcome.label()
+            );
             assert!(
-                HANDSHAKE_OUTCOMES.contains(&error.label()),
-                "{} is recorded but not registered",
-                error.label()
+                rendered.lines().any(|line| line == series),
+                "{series} missing in `{rendered}`"
             );
         }
+        assert_eq!(
+            AvatarAdmissionOutcome::ALL.map(AvatarAdmissionOutcome::label),
+            ["public", "allowed", "denied", "unavailable", "expired"]
+        );
     }
 
     #[test]

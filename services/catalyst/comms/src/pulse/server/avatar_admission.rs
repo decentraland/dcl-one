@@ -11,6 +11,7 @@ use tokio::time::Instant;
 
 use crate::gatekeeper::admission::avatar_policy::{Lease, Request};
 use crate::protocol::pulse::decentraland::pulse::{PlayerInitialState, TeleportRequest};
+use crate::pulse::metrics::AvatarAdmissionOutcome;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -214,7 +215,7 @@ impl AvatarAdmissions {
             }
         }
         if public {
-            crate::pulse::metrics::avatar_admission("public");
+            crate::pulse::metrics::avatar_admission(AvatarAdmissionOutcome::Public);
         }
         self.entries.insert(
             peer,
@@ -269,10 +270,10 @@ impl AvatarAdmissions {
         entry.request = None;
         crate::pulse::metrics::avatar_admission(match reply.verdict {
             Verdict::Allowed(duration) if now < reply.issued + duration.min(LEASE_DURATION) => {
-                "allowed"
+                AvatarAdmissionOutcome::Allowed
             }
-            Verdict::Denied => "denied",
-            _ => "unavailable",
+            Verdict::Denied => AvatarAdmissionOutcome::Denied,
+            _ => AvatarAdmissionOutcome::Unavailable,
         });
         match reply.verdict {
             Verdict::Allowed(duration) if now < reply.issued + duration.min(LEASE_DURATION) => {
@@ -302,7 +303,7 @@ impl AvatarAdmissions {
             .filter_map(|(&peer, entry)| {
                 if entry.valid_until.is_some_and(|until| now >= until) {
                     entry.valid_until = None;
-                    crate::pulse::metrics::avatar_admission("expired");
+                    crate::pulse::metrics::avatar_admission(AvatarAdmissionOutcome::Expired);
                     Some(peer)
                 } else {
                     None
