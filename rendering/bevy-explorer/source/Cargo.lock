@@ -4796,6 +4796,7 @@ dependencies = [
  "async-std",
  "av",
  "avatar",
+ "backtrace",
  "ban_block",
  "bevy",
  "bevy_console",
