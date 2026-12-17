@@ -135,16 +135,18 @@ describe('communities page clicks', () => {
 
   it('VIEW ALL shows the communities the user is a member of', async () => {
     renderPage([community({ id: 'c1', role: 'none' })], { mine: [community({ id: 'c-unlisted', name: 'Secret Club', role: 'owner' })] })
-    expect(screen.getByText('Browse Communities')).toBeInTheDocument()
+    expect(screen.getByText('Browse Communities (1)')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Back to Browse Communities' })).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: /VIEW ALL/ }))
-    expect(screen.getByText('My Communities', { selector: 'span:not([class*="sideHead"])' })).toBeInTheDocument()
-    expect(screen.getByText('(1)')).toBeInTheDocument()
+    expect(screen.getByText('My Communities (1)')).toBeInTheDocument()
+    // the head's back button returns to every community
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Browse Communities' }))
+    expect(screen.getByText('Browse Communities (1)')).toBeInTheDocument()
   })
 
   it("titles the grid with the service's total", () => {
     renderPage([community({ id: 'c1' })], { browse: { total: 57 } })
-    expect(screen.getByText('Browse Communities')).toBeInTheDocument()
-    expect(screen.getByText('(57)')).toBeInTheDocument()
+    expect(screen.getByText('Browse Communities (57)')).toBeInTheDocument()
   })
 
   it('searches a second after typing stops, at once on Enter, and lists everything when cleared', () => {
@@ -186,21 +188,50 @@ describe('communities page clicks', () => {
 
   it("titles search results, says when nothing matches, and goes back to every community", async () => {
     const communities = renderPage([], { browse: { search: 'zzzz' } })
-    expect(screen.getByText("Results for 'zzzz'")).toBeInTheDocument()
-    expect(screen.getByText('(0)')).toBeInTheDocument()
-    expect(screen.getByText('No Communities match your search terms.')).toBeInTheDocument()
+    expect(screen.getByText("Results for 'zzzz' (0)")).toBeInTheDocument()
+    expect(screen.getByText('No Communities match your search terms')).toBeInTheDocument()
     vi.mocked(communities.loadBrowse).mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Back to Browse Communities' }))
     expect(vi.mocked(communities.loadBrowse)).toHaveBeenCalledWith('')
   })
 
-  it('says nothing matches a search with no results in the shared empty state', () => {
+  it('goes back from search results to the view the search was started from', async () => {
+    const session = fakeSession()
+    const state = (search: string): CommunitiesState => ({
+      ...session.communities,
+      open: true,
+      list: [community({ id: 'm1', name: 'Mine', role: 'member' })],
+      browse: { search, items: [community({ id: 'c1', name: 'Pixel Club', role: 'none' })], total: 1, loading: false, loadingMore: false }
+    })
+    const loadBrowse = vi.fn()
+    session.communities = { ...state(''), loadBrowse }
+    const page = (communities: CommunitiesState): React.JSX.Element => (
+      <SessionProvider value={session}>
+        <CommunitiesPage communities={communities} profile={fakeProfileState()} onNavigate={vi.fn()} />
+      </SessionProvider>
+    )
+    const { rerender } = render(page(session.communities))
+    await userEvent.click(screen.getByRole('button', { name: /VIEW ALL/ }))
+    const field = screen.getByRole('textbox', { name: 'Search' })
+    fireEvent.change(field, { target: { value: 'pix' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(loadBrowse).toHaveBeenLastCalledWith('pix')
+    // the service answers the search
+    rerender(page({ ...state('pix'), loadBrowse }))
+    expect(screen.getByText("Results for 'pix' (1)")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Back to My Communities' }))
+    expect(loadBrowse).toHaveBeenLastCalledWith('')
+    expect(field).toHaveValue('')
+    expect(screen.getByText('My Communities (1)')).toBeInTheDocument()
+  })
+
+  it('says nothing matches a search with no results in the design system empty state', () => {
     renderPage([], { browse: { search: 'zzzz' } })
-    const title = screen.getByText('No Communities match your search terms.')
-    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
-    // the search glyph: a lens and its handle
-    expect(iconPaths(title)).toEqual(['M21 21l-4.3-4.3'])
-    expect(title.closest('[data-variant="inline"]')?.querySelector('svg circle')).not.toBeNull()
+    const title = screen.getByText('No Communities match your search terms')
+    const state = title.closest('[data-size="lg"]')
+    expect(state).not.toBeNull()
+    // the search icon in the state's circle
+    expect(state?.querySelector('svg')).not.toBeNull()
     expect(screen.queryByText('No communities streaming')).toBeNull()
   })
 
@@ -210,14 +241,14 @@ describe('communities page clicks', () => {
     const title = screen.getByText('No communities streaming')
     expect(title.closest('[data-variant="inline"]')).not.toBeNull()
     expect(iconPaths(title)).toEqual([PEOPLE_PATH])
-    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+    expect(screen.queryByText('No Communities match your search terms')).toBeNull()
   })
 
   it('says no community is streaming when a search finds communities but none is live', async () => {
     renderPage([community({ id: 'c1', name: 'Builders' })], { browse: { search: 'Build' } })
     await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
     expect(screen.getByText('No communities streaming')).toBeInTheDocument()
-    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+    expect(screen.queryByText('No Communities match your search terms')).toBeNull()
   })
 
   it('says none of My Communities is streaming when the Streaming filter hides them all', async () => {
@@ -238,14 +269,18 @@ describe('communities page clicks', () => {
   it('a failed first page shows no count and no empty state (the toast says it failed)', () => {
     renderPage([], { browse: { failed: true, total: 0 } })
     expect(screen.getByText('Browse Communities')).toBeInTheDocument()
-    expect(screen.queryByText('(0)')).toBeNull()
-    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+    expect(screen.queryByText(/\(0\)/)).toBeNull()
+    expect(screen.queryByText('No Communities match your search terms')).toBeNull()
   })
 
-  it('shows a spinner and no count while the first page is read', () => {
+  it('shows the title, fifteen loading cards under one announcement and no count while the first page is read', () => {
     renderPage([], { browse: { loading: true, total: 0 } })
-    expect(screen.queryByText('(0)')).toBeNull()
-    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+    expect(screen.getByText('Browse Communities')).toBeInTheDocument()
+    expect(screen.queryByText(/\(0\)/)).toBeNull()
+    expect(screen.queryByText('No Communities match your search terms')).toBeNull()
+    expect(screen.getAllByRole('progressbar')).toHaveLength(1)
+    expect(screen.getByRole('progressbar', { name: 'Loading communities' })).toBeInTheDocument()
+    expect(document.querySelectorAll('[role="progressbar"]')).toHaveLength(15)
   })
 
   it("reads the next page when the grid's end comes into view, while there is one", () => {

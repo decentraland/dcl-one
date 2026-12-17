@@ -367,57 +367,67 @@
   font-size: var(--type-32);
 }
 
-/* Browse grid. */
+/* The main area: a 1460px block 28px from the column and 32px from the right edge, which scrolls
+   whole, head included, under a 16px handle 10px from the area's right, top and bottom edges. */
 .main {
+  position: relative;
   min-width: 0;
   min-height: 0;
-  padding: 0 28px 0 32px;
+}
+/* The block starts 17px down. No platform scrollbar: a classic one (Windows, Linux) takes 15px off
+   the grid, an overlay one (macOS) none, so the cards would differ in width per OS. */
+.mainScroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 17px 32px 24px 28px;
   overflow-y: auto;
-  /* No platform scrollbar: a classic one (Windows, Linux) takes 15px off the grid, an overlay one
-     (macOS) none, so the cards would differ in width per OS. */
   scrollbar-width: none;
 }
-.main::-webkit-scrollbar {
+/* Once scrolled, the content fades out under the title bar. */
+.mainScrolled {
+  mask-image: linear-gradient(transparent, var(--black) 24px);
+}
+.mainScroll::-webkit-scrollbar {
   display: none;
 }
+.mainScroll > * {
+  flex: none;
+}
+.mainThumb {
+  --scroll-thumb-w: 16px;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+}
+/* The head: the back button, 12px before the view's title and count, 24px over the content. */
 .browseHead {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 80px;
-  font-size: var(--type-18);
-  font-weight: var(--fw-semibold);
-  color: var(--white);
-}
-.count {
-  color: var(--text);
-}
-/* A 40px dark plate with the back arrow. */
-.back {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
+  gap: 12px;
   height: 40px;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-md);
-  background: var(--scrim-40);
+  margin-bottom: 24px;
+}
+.browseTitle {
   color: var(--text);
-  cursor: pointer;
+  font-size: var(--type-20);
+  font-weight: var(--fw-semibold);
+  line-height: 24px;
 }
-.back:hover {
-  background: var(--wash-3);
+/* An empty view fills what the head leaves, its empty state centred a little above the middle. */
+.mainScroll > .mainEmpty {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
 }
-.back:active {
-  background: var(--scrim-70);
+.mainEmptyState {
+  flex: 1;
 }
 .createBtn:focus-visible,
 .invitesBtn:focus-visible,
 .viewAll:focus-visible,
 .sideRow:focus-visible,
-.back:focus-visible,
 .requestsGroupHead:focus-visible,
 .requestCardMain:focus-visible {
   outline: 2px solid var(--text);
@@ -426,8 +436,11 @@
 .grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 16px 15px;
-  padding-bottom: 24px;
+  gap: 14px;
+}
+/* The loading cards that only draw: each sits on the grid's own tracks. */
+.loadingCards {
+  display: contents;
 }
 
 /* Cover fallback retains the destination's identity colour. */
@@ -473,7 +486,7 @@
 .loadingMore {
   display: flex;
   justify-content: center;
-  padding: 0 0 24px;
+  padding: 24px 0 0;
 }
 
 /* The sidebar's Invites & Requests: opens the section, with the count of what waits on the user.
@@ -515,27 +528,45 @@
   gap: var(--dcl-space-4);
 }
 
-/* The section: Invites, Requests Received, Requests Sent, 40px apart, each title 20px over its list. */
+/* The section: Invites to Join, Requests Received and Requests Sent, 24px apart. Each is its title
+   20px over its list (or the line saying it has none) and ends 20px under it. */
 .invitesSection {
-  padding: 20px 0 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.invitesGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 20px;
 }
 .invitesHead {
-  margin: 40px 0 20px;
+  margin: 0;
   font-size: var(--type-18);
   font-weight: var(--fw-semibold);
   line-height: 22px;
-  color: var(--white);
+  color: var(--text);
 }
-.invitesHead:first-child {
-  margin-top: 0;
+.invitesNone {
+  margin: 0;
+  color: var(--ink-7);
+  font-size: var(--type-16);
+  font-weight: var(--fw-regular);
+  line-height: 20px;
 }
 
-/* One community's requests received: its header (opens the card), then its members, 15px apart. */
+/* The communities that received requests, 40px apart. */
+.requestsGroups {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+}
+/* One community's requests received: its header (opens the card) 20px over its members. */
 .requestsGroup {
   display: flex;
   flex-direction: column;
-  gap: 15px;
-  margin-bottom: 40px;
+  gap: 20px;
 }
 /* A clear 50px row: the community's picture, its name over its count. */
 .requestsGroupHead {
@@ -547,7 +578,7 @@
   padding: 0 10px 0 0;
   background: none;
   border: none;
-  border-radius: var(--r-md);
+  border-radius: var(--r-control);
   color: var(--text);
   font: inherit;
   text-align: left;
@@ -562,11 +593,13 @@
 .requestsGroupThumb {
   width: 50px;
   height: 50px;
+  border-radius: var(--r-control);
   font-size: var(--type-20);
 }
 .requestsGroupTexts {
   display: flex;
   flex-direction: column;
+  gap: 2px;
 }
 .requestsGroupName {
   font-size: var(--type-16);

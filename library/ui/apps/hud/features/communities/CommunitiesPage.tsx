@@ -4,11 +4,12 @@
 // (a second after typing stops, or at once on Enter). Each card shows Public or Private and
 // offers Join, Request to Join or Cancel (or Accept and Reject for an invite), the user's friends in
 // it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
-// join requests their communities received and their own requests.
+// join requests their communities received and their own requests. The main area scrolls whole under
+// its own handle; its head has a back button wherever the view is not every community.
 
-import { Button, CommunityCard, CountBadge, EmptyState, MaskIcon, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
+import { Button, CommunityCard, CountBadge, EmptyState, GeneralEnvelope, GeneralLeftArrow, GeneralSearch, MaskIcon, ScrollThumb, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Avatar, Chip, ControlButton, Kebab, People, Search, SearchField, VerifiedBadge } from '../../design'
+import { Avatar, Chip, ControlButton, Kebab, People, SearchField, VerifiedBadge } from '../../design'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { knownUserColor } from '../session/profileStore'
 import { MainMenuShell } from '../menu/MainMenuShell'
@@ -40,6 +41,41 @@ import discoverArt from '../../assets/communities/discover-communities.png'
 
 /** The wait after the last keystroke before searching, so typing sends one read. */
 export const SEARCH_DELAY_MS = 1000
+
+/** The cards a loading grid holds: three rows of five, or of the lobby modal's four. */
+const LOADING_CARDS = 15
+const LOADING_CARDS_COMPACT = 12
+/** The icon inside an empty state's 96px circle. */
+const EMPTY_ICON = 48
+
+type MainTab = 'browse' | 'mine' | 'invites'
+const TAB_NAME: Record<MainTab, string> = { browse: 'Browse Communities', mine: 'My Communities', invites: 'Invites & Requests' }
+
+/** The main area's head: the back button, when the view has somewhere to go back to, and the view's title with its count. */
+function MainHead({ backTo, onBack, title, count = '' }: { backTo?: MainTab; onBack?: () => void; title: string; count?: string }): React.JSX.Element {
+  return (
+    <div className={styles.browseHead}>
+      {backTo != null && (
+        <Button square="md" iconOnly variant="translucent" aria-label={`Back to ${TAB_NAME[backTo]}`} onClick={onBack}>
+          <GeneralLeftArrow size={24} />
+        </Button>
+      )}
+      <span className={styles.browseTitle}>
+        {title}
+        {count !== '' && ` ${count}`}
+      </span>
+    </div>
+  )
+}
+
+/** An empty view: the design system's empty state, centred in what the head leaves of the main area. */
+function MainEmpty({ icon, title }: { icon: React.ReactNode; title: string }): React.JSX.Element {
+  return (
+    <div className={styles.mainEmpty}>
+      <EmptyState size="lg" iconWash icon={icon} title={title} className={styles.mainEmptyState} />
+    </div>
+  )
+}
 
 /** A community's picture in a rounded square (its initial on its colour while it has none), as the
  *  sidebar's My Communities rows and a Requests Received group show it. */
@@ -332,8 +368,8 @@ function RequestsGroup({
   )
 }
 
-/** The browser's Invites & Requests section: Invites, Requests Received (for owners and moderators) and Requests Sent, each titled with its
- *  count, or one line when all three are empty. */
+/** The browser's Invites & Requests section: Invites to Join, Requests Received (for owners and moderators) and Requests Sent, each titled
+ *  with its count and saying so in one line when it has none, or one empty state when all three are empty. */
 function InvitesAndRequests({
   invites,
   canManage,
@@ -363,8 +399,9 @@ function InvitesAndRequests({
   // the service's totals, as the sidebar's counter counts them
   const received = invites.requestsReceived.reduce((n, g) => n + g.total, 0)
   if (invites.failed.length === 0 && invites.invites.length === 0 && received === 0 && invites.requestsSent.length === 0) {
-    return <EmptyState variant="inline" title="No pending invites or requests." />
+    return <MainEmpty icon={<GeneralEnvelope size={EMPTY_ICON} />} title="No Requests" />
   }
+  const none = (text: string): React.JSX.Element => <p className={styles.invitesNone}>{text}</p>
   const cards = (list: Community[]): React.JSX.Element => (
     <div className={styles.grid}>
       {list.map((c) => <BrowseCommunityCard key={c.id} c={c} live={live(c)} onOpen={() => onOpen(c.id)} {...actions} />)}
@@ -372,22 +409,28 @@ function InvitesAndRequests({
   )
   return (
     <div className={styles.invitesSection}>
-      <h2 className={styles.invitesHead}>{`Invites (${invites.invites.length})`}</h2>
-      {failed('invites') ? unread : invites.invites.length > 0 ? cards(invites.invites) : <EmptyState variant="inline" title="No Invites" />}
+      <div className={styles.invitesGroup}>
+        <h2 className={styles.invitesHead}>{`Invites to Join (${invites.invites.length})`}</h2>
+        {failed('invites') ? unread : invites.invites.length > 0 ? cards(invites.invites) : none('No Invites')}
+      </div>
       {canManage && (
-        <>
+        <div className={styles.invitesGroup}>
           <h2 className={styles.invitesHead}>{`Requests Received (${received})`}</h2>
           {failed('requestsReceived') ? unread : received > 0 ? (
-            invites.requestsReceived.map((g) => (
-              <RequestsGroup key={g.community.id} group={g} me={me} onOpen={() => onOpen(g.community.id)} onManage={(m, intention) => onManage(g.community.id, m, intention)} />
-            ))
+            <div className={styles.requestsGroups}>
+              {invites.requestsReceived.map((g) => (
+                <RequestsGroup key={g.community.id} group={g} me={me} onOpen={() => onOpen(g.community.id)} onManage={(m, intention) => onManage(g.community.id, m, intention)} />
+              ))}
+            </div>
           ) : (
-            <EmptyState variant="inline" title="No Requests" />
+            none('No Requests')
           )}
-        </>
+        </div>
       )}
-      <h2 className={styles.invitesHead}>{`Requests Sent (${invites.requestsSent.length})`}</h2>
-      {failed('requestsSent') ? unread : invites.requestsSent.length > 0 ? cards(invites.requestsSent) : <EmptyState variant="inline" title="No Requests" />}
+      <div className={styles.invitesGroup}>
+        <h2 className={styles.invitesHead}>{`Requests Sent (${invites.requestsSent.length})`}</h2>
+        {failed('requestsSent') ? unread : invites.requestsSent.length > 0 ? cards(invites.requestsSent) : none('No Requests')}
+      </div>
     </div>
   )
 }
@@ -412,10 +455,15 @@ export function CommunitiesPage({
   const [query, setQuery] = useState('')
   const [openId, setOpenId] = useState<string | null>(null)
   // Main area shows the browse grid, all of "My Communities" (via VIEW ALL), or Invites & Requests.
-  const [tab, setTab] = useState<'browse' | 'mine' | 'invites'>('browse')
+  const [tab, setTab] = useState<MainTab>('browse')
   // The "Streaming" filter: only the communities with a live voice stream.
   const [streaming, setStreaming] = useState(false)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The view a search was started from, which the results' back button returns to.
+  const searchedFrom = useRef<MainTab>('browse')
+  // The main area scrolls under its own handle, its top fading once it has moved.
+  const mainScroller = useRef<HTMLDivElement>(null)
+  const [mainScrolled, setMainScrolled] = useState(false)
   const { loadBrowse, loadMoreBrowse, browse, loadInvites, loadInvitesCount } = communities
   // what a delayed search compares with: the grid as it is when the delay ends
   const shown = useRef({ search: browse.search, tab })
@@ -442,6 +490,7 @@ export function CommunitiesPage({
     if (!active) return
     setQuery('')
     setTab('browse')
+    searchedFrom.current = 'browse'
     loadBrowse('')
     // the sidebar's counter alone: the section is read when it opens
     loadInvitesCount()
@@ -453,6 +502,8 @@ export function CommunitiesPage({
   const runSearch = (text: string): void => {
     cancelSearch()
     if (text === shown.current.search && shown.current.tab === 'browse') return
+    // a search typed over the results of another keeps the view the first one left
+    if (shown.current.tab !== 'browse' || shown.current.search === '') searchedFrom.current = shown.current.tab
     setTab('browse')
     loadBrowse(text)
   }
@@ -496,6 +547,13 @@ export function CommunitiesPage({
     loadInvites()
   }
   // The count is the service's total, blank while the first page loads; filtered, the cards shown
+  // The results' back button clears the search and shows the view it was started from again.
+  const backFromResults = (): void => {
+    const from = searchedFrom.current
+    clearSearch()
+    if (from === 'invites') openInvites()
+    else setTab(from)
+  }
   const title = showingMine ? 'My Communities' : searching ? `Results for '${browse.search}'` : 'Browse Communities'
   const count = showingMine || streaming ? `(${gridList.length})` : browse.loading || browse.failed === true ? '' : `(${browse.total})`
 
@@ -576,12 +634,10 @@ export function CommunitiesPage({
         </aside>
 
         <section className={styles.main}>
+          <div ref={mainScroller} className={`${styles.mainScroll} ${mainScrolled ? styles.mainScrolled : ''}`.trim()} onScroll={(e) => setMainScrolled(e.currentTarget.scrollTop > 0)}>
           {showingInvites ? (
             <>
-              <div className={styles.browseHead}>
-                <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={() => setTab('browse')}><MaskIcon src={arrowLeftIcon} size={18} /></button>
-                <span>Invites &amp; Requests</span>
-              </div>
+              <MainHead backTo="browse" onBack={() => setTab('browse')} title="Invites & Requests" />
               <InvitesAndRequests
                 invites={communities.invites}
                 canManage={mine.some((c) => c.role === 'owner' || c.role === 'moderator')}
@@ -595,25 +651,29 @@ export function CommunitiesPage({
             </>
           ) : (
           <>
-          <div className={styles.browseHead}>
-            {searching && (
-              <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={clearSearch}><MaskIcon src={arrowLeftIcon} size={18} /></button>
-            )}
-            <span>{title}</span>
-            {count !== '' && <span className={styles.count}>{count}</span>}
-          </div>
+          {searching ? (
+            <MainHead backTo={searchedFrom.current} onBack={backFromResults} title={title} count={count} />
+          ) : showingMine ? (
+            <MainHead backTo="browse" onBack={() => setTab('browse')} title={title} count={count} />
+          ) : (
+            <MainHead title={title} count={count} />
+          )}
           {!showingMine && browse.loading ? (
+            // one card says the grid is loading; the others only draw it
             <div className={styles.grid}>
               <CommunityCard loading loadingLabel="Loading communities" />
+              <div className={styles.loadingCards} aria-hidden="true">
+                {Array.from({ length: (compact != null ? LOADING_CARDS_COMPACT : LOADING_CARDS) - 1 }, (_, i) => <CommunityCard key={i} loading />)}
+              </div>
             </div>
           ) : !showingMine && browse.failed === true ? null : gridList.length === 0 ? (
             // communities were read, so the Streaming filter hid them all
             sourceList.length > 0 ? (
               <EmptyState variant="inline" icon={<People size={34} />} title="No communities streaming" />
             ) : showingMine ? (
-              <EmptyState variant="inline" icon={<People size={34} />} title="You haven’t joined any communities yet." />
+              <MainEmpty icon={<People size={EMPTY_ICON} />} title="You haven’t joined any communities yet." />
             ) : (
-              <EmptyState variant="inline" icon={<Search size={34} />} title="No Communities match your search terms." />
+              <MainEmpty icon={<GeneralSearch size={EMPTY_ICON} />} title="No Communities match your search terms" />
             )
           ) : (
             <>
@@ -628,6 +688,8 @@ export function CommunitiesPage({
           )}
           </>
           )}
+          </div>
+          <ScrollThumb target={mainScroller} className={styles.mainThumb} />
         </section>
       </div>
     </>
