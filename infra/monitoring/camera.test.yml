@@ -1,0 +1,45 @@
+rule_files: [camera.rules.yml]
+evaluation_interval: 1m
+tests:
+  - name: sustained failures per endpoint and instance, then recovery
+    interval: 1m
+    input_series:
+      - series: 'dcl_http_requests_total{cluster="one",job="catalyst-serve",instance="a",component="camera-reel",method="POST",route="/api/images",status_code="500"}'
+        values: '0+1x10 10x10'
+      - series: 'dcl_http_requests_total{cluster="one",job="catalyst-serve",instance="a",component="camera-reel",method="POST",route="/api/images",status_code="201"}'
+        values: '0+9x20'
+      - series: 'dcl_http_requests_total{cluster="one",job="catalyst-serve",instance="a",component="camera-reel",method="POST",route="/api/images",status_code="400"}'
+        values: '0+100x20'
+      - series: 'dcl_http_requests_total{cluster="one",job="catalyst-serve",instance="b",component="camera-reel",method="POST",route="/api/images",status_code="200"}'
+        values: '0+100x20'
+      - series: 'dcl_http_requests_total{cluster="one",job="catalyst-serve",instance="a",component="camera-reel",method="POST",route="/api/images-json",status_code="500"}'
+        values: '0+2x10 20x10'
+      # Exactly five percent, a single failure, a read and retries stay quiet.
+      - series: 'dcl_http_requests_total{cluster="two",job="catalyst-serve",instance="a",component="camera-reel",method="POST",route="/api/images",status_code="500"}'
+        values: '0+1x20'
+      - series: 'dcl_http_requests_total{cluster="two",job="catalyst-serve",instance="a",component="camera-reel",method="POST",route="/api/images",status_code="200"}'
+        values: '0+19x20'
+      - series: 'dcl_http_requests_total{job="catalyst-serve",instance="c",component="camera-reel",method="POST",route="/api/images",status_code="500"}'
+        values: '0+0x7 1+0x12'
+      - series: 'dcl_http_requests_total{job="catalyst-serve",instance="c",component="camera-reel",method="GET",route="/api/images",status_code="500"}'
+        values: '0+8x20'
+      - series: 'dcl_http_requests_total{job="catalyst-serve",instance="c",component="camera-reel",method="POST",route="/api/images-json",status_code="503"}'
+        values: '0+8x20'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: CatalystCameraUploadFailures
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CatalystCameraUploadFailures
+        exp_alerts:
+          - exp_labels: {cluster: one, job: catalyst-serve, instance: a, route: /api/images, team: operators, severity: warning}
+            exp_annotations:
+              summary: 'Elevated HTTP 500 rate on Camera upload /api/images'
+              description: 'Check upload finalization, ranking writes and Credits trial receipts on a before continuing the rollout.'
+          - exp_labels: {cluster: one, job: catalyst-serve, instance: a, route: /api/images-json, team: operators, severity: warning}
+            exp_annotations:
+              summary: 'Elevated HTTP 500 rate on Camera upload /api/images-json'
+              description: 'Check upload finalization, ranking writes and Credits trial receipts on a before continuing the rollout.'
+      - eval_time: 17m
+        alertname: CatalystCameraUploadFailures
+        exp_alerts: []

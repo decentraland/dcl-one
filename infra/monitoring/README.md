@@ -126,3 +126,28 @@ In Postgres, a read route's backends carry
 promtool check rules reads.rules.yml
 promtool test rules reads.test.yml
 ```
+
+## Camera upload failures
+
+Load `camera.rules.yml` through `rule_files` before rolling out Camera writers.
+Use the `catalyst-serve` scrape and operator receiver described above. Check
+that a POST to each upload endpoint emits `dcl_http_requests_total` for
+`component="camera-reel"` and the expected route. The rule accepts either
+the component route or its mounted path.
+
+`CatalystCameraUploadFailures` evaluates multipart and JSON uploads separately
+on each instance. It warns when HTTP 500 responses exceed 5% of the combined
+2xx and 500 outcomes, with at least three estimated failures in five minutes,
+for two minutes. These starting thresholds exclude client errors and retryable
+503s. Tune them to local traffic. Check individual failures during low-volume
+canaries because the warning has a volume floor.
+
+Pause the rollout and inspect upload errors. Check storage failures, ranking
+writes and Credits trial receipt errors. A 500 alone cannot identify the
+failing dependency. Confirm both routes accept a new photo and its event
+commits before resuming.
+
+```sh
+promtool check rules camera.rules.yml
+promtool test rules camera.test.yml
+```
