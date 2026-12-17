@@ -151,6 +151,15 @@ describe("chat's /goto", () => {
     expect(h.driver.sentOf('changeRealm')).toEqual([])
   })
 
+  it("knows the world from the realm's address where the realm goes by a short name", async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'boedo', baseUrl: 'https://worlds.example/world/boedo.dcl.eth', satelliteView: null }))
+    act(() => h.session().chat.send('/goto boedo'))
+    expect(systemLines(h)).toEqual(['🟡 You are already in boedo!'])
+    expect(h.driver.sentOf('changeRealm')).toEqual([])
+  })
+
   it('the realm travelled to is known from the travel itself, before the engine next reports it', async () => {
     const h = renderSession()
     await enterAsGuest(h)

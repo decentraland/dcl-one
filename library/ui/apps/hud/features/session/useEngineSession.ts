@@ -7,7 +7,7 @@ import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
-import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
+import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
 import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
@@ -2125,8 +2125,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Kept as its key, so a scene report for the same place leaves the minimap's state as it was.
   const [donatePlaceKey, setDonatePlaceKey] = useState<string | null>(null)
   const [linkRealm, setLinkRealm] = useState<string | null>(null)
-  /** The realm the engine is in, as it names itself (a world's name in a world); null until it says. */
-  const [realmName, setRealmName] = useState<string | null>(null)
+  /** The world the engine last reported its realm to be; null in any other realm and until it says. */
+  const [realmWorld, setRealmWorld] = useState<string | null>(null)
   /** The realm a travel just ended in, until the engine next reports its realm: the report trails
    *  the travel's answer. */
   const [arrivedRealm, setArrivedRealm] = useState<string | null>(null)
@@ -3156,9 +3156,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
-          setRealmName(msg.realm)
-          // from the report the minimap reads Genesis City from, so the two cannot disagree
-          setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : worldOfRealm(msg.realm))
+          {
+            const world = worldOfRealmReport(msg.baseUrl ?? '', msg.realm)
+            setRealmWorld(world)
+            // from the report the minimap reads Genesis City from, so the two cannot disagree
+            setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : world)
+          }
           setArrivedRealm(null)
           break
         case 'homeScene':
@@ -3673,7 +3676,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const headedWorld = worldOfRealm(headedTo ?? '')
   const headed = headedTo === DEFAULT_REALM ? 'genesis' : headedWorld != null ? 'world' : null
   const reported = headed == null && travellingTo == null
-  const world = headed === 'world' ? headedWorld : reported ? worldOfRealm(realmName ?? '') : null
+  const world = headed === 'world' ? headedWorld : reported ? realmWorld : null
   const genesis = headed != null ? headed === 'genesis' : reported && isGenesisSatelliteView(satelliteView)
   hereRef.current = { kind: genesis ? 'genesis' : world != null ? 'world' : 'other', realm: world, parcel: mapParcel, heading: travellingTo }
   const goto = useCallback(

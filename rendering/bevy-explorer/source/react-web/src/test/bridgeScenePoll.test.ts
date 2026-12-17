@@ -86,7 +86,7 @@ describe("the bridge's scene report", () => {
     getRealm.mockResolvedValue(WORLD)
     await b.tick(2)
     await b.tick(0.3)
-    expect(b.sent.filter((m) => m.kind === 'realmInfo').at(-1)).toMatchObject({ realm: 'boedo.dcl.eth' })
+    expect(b.sent.filter((m) => m.kind === 'realmInfo').at(-1)).toMatchObject({ realm: 'boedo.dcl.eth', baseUrl: 'https://worlds.example/world' })
     expect(sceneReports(b.sent).length).toBeGreaterThan(reports)
     expect(sceneReports(b.sent).at(-1)).toMatchObject({ realm: 'boedo.dcl.eth', title: 'Plaza' })
     expect(logged.mock.calls).toEqual([[realmLine(GENESIS)], [realmLine(WORLD)]])
