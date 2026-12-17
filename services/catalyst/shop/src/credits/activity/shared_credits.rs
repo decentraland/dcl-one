@@ -40,11 +40,13 @@ impl Payment {
             }
         };
         let mut payment = format!("Credits ({} MANA equivalent)", amount(self.covered));
+        // The local Credits methods fence financial handoff, even on older
+        // senders. An external debit can only contribute to the public recap.
         let method = if self.extra.is_zero() {
-            "Credits"
+            "sharedCredits"
         } else {
             payment.push_str(&format!(" + {} MANA", amount(self.extra)));
-            "Credits + MANA"
+            "sharedCreditsWithMana"
         };
         data["method"] = json!(method);
         data["payment"] = json!(payment);

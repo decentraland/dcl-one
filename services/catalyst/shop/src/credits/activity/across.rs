@@ -1,13 +1,15 @@
 //! Connect a single Ethereum NameBought to its Polygon payment through
 //! the two Across SpokePools. Never use a bridge address as the buyer.
 use super::{chain, shared_credits};
-use crate::chain_index::rpc::{Rpc, RpcLog, hex_to_i64};
+use crate::chain_index::rpc::{BlockHeader, Rpc, RpcLog, hex_to_i64};
 use crate::credits::name_route::route::POLYGON_TO_ETHEREUM as PINS;
 use crate::market::{chain_walk::ChainNet, ethereum_sales, sale_fold};
 use crate::{policy_entry, types::ChainId};
 use alloy_primitives::{Address, B256, U256, address, keccak256};
 use alloy_sol_types::{SolEvent, sol};
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::{Instant, timeout_at};
 
 const NAME_TREASURY: Address = address!("0x9a6ebe7e2a7722f8200d0ffb63a1f6406a0d7dce");
 const POOL: Address = address!("0x5c7bcd6e7de5423a257d81b442095a1a6ced35c5");
@@ -131,8 +133,12 @@ fn origin(f: &FilledRelay, logs: &[RpcLog]) -> Option<shared_credits::Payment> {
     shared_credits::payment(logs, &format!("{:#x}", t.from), t.amount, pos)
 }
 
-async fn lookup(rpc: &Rpc<'_>, f: &FilledRelay) -> Option<shared_credits::Payment> {
-    let (tip, _) = chain::checked_tip(rpc, ChainNet::Matic).await.ok()?;
+async fn lookup(
+    rpc: &Rpc<'_>,
+    f: &FilledRelay,
+    tip: &BlockHeader,
+    parent: Option<&str>,
+) -> Option<shared_credits::Payment> {
     // One bounded, indexed deposit lookup. Never search the full history.
     let from = tip.number.saturating_sub(2047);
     let (found, _, _) = rpc
@@ -164,6 +170,12 @@ async fn lookup(rpc: &Rpc<'_>, f: &FilledRelay) -> Option<shared_credits::Paymen
     if header.number != number || log.block_hash.as_deref() != Some(&header.hash) {
         return None;
     }
+    if (number == tip.number && header != *tip)
+        || (number.checked_add(1) == Some(tip.number)
+            && !parent.is_some_and(|p| p.eq_ignore_ascii_case(&header.hash)))
+    {
+        return None;
+    }
     let logs = chain::receipt(
         &answer.ok()?["result"],
         hash,
@@ -171,16 +183,56 @@ async fn lookup(rpc: &Rpc<'_>, f: &FilledRelay) -> Option<shared_credits::Paymen
         &header.hash,
     )
     .ok()?;
-    origin(f, &logs)
+    let payment = origin(f, &logs)?;
+    // The finalized tag may advance. The original anchor must still be
+    // canonical at its own height after fetching the receipt.
+    let (again, link) = rpc.block_header_with_parent(tip.number).await.ok()?;
+    if again != *tip
+        || parent.is_some_and(|p| !link.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(p)))
+    {
+        return None;
+    }
+    Some(payment)
 }
 
-pub(super) async fn registration(rpc: &Rpc<'_>, data: &mut Value, logs: &[RpcLog]) {
-    let Some(f) = fill(data, logs) else { return };
-    // A missing origin proof must not suppress the confirmed registration.
-    if let Ok(Some(payment)) =
-        tokio::time::timeout(std::time::Duration::from_secs(2), lookup(rpc, &f)).await
-    {
-        payment.apply(data);
+pub(super) struct Pass<'a> {
+    rpc: Rpc<'a>,
+    until: Instant,
+    tried: bool,
+    anchor: Option<(BlockHeader, Option<String>)>,
+}
+
+impl<'a> Pass<'a> {
+    pub(super) fn new(rpc: Rpc<'a>) -> Self {
+        Self {
+            rpc,
+            // Reserve the final two seconds for consuming confirmed facts.
+            until: Instant::now() + chain::SCAN_LIMIT - Duration::from_secs(2),
+            tried: false,
+            anchor: None,
+        }
+    }
+
+    async fn payment(&mut self, f: &FilledRelay) -> Option<shared_credits::Payment> {
+        if !self.tried {
+            // Remember a failure even if the request gets cancelled.
+            self.tried = true;
+            self.anchor = chain::checked_tip(&self.rpc, ChainNet::Matic).await.ok();
+        }
+        let (tip, parent) = self.anchor.as_ref()?;
+        lookup(&self.rpc, f, tip, parent.as_deref()).await
+    }
+
+    pub(super) async fn registration(&mut self, data: &mut Value, logs: &[RpcLog]) {
+        let now = Instant::now();
+        if now >= self.until {
+            return;
+        }
+        let Some(f) = fill(data, logs) else { return };
+        let deadline = self.until.min(now + Duration::from_secs(2));
+        if let Ok(Some(payment)) = timeout_at(deadline, self.payment(&f)).await {
+            payment.apply(data);
+        }
     }
 }
 
@@ -204,8 +256,7 @@ mod tests {
         )
     }
 
-    #[test]
-    fn one_name_links_to_the_original_polygon_deposit_only() {
+    fn example() -> (Vec<RpcLog>, Vec<RpcLog>, Value) {
         let executor = policy_entry::passthrough_executors(ChainId::POLYGON)[1];
         let value = PRICE * 5;
         let msg = alloy_primitives::Bytes::from_static(b"registration");
@@ -247,7 +298,7 @@ mod tests {
                 fillType: 0,
             },
         };
-        let mut eth = vec![
+        let eth = vec![
             event(0, POOL, relay),
             event(
                 1,
@@ -278,7 +329,14 @@ mod tests {
             event(1, PINS.spoke_pool, deposit),
         ];
         polygon.extend(debits(value, value));
-        let mut data = json!({"caller":PINS.handler,"currency":PINS.ethereum_mana,"gross":value.to_string(),"settled":false});
+        let data = json!({"caller":PINS.handler,"currency":PINS.ethereum_mana,"gross":value.to_string(),"settled":false,"method":"unknown","network":"ethereum"});
+        (eth, polygon, data)
+    }
+
+    #[test]
+    fn one_name_links_to_the_original_polygon_deposit_only() {
+        let (mut eth, mut polygon, mut data) = example();
+        let id = U256::from(42);
         let mut f = fill(&data, &eth).unwrap();
         origin(&f, &polygon).unwrap().apply(&mut data);
         assert_eq!(data["payment"], "Credits (100 MANA equivalent)");
@@ -299,5 +357,233 @@ mod tests {
         eth.pop();
         eth[0].address = BUYER.to_owned();
         assert!(fill(&data, &eth).is_none());
+    }
+
+    use super::super::{
+        Event, admit, handoff,
+        tests::{config, simulated_live},
+    };
+    use crate::test_db::OwnDatabase;
+
+    fn purchase(key: &str, data: Value, now: i64) -> Event {
+        Event {
+            identity: key.into(),
+            kind: "sale".into(),
+            occurred: now - 5,
+            due: now,
+            data,
+            batch: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_local_credits_block_the_next_sender() {
+        let Some(db) = OwnDatabase::create("shop_external_handoff").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let now = chrono::Utc::now().timestamp();
+        let old = simulated_live(now - 10);
+        let new = simulated_live(now);
+        handoff(pool, &old, now).await.unwrap();
+        let (eth, polygon, mut name) = example();
+        origin(&fill(&name, &eth).unwrap(), &polygon)
+            .unwrap()
+            .apply(&mut name);
+        assert_eq!(name["method"], "sharedCredits");
+        admit(pool, &old, &purchase("name", name, now))
+            .await
+            .unwrap();
+        let mut sale = json!({"network":"matic"});
+        let mut logs = vec![log(
+            1,
+            "0xe38ef22abe871513555cba89adfe45ab4f548ada",
+            &[crate::market::trade_events::TOPIC_TRADED.to_string()],
+            "0x",
+        )];
+        logs.extend(debits(PRICE, PRICE / 2));
+        shared_credits::sale(&logs, MANAGER, U256::from(PRICE))
+            .unwrap()
+            .apply(&mut sale);
+        assert_eq!(sale["method"], "sharedCreditsWithMana");
+        admit(pool, &old, &purchase("mixed", sale, now))
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credits.shop_activity WHERE live AND state='pending'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 2);
+        handoff(pool, &new, now).await.unwrap();
+        let next = simulated_live(now + 1);
+        for data in [
+            json!({"method":"Credits"}),
+            json!({"method":"Credits + MANA"}),
+            json!({"method":"unknown","funding":{"salts":["pending"]}}),
+        ] {
+            let mut local = purchase("local", data, now);
+            local.occurred = now;
+            admit(pool, &new, &local).await.unwrap();
+            assert!(
+                handoff(pool, &next, now + 1)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("drain outstanding")
+            );
+            sqlx::query("DELETE FROM credits.shop_activity WHERE identity='local'")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        db.drop().await;
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum View {
+        Tip,
+        WrongTip,
+        Parent,
+        WrongParent,
+        Changed,
+        Slow,
+        Refused,
+        NoTime,
+    }
+
+    async fn probe(view: View, pool: &sqlx::PgPool) {
+        use std::sync::{Arc, Mutex};
+        let (eth, polygon, data) = example();
+        let hash = format!("0x{:064x}", 7);
+        let other = format!("0x{:064x}", 8);
+        let tx = format!("0x{:064x}", 42);
+        let logs: Vec<_> = polygon
+            .iter()
+            .map(|l| {
+                json!({"address":l.address,"topics":l.topics,"data":l.data,
+            "blockNumber":"0x1","blockHash":hash,"transactionHash":tx,"logIndex":l.log_index})
+            })
+            .collect();
+        let deposit = logs[1].clone();
+        let receipt = json!({"status":"0x1","blockHash":hash,"blockNumber":"0x1","transactionHash":tx,"logs":logs});
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let capture = calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let block = move |height: &str, hash: &str, parent: &str| json!({"number":height,"timestamp":"0x10","hash":hash,"parentHash":parent});
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(q): axum::Json<Value>| {
+                let c = capture.clone();
+                let receipt = receipt.clone();
+                let deposit = deposit.clone();
+                let hash = hash.clone();
+                let other = other.clone();
+                async move {
+                    let key = if q["method"] == "eth_getBlockByNumber" {
+                        q["params"][0].as_str().unwrap()
+                    } else {
+                        q["method"].as_str().unwrap()
+                    };
+                    let n = {
+                        let mut calls = c.lock().unwrap();
+                        calls.push(key.into());
+                        calls.iter().filter(|v| *v == key).count()
+                    };
+                    let result = match key {
+                        "eth_chainId" => json!("0x89"),
+                        "finalized" => match view {
+                            View::Slow => {
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                                Value::Null
+                            }
+                            View::Refused => Value::Null,
+                            View::WrongTip => block("0x1", &other, &other),
+                            View::Parent => block("0x2", &other, &hash),
+                            View::WrongParent => block("0x2", &other, &other),
+                            _ => block("0x1", &hash, &other),
+                        },
+                        "0x1" if view == View::Changed && n % 2 == 0 => {
+                            block("0x1", &other, &other)
+                        }
+                        "0x1" => block("0x1", &hash, &other),
+                        "0x2" => block("0x2", &other, &hash),
+                        "eth_getLogs" => json!([deposit]),
+                        "eth_getTransactionReceipt" => receipt,
+                        _ => panic!("unexpected method"),
+                    };
+                    axum::Json(json!({"jsonrpc":"2.0","id":1,"result":result}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = crate::http::Outbound::for_tests();
+        let mut pass = Pass::new(Rpc::at(&http, &url));
+        if view == View::NoTime {
+            pass.until = Instant::now();
+        }
+        if view == View::Slow {
+            pass.until = Instant::now() + Duration::from_millis(500);
+        }
+        let now = chrono::Utc::now().timestamp();
+        for i in 0..2 {
+            let mut facts = data.clone();
+            pass.registration(&mut facts, &eth).await;
+            let good = matches!(view, View::Tip | View::Parent);
+            assert_eq!(
+                facts["method"],
+                if good { "sharedCredits" } else { "unknown" },
+                "{view:?}"
+            );
+            if !good {
+                assert!(facts["address"].is_null());
+            }
+            if i == 0 && matches!(view, View::Slow | View::Refused | View::NoTime) {
+                let mut e = purchase(&format!("name-{view:?}"), facts, now);
+                e.occurred = now - super::super::ETH_SALE_WINDOW + 10;
+                admit(pool, &config(), &e).await.unwrap();
+                let pending:bool=sqlx::query_scalar("SELECT state='pending' AND due<=$2 FROM credits.shop_activity WHERE identity=$1").bind(&e.identity).bind(now).fetch_one(pool).await.unwrap();
+                assert!(pending);
+                // Even with time for the second name, don't retry a failed anchor.
+                if view == View::Slow {
+                    pass.until = Instant::now() + Duration::from_secs(2);
+                }
+            }
+        }
+        server.abort();
+        let calls = calls.lock().unwrap();
+        for key in ["eth_chainId", "finalized"] {
+            assert_eq!(
+                calls.iter().filter(|v| *v == key).count(),
+                usize::from(view != View::NoTime),
+                "{view:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn across_reads_pin_the_finalized_branch_and_leave_time_for_admission() {
+        let Some(db) = OwnDatabase::create("shop_across_finality").await else {
+            return;
+        };
+        let now = chrono::Utc::now().timestamp();
+        super::super::ledger::start(&db.pool, false, now - 3600, 0)
+            .await
+            .unwrap();
+        for view in [
+            View::Tip,
+            View::Parent,
+            View::WrongTip,
+            View::WrongParent,
+            View::Changed,
+            View::Slow,
+            View::Refused,
+            View::NoTime,
+        ] {
+            probe(view, &db.pool).await;
+        }
+        db.drop().await;
     }
 }

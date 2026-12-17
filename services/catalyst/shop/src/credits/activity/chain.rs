@@ -833,6 +833,8 @@ async fn live_tip(
     Ok(None)
 }
 
+pub(super) const SCAN_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 pub(super) async fn scan(
     pool: &PgPool,
     s: &Settings,
@@ -841,6 +843,7 @@ pub(super) async fn scan(
     polygon: &Rpc<'_>,
     start: i64,
 ) -> Result<()> {
+    let origins = super::across::Pass::new(*polygon);
     let tip = if s.live {
         ensure!(start == s.activation, "Shop activation changed");
         let Some(tip) = live_tip(pool, s, net, rpc).await? else {
@@ -852,7 +855,7 @@ pub(super) async fn scan(
     };
     let now = Utc::now().timestamp();
     observe(pool, s, net, start, tip, now).await?;
-    prove(pool, s, net, rpc, polygon, now).await
+    prove(pool, s, net, rpc, origins, now).await
 }
 
 async fn trade_revision(conn: &mut sqlx::PgConnection, net: ChainNet) -> Result<Option<String>> {
@@ -1463,7 +1466,7 @@ async fn prove(
     s: &Settings,
     net: ChainNet,
     rpc: &Rpc<'_>,
-    polygon: &Rpc<'_>,
+    mut origins: super::across::Pass<'_>,
     now: i64,
 ) -> Result<()> {
     // Defer each attempt separately. A slow receipt cannot hold the next
@@ -1508,7 +1511,7 @@ async fn prove(
             .await;
             if let Ok(Ok((identity, cross))) = result {
                 if let Some(logs) = cross {
-                    super::across::registration(polygon, &mut f.facts, &logs).await;
+                    origins.registration(&mut f.facts, &logs).await;
                 }
                 let sale = f.kind != "collection";
                 let (due, window) = schedule(net, sale, f.block_time, now, s.window);
@@ -1976,13 +1979,13 @@ mod tests {
         logs.extend(debits(PRICE, PRICE));
         let full = run(&logs);
         assert_eq!(full["address"], BUYER);
-        assert_eq!(full["method"], "Credits");
+        assert_eq!(full["method"], "sharedCredits");
         assert_eq!(full["payment"], "Credits (20 MANA equivalent)");
         assert!(full.get("funding").is_none() && full.get("source").is_none());
         let mut mixed = vec![venue.clone()];
         mixed.extend(debits(PRICE, PRICE / 4));
         let split = run(&mixed);
-        assert_eq!(split["method"], "Credits + MANA");
+        assert_eq!(split["method"], "sharedCreditsWithMana");
         assert_eq!(split["payment"], "Credits (5 MANA equivalent) + 15 MANA");
         let mut overdrawn = logs.clone();
         overdrawn[2].data = format!("0x{:064x}{PRICE:064x}", PRICE - 1);

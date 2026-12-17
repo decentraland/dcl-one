@@ -684,7 +684,7 @@ async fn refused_batches_keep_source_order_and_expire_as_one() {
     db.drop().await;
 }
 
-fn simulated_live(at: i64) -> Arc<Settings> {
+pub(super) fn simulated_live(at: i64) -> Arc<Settings> {
     let mut s = config();
     let settings = Arc::get_mut(&mut s).unwrap();
     settings.activation = at;
@@ -6118,6 +6118,8 @@ async fn ethereum_finality_has_margin_without_extending_polygon_or_replaying_old
     ] {
         let mut e = event(key, now - age);
         e.data["network"] = json!(network);
+        e.data["sourceKind"] = json!("raw");
+        e.data["method"] = json!("unknown");
         e.due = now;
         admit(pool, &s, &e).await.unwrap();
     }

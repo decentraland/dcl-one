@@ -7046,8 +7046,8 @@ and in-world Shop checkouts can also declare `shopCheckout` in the
 signed authorization. An explicit `cart` or `buy_now` appends that
 value to the stored surface after a colon. Older requests keep their
 source. These display hints do not change the order key, amount or
-authorization. A one-item purchase alone cannot identify the checkout. A settled NAME retains the source
-of its own authorization. Pack grants use the source on the Stripe order.
+authorization. A one-item purchase alone cannot identify the checkout.
+A settled NAME retains the source of its own authorization. Pack grants use the source on the Stripe order.
 The activity job resolves the source in its existing Polygon payment
 query with one primary-key lookup per settled salt. It shows a label
 only when all authorizations belong to the payer and agree. Missing or
@@ -7060,13 +7060,19 @@ matches the single sale to the manager's individual debits, buyer,
 total and MANA transfer amount in the same receipt. This reports the
 MANA equivalent covered by Credits and any MANA paid separately.
 Only the local settlement ledger supplies a Credits count. External
-evidence changes display facts only and contributes no settlement salts.
+evidence uses distinct methods (`sharedCredits`, `sharedCreditsWithMana`)
+for the public recap. Neither carries settlement salts or blocks a sender
+handoff. Local methods retain the financial guard, including older rows.
 
 A single Ethereum NAME registration through the Across handler can
 point to a Polygon purchase. The job checks the fill and treasury
 payment, then looks up one deposit by pool, destination, id and
-depositor in the last 2,048 finalized Polygon blocks. Chain and tip,
-filtered logs, header and receipt reads share a two-second deadline.
+depositor in the last 2,048 finalized Polygon blocks. Registrations in
+a pass share one Polygon chain and finalized-header read, including a
+failure. The deposit header must agree with the known tip or parent
+at either height. After reading the receipt, the job checks the pinned
+height again. Each lookup has two seconds, with the final two seconds
+of the scan reserved for recording confirmed activity.
 The deposit terms and message hash must match the fill, and the
 manager payment must fund the executor. Missing or ambiguous evidence
 leaves the payment and payer unknown without suppressing the registration.
@@ -7077,8 +7083,9 @@ Each ten-second pass looks for committed payment facts and checks finalized
 height on both mainnet networks. Each independent source advances by at most
 512 blocks per pass. The sales publication supplies executions and payment
 legs. The raw trade cursor also covers exchanges involving an external NFT.
-A trade seen only by the raw cursor with unknown payment waits for its original window and
-at least 60 seconds from intake, subject to the 30-second expiry margin.
+A Polygon trade seen only by the raw cursor with unknown payment waits
+for its original window and at least 60 seconds from intake, subject
+to the 30-second expiry margin.
 A matching sale can release it at the original window. A late sale
 cannot change a reserved message or start a second delivery.
 The collection cursor and owned projection supply first completions.

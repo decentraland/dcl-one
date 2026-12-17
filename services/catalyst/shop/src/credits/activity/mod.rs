@@ -250,7 +250,11 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     // A trade observed just before the window closes can reach us before
     // the sale fold identifies the mint and payment. Keep the original
     // window and cap this first observation at the usual expiry margin.
-    let due = if e.sale() && lane == "raw" && e.field("method") == "unknown" {
+    let due = if e.sale()
+        && e.field("network") != "ethereum"
+        && lane == "raw"
+        && e.field("method") == "unknown"
+    {
         e.due.max(now + SALE_GRACE)
     } else {
         e.due
@@ -294,7 +298,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
              THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')
              WHEN a.state='pending' AND a.batch IS NULL AND a.kind='sale'
                AND (jsonb_typeof(a.canonical->'funding')='object' OR jsonb_typeof(excluded.canonical->'funding')='object'
-                    OR a.data->>'method' IN ('Credits','Credits + MANA'))
+                    OR a.data->>'method' IN ('Credits','Credits + MANA','sharedCredits','sharedCreditsWithMana'))
                AND (a.canonical->'block' IS DISTINCT FROM excluded.canonical->'block'
                     OR a.canonical->'blockHash' IS DISTINCT FROM excluded.canonical->'blockHash'
                     OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding')
@@ -368,7 +372,7 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> R
         let rpc = crate::chain_index::rpc::Rpc::at(http, &s.endpoints[i]);
         if !matches!(
             tokio::time::timeout(
-                Duration::from_secs(20),
+                chain::SCAN_LIMIT,
                 chain::scan(
                     pool,
                     s,
