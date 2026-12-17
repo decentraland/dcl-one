@@ -722,6 +722,12 @@ describe("an error answer from a read", () => {
     return { released, answer: async () => new Response(body, { status }) };
   };
 
+  it("releases the bridge's body and reads it as still pending", async () => {
+    const { released, answer } = errorAnswer(503);
+    expect(await pollAcrossNameStatus("0xo", { fetchImpl: answer, maxAttempts: 1 })).toMatchObject({ status: "pending" });
+    expect(released.value).toBe(true);
+  });
+
   it("releases the banned-names list's body before failing", async () => {
     const { released, answer } = errorAnswer(503);
     await expect(fetchBannedNames({ base: "https://peer.example", transport: listsTransport(answer) })).rejects.toThrow("503");

@@ -677,7 +677,6 @@ describe("the NAME buy dialog", () => {
       expect(await screen.findByText(line, { exact: false })).toBeInTheDocument();
       const dialog = screen.getByRole("dialog", { name: "Buy NAME" });
       expect((await rows(dialog))[1]).toBeChecked();
-      await new Promise((resolve) => setTimeout(resolve, 50));
       expect(wallet.sent).toHaveLength(1);
       fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
       await waitFor(() => expect(wallet.sent.map((t) => t.fn)).toEqual(sent));

@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { encodeFunctionResult, toFunctionSelector } from "viem";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
 import { noteSent, resetSentForTests } from "@shop/market/lib/sent";
 import { CHAIN } from "@shop/model/chain";
 import { setRpcTransport } from "../market/lib/rpc";
+import { READ_TIMEOUT_MS } from "../market/lib/tx";
 import { lookAtName, type NameWait } from "./lookAtName";
 import { NAME_PRICE_WEI, pollAcrossNameStatus, registrarAbi } from "./names";
 
@@ -126,6 +127,22 @@ describe("lookAtName", () => {
     // The wallet only signed it: nothing notes it as sent.
     resetSentForTests();
     expect(await look("payment")).toBe("waiting");
+  });
+
+  it.each([
+    ["never answers", () => new Promise<never>(() => {})],
+    ["fails", () => Promise.reject(new Error("down"))],
+  ])("goes by the registrar alone when the bridge %s, and waits no longer than a read may take", async (_, across) => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const crossing = async () => {
+      const found = lookAtName({ waits: "crossing", hash: HASH, name: "Nacho", buyer: BUYER, ethChain: CHAIN.ETHEREUM, creditsChain: CHAIN.POLYGON, across });
+      await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+      return found;
+    };
+    expect(await crossing()).toBe("waiting");
+    owner = BUYER;
+    expect(await crossing()).toBe("confirmed");
   });
 
   it.each([

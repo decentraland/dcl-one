@@ -285,7 +285,7 @@ export async function pollAcrossNameStatus(
         if (status === "filled") return { status: "filled", destinationTxHash, actionsSucceeded };
         if (status === "refunded" || status === "expired") return { status, destinationTxHash: null, actionsSucceeded: false };
         last = { status: "pending", destinationTxHash, actionsSucceeded };
-      }
+      } else await res.body?.cancel();
     } catch {
       // Not indexed yet or a transient failure: back off and retry.
     }

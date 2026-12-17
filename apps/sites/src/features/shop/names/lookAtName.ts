@@ -55,10 +55,10 @@ export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsCh
     case "payment":
       return lookAt(creditsChain, hash, () => isRegisteredTo(ethChain, name, buyer));
     case "crossing": {
-      const [bridge, registered] = await Promise.all([across(), bounded(isRegisteredTo(ethChain, name, buyer), READ_TIMEOUT_MS).catch(() => false)]);
-      if (registered || (bridge.status === "filled" && bridge.actionsSucceeded === true)) return "confirmed";
+      const [bridge, registered] = await Promise.all([bounded(across(), READ_TIMEOUT_MS).catch(() => null), bounded(isRegisteredTo(ethChain, name, buyer), READ_TIMEOUT_MS).catch(() => false)]);
+      if (registered || (bridge?.status === "filled" && bridge.actionsSucceeded === true)) return "confirmed";
       // Filled with no word on the registration: the registrar is what tells.
-      return bridge.status === "pending" || bridge.actionsSucceeded === null ? "waiting" : "reverted";
+      return bridge === null || bridge.status === "pending" || bridge.actionsSucceeded === null ? "waiting" : "reverted";
     }
   }
 }
