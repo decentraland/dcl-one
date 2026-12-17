@@ -1608,7 +1608,7 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'label',
-        title: 'Label: the generic tag on the light, dark and no surface',
+        title: 'Label: the generic tag on the light, dark and no surface, and its small size',
         render: () => (
           <div className={layout.row}>
             <Tag variant="label">Processing</Tag>
@@ -1617,6 +1617,9 @@ export const feedbackEntries: GalleryEntry[] = [
             </Tag>
             <Tag variant="label" container="none" emphasis="secondary">
               Pending
+            </Tag>
+            <Tag variant="label" emphasis="secondaryOnBrand" size="sm">
+              Owner
             </Tag>
           </div>
         )

@@ -70,7 +70,8 @@ const RAIL_CHAT: Selector = { name: 'Chat', role: 'button' }
 const CLOSE_CHAT: Selector = { name: 'Close chat', role: 'button' }
 
 const VIEW_ALL: Selector = { name: 'VIEW ALL ›', role: 'button' }
-const BACK_TO_BROWSE: Selector = { name: '‹ BACK', role: 'button' }
+/** The main area's Back, which My Communities shows too (VIEW ALL stays VIEW ALL). */
+const BACK_TO_BROWSE: Selector = { name: 'Back to Browse Communities', role: 'button' }
 const ANY_CARD = /\s*(?:Public|Private)\s*·\s*\d+\s*Members\s+(?:Join|View|Request to Join|Cancel join request|Accept invite\s+Reject invite)$/
 const JOIN_CARD = /\s*Public\s*·\s*\d+\s*Members\s+Join$/
 const PRIVATE_CARD = /\s*Private\s*·\s*\d+\s*Members\s+Request to Join$/

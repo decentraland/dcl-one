@@ -82,12 +82,16 @@ export type TagProps = TagCommon &
         variant: 'label'
         /** The surface: `light` (white at 10%, the default), `dark` (black at 40%) or `none`. */
         container?: 'none' | 'light' | 'dark'
-        /** `primary` (the default): semibold primary text. `secondary`: regular secondary text. */
-        emphasis?: 'primary' | 'secondary'
+        /**
+         * `primary` (the default): semibold primary text. `secondary`: regular secondary text. `secondaryOnBrand`:
+         * Figma's secondary tone on a brand surface, regular text in text/secondary-on-brand.
+         */
+        emphasis?: 'primary' | 'secondary' | 'secondaryOnBrand'
         /** Figma's icon on: a decorative mark before the text, 18px (16px below 1024px), in the text's colour. */
         icon?: ReactNode
+        /** `sm` is Figma's size sm: 24px at every width, radius/xs and a 20px line (a community's role in a list). */
+        size?: 'sm'
         tone?: never
-        size?: never
         viewport?: never
       }
     | {
@@ -243,7 +247,7 @@ export function Tag({
       data-variant={variant}
       data-appearance={appearance}
       {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
-      {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
+      {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary', 'data-size': size } : null)}
       {...(variant === 'item' ? { 'data-viewport': viewport ?? 'desktop' } : null)}
       {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
     >

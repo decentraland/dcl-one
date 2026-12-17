@@ -644,13 +644,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   pending comes from the user's own join requests, read when the grid's first page loads and when a
   closed community's card opens, and kept from the request's answer, as unity-explorer's. The
   card always shows its member count; unity-explorer shows it only behind its members-counter
-  flag. Live streams show as a card's LIVE chip and the grid's Streaming filter, not as
+  flag. Live streams show as a card's LIVE chip, with no filter, not as
   unity-explorer's separate Voice Streaming section (for an invited card, see Community invites
   below). A failed read shows unity-explorer's error toast
   and leaves the grid empty, with no count, where unity-explorer leaves its spinner running. A
   card shows no spinner while its join or request runs. My Communities is every membership, read
   apart from the grid; when that read fails the list stays as it was and the page asks again the
-  next time it opens, without unity-explorer's "error loading My Communities" toast.
+  next time it opens, without unity-explorer's "error loading My Communities" toast. While it is
+  read the column shows placeholder rows, with no VIEW ALL and no Invites & Requests. VIEW ALL and
+  the My Communities title both show every membership in the main area and keep their labels; the
+  main area's Back returns to every community.
 - **Community invites and join requests.** As unity-explorer: the browser's Invites & Requests
   opens Invites, Requests Received (only for a user who owns or moderates a community; one group
   per community, each request with ACCEPT, REJECT and the member menu without owner actions) and

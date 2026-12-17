@@ -54,20 +54,23 @@ export type TitleBarProps = SharedProps &
         variant: 'shop'
         controls: { filters: ReactNode; sort: ReactNode; search: ReactNode; cart: ReactNode }
       }
+    | { variant: 'communities'; controls: { search: ReactNode } }
   )
 const titles = {
   backpack: 'Backpack',
   settings: 'Settings',
   events: 'Events',
   places: 'Places',
-  shop: 'Shop'
+  shop: 'Shop',
+  communities: 'Communities'
 } as const
 const controlOrder = {
   backpack: ['filters', 'search'],
   settings: [],
   events: ['date', 'create'],
   places: ['filters', 'search'],
-  shop: ['filters', 'sort', 'search', 'cart']
+  shop: ['filters', 'sort', 'search', 'cart'],
+  communities: ['search']
 } as const satisfies {
   [V in TitleBarProps['variant']]: readonly (keyof NonNullable<
     Extract<TitleBarProps, { variant: V }>['controls']

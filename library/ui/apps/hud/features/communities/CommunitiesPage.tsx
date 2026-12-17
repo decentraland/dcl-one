@@ -6,9 +6,9 @@
 // it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
 // join requests their communities received and their own requests.
 
-import { Button, CommunityCard, CountBadge, EmptyState, MaskIcon, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
+import { Button, CommunityCard, CountBadge, EmptyState, GeneralAdd, GeneralRightArrow, MaskIcon, ScrollThumb, Skeleton, Spinner, SwapLabel, Tag, TextArrow, TitleBar, Tooltip } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Avatar, Chip, ControlButton, Kebab, People, Search, SearchField, VerifiedBadge } from '../../design'
+import { Avatar, ControlButton, Kebab, People, Search, SearchField, VerifiedBadge } from '../../design'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { knownUserColor } from '../session/profileStore'
 import { MainMenuShell } from '../menu/MainMenuShell'
@@ -30,12 +30,7 @@ import { getHudScale } from '@explorer-core/lib/hudScale'
 import { Mark } from '../../design/Glyphs'
 import { useRetriedPicture } from '../../design/Avatar'
 import { nativeProfileImage } from '@hud-host'
-import addIcon from '../../assets/events/add-icn.png'
 import arrowLeftIcon from '../../assets/events/arrow-left.png'
-import arrowRightIcon from '../../assets/events/arrow-right.png'
-import playersIcon from '../../assets/events/players-icn.png'
-import streamIcon from '../../assets/voice/stream-large.png'
-import streamListeningIcon from '../../assets/voice/stream-listening.png'
 import discoverArt from '../../assets/communities/discover-communities.png'
 
 /** The wait after the last keystroke before searching, so typing sends one read. */
@@ -54,9 +49,9 @@ function CommunityThumb({ community, className }: { community: Pick<Community, '
   )
 }
 
-/** One of My Communities: its picture, with the listening mark while the user is in its stream or
- *  else its listeners while it streams; its name; and, for an owner or moderator, the role and the
- *  join requests it received. */
+/** One of My Communities: its picture, with the listening tag while the user is in its stream or
+ *  else the stream tag with its listeners while it streams; its name; and, for an owner or moderator,
+ *  the role tag over the join requests it received. */
 function MyCommunityRow({
   c,
   listening,
@@ -91,15 +86,9 @@ function MyCommunityRow({
       <span className={styles.sideThumbBox}>
         <CommunityThumb community={c} className={styles.sideThumb} />
         {listening ? (
-          <span className={styles.listening} role="img" aria-label="Listening to this stream">
-            <img src={streamListeningIcon} alt="" width={18} height={18} draggable={false} />
-          </span>
+          <Tag variant="listening" className={styles.streamTag} role="img" aria-label="Listening to this stream" />
         ) : listeners != null ? (
-          <span className={styles.listeners} role="img" aria-label={`Live stream, ${listeners} listening`}>
-            <MaskIcon className={styles.listenersStream} src={streamIcon} size={18} />
-            <MaskIcon className={styles.listenersPlayers} src={playersIcon} size={16} />
-            <span className={styles.listenersCount}>{listeners}</span>
-          </span>
+          <Tag variant="streaming" count={listeners} className={styles.streamTag} role="img" aria-label={`Live stream, ${listeners} listening`} />
         ) : null}
         {streamLabel != null && <span className={styles.srOnly} id={streamId}>{streamLabel}</span>}
       </span>
@@ -107,7 +96,7 @@ function MyCommunityRow({
         <span className={styles.sideName} title={c.name}>{c.name}</span>
         {managed && (
           <span className={styles.sideMeta} id={metaId}>
-            <span className={styles.role}>{role}</span>
+            <Tag variant="label" emphasis="secondaryOnBrand" size="sm">{role}</Tag>
             {requests > 0 && (
               <span className={styles.requests}>
                 {requestsText}
@@ -121,13 +110,33 @@ function MyCommunityRow({
   )
 }
 
+/** My Communities while they load: placeholder rows, a picture beside two lines. */
+const LOADING_ROWS = 7
+function MyCommunitiesLoading(): React.JSX.Element {
+  return (
+    <div className={styles.sideLoading} role="status" aria-busy="true" aria-label="Loading my communities">
+      {Array.from({ length: LOADING_ROWS }, (_, i) => (
+        <span key={i} className={styles.sideLoadingRow}>
+          <Skeleton className={styles.sideLoadingThumb} />
+          <span className={styles.sideLoadingTexts}>
+            <Skeleton className={styles.sideLoadingName} />
+            <Skeleton className={styles.sideLoadingLine} />
+          </span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
 /** My Communities with none: the "Discover Communities" panel, which points to the browse grid. */
 const DISCOVER_TIPS = ['🎯 Connect over shared interests', '🔔 Get notified about community events', '💬 Chat in a shared channel']
 function DiscoverCommunities(): React.JSX.Element {
   return (
     <div className={styles.discover}>
-      <span className={styles.discoverTitle}>✨ Discover Communities</span>
-      <span className={styles.discoverSubtitle}>Find your people and hang out!</span>
+      <span className={styles.discoverHead}>
+        <span className={styles.discoverTitle}>✨ Discover Communities</span>
+        <span className={styles.discoverSubtitle}>Find your people and hang out!</span>
+      </span>
       <img className={styles.discoverArt} src={discoverArt} alt="" draggable={false} />
       <ul className={styles.discoverTips}>
         {DISCOVER_TIPS.map((tip) => <li key={tip} className={styles.discoverTip}>{tip}</li>)}
@@ -413,8 +422,9 @@ export function CommunitiesPage({
   const [openId, setOpenId] = useState<string | null>(null)
   // Main area shows the browse grid, all of "My Communities" (via VIEW ALL), or Invites & Requests.
   const [tab, setTab] = useState<'browse' | 'mine' | 'invites'>('browse')
-  // The "Streaming" filter: only the communities with a live voice stream.
-  const [streaming, setStreaming] = useState(false)
+  // My Communities' rows scroll under their own handle, their top fading once they have moved.
+  const sideList = useRef<HTMLDivElement>(null)
+  const [sideScrolled, setSideScrolled] = useState(false)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const { loadBrowse, loadMoreBrowse, browse, loadInvites, loadInvitesCount } = communities
   // what a delayed search compares with: the grid as it is when the delay ends
@@ -475,9 +485,7 @@ export function CommunitiesPage({
   const showingMine = tab === 'mine'
   const searching = !showingMine && browse.search !== ''
   const live = (c: Community): boolean => streamLive(voiceChat, c.id, c.voiceChatStatus?.isActive)
-  // The Streaming filter narrows the communities already read to the live ones
-  const sourceList = showingMine ? mine : browse.items
-  const gridList = sourceList.filter((c) => !streaming || live(c))
+  const gridList = showingMine ? mine : browse.items
   const actions: CardActions = {
     onJoin: communities.join,
     onRequestToJoin: communities.requestToJoin,
@@ -495,83 +503,93 @@ export function CommunitiesPage({
     setTab('invites')
     loadInvites()
   }
-  // The count is the service's total, blank while the first page loads; filtered, the cards shown
+  // The count is the service's total, blank while the first page loads
   const title = showingMine ? 'My Communities' : searching ? `Results for '${browse.search}'` : 'Browse Communities'
-  const count = showingMine || streaming ? `(${gridList.length})` : browse.loading || browse.failed === true ? '' : `(${browse.total})`
+  const count = showingMine ? `(${gridList.length})` : browse.loading || browse.failed === true ? '' : `(${browse.total})`
 
   const p = profile.data
   const body = (
     <>
-      <div className={styles.head}>
-        <h1 className={styles.title}>Communities</h1>
-        <div className={styles.streaming}>
-          <Chip label="Streaming" selected={streaming} onClick={() => setStreaming((s) => !s)} />
-        </div>
-        <div className={styles.search}>
-          <SearchField variant="light" value={query} onChange={onQuery} onSubmit={runSearch} clearable onClear={clearSearch} placeholder="Search" />
-        </div>
-      </div>
+      <TitleBar
+        variant="communities"
+        title="Communities"
+        headingLevel={1}
+        className={styles.head}
+        controls={{
+          search: <SearchField variant="light" value={query} onChange={onQuery} onSubmit={runSearch} clearable onClear={clearSearch} placeholder="Search" />
+        }}
+      />
 
       <div className={styles.layout}>
         <aside className={styles.side}>
-          <button
-            type="button"
-            className={styles.createBtn}
-            aria-label="+ CREATE A COMMUNITY"
-            onClick={() => openCommunityCreateModal(!!p && p.hasClaimedName && !p.isGuest, (id) => id !== '' && setOpenId(id))}
-          >
-            <MaskIcon src={addIcon} size={12} />
-            CREATE A COMMUNITY
-          </button>
-          <div className={styles.invitesSlot}>
-            <button
-              type="button"
-              className={styles.invitesBtn}
-              aria-pressed={showingInvites}
-              aria-label={pendingCount > 0 ? `Invites & Requests, ${pendingCount} pending` : 'Invites & Requests'}
-              onClick={openInvites}
+          <div className={styles.createSlot}>
+            <Button
+              variant="outline"
+              size="lg"
+              className={styles.createBtn}
+              startIcon={<GeneralAdd size={24} />}
+              aria-label="+ CREATE A COMMUNITY"
+              onClick={() => openCommunityCreateModal(!!p && p.hasClaimedName && !p.isGuest, (id) => id !== '' && setOpenId(id))}
             >
-              <span className={styles.invitesLabel}>Invites &amp; Requests</span>
-              <CountBadge count={pendingCount} />
-              <MaskIcon className={styles.chevron} src={arrowRightIcon} size={12} />
-            </button>
+              Create a community
+            </Button>
           </div>
+          {/* not while My Communities loads */}
+          {communities.loaded && (
+            <div className={styles.invitesSlot}>
+              <button
+                type="button"
+                className={styles.invitesBtn}
+                aria-pressed={showingInvites}
+                aria-label={pendingCount > 0 ? `Invites & Requests, ${pendingCount} pending` : 'Invites & Requests'}
+                onClick={openInvites}
+              >
+                <span className={styles.invitesLabel}>Invites &amp; Requests</span>
+                <CountBadge count={pendingCount} size="xs" />
+                <GeneralRightArrow className={styles.chevron} size={24} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {/* with none, the panel stands in for the whole section, its title too */}
           {communities.loaded && mine.length === 0 ? (
             <DiscoverCommunities />
           ) : (
-          <>
-          <div className={styles.myHead}>
-            <span className={styles.sideHead}>My Communities</span>
-            {mine.length > 0 && (
-              <button type="button" className={styles.viewAll} aria-label={showingMine ? '‹ BACK' : 'VIEW ALL ›'} onClick={() => setTab(showingMine ? 'browse' : 'mine')}>
-                {showingMine ? (
+            <>
+              <div className={styles.myHead}>
+                {/* the title opens them all, as VIEW ALL does; while they load it is plain text, with no VIEW ALL */}
+                {mine.length > 0 ? (
                   <>
-                    <MaskIcon className={styles.chevron} src={arrowLeftIcon} size={13} />
-                    <span className={styles.viewAllLabel}>BACK</span>
+                    <button type="button" className={styles.sideHead} aria-pressed={showingMine} onClick={() => setTab('mine')}>My Communities</button>
+                    <TextArrow as="button" label="VIEW ALL" aria-label="VIEW ALL ›" onClick={() => setTab('mine')} />
                   </>
                 ) : (
-                  <>
-                    <span className={styles.viewAllLabel}>VIEW ALL</span>
-                    <MaskIcon className={styles.chevron} src={arrowRightIcon} size={13} />
-                  </>
+                  <span className={styles.sideHead}>My Communities</span>
                 )}
-              </button>
-            )}
-          </div>
-          <div className={styles.sideList}>
-            {mine.map((c) => (
-              <MyCommunityRow
-                key={c.id}
-                c={c}
-                listening={inCommunityStream(voiceChat?.state ?? null, c.id)}
-                listeners={live(c) ? (voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0) : null}
-                requests={communities.requestsReceived[c.id] ?? 0}
-                onOpen={() => viewCommunity(c.id)}
-              />
-            ))}
-          </div>
-          </>
+              </div>
+              {mine.length === 0 ? (
+                <MyCommunitiesLoading />
+              ) : (
+                <div className={styles.sideScroll}>
+                  <div
+                    ref={sideList}
+                    className={sideScrolled ? `${styles.sideList} ${styles.sideListScrolled}` : styles.sideList}
+                    onScroll={(e) => setSideScrolled(e.currentTarget.scrollTop > 0)}
+                  >
+                    {mine.map((c) => (
+                      <MyCommunityRow
+                        key={c.id}
+                        c={c}
+                        listening={inCommunityStream(voiceChat?.state ?? null, c.id)}
+                        listeners={live(c) ? (voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0) : null}
+                        requests={communities.requestsReceived[c.id] ?? 0}
+                        onOpen={() => viewCommunity(c.id)}
+                      />
+                    ))}
+                  </div>
+                  <ScrollThumb target={sideList} className={styles.sideThumbBar} />
+                </div>
+              )}
+            </>
           )}
         </aside>
 
@@ -596,8 +614,9 @@ export function CommunitiesPage({
           ) : (
           <>
           <div className={styles.browseHead}>
-            {searching && (
-              <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={clearSearch}><MaskIcon src={arrowLeftIcon} size={18} /></button>
+            {/* My Communities has its way back here, since VIEW ALL no longer turns into BACK */}
+            {(searching || showingMine) && (
+              <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={showingMine ? () => setTab('browse') : clearSearch}><MaskIcon src={arrowLeftIcon} size={18} /></button>
             )}
             <span>{title}</span>
             {count !== '' && <span className={styles.count}>{count}</span>}
@@ -607,10 +626,7 @@ export function CommunitiesPage({
               <CommunityCard loading loadingLabel="Loading communities" />
             </div>
           ) : !showingMine && browse.failed === true ? null : gridList.length === 0 ? (
-            // communities were read, so the Streaming filter hid them all
-            sourceList.length > 0 ? (
-              <EmptyState variant="inline" icon={<People size={34} />} title="No communities streaming" />
-            ) : showingMine ? (
+            showingMine ? (
               <EmptyState variant="inline" icon={<People size={34} />} title="You haven’t joined any communities yet." />
             ) : (
               <EmptyState variant="inline" icon={<Search size={34} />} title="No Communities match your search terms." />

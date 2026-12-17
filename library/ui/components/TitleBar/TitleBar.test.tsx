@@ -35,6 +35,11 @@ const fixtures = [
       search: <input aria-label="Search" />,
       cart: <button>Cart</button>
     }
+  },
+  {
+    variant: 'communities',
+    title: 'Communities',
+    controls: { search: <input aria-label="Search" /> }
   }
 ] as const
 describe('when a captured application toolbar is composed', () => {
@@ -53,7 +58,7 @@ describe('when a captured application toolbar is composed', () => {
           fixture.variant
         )
         expect(document.querySelectorAll('input')).toHaveLength(
-          ['backpack', 'places', 'shop'].includes(fixture.variant) ? 1 : 0
+          ['backpack', 'places', 'shop', 'communities'].includes(fixture.variant) ? 1 : 0
         )
       }
     )

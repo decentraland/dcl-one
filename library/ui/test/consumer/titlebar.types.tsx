@@ -20,17 +20,31 @@ const missing: TitleBarProps = {
   activeId: 'graphics',
   onSelect: () => {}
 }
+// @ts-expect-error Settings has no captured right-side control region.
 const invented: TitleBarProps = {
   variant: 'settings',
   sections,
   activeId: 'graphics',
   onSelect: () => {},
-  // @ts-expect-error Settings has no captured right-side control region.
   controls: { search: null }
+}
+const communities: TitleBarProps = { variant: 'communities', controls: { search: null } }
+const communitiesFilters: TitleBarProps = {
+  variant: 'communities',
+  // @ts-expect-error The Communities composition has a search control only.
+  controls: { search: null, filters: null }
 }
 // @ts-expect-error Native section identity and visible name are required.
 const unnamed: TitleBarSection = { id: 'empty', icon: null }
-export const fixtures = { settings, backpack, missing, invented, unnamed }
+export const fixtures = {
+  settings,
+  backpack,
+  missing,
+  invented,
+  communities,
+  communitiesFilters,
+  unnamed
+}
 export const rendered = <TitleBar {...settings} />
 
 export const pageTitle = (

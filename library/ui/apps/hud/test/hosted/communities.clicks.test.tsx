@@ -21,8 +21,7 @@ vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
 
 afterEach(resetPopups) // the community modal now lives on the module-level popup stack
 
-// The empty states' icons, as drawn: two people for the communities, a lens for a search.
-const PEOPLE_PATH = 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-7 1.5C5.5 12.5 2 14 2 16.5V19h8v-2.5c0-1 .5-2 1.4-2.7a7 7 0 0 0-2.9-.8Zm7 0c-.6 0-1.2.1-1.8.2 1 .8 1.8 1.8 1.8 3.3V19h6v-2.5c0-2.5-3.5-4-6-4Z'
+// The search's empty state icon, as drawn: a lens.
 const iconPaths = (title: HTMLElement): (string | null)[] =>
   [...(title.closest('[data-variant="inline"]')?.querySelectorAll(':scope > [aria-hidden="true"] svg path') ?? [])].map((path) => path.getAttribute('d'))
 
@@ -201,38 +200,39 @@ describe('communities page clicks', () => {
     // the search glyph: a lens and its handle
     expect(iconPaths(title)).toEqual(['M21 21l-4.3-4.3'])
     expect(title.closest('[data-variant="inline"]')?.querySelector('svg circle')).not.toBeNull()
-    expect(screen.queryByText('No communities streaming')).toBeNull()
   })
 
-  it('says no community is streaming when the Streaming filter hides every community', async () => {
-    renderPage([community({ id: 'c1', name: 'Builders' })])
-    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
-    const title = screen.getByText('No communities streaming')
-    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
-    expect(iconPaths(title)).toEqual([PEOPLE_PATH])
-    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
-  })
-
-  it('says no community is streaming when a search finds communities but none is live', async () => {
-    renderPage([community({ id: 'c1', name: 'Builders' })], { browse: { search: 'Build' } })
-    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
-    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
-    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
-  })
-
-  it('says none of My Communities is streaming when the Streaming filter hides them all', async () => {
-    renderPage([], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
-    await userEvent.click(screen.getByRole('button', { name: 'VIEW ALL ›' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
-    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
-    expect(screen.queryByText('You haven’t joined any communities yet.')).toBeNull()
-  })
-
-  it('keeps showing a live community when the Streaming filter is on', async () => {
+  it('offers no Streaming filter: a live community is marked by its tag alone', () => {
     renderPage([community({ id: 'c1', name: 'Builders', voiceChatStatus: { isActive: true, participantCount: 3, moderatorCount: 1 } })])
-    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.queryByRole('button', { name: 'Streaming' })).toBeNull()
     expect(screen.getByText('Builders')).toBeInTheDocument()
-    expect(screen.queryByText('No communities streaming')).toBeNull()
+  })
+
+  it('heads the page with the shared title bar: the title and the search', () => {
+    renderPage([])
+    const bar = screen.getByRole('group', { name: 'Communities controls' })
+    expect(bar).toHaveAttribute('data-variant', 'communities')
+    expect(within(bar).getByRole('heading', { name: 'Communities', level: 1 })).toBeInTheDocument()
+    expect(within(bar).getByRole('textbox', { name: 'Search' })).toBeInTheDocument()
+  })
+
+  it('keeps VIEW ALL while My Communities is shown, and Back returns to every community', async () => {
+    renderPage([community({ id: 'c1', role: 'none' })], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
+    expect(screen.queryByRole('button', { name: 'Back to Browse Communities' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'VIEW ALL ›' }))
+    expect(screen.getByRole('button', { name: 'VIEW ALL ›' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '‹ BACK' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'My Communities' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Browse Communities' }))
+    expect(screen.getByText('Browse Communities')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'My Communities' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it("pressing the column's My Communities title shows them, as VIEW ALL does", async () => {
+    renderPage([community({ id: 'c1', role: 'none' })], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
+    await userEvent.click(screen.getByRole('button', { name: 'My Communities' }))
+    expect(screen.getByText('My Communities', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByText('(1)')).toBeInTheDocument()
   })
 
   it('a failed first page shows no count and no empty state (the toast says it failed)', () => {
@@ -344,7 +344,7 @@ describe('My Communities', () => {
     renderMine([])
     expect(screen.getByText('✨ Discover Communities')).toBeInTheDocument()
     expect(screen.getByText('Find your people and hang out!')).toBeInTheDocument()
-    const panel = screen.getByText('Find your people and hang out!').parentElement!
+    const panel = screen.getByText('Find your people and hang out!').parentElement!.parentElement!
     expect(within(panel).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
       '🎯 Connect over shared interests',
       '🔔 Get notified about community events',
@@ -357,10 +357,26 @@ describe('My Communities', () => {
     expect(screen.queryByRole('button', { name: /VIEW ALL/ })).toBeNull()
   })
 
-  it('shows no panel before the list is read', () => {
+  it('while the list is read, shows placeholder rows under a plain title, with no VIEW ALL and no Invites & Requests', () => {
     renderMine([], { loaded: false })
     expect(screen.queryByText('✨ Discover Communities')).toBeNull()
     expect(screen.getByText('My Communities')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'My Communities' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /VIEW ALL/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Invites & Requests/ })).toBeNull()
+    const loading = screen.getByRole('status', { name: 'Loading my communities' })
+    expect(loading).toHaveAttribute('aria-busy', 'true')
+    expect(loading.children.length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: '+ CREATE A COMMUNITY' })).toBeInTheDocument()
+  })
+
+  it('once read, offers Invites & Requests and draws the role as the shared small tag', () => {
+    renderMine([community({ id: 'o', name: 'Owned', role: 'owner', privacy: 'private' })])
+    expect(screen.getByRole('button', { name: /Invites & Requests/ })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading my communities' })).toBeNull()
+    const role = screen.getByText('Owner').closest('[data-variant="label"]')
+    expect(role).toHaveAttribute('data-size', 'sm')
+    expect(role).toHaveAttribute('data-emphasis', 'secondaryOnBrand')
   })
 })
 
