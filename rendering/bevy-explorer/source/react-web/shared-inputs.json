@@ -7438,6 +7438,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopManaAction.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaAction.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaAction.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopManaGuidance.module.css",
           "kind": "regular"
         },
@@ -20092,6 +20104,14 @@
       "sha256": "c9f3145a933dc86ff3abeb9eabf03ab8d580e0a1d227e049ee406d350fe6b0ad"
     },
     {
+      "path": "library/ui/apps/shop/ShopManaAction.module.css",
+      "sha256": "1bf68e883ff11c1062c6848b8055a63c44c986cb17e880dd9b94ba209a8a8f91"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopManaAction.tsx",
+      "sha256": "66adcaff83c08433e30aff399f07b1d6d28a1e26d724206e0ce2b72034eb26b6"
+    },
+    {
       "path": "library/ui/apps/shop/ShopManaGuidance.module.css",
       "sha256": "5203462629a084b993ab24a0d30cb10fbed593264705fcbdb3fc401e89ddac57"
     },
@@ -20225,11 +20245,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.module.css",
-      "sha256": "a9f0ef27dcbc5bf940957c6f0c500498a75143cc25127b8a230b7a97052e98b4"
+      "sha256": "558c1ba2aaa82b028593429d43cbae7d2117b38ceb3d45ea534580f95dd4a3ca"
     },
     {
       "path": "library/ui/apps/shop/ShopSendOffer.tsx",
-      "sha256": "87245b65a4d5ce3d377807cef725d4e5f95e9fadb7849ffd6ff2cb26d11209b6"
+      "sha256": "5d5f867d61c4a6a4e5130d3a5811e684cd7c9f729a4f4aef92cc55cf2a1612d9"
     },
     {
       "path": "library/ui/apps/shop/ShopStoreSettings.module.css",
@@ -20457,7 +20477,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "73f7f8b05285395f1dc32bd786dc6367136bc33cfa44312baebba6e59dd6e223"
+      "sha256": "3bb5379b4b5eb30b64d7292a8a91aac69e524dc2ea5566b6b30fb3efba46c998"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -72054,6 +72074,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopManaAction.tsx",
+      "to": "library/ui/apps/shop/ShopManaAction.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaAction.tsx",
+      "to": "library/ui/apps/shop/ShopManaAction.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaAction.tsx",
+      "to": "library/ui/apps/shop/ShopManaAction.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaAction.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaAction.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaAction.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopManaGuidance.tsx",
       "to": "library/shop/model/address.ts",
       "kind": "native:runtime"
@@ -73465,6 +73515,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/apps/shop/ShopManaAction.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/apps/shop/ShopManaAction.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
+      "to": "library/ui/apps/shop/ShopManaAction.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSendOffer.tsx",
       "to": "library/ui/apps/shop/ShopManaMark.tsx",
       "kind": "native:runtime"
     },
@@ -74436,6 +74501,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopLoading.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaAction.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaAction.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaAction.tsx",
       "kind": "test:runtime"
     },
     {
@@ -99251,6 +99331,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopLoading.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopManaAction.tsx",
       "kind": "type"
     },
     {

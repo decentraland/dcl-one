@@ -7,7 +7,7 @@
 // three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { GeneralVerified, InputWebCreatorTools, ShopManaMark, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
+import { fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopManaAction, ShopManaMark, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
@@ -57,8 +57,6 @@ import { patchManageCaches } from "../lib/manage-cache";
 
 const DAY = 86_400_000;
 const DEFAULT_EXPIRATION_DAYS = 30;
-/** The longest amount that fits on the button, at the dialog's narrowest. */
-const BUTTON_AMOUNT = 8;
 
 type Step = "cancel" | "approve" | "sign" | "publish";
 const STEP_TEXT: Record<Step, string> = {
@@ -213,7 +211,7 @@ function SellItem({ token, onClose, wait, now = Date.now }: { token: TokenRecord
   }
 
   const shownAmount = amount === null ? null : formatMana(amount, { group: true });
-  const onButton = shownAmount !== null && shownAmount.length <= BUTTON_AMOUNT ? shownAmount : null;
+  const onButton = shownAmount !== null && fitsManaAction(shownAmount) ? shownAmount : null;
   const heading = current ? "Edit price" : "Sell item";
   const title: Record<Phase["kind"], string> = {
     form: heading,
@@ -288,7 +286,7 @@ function SellItem({ token, onClose, wait, now = Date.now }: { token: TokenRecord
                 Cancel
               </DialogButton>
               <DialogButton variant="primary" type="submit" disabled={!ready}>
-                {onButton ? `Sell for ${onButton} MANA` : "Put up for sale"}
+                {onButton ? <ShopManaAction action="Sell for" amount={onButton} network={network} /> : "Put up for sale"}
               </DialogButton>
             </DialogCtas>
           </form>

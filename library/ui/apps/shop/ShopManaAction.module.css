@@ -1,0 +1,7 @@
+/* The MANA mark level with the words on either side. */
+.root {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcl-space-4);
+  white-space: nowrap;
+}
