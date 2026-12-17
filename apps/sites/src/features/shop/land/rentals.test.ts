@@ -486,7 +486,9 @@ describe("ensureAllowance with a set but short allowance", () => {
 
     it("is done once the allowance covers the rent: nothing more is asked", async () => {
       const { chain, wallet, pays } = resent(0n);
-      await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST, clears: false });
+      await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST, clears: false, allows: 14n });
+      // A dearer rental is told what that one allows, not what it needs.
+      await expect(pays(28n)).rejects.toMatchObject({ txHash: FIRST, allows: 14n });
       chain.allowance = 14n;
       expect(await pays(14n)).toBeNull();
       expect(approved(wallet)).toEqual([14n]);
