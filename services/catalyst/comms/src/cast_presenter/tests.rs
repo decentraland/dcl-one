@@ -837,6 +837,9 @@ fn pages_fit_full_hd_with_even_sides() {
     assert_eq!((w, h), (2, 1920));
     assert!(fit_render_size(0.0, 1.0).is_err());
     assert!(is_media_url("https://youtu.be/x"));
+    assert!(is_media_url(
+        "https://drive.usercontent.google.com/download?id=0123456789ab"
+    ));
     assert!(is_media_url("https://cdn.example.org/clip.MP4?x=1"));
     assert!(!is_media_url("https://example.org/page"));
 }

@@ -95,7 +95,7 @@ pub fn fit_render_size(page_width: f64, page_height: f64) -> Result<(f64, u32, u
 /// Whether a link points at a video (`isMediaUrl`).
 pub fn is_media_url(url: &str) -> bool {
     static VIDEO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"youtube\.com|youtu\.be|drive\.google\.com|docs\.google\.com/file|vimeo\.com")
+        Regex::new(r"youtube\.com|youtu\.be|drive\.(?:usercontent\.)?google\.com|docs\.google\.com/file|vimeo\.com")
             .expect("literal regex is valid")
     });
     static MEDIA: LazyLock<Regex> = LazyLock::new(|| {

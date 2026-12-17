@@ -5,7 +5,9 @@ use ab_glyph::{Font, FontRef, ScaleFont, point};
 use roxmltree::Node;
 use tiny_skia::{Color, PremultipliedColorU8};
 
-use super::{Bounds, Slide, child, fill_color, number};
+use super::{
+    Bounds, Geometry, MAX_VIDEOS, Slide, SlideVideo, child, fill_color, is_media_url, number, rel,
+};
 
 static REGULAR: LazyLock<FontRef<'static>> = LazyLock::new(|| {
     FontRef::try_from_slice(include_bytes!(concat!(
@@ -26,6 +28,7 @@ struct Glyph {
     font: &'static FontRef<'static>,
     glyph: ab_glyph::Glyph,
     color: Color,
+    link: Option<usize>,
 }
 
 #[derive(Default)]
@@ -52,6 +55,7 @@ impl Slide<'_> {
         let inset = (self.points * 7.2).min(bounds.w / 4.) as f32;
         let available = bounds.w as f32 - 2. * inset;
         let mut lines = Vec::new();
+        let mut links: Vec<(String, Option<ab_glyph::Rect>)> = Vec::new();
         let mut total = 0.;
         for para in body.children().filter(|n| n.tag_name().name() == "p") {
             let props = child(para, "pPr");
@@ -73,6 +77,22 @@ impl Slide<'_> {
                     continue;
                 };
                 let style = child(run, "rPr");
+                let target = style
+                    .and_then(|s| child(s, "hlinkClick"))
+                    .and_then(|node| rel(node, "id"))
+                    .and_then(|id| self.refs.get(id))
+                    .filter(|v| {
+                        (v.starts_with("https://") || v.starts_with("http://")) && is_media_url(v)
+                    });
+                let link = if let Some(url) = target {
+                    if self.videos.len() + self.text_links.len() + links.len() >= MAX_VIDEOS {
+                        return Err("Too many slide videos".into());
+                    }
+                    links.push((url.clone(), None));
+                    Some(links.len() - 1)
+                } else {
+                    None
+                };
                 let bold = style
                     .or(default)
                     .and_then(|s| s.attribute("b"))
@@ -107,6 +127,7 @@ impl Slide<'_> {
                             font: face,
                             glyph,
                             color,
+                            link,
                         });
                     }
                 }
@@ -140,7 +161,15 @@ impl Slide<'_> {
                 let Some(outline) = g.font.outline_glyph(g.glyph) else {
                     continue;
                 };
-                let origin = outline.px_bounds().min;
+                let rect = outline.px_bounds();
+                if let Some(index) = g.link {
+                    let area = links[index].1.get_or_insert(rect);
+                    area.min.x = area.min.x.min(rect.min.x);
+                    area.min.y = area.min.y.min(rect.min.y);
+                    area.max.x = area.max.x.max(rect.max.x);
+                    area.max.y = area.max.y.max(rect.max.y);
+                }
+                let origin = rect.min;
                 let color = g.color.to_color_u8();
                 outline.draw(|x, y, coverage| {
                     let Ok(x) = u32::try_from(origin.x as i64 + i64::from(x)) else {
@@ -167,6 +196,19 @@ impl Slide<'_> {
                 });
             }
             top += line.height;
+        }
+        for (url, area) in links {
+            if let Some(b) = area {
+                self.text_links.push(SlideVideo {
+                    url,
+                    geometry: Geometry {
+                        x: b.min.x as i64,
+                        y: b.min.y as i64,
+                        width: b.width().max(1.) as i64,
+                        height: b.height().max(1.) as i64,
+                    },
+                });
+            }
         }
         Ok(())
     }

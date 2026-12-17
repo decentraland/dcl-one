@@ -23,9 +23,11 @@ pub(crate) fn deck() -> Vec<u8> {
         ("ppt/_rels/presentation.xml.rels",br#"<Relationships>
         <Relationship Id="first" Target="slides/slide1.xml"/>
         <Relationship Id="second" Target="slides/slide2.xml"/></Relationships>"#),
-        ("ppt/slides/slide1.xml",br#"<sld><cSld><spTree><sp>
+        ("ppt/slides/slide1.xml",br#"<sld xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><cSld><spTree><sp>
         <spPr><xfrm><off x="0" y="0"/><ext cx="12192000" cy="6858000"/></xfrm></spPr>
-        <txBody><p><r><rPr sz="3200" b="1"/><t>Cast 123</t></r></p></txBody></sp>
+        <txBody><p><r><rPr sz="3200" b="1"/><t>Cast 123</t></r>
+        <r><rPr><hlinkClick r:id="a"/></rPr><t>Clip A</t></r>
+        <r><rPr><hlinkClick r:id="b"/></rPr><t>Clip B</t></r></p></txBody></sp>
         </spTree></cSld></sld>"#),
         ("ppt/slides/slide2.xml",br#"<p:sld xmlns:p="urn:p" xmlns:a="urn:a" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld>
         <p:bg><p:bgPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:bgPr></p:bg>
@@ -41,6 +43,10 @@ pub(crate) fn deck() -> Vec<u8> {
         <Relationship Id="image" Target="../media/poster.png"/>
         <Relationship Id="vid" Target="../media/clip.mp4"/>
         <Relationship Id="link" TargetMode="External" Target="https://drive.google.com/file/d/0123456789ab/view"/>
+        </Relationships>"#),
+        ("ppt/slides/_rels/slide1.xml.rels",br#"<Relationships>
+        <Relationship Id="a" TargetMode="External" Target="https://youtu.be/12345678901"/>
+        <Relationship Id="b" TargetMode="External" Target="https://drive.usercontent.google.com/download?id=0123456789ab"/>
         </Relationships>"#),
         ("ppt/media/poster.png",&png),
         ("ppt/media/clip.mp4",b"opaque media"),
@@ -77,7 +83,16 @@ fn pptx_uses_slide_order_and_scales_images_text_and_video_boxes() {
     );
     assert!(loaded.embedded_video(&videos[1].url).is_none());
     let (frame, videos) = loaded.render(1).expect("text slide");
-    assert!(videos.is_empty());
+    // Run-level links must not obscure a whole text box or each other.
+    assert_eq!(videos.len(), 2);
+    assert_eq!(videos[0].url, "https://youtu.be/12345678901");
+    assert!(videos[0].geometry.x > 0 && videos[0].geometry.width < 300);
+    assert!(videos[1].geometry.x > videos[0].geometry.x);
+    assert_eq!(
+        videos[1].url,
+        "https://drive.usercontent.google.com/download?id=0123456789ab"
+    );
+    assert_eq!(&frame.rgba[..4], &[255, 255, 255, 255]);
     assert!(frame.rgba.as_chunks::<4>().0.iter().any(|px| px[0] < 60));
     assert!(loaded.render(2).is_err());
 }

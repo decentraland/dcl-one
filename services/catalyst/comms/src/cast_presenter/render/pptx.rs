@@ -277,6 +277,7 @@ impl Presentation {
         let mut slide = Slide {
             canvas,
             videos: Vec::new(),
+            text_links: Vec::new(),
             budget: 64_000_000,
             parts: &self.parts,
             refs,
@@ -287,6 +288,8 @@ impl Presentation {
         let mut rgba = slide.canvas.take();
         let boxes: Vec<_> = slide.videos.iter().map(|v| v.geometry).collect();
         paint_video_placeholders(&mut rgba, self.width, self.height, &boxes);
+        // Keep labels visible. A link on a text run belongs only to that run.
+        slide.videos.extend(slide.text_links);
         Ok((
             Frame {
                 rgba: Arc::new(rgba),
@@ -389,6 +392,7 @@ struct Slide<'a> {
     canvas: Pixmap,
     parts: &'a Parts,
     videos: Vec<SlideVideo>,
+    text_links: Vec<SlideVideo>,
     refs: Links,
     budget: u64,
     points: f64,
@@ -408,7 +412,12 @@ impl Slide<'_> {
         for n in shape.descendants().filter(Node::is_element) {
             let keys: &[&str] = match n.tag_name().name() {
                 "videoFile" | "media" => &["embed", "link"],
-                "hlinkClick" => &["id"],
+                "hlinkClick"
+                    if n.parent_element()
+                        .is_some_and(|p| p.tag_name().name() == "cNvPr") =>
+                {
+                    &["id"]
+                }
                 _ => continue,
             };
             for key in keys {
@@ -481,7 +490,7 @@ impl Slide<'_> {
             let Bounds { x, y, w, h } = bounds;
             self.charge((w * h) as u64)?;
             if let Some(url) = self.media(shape) {
-                if self.videos.len() >= MAX_VIDEOS {
+                if self.videos.len() + self.text_links.len() >= MAX_VIDEOS {
                     return Err("Too many slide videos".into());
                 }
                 self.videos.push(SlideVideo {
