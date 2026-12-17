@@ -114,7 +114,10 @@ impl FileMaintenance {
             });
             jobs.register_route(&jobs.files, scope, name.into(), cfg, body);
         }
-        jobs.files.lock().report_operations();
+        // An empty plan must leave registration open for later work.
+        if !jobs.files.lock().prepare_operations() {
+            return;
+        }
         jobs.start_dispatcher(NAME, &jobs.files);
     }
 }

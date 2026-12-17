@@ -46,11 +46,15 @@ pub(super) struct Routes {
 
 impl Routes {
     /// Publish operation progress and any outstanding failures on the parent.
-    pub(super) fn report_operations(&mut self) {
+    pub(super) fn prepare_operations(&mut self) -> bool {
+        if self.pending.is_empty() {
+            return false;
+        }
         let handlers: Arc<[Handler]> = self.handlers.clone().into();
         for route in &mut self.pending {
             route.operations = Some(handlers.clone());
         }
+        true
     }
 }
 
@@ -671,7 +675,7 @@ mod tests {
         jobs.register_delivery("local", cfg, |_| async { Ok(()) });
         let (shared, local) = {
             let mut routes = jobs.deliveries.lock();
-            routes.report_operations();
+            assert!(routes.prepare_operations());
             let local = routes.pending.pop().unwrap();
             (routes.pending.pop().unwrap(), local)
         };
