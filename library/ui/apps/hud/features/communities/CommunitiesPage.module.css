@@ -455,16 +455,6 @@
   padding-inline: var(--dcl-space-8);
 }
 
-/* A live voice stream on the card's cover. */
-.live {
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-  background: var(--voice-live);
-  color: var(--text);
-  font-size: var(--fs-2xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.04em;
-}
 .loading {
   display: flex;
   justify-content: center;
@@ -508,11 +498,12 @@
   font-weight: var(--fw-semibold);
 }
 
-/* An invited card's Accept and Reject. */
+/* An invited card's Delete and Accept: two equal columns, whatever border each button draws. */
 .cardBtns {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
-  gap: var(--dcl-space-4);
+  gap: var(--dcl-space-8);
 }
 
 /* The section: Invites, Requests Received, Requests Sent, 40px apart, each title 20px over its list. */

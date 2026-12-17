@@ -86,23 +86,24 @@ describe('the browser’s Invites & Requests', () => {
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalledTimes(1)
   })
 
-  it('focuses Reject before Accept on an invitation card', async () => {
+  it('focuses Delete before Accept on an invitation card', async () => {
     renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
     screen.getByRole('button', { name: 'Open community: Invited' }).focus()
 
     await userEvent.tab()
-    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Delete invite' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Delete invite' })).toHaveTextContent('Delete')
     await userEvent.tab()
     expect(screen.getByRole('button', { name: 'Accept invite' })).toHaveFocus()
   })
 
-  it('accepts an invite, and rejects one only after asking', async () => {
+  it('accepts an invite, and deletes one only after asking', async () => {
     const c = renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
     await userEvent.click(screen.getByRole('button', { name: 'Accept invite' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'accepted')
-    await userEvent.click(screen.getByRole('button', { name: 'Reject invite' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete invite' }))
     expect(screen.getByText('Are you sure you want to delete your invitation to the [Invited] Community?')).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to the [Invited] Community?' }).querySelector('[data-rim] img')).not.toBeNull()
     expect(vi.mocked(c.manageRequest)).not.toHaveBeenCalledWith('c3', 'i3', 'rejected')

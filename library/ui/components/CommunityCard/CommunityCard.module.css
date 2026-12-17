@@ -53,8 +53,8 @@
 
   .coverBadge {
     position: absolute;
-    inset-block-start: var(--dcl-space-8);
-    inset-inline-start: var(--dcl-space-8);
+    inset-block-start: 10px;
+    inset-inline-start: 10px;
   }
 
   .body {
@@ -62,7 +62,7 @@
     flex-direction: column;
     box-sizing: border-box;
     min-width: 0;
-    padding: var(--dcl-space-12) var(--dcl-space-16);
+    padding: var(--dcl-space-12) var(--dcl-space-16) var(--dcl-space-16);
   }
 
   .header {
@@ -118,13 +118,13 @@
     composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
     margin: 0;
     line-height: 20px;
-    color: var(--dcl-transparencies-white-60);
+    color: var(--dcl-text-secondary-on-brand);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
 
-  /* Figma tints the privacy row white at 70%; the nearest transparency token is 60%. */
+  /* The privacy is Figma's generic tag (Tag `label`, size xs, in text/secondary). The member count is not in Figma. */
   .meta {
     composes: text626f64792f7873 from '../../foundations/typography/text-styles.module.css';
     display: flex;
@@ -134,12 +134,6 @@
     min-width: 0;
     margin: 0;
     color: var(--dcl-transparencies-white-60);
-  }
-
-  .privacy {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--dcl-space-4);
   }
 
   .privacy + .members {
@@ -233,13 +227,8 @@
     }
   }
 
-  .loading {
-    background: var(--dcl-transparencies-black-20);
-  }
-
   .loading .body {
     gap: var(--dcl-space-12);
-    padding-bottom: var(--dcl-space-16);
   }
 
   .loading .header {

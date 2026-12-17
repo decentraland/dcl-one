@@ -6,7 +6,7 @@
 // it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
 // join requests their communities received and their own requests.
 
-import { Button, CommunityCard, CountBadge, EmptyState, MaskIcon, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
+import { Button, CommunityCard, CountBadge, EmptyState, MaskIcon, Spinner, Tag, Tooltip } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Avatar, Chip, ControlButton, Kebab, People, Search, SearchField, VerifiedBadge } from '../../design'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
@@ -27,7 +27,6 @@ import { useOptionalSession } from '../session/SessionContext'
 import styles from './CommunitiesPage.module.css'
 import { LoadMore } from './LoadMore'
 import { getHudScale } from '@explorer-core/lib/hudScale'
-import { Mark } from '../../design/Glyphs'
 import { useRetriedPicture } from '../../design/Avatar'
 import { nativeProfileImage } from '@hud-host'
 import addIcon from '../../assets/events/add-icn.png'
@@ -148,17 +147,19 @@ interface CardActions {
   onRejectInvite: (id: string, inviteId: string) => void
 }
 
-// A member views; anyone invited accepts or rejects (asked first); anyone may join a public
-// community; a private one takes a request, which can be cancelled while it waits.
+// A member views; anyone invited accepts or deletes the invite (asked first); anyone may join a
+// public community; a private one's Join sends a request, which can be cancelled while it waits.
+// The buttons are Figma's community-card ones: tertiary-light (`outline`) for Join, secondary-light
+// for View, Cancel request and Delete, primary for Accept.
 function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcceptInvite, onRejectInvite }: CardActions & { c: Community; onOpen: () => void }): React.JSX.Element {
   const inviteId = !isMember(c.role) ? c.pendingInviteId : undefined
   if (inviteId != null) {
     return (
       <span className={styles.cardBtns}>
-        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Reject invite" onClick={() => void confirmRejectInvite(c, 'browse').then((yes) => yes && onRejectInvite(c.id, inviteId))}>
-          Reject
+        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Delete invite" onClick={() => void confirmRejectInvite(c, 'browse').then((yes) => yes && onRejectInvite(c.id, inviteId))}>
+          Delete
         </Button>
-        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Accept invite" onClick={() => onAcceptInvite(c.id, inviteId)}>Accept</Button>
+        <Button size="md" variant="primary" className={styles.cardBtn} aria-label="Accept invite" onClick={() => onAcceptInvite(c.id, inviteId)}>Accept</Button>
       </span>
     )
   }
@@ -166,20 +167,23 @@ function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcc
     return <Button size="md" variant="secondaryLight" className={styles.cardBtn} onClick={onOpen}>View</Button>
   }
   if (c.privacy !== 'private') {
-    return <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label={'Join community: ' + c.name} onClick={() => onJoin(c.id)}>Join</Button>
+    return <Button size="md" variant="outline" className={styles.cardBtn} aria-label={'Join community: ' + c.name} onClick={() => onJoin(c.id)}>Join</Button>
   }
   const requestId = c.pendingRequestId
   if (requestId != null) {
     return (
-      <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Cancel join request" onClick={() => onCancelRequest(c.id, requestId)}>
-        <SwapLabel idle="Request Sent" hover="Cancel Request" />
+      <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label={'Cancel request to join community: ' + c.name} onClick={() => onCancelRequest(c.id, requestId)}>
+        Cancel request
       </Button>
     )
   }
-  return <Button size="md" variant="tertiary" className={styles.cardBtn} onClick={() => onRequestToJoin(c.id)}>Request to Join</Button>
+  return <Button size="md" variant="outline" className={styles.cardBtn} aria-label={'Request to join community: ' + c.name} onClick={() => onRequestToJoin(c.id)}>Join</Button>
 }
 
-function BrowseCommunityCard({ c, live, onOpen, ...actions }: CardActions & { c: Community; live: boolean; onOpen: () => void }): React.JSX.Element {
+/** A community's live voice stream as its card shows it: how many listen, and whether the user is one of them. */
+type CardStream = { listening: boolean; listeners: number } | null
+
+function BrowseCommunityCard({ c, stream, onOpen, ...actions }: CardActions & { c: Community; stream: CardStream; onOpen: () => void }): React.JSX.Element {
   const friends = c.friends ?? []
   return (
     <CommunityCard
@@ -190,10 +194,13 @@ function BrowseCommunityCard({ c, live, onOpen, ...actions }: CardActions & { c:
       imageFallback={<span className={styles.coverInitial} style={{ background: nameColor(c.id) }} aria-hidden="true">{c.name.charAt(0).toUpperCase()}</span>}
       privacy={c.privacy === 'private' ? 'private' : 'public'}
       requestPending={c.pendingRequestId != null}
-      membersLabel={`${c.membersCount} Members`}
       description={c.description}
       ownerName={c.ownerName ? `by ${c.ownerName}` : undefined}
-      coverBadge={live && <span className={styles.live} role="img" aria-label="Live stream"><Mark name="dot" /> LIVE</span>}
+      coverBadge={stream == null ? null : stream.listening ? (
+        <Tag variant="listening" aria-label="Listening to this stream" role="img" />
+      ) : (
+        <Tag variant="streaming" count={stream.listeners} countLabel={`Live stream, ${stream.listeners} listening`} />
+      )}
       ownerAdornment={friends.length > 0 && (
         <span className={styles.friends} aria-label={`Friends in this community: ${friends.map((f) => f.name).join(', ')}`}>
           {friends.map((f) => (
@@ -338,7 +345,7 @@ function InvitesAndRequests({
   invites,
   canManage,
   me,
-  live,
+  stream,
   actions,
   onOpen,
   onManage,
@@ -348,7 +355,7 @@ function InvitesAndRequests({
   /** The user owns or moderates a community: Requests Received is shown. */
   canManage: boolean
   me: string | undefined
-  live: (c: Community) => boolean
+  stream: (c: Community) => CardStream
   actions: CardActions
   onOpen: (id: string) => void
   onManage: (communityId: string, member: CommunityRequestMember, intention: RequestAnswer) => void
@@ -367,7 +374,7 @@ function InvitesAndRequests({
   }
   const cards = (list: Community[]): React.JSX.Element => (
     <div className={styles.grid}>
-      {list.map((c) => <BrowseCommunityCard key={c.id} c={c} live={live(c)} onOpen={() => onOpen(c.id)} {...actions} />)}
+      {list.map((c) => <BrowseCommunityCard key={c.id} c={c} stream={stream(c)} onOpen={() => onOpen(c.id)} {...actions} />)}
     </div>
   )
   return (
@@ -475,6 +482,10 @@ export function CommunitiesPage({
   const showingMine = tab === 'mine'
   const searching = !showingMine && browse.search !== ''
   const live = (c: Community): boolean => streamLive(voiceChat, c.id, c.voiceChatStatus?.isActive)
+  const cardStream = (c: Community): CardStream =>
+    live(c)
+      ? { listening: inCommunityStream(voiceChat?.state ?? null, c.id), listeners: voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0 }
+      : null
   // The Streaming filter narrows the communities already read to the live ones
   const sourceList = showingMine ? mine : browse.items
   const gridList = sourceList.filter((c) => !streaming || live(c))
@@ -586,7 +597,7 @@ export function CommunitiesPage({
                 invites={communities.invites}
                 canManage={mine.some((c) => c.role === 'owner' || c.role === 'moderator')}
                 me={p?.address}
-                live={live}
+                stream={cardStream}
                 actions={actions}
                 onOpen={viewCommunity}
                 onManage={(id, m, intention) => communities.manageRequest(id, m.requestId, intention, m.address)}
@@ -619,7 +630,7 @@ export function CommunitiesPage({
             <>
               <div className={styles.grid}>
                 {gridList.map((c) => (
-                  <BrowseCommunityCard key={c.id} c={c} live={live(c)} onOpen={() => viewCommunity(c.id)} {...actions} />
+                  <BrowseCommunityCard key={c.id} c={c} stream={cardStream(c)} onOpen={() => viewCommunity(c.id)} {...actions} />
                 ))}
               </div>
               {!showingMine && browse.items.length < browse.total && <LoadMore count={browse.items.length} onVisible={loadMoreBrowse} />}
