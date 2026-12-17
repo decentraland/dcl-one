@@ -16,11 +16,12 @@ use dcl_metrics::Descriptor;
 /// from this list.
 pub const FAMILY_SETS: &[&[Descriptor]] = &[FAMILIES, lifecycle::FAMILIES];
 
-/// Makes every labelled series render at zero from process start; call once at startup.
+/// Makes every series render from process start, at zero or empty; call once at startup.
 pub fn register_all_series() {
     register_resync_seq_gap_series();
     register_handshake_series();
     register_avatar_admission_series();
+    register_event_series();
     lifecycle::register_series();
 }
 
@@ -68,6 +69,55 @@ fn register_avatar_admission_series() {
     for outcome in AvatarAdmissionOutcome::ALL {
         let _ = counter!(AVATAR_ADMISSIONS, "outcome" => outcome.label());
     }
+}
+
+/// The other families of this module, which are otherwise first recorded on an event: counters
+/// read 0 and histograms and summaries are empty, and gauges read 0 until their first pass or
+/// event sets them, which is also their value while clustering, NATS or scene listeners are off.
+fn register_event_series() {
+    for name in [
+        CLUSTER_LOOKUPS,
+        CLUSTER_LOOKUP_REPLIES,
+        CLUSTER_PASSES,
+        CLUSTER_PASS_DURATION_US,
+        CLUSTER_REASSIGNMENTS,
+        CLUSTER_TAKEOVERS,
+        NATS_PUBLISHED,
+        NATS_PUBLISH_FAILED,
+        NATS_DROPPED,
+        NATS_SUPERSEDED,
+        NATS_RECONNECTS,
+        "pulse_recovery_refused_total",
+        FORBIDDEN_DROPPED,
+        AOI_CLIPPED,
+    ] {
+        let _ = counter!(name);
+    }
+    for name in [
+        CLUSTER_COUNT,
+        CLUSTER_PEERS,
+        CLUSTER_SIZE_MAX,
+        NATS_CONNECTED,
+        CONNECTED,
+        "pulse_recovery_wallets",
+        "pulse_admitted_connections",
+        "pulse_pending_auth_connections",
+    ] {
+        // An increment of 0 registers the gauge without overwriting a value already set.
+        gauge!(name).increment(0.0);
+    }
+    for name in [
+        CLUSTER_SIZE,
+        SIMULATION_TICK_DELAY,
+        SIMULATION_TICK_DURATION,
+        STATISTICS_MEMBERS_CHANGE_BYTES,
+        STATISTICS_CHECKPOINT_BYTES,
+        VISIBLE_SUBJECTS,
+        PARCELS,
+    ] {
+        let _ = histogram!(name);
+    }
+    register_statistics_series();
 }
 
 use std::{net::SocketAddr, time::Duration};
@@ -369,6 +419,83 @@ mod tests {
             AvatarAdmissionOutcome::ALL.map(AvatarAdmissionOutcome::label),
             ["public", "allowed", "denied", "unavailable", "expired"]
         );
+    }
+
+    /// The families with no event at start-up, each named exactly as it renders.
+    const RECORDED_ON_EVENT: [&str; 23] = [
+        "pulse_avatar_admissions_total",
+        "pulse_cluster_lookup_submitted_total",
+        "pulse_cluster_lookups_total",
+        "pulse_cluster_pass_duration_us_total",
+        "pulse_cluster_passes_total",
+        "pulse_cluster_peers",
+        "pulse_cluster_reassignments_total",
+        "pulse_cluster_size",
+        "pulse_cluster_size_max",
+        "pulse_cluster_takeovers_total",
+        "pulse_clusters",
+        "pulse_nats_dropped_total",
+        "pulse_nats_publish_failed_total",
+        "pulse_nats_reconnects_total",
+        "pulse_nats_superseded_total",
+        "pulse_recovery_refused_total",
+        "pulse_recovery_wallets",
+        "pulse_scene_listener_aoi_clipped_total",
+        "pulse_scene_listener_connected",
+        "pulse_scene_listener_forbidden_messages_dropped_total",
+        "pulse_scene_listener_parcels",
+        "pulse_scene_listener_visible_subjects",
+        "pulse_statistics_members_change_bytes",
+    ];
+
+    /// The name of every family the exposition carries a `# TYPE` line for.
+    fn rendered_families(rendered: &str) -> std::collections::HashSet<&str> {
+        rendered
+            .lines()
+            .filter_map(|line| line.strip_prefix("# TYPE "))
+            .filter_map(|line| line.split_whitespace().next())
+            .collect()
+    }
+
+    #[test]
+    fn families_recorded_on_an_event_render_at_zero_from_start_up() {
+        let rendered = render_recorded(register_all_series);
+        let families = rendered_families(&rendered);
+        for name in RECORDED_ON_EVENT {
+            assert!(families.contains(name), "{name} missing in `{rendered}`");
+        }
+        for zero in [
+            "pulse_clusters 0",
+            "pulse_cluster_passes_total 0",
+            "pulse_recovery_wallets 0",
+            "pulse_scene_listener_connected 0",
+            "pulse_cluster_size_count 0",
+            "pulse_scene_listener_visible_subjects_count 0",
+        ] {
+            assert!(
+                rendered.lines().any(|line| line == zero),
+                "{zero} missing in `{rendered}`"
+            );
+        }
+    }
+
+    /// Every declared family renders before its first event, except the socket errors, whose
+    /// `kind` label has no closed set to register.
+    #[test]
+    fn every_declared_family_renders_from_start_up() {
+        let rendered = render_recorded(register_all_series);
+        let families = rendered_families(&rendered);
+        for descriptor in FAMILY_SETS.iter().flat_map(|set| set.iter()) {
+            if descriptor.name == ENET_SOCKET_ERRORS {
+                assert!(!families.contains(descriptor.name));
+                continue;
+            }
+            assert!(
+                families.contains(descriptor.name),
+                "{} missing in `{rendered}`",
+                descriptor.name
+            );
+        }
     }
 
     #[test]

@@ -5,9 +5,14 @@ Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND`
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
-says otherwise. Every labelled series renders at 0 from process start, so a rate or a ratio reads
-`0`, not `no data`, before its first event. Labels come from closed sets; no series carries a peer,
-wallet, address, room or realm.
+says otherwise. Every series renders from process start, a counter or gauge at 0 and a histogram or
+summary with a count of 0, so a rate or a ratio reads `0`, not `no data`, before its first event.
+A gauge reads 0 until its first pass or event sets it, which is also its value while the feature it
+measures (clustering, NATS, scene listeners) is off. The exception is
+`pulse_enet_socket_errors_total{operation,kind}`, whose `kind` is whatever I/O error kind the socket
+reported, so it has no closed set to register: each of its series appears with its first error.
+Every other label comes from a closed set; no series carries a peer, wallet, address, room or
+realm.
 
 ## Connections and disconnects
 
