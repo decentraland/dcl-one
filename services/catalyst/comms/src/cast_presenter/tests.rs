@@ -2808,7 +2808,7 @@ async fn malformed_or_unsupported_cast_commands_skip_authority_and_scene_mutatio
 }
 
 #[tokio::test]
-async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response() {
+async fn missing_video_index_still_checks_authority_and_leaves_playback_alone() {
     let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
     let presenter = Presenter::new(launcher.clone(), target(), 10, None);
     let authority = TestRooms::offline();
@@ -2818,6 +2818,7 @@ async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response
         .await
         .unwrap();
     let (bot, events) = launcher.last();
+    let count = data_messages(&bot).len();
     let before = authority.authority_calls.load(Ordering::SeqCst);
     events
         .data(
@@ -2825,14 +2826,99 @@ async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response
             command_packet(json!({"type":"presentation:video:play"}), "video-scene"),
         )
         .await;
-    settle_until(|| {
-        data_messages(&bot).last().is_some_and(|message| {
-            message.0 == serde_json::from_str::<Value>(&video_unavailable_message(None)).unwrap()
-        })
-    })
-    .await;
-    assert_eq!(authority.authority_calls.load(Ordering::SeqCst), before + 1);
-    assert_eq!(data_messages(&bot).last().unwrap().1, "video-scene");
+    settle_until(|| authority.authority_calls.load(Ordering::SeqCst) == before + 1).await;
+    assert_eq!(data_messages(&bot).len(), count);
+}
+
+#[tokio::test]
+async fn unsupported_links_report_invalid_format_before_the_error_state() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    presenter.set_room_service(TestRooms::offline());
+    let deck = pdf_with_video(2, "https://example.org/clip.mp4");
+    let info = presenter
+        .create(deck, &GOOD, "Video.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    let count = data_messages(&bot).len();
+    events
+        .data(
+            PRESENTER,
+            command_packet(
+                json!({"type":"presentation:video:play","videoIndex":0}),
+                "scene",
+            ),
+        )
+        .await;
+    settle_until(|| data_messages(&bot).len() >= count + 2).await;
+    let messages = data_messages(&bot);
+    let error = &messages[count].0;
+    assert_eq!(error["type"], "presentation:error");
+    assert_eq!(error["code"], "video-invalid-format");
+    assert_eq!(error["videoIndex"], 0);
+    let state = &messages[count + 1].0;
+    assert_eq!(state["videoState"], "error");
+    assert_eq!(state["videoErrorCode"], error["code"]);
+    assert_eq!(state["videoErrorReason"], error["message"]);
+    presenter.stop(&info.id).await;
+}
+
+#[tokio::test]
+async fn natural_end_expires_drive_access_and_allows_replay() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    presenter.set_room_service(TestRooms::offline());
+    let file = "abcdefghijkl";
+    let url = format!("https://drive.google.com/file/d/{file}/view");
+    presenter
+        .durations
+        .record(url.clone(), Some(Duration::from_secs(5)));
+    let info = presenter
+        .create(pdf_with_video(2, &url), &GOOD, "Video.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    tokio::time::pause();
+    let play = json!({"type":"presentation:video:play","videoIndex":0});
+    for (command, state, advance) in [
+        (play.clone(), "playing", 6),
+        (json!({"type":"presentation:video:pause"}), "paused", 8),
+        (
+            json!({"type":"presentation:video:play","videoIndex":9}),
+            "paused",
+            0,
+        ),
+        (play.clone(), "idle", 8),
+        (play.clone(), "playing", 0),
+        (json!({"type":"presentation:video:stop"}), "idle", 8),
+        (play, "playing", 0),
+        (
+            json!({"type":"presentation:navigate","action":"next"}),
+            "idle",
+            8,
+        ),
+    ] {
+        let count = data_messages(&bot).len();
+        let invalid = command["videoIndex"] == 9;
+        let natural = command["type"] == "presentation:video:play" && state == "idle";
+        events
+            .data(PRESENTER, command_packet(command, "scene"))
+            .await;
+        if !invalid {
+            settle_until(|| data_messages(&bot).len() > count).await;
+        }
+        tokio::time::advance(Duration::from_secs(advance)).await;
+        settle().await;
+        let messages = data_messages(&bot);
+        assert_eq!(
+            messages.len(),
+            count + usize::from(!invalid) + usize::from(natural)
+        );
+        assert_eq!(messages.last().unwrap().0["videoState"], state);
+        assert_eq!(presenter.is_drive_file_playing(file), state != "idle");
+    }
+    presenter.stop(&info.id).await;
 }
 
 #[test]
@@ -2875,6 +2961,9 @@ async fn drive_access_and_position_follow_authorized_playback_without_slide_comp
     let presenter = Presenter::new(launcher.clone(), target(), 10, None);
     presenter.set_room_service(TestRooms::offline());
     let file = "Abc_def-1234";
+    presenter
+        .durations
+        .record(format!("https://drive.google.com/file/d/{file}/view"), None);
     let deck = pdf_with_video(2, &format!("https://drive.google.com/file/d/{file}/view"));
     let info = presenter
         .create(deck, &GOOD, "Video.pdf", None)

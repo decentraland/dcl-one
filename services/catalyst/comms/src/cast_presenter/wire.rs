@@ -206,7 +206,7 @@ fn valid_id(id: &str, range: std::ops::RangeInclusive<usize>) -> bool {
 }
 
 /// Only canonical links to supported providers are played by clients.
-/// Neither the node nor the bot fetches these URLs.
+/// The node can probe provider metadata to schedule the end of playback.
 pub(super) fn client_video(raw: &str) -> Option<ClientVideo> {
     let mut url = url::Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
@@ -441,9 +441,28 @@ pub fn state_message(state: &PresentationState) -> String {
     .expect("state serializes")
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct VideoError {
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+pub(super) const PLAYBACK_FAILED: VideoError = VideoError {
+    code: "video-playback-failed",
+    message: "Video unavailable",
+};
+pub(super) const UNSUPPORTED_VIDEO: VideoError = VideoError {
+    code: "video-invalid-format",
+    message: "Unsupported video link — use YouTube, Google Drive or a Vimeo .m3u8 link",
+};
+
 /// Upstream's `broadcastError` for a play that failed:
 /// `{"type":"presentation:error","code":"video-playback-failed","message":..,"videoIndex":..}`.
 pub fn video_unavailable_message(video_index: Option<u64>) -> String {
+    video_error_message(video_index, PLAYBACK_FAILED)
+}
+
+pub(super) fn video_error_message(video_index: Option<u64>, error: VideoError) -> String {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Failure {
@@ -455,8 +474,8 @@ pub fn video_unavailable_message(video_index: Option<u64>) -> String {
     serde_json::to_string(&Typed {
         kind: "presentation:error",
         body: &Failure {
-            code: "video-playback-failed",
-            message: "Video unavailable",
+            code: error.code,
+            message: error.message,
             video_index,
         },
     })

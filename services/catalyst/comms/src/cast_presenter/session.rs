@@ -52,6 +52,9 @@
 //! names the current one. A state names a slide only when its picture is
 //! kept; without one it has no composition field.
 
+mod duration;
+
+use futures::future::{BoxFuture, pending};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -248,6 +251,7 @@ struct Playback {
     client: Option<wire::ClientVideo>,
     elapsed_ms: i64,
     anchor_ms: i64,
+    error: Option<wire::VideoError>,
 }
 
 struct SessionState {
@@ -295,6 +299,7 @@ struct Session {
 
 /// The sessions of this node.
 pub struct Presenter {
+    pub(super) durations: duration::Durations,
     launcher: Arc<dyn BotLauncher>,
     livekit: LiveKitTarget,
     /// `CAST_PRESENTER_PUBLIC_URL`: this router as clients reach it.
@@ -499,6 +504,7 @@ impl Presenter {
     ) -> Arc<Self> {
         let max_concurrent = (max_concurrent > 0).then_some(max_concurrent);
         Arc::new(Self {
+            durations: duration::Durations::default(),
             launcher,
             livekit,
             public_url,
@@ -893,6 +899,9 @@ impl Presenter {
     /// read before the packets that follow it.
     async fn run(self: Arc<Self>, session: Arc<Session>, mut data: mpsc::Receiver<RoomData>) {
         let mut room = session.room.clone();
+        // The session loop owns the only end timer. Dropping the future
+        // cancels both an in-flight lookup and a scheduled completion.
+        let mut client_end: BoxFuture<'_, ()> = Box::pin(pending());
         let mut overlay_due: Option<tokio::time::Instant> = None;
         loop {
             let packet = tokio::select! {
@@ -920,6 +929,12 @@ impl Presenter {
                     if !self.is_live(&session.id) {
                         break;
                     }
+                    session.broadcast_state().await;
+                    continue;
+                }
+                () = &mut client_end => {
+                    client_end = Box::pin(pending());
+                    session.clear_video().await;
                     session.broadcast_state().await;
                     continue;
                 }
@@ -953,9 +968,23 @@ impl Presenter {
                     });
                 }
                 other => {
+                    let was_playing = session.playback.lock().state == VideoState::Playing;
                     if !session.handle(other).await {
                         self.stop(&session.id).await;
                         break;
+                    }
+                    let video = session.playback.lock();
+                    if video.state != VideoState::Playing {
+                        client_end = Box::pin(pending());
+                    } else if !was_playing && let Some(client) = &video.client {
+                        let elapsed = video.elapsed_ms.saturating_add(
+                            chrono::Utc::now()
+                                .timestamp_millis()
+                                .saturating_sub(video.anchor_ms)
+                                .max(0),
+                        );
+                        let position = Duration::from_millis(elapsed.unsigned_abs());
+                        client_end = Box::pin(self.durations.wait(client.clone(), position));
                     }
                 }
             }
@@ -1073,7 +1102,6 @@ impl Session {
     fn snapshot(&self, state: &SessionState) -> PresentationState {
         let video = self.playback.lock();
         let timed = video.client.is_some();
-        let failed = video.state == VideoState::Error;
         PresentationState {
             id: self.id.clone(),
             file_name: self.file_name.clone(),
@@ -1085,8 +1113,8 @@ impl Session {
             playing_video_index: video.index,
             video_position_ms: timed.then_some(video.elapsed_ms),
             video_position_at: timed.then_some(video.anchor_ms),
-            video_error_code: failed.then_some("video-playback-failed"),
-            video_error_reason: failed.then_some("Video unavailable"),
+            video_error_code: video.error.map(|e| e.code),
+            video_error_reason: video.error.map(|e| e.message),
             overlay: state.overlay,
             composition: self.public_url.as_ref().zip(state.pictures.back()).map(
                 |(base, (hash, _))| Composition {
@@ -1187,18 +1215,20 @@ impl Session {
         previous.state != VideoState::Idle
     }
 
-    async fn playback_error(&self, index: Option<u64>) {
+    async fn playback_error(&self, index: Option<u64>, error: wire::VideoError) {
         *self.playback.lock() = Playback {
             state: VideoState::Error,
+            error: Some(error),
             ..Default::default()
         };
-        self.broadcast_state().await;
         let ended = self.ended.lock().await;
         if !*ended {
             let scene = self.state.lock().await.scene_id.clone();
-            let packet = wire::encode_packet(&wire::video_unavailable_message(index), &scene);
+            let packet = wire::encode_packet(&wire::video_error_message(index, error), &scene);
             let _ = self.bot.publish_data(packet).await;
         }
+        drop(ended);
+        self.broadcast_state().await;
     }
 
     async fn clip_ended(&self, id: u64, ok: bool) {
@@ -1210,8 +1240,11 @@ impl Session {
             *self.playback.lock() = Playback::default();
             self.broadcast_state().await;
         } else {
-            self.playback_error(video.index.and_then(|i| u64::try_from(i).ok()))
-                .await;
+            self.playback_error(
+                video.index.and_then(|i| u64::try_from(i).ok()),
+                wire::PLAYBACK_FAILED,
+            )
+            .await;
         }
     }
 
@@ -1228,14 +1261,13 @@ impl Session {
                 .map(|v| v.url.clone())
         };
         let Some(url) = url else {
-            self.clear_video().await;
-            return self.playback_error(index).await;
+            return;
         };
         let mut next = if previous.state == VideoState::Paused && previous.index == selected {
             if previous.clip.is_some() && self.bot.control_clip(ClipControl::Resume).await.is_err()
             {
                 self.clear_video().await;
-                return self.playback_error(index).await;
+                return self.playback_error(index, wire::PLAYBACK_FAILED).await;
             }
             previous
         } else {
@@ -1247,7 +1279,7 @@ impl Session {
             };
             if video.client.is_none() {
                 let Some(bytes) = self.doc.embedded_video(&url) else {
-                    return self.playback_error(index).await;
+                    return self.playback_error(index, wire::UNSUPPORTED_VIDEO).await;
                 };
                 video.state = VideoState::Loading;
                 *self.playback.lock() = video.clone();
@@ -1256,7 +1288,7 @@ impl Session {
                     Ok(id) => video.clip = Some(id),
                     Err(_) => {
                         let _ = self.bot.control_clip(ClipControl::Stop).await;
-                        return self.playback_error(index).await;
+                        return self.playback_error(index, wire::PLAYBACK_FAILED).await;
                     }
                 }
             }
@@ -1276,7 +1308,10 @@ impl Session {
         if video.clip.is_some() && self.bot.control_clip(ClipControl::Pause).await.is_err() {
             self.clear_video().await;
             return self
-                .playback_error(video.index.and_then(|i| u64::try_from(i).ok()))
+                .playback_error(
+                    video.index.and_then(|i| u64::try_from(i).ok()),
+                    wire::PLAYBACK_FAILED,
+                )
                 .await;
         }
         video.state = VideoState::Paused;

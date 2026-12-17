@@ -106,7 +106,7 @@ fn allowed_host(url: &Url) -> Option<&str> {
     .then_some(host)
 }
 
-async fn open(id: &str, range: Option<HeaderValue>) -> Option<reqwest::Response> {
+pub(super) async fn open(id: &str, range: Option<HeaderValue>) -> Option<reqwest::Response> {
     let mut url = Url::parse(&format!(
         "https://{DRIVE_HOST}/download?id={id}&export=download&authuser=0&confirm=t"
     ))
