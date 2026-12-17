@@ -37,7 +37,7 @@ use super::framing::{
 };
 use super::transport::{
     FrameKind, PulseDisconnect, PulseDriverChannels, PulseFrame, PulseInbound, PulseReliability,
-    PulseStatus, PulseTransportConfig,
+    PulseStatus, PulseTransportConfig, UplinkReport, UplinkSnapshot,
 };
 
 /// How often the outbound pump wakes to re-check the stop flag when no frames are flowing, so a
@@ -58,7 +58,9 @@ const INCOMING_DATAGRAM_QUEUE: f64 = 1024.0;
 /// so the client reconnects. A server that keeps the connection alive but stops reading the stream
 /// never lets QUIC's idle timeout end it, and what is written meanwhile would pile up without end.
 /// Well above the bursts a working session queues (a hitch here, a scene registering many files at
-/// once), and minutes of the few reliable frames a second that a stalled session keeps sending.
+/// once). Chrome first takes about 1.3 MB of writes off this queue into its own buffer, so a
+/// stalled session reaches the cap only after that and these, many minutes of the few small
+/// reliable frames a second it keeps sending.
 const MAX_QUEUED_RELIABLE: f64 = 1024.0;
 
 thread_local! {
@@ -103,8 +105,7 @@ async fn run(config: PulseTransportConfig, channels: PulseDriverChannels, stop: 
         outbound,
         inbound,
         status,
-        // No acknowledgements to gate on: the report stays empty.
-        uplink: _,
+        uplink,
     } = channels;
 
     let _ = status.try_send(PulseStatus::Connecting);
@@ -200,7 +201,14 @@ async fn run(config: PulseTransportConfig, channels: PulseDriverChannels, stop: 
     ));
 
     // This task becomes the outbound pump.
-    pump_outbound(outbound, stream_writer, datagram_writer, stop, transport).await;
+    pump_outbound(
+        outbound,
+        Writers::new(stream_writer, datagram_writer),
+        uplink,
+        stop,
+        transport,
+    )
+    .await;
 }
 
 /// Build the `WebTransport`, pinning the server cert by SHA-256 when a hash is supplied (dev
@@ -245,16 +253,11 @@ enum Wake {
 /// closed it first, that close stands.
 async fn pump_outbound(
     mut outbound: mpsc::Receiver<PulseFrame>,
-    stream_writer: WritableStreamDefaultWriter,
-    datagram_writer: WritableStreamDefaultWriter,
+    mut writers: Writers,
+    uplink: UplinkReport,
     stop: Arc<AtomicBool>,
     transport: Rc<WebTransport>,
 ) {
-    let mut writers = Writers {
-        stream: stream_writer,
-        datagram: datagram_writer,
-        sequences: DatagramSequences::default(),
-    };
     // The newest input, waiting for the datagram writer to be empty.
     let mut waiting: Option<PulseFrame> = None;
 
@@ -307,7 +310,7 @@ async fn pump_outbound(
                 }
             }
         }
-        if queued_past_cap(&writers.stream) {
+        if writers.queued_reliable() > MAX_QUEUED_RELIABLE {
             warn!(
                 "pulse: over {MAX_QUEUED_RELIABLE} reliable messages queued behind the network; \
                  reconnecting"
@@ -317,6 +320,13 @@ async fn pump_outbound(
         }
 
         writers.flush_input(&mut waiting);
+        if let Ok(mut report) = uplink.lock() {
+            *report = Some(UplinkSnapshot {
+                unacknowledged_reliable: writers.queued_reliable() as usize,
+                held_input: waiting.is_some(),
+                ..UplinkSnapshot::default()
+            });
+        }
     }
 
     teardown_graceful(&stop, &transport);
@@ -334,9 +344,47 @@ struct Writers {
     stream: WritableStreamDefaultWriter,
     datagram: WritableStreamDefaultWriter,
     sequences: DatagramSequences,
+    /// Each writer's `desiredSize` with nothing queued, read before the first write: the queue's
+    /// length is how far below it the size is.
+    stream_empty: f64,
+    datagram_empty: f64,
 }
 
 impl Writers {
+    /// Takes the writers before anything is written to them. Chrome counts each queue in writes,
+    /// with room for one, so both start at 1; another browser's sizes are read here instead of
+    /// assumed, and reported if they differ, since the reliable cap counts writes.
+    fn new(stream: WritableStreamDefaultWriter, datagram: WritableStreamDefaultWriter) -> Self {
+        let empty = |writer: &WritableStreamDefaultWriter| writer.desired_size().ok().flatten();
+        let (stream_empty, datagram_empty) = (empty(&stream), empty(&datagram));
+        if stream_empty != Some(1.0) || datagram_empty != Some(1.0) {
+            warn!(
+                "pulse: webtransport writers start at desiredSize {stream_empty:?} (stream) and \
+                 {datagram_empty:?} (datagrams), not 1"
+            );
+        }
+        Self {
+            stream,
+            datagram,
+            sequences: DatagramSequences::default(),
+            stream_empty: stream_empty.unwrap_or(1.0),
+            datagram_empty: datagram_empty.unwrap_or(1.0),
+        }
+    }
+
+    /// How many reliable writes are queued behind the network.
+    fn queued_reliable(&self) -> f64 {
+        match self.stream.desired_size() {
+            Ok(Some(size)) => (self.stream_empty - size).max(0.0),
+            _ => 0.0,
+        }
+    }
+
+    /// Whether the datagram writer holds nothing, so a write goes out without queueing.
+    fn datagram_empty(&self) -> bool {
+        matches!(self.datagram.desired_size(), Ok(Some(size)) if size >= self.datagram_empty)
+    }
+
     /// Writes `frame` to the writer its reliability names, without waiting for it.
     fn write(&mut self, frame: &PulseFrame) {
         let (channel, seq) = match frame.reliability {
@@ -359,10 +407,10 @@ impl Writers {
         );
     }
 
-    /// Writes the `waiting` input if the datagram writer has room; false, leaving it waiting, if
+    /// Writes the `waiting` input if the datagram writer is empty; false, leaving it waiting, if
     /// not.
     fn flush_input(&mut self, waiting: &mut Option<PulseFrame>) -> bool {
-        if !has_room(&self.datagram) {
+        if !self.datagram_empty() {
             return false;
         }
         if let Some(input) = waiting.take() {
@@ -370,18 +418,6 @@ impl Writers {
         }
         true
     }
-}
-
-/// Whether `writer` can take a write without queueing it: at the default high-water mark of one,
-/// that it holds none.
-fn has_room(writer: &WritableStreamDefaultWriter) -> bool {
-    matches!(writer.desired_size(), Ok(Some(size)) if size > 0.0)
-}
-
-/// Whether more than [`MAX_QUEUED_RELIABLE`] writes are queued on the reliable stream. Its
-/// high-water mark is one write, so `desiredSize` is one less the writes queued.
-fn queued_past_cap(writer: &WritableStreamDefaultWriter) -> bool {
-    matches!(writer.desired_size(), Ok(Some(size)) if 1.0 - size > MAX_QUEUED_RELIABLE)
 }
 
 /// Close the session when the reliable stream fails. The pump never waits on a write, so this is

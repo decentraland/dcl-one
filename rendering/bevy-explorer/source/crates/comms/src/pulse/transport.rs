@@ -217,13 +217,15 @@ pub struct PulseTransportConfig {
     pub cert_hash: Option<Vec<u8>>,
 }
 
-/// What the native driver's uplink gate holds back, as of its last pass, for the debug panel and
-/// the Pulse state reply.
+/// What the driver holds back, as of its last pass, for the debug panel and the Pulse state reply.
+/// The native driver fills every field from its uplink gate. The web driver has no
+/// acknowledgements to gate on and fills only `unacknowledged_reliable` and `held_input`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UplinkSnapshot {
     /// Reliable traffic has gone unacknowledged long enough that inputs are held.
     pub stalled: bool,
-    /// Reliable messages unacknowledged; teleports and emotes wait at 8.
+    /// Reliable messages unacknowledged; teleports and emotes wait at 8. On the web: reliable
+    /// writes queued behind the network, which close the session past its cap.
     pub unacknowledged_reliable: usize,
     pub held_teleport: bool,
     pub held_emote: bool,
@@ -244,7 +246,7 @@ pub struct UplinkSnapshot {
     pub longest_input_hold: Duration,
 }
 
-/// The driver's latest [`UplinkSnapshot`]; `None` from a driver without a gate (WebTransport).
+/// The driver's latest [`UplinkSnapshot`]; `None` until it reports.
 pub type UplinkReport = Arc<Mutex<Option<UplinkSnapshot>>>;
 
 /// Protocol-layer end of the boundary (held by the Bevy plugin). `Send + Sync`, so it lives in a
