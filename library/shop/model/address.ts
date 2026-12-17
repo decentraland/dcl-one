@@ -22,3 +22,15 @@ export function sameAddress(a: string | null | undefined, b: string | null | und
 export function shortAddress(address: string): string {
   return address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
 }
+
+/**
+ * What an account is called: the name of its profile, or its short address without one. Only a claimed NAME is unique, so any
+ * other carries the end of its address ("Ada#b0b1"). Characters that draw nothing are left out of a name, and one made
+ * only of them, or written as an address, counts as none.
+ */
+export function accountLabel(address: string, profile: { name?: string | null; claimed?: boolean | null } | null | undefined): string {
+  const name = (profile?.name ?? "").replace(/[\p{Cf}\p{Cc}]/gu, "").trim();
+  if (profile?.claimed && name) return name;
+  const own = name.replace(/#[0-9a-f]{4}$/i, "").trim();
+  return !own || /^0x/i.test(own) ? shortAddress(address) : `${own}#${address.slice(-4)}`;
+}

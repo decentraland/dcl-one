@@ -2,18 +2,18 @@ import { useEffect, useState } from "react";
 
 import { ShopUserCell } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
-import { shortAddress } from "@shop/model/address";
+import { accountLabel, shortAddress } from "@shop/model/address";
 import { accountHref, ActivityLink } from "../detail/components/ItemActivity";
 
 /**
- * An account by the name of its profile, or by its short address without one. The whole address is its title. A name is kept
- * apart from the text around it (`bdi`): its direction changes nobody else's.
+ * An account by what it is called (`accountLabel`): its profile's name, or its short address. The whole address is its title.
+ * A name is kept apart from the text around it (`bdi`): its direction changes nobody else's.
  */
 export function AccountName({ address }: { address: string }) {
   const { profile } = useCreatorProfile(address);
   return (
     <bdi dir="auto" title={address}>
-      {profile?.name.trim() || shortAddress(address)}
+      {accountLabel(address, profile)}
     </bdi>
   );
 }
