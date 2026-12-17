@@ -1,10 +1,12 @@
 // The one command that runs the suite:
 //
-//   node scripts/e2e.ts [--inworld | --visual] [--filter <name pattern>] [--record] [-- <node --test args>]
+//   node scripts/e2e.ts [--inworld | --visual | --showcase] [--filter <name pattern>] [--record] [-- <node --test args>]
 //
 // Every spec file runs in this one process (`--test-isolation=none`), one at a time, so the
 // client boots once. The spec reporter goes to stdout and a JUnit report to
 // report/junit-<groups>.xml (`junit-inworld.xml`, `junit-visual.xml`, `junit-inworld-visual.xml`).
+// Without a group it runs InWorld and Visual; the synthetic input showcase (`--showcase`) runs only
+// when named.
 import { spawn } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
@@ -25,7 +27,7 @@ export function parseArgs(argv: string[]): Options {
     if (arg === '--') {
       options.extra = argv.slice(i + 1)
       break
-    } else if (arg === '--inworld' || arg === '--visual') options.groups.push(arg.slice(2))
+    } else if (arg === '--inworld' || arg === '--visual' || arg === '--showcase') options.groups.push(arg.slice(2))
     else if (arg === '--record') options.record = true
     else if (arg === '--filter') {
       options.filter = argv[++i]
@@ -40,6 +42,7 @@ export function specPatterns(groups: string[]): string[] {
   const patterns: string[] = []
   if (groups.includes('inworld')) patterns.push('specs/*.test.ts')
   if (groups.includes('visual')) patterns.push('specs/visual/*.test.ts')
+  if (groups.includes('showcase')) patterns.push('specs/showcase/*.test.ts')
   return patterns
 }
 
