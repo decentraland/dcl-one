@@ -2425,10 +2425,11 @@ async fn terms_retries_wake_on_failure_and_take_over_the_legacy_lease() {
     })
     .await
     .unwrap();
-    assert_eq!(
-        dispatch(&node.state, || false).await.unwrap(),
-        ACTIVE_INTERVAL
-    );
+    assert!(dispatch(&node.state, || false).await.unwrap() <= ACTIVE_INTERVAL);
+    sqlx::query("UPDATE builder.terms_acceptances SET next_attempt_at = timezone('UTC', now()) + interval '5 seconds' WHERE collection_id = $1")
+        .bind(id).execute(&pool).await.unwrap();
+    let delay = dispatch(&node.state, || false).await.unwrap();
+    assert!((Duration::from_secs(1)..=Duration::from_secs(5)).contains(&delay));
     assert_eq!(
         warehouse.received().len(),
         1,
@@ -2461,10 +2462,12 @@ async fn terms_retries_wake_on_failure_and_take_over_the_legacy_lease() {
     node.state.spawn_jobs(&jobs);
     jobs.start_notification_dispatcher();
     timeout(Duration::from_secs(10), async {
-        while jobs.delivery_reports()[0].state != JobState::Standby {
-            sleep(Duration::from_millis(20)).await;
-        }
+        // Registration itself reports standby. Keep the old lease through
+        // several poll intervals with a due acceptance before handing off.
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(jobs.delivery_reports()[0].state, JobState::Standby);
         assert_eq!(warehouse.received().len(), 1);
+        assert_eq!(pending_terms(&pool, id).await, vec![(false, 1)]);
         lease.release().await;
         while pending_terms(&pool, id).await != vec![(true, 2)] {
             sleep(Duration::from_millis(20)).await;

@@ -4,7 +4,7 @@
 //! (`WAREHOUSE_URL`, `x-token: WAREHOUSE_TOKEN`) as builder-server sends it:
 //! `{context, event, body}`. The acceptance is stored first; the forward is
 //! tried once right after, through the guarded client that follows no
-//! redirect, and then by [`forward_due`] (the leased `builder-terms-forward`
+//! redirect, and then by [`dispatch`] (the leased `builder-terms-forward`
 //! handler) at most [`MAX_ATTEMPTS`] times, doubling the wait from a minute.
 //! Only a status that refuses the body ([`BODY_REFUSED`]) ends its attempts;
 //! every other answer, and a failure on the way, is retried, so a rotated
@@ -194,7 +194,8 @@ pub async fn accept(
         settle(state.items.pool(), id, token, &body, outcome).await?;
         if retry {
             // Wake the lease holder only after the retry deadline is visible.
-            catalyst_jobs::notify(state.items.pool(), FORWARD).await;
+            let pool = state.items.pool().clone();
+            tokio::spawn(async move { catalyst_jobs::notify(&pool, FORWARD).await });
         }
     }
     Ok(())
@@ -331,31 +332,36 @@ pub(super) async fn claim_due(
     .await
 }
 
-/// Probe the partial index even when a signal was missed or an API send
-/// was interrupted. Future reservations keep the minute cadence, but a
-/// wake never overrides next_attempt_at.
-pub(crate) async fn dispatch(
-    state: &State,
-    cancelled: impl Fn() -> bool,
-) -> anyhow::Result<Duration> {
-    let due = sqlx::query_scalar::<_, bool>(
-        "SELECT next_attempt_at <= timezone('UTC', now())
+/// Read the earliest retry using the same database clock as the claim.
+async fn next_delay(state: &State) -> sqlx::Result<Option<Duration>> {
+    let seconds = sqlx::query_scalar::<_, i64>(
+        "SELECT ceil(extract(epoch FROM next_attempt_at - timezone('UTC', now())))::bigint
          FROM builder.terms_acceptances WHERE forwarded_at IS NULL AND attempts < 6
          ORDER BY next_attempt_at LIMIT 1",
     )
     .fetch_optional(state.items.pool())
     .await?;
-    match due {
-        None => Ok(IDLE_INTERVAL),
-        Some(false) => Ok(ACTIVE_INTERVAL),
-        Some(true) => {
-            forward_until(state, cancelled).await?;
-            Ok(ACTIVE_INTERVAL)
-        }
-    }
+    Ok(seconds.map(|s| Duration::from_secs(s.max(0) as u64)))
 }
 
-pub async fn forward_due(state: &State) -> anyhow::Result<u64> {
+/// A wake never overrides the row deadline. Recheck after a pass so a
+/// backlog can drain promptly even when the pass reached its row limit.
+pub(crate) async fn dispatch(
+    state: &State,
+    cancelled: impl Fn() -> bool,
+) -> anyhow::Result<Duration> {
+    let mut delay = next_delay(state).await?;
+    if delay == Some(Duration::ZERO) {
+        forward_until(state, cancelled).await?;
+        delay = next_delay(state).await?;
+    }
+    Ok(delay.map_or(IDLE_INTERVAL, |d| {
+        d.clamp(Duration::from_secs(1), ACTIVE_INTERVAL)
+    }))
+}
+
+#[cfg(test)]
+pub(crate) async fn forward_due(state: &State) -> anyhow::Result<u64> {
     forward_until(state, || false).await
 }
 
