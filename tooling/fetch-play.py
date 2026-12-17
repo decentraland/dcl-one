@@ -41,6 +41,7 @@ UPLOAD_STEP = 'Upload the complete web app'
 MAX_BYTES = 2 * 1024**3
 MAIN_PAGES = 10
 MAX_REJECTED = 5
+REUSE_FINAL_WINDOW = 20  # Seconds of frequent polls before the smoke reuse deadline.
 MAX_INCOMPATIBLE = 50  # Bound shallow fetches even when the caller has no polling deadline.
 
 
@@ -399,6 +400,7 @@ def fetch(wait=0, production=False, receipt=None):
     match_inputs = production or engine_changed(pr, base_inputs, expected)
     # Only the PR's own runs build its engine change; an unreadable base makes engine_changed() a guess.
     own_only = match_inputs and base_inputs is not None
+    requested_wait = wait
     if not match_inputs:
         cap = os.environ.get('FOUNDATION_PLAY_REUSE_WAIT_SECONDS', '').strip()
         if cap:
@@ -412,6 +414,9 @@ def fetch(wait=0, production=False, receipt=None):
                 wait = min(wait, seconds)
     deadline = time.monotonic() + wait
     read_deadline = deadline if wait > 0 else None
+    # Only a capped reuse wait can leave room for a late producer lookup.
+    # Share one absolute limit across all jobs and artifacts, including retries.
+    lookup_deadline = deadline + min(15, requested_wait - wait) if wait > 0 else None
     # Only a non-engine PR takes main builds of other inputs; inputs_at() fetched its base.
     based = commit_time(pr['base']) if pr and pr.get('base') and not match_inputs else None
     poll_delay = min(60, max(2, wait // 4))
@@ -427,6 +432,12 @@ def fetch(wait=0, production=False, receipt=None):
     while True:
         seen, pending, paused, expired = pending, set(), False, False
         try:
+            if candidates is None:
+                # Sleeping can reach or overshoot the deadline. Keep the last pending
+                # IDs for diagnostics without starting another reuse poll.
+                if not match_inputs and time.monotonic() >= deadline:
+                    raise TimeoutError
+                candidates = poll_runs(seen, read_deadline)
             for run in candidates:
                 # GitHub reuses the run ID on rerun; only this attempt was checked.
                 attempt = (run['id'], run['run_attempt'])
@@ -466,9 +477,18 @@ def fetch(wait=0, production=False, receipt=None):
                 # that touches no engine input) against the commit that built it.
                 producer = None if keys[revision] == expected else revision
                 try:
+                    record_deadline = read_deadline
+                    if not match_inputs and candidates is not history:
+                        now = time.monotonic()
+                        if now >= deadline:
+                            raise TimeoutError
+                        # A poll in the final window can still need both the jobs
+                        # and artifacts endpoints. Never extend run discovery.
+                        if deadline - now <= REUSE_FINAL_WINDOW:
+                            record_deadline = lookup_deadline
                     if run['status'] != 'completed':
                         if not production or receipt is not None:
-                            result = download_run(run, pr, production, receipt, read_deadline, producer=producer)
+                            result = download_run(run, pr, production, receipt, record_deadline, producer=producer)
                             if result:
                                 print(f'Preparation import: web artifact uploaded in Bevy run {run["id"]}; '
                                       'remaining CI jobs are still running.', flush=True)
@@ -482,7 +502,7 @@ def fetch(wait=0, production=False, receipt=None):
                         continue
                     checked.add(attempt)
                     if run['conclusion'] == 'success':
-                        result = download_run(run, pr, production, receipt, read_deadline, producer=producer)
+                        result = download_run(run, pr, production, receipt, record_deadline, producer=producer)
                         if result:
                             return result
                         if run['id'] == newest:
@@ -549,14 +569,19 @@ def fetch(wait=0, production=False, receipt=None):
         print(f'Waiting for a successful {gate} {wanted} '
               f'({"matching run in progress" if pending else "no matching uploaded producer"})', flush=True)
         remaining = max(0, deadline - time.monotonic())
-        # Poll at the start of the final 20 seconds, then every five seconds
-        # within that window. A read started at the deadline always times out.
+        # Back off normally until the last five minutes of reuse. Check once
+        # a minute then, and every five seconds in the final 20 seconds.
         delay = min(poll_delay, remaining)
         if not match_inputs:
-            delay = min(delay, remaining - 20 if remaining > 20 else 5)
+            if remaining > 300:
+                delay = min(delay, remaining - 300)
+            elif remaining > REUSE_FINAL_WINDOW:
+                delay = min(delay, 60, remaining - REUSE_FINAL_WINDOW)
+            else:
+                delay = min(delay, 5)
         time.sleep(delay)
-        poll_delay = min(poll_delay * 2, 120 if match_inputs else 60)
-        candidates = poll_runs(pending, read_deadline)
+        poll_delay = min(poll_delay * 2, 120)
+        candidates = None
 
 
 def main(argv=None):

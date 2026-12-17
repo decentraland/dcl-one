@@ -1751,8 +1751,11 @@ class PlayImportTests(unittest.TestCase):
 
     def test_smoke_reuse_polls_for_late_uploads_before_the_deadline(self):
         pending = run(status='in_progress', conclusion=None)
-        for uploaded in (815, 965, 1175, 1181, 1194, None):
+        for wait, uploaded, expected in ((5400, 815, 900), (5400, 965, 1020), (5400, 1175, 1180),
+                                         (5400, 1181, 1185), (5400, 1194, 1195), (5400, None, 1200),
+                                         (20, 14, 15), (12, 7, 8), (5, None, 5)):
             now = 0
+            polls = []
 
             def sleep(seconds):
                 nonlocal now
@@ -1760,25 +1763,78 @@ class PlayImportTests(unittest.TestCase):
                 now += seconds
 
             def poll(ids, deadline):
-                if now >= deadline:
-                    raise TimeoutError
+                self.assertEqual(deadline, min(wait, 1200))
+                self.assertLess(now, deadline)
+                polls.append(now)
                 yield pending
 
-            def download(*args, **kwargs):
+            def download(run, pr, production, receipt, deadline, **kwargs):
+                self.assertLessEqual(deadline, wait)
                 return self.build if uploaded is not None and now >= uploaded else None
 
-            with self.subTest(uploaded=uploaded), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS='1200'), \
+            with self.subTest(wait=wait, uploaded=uploaded), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS='1200'), \
                     patch.object(play.time, 'monotonic', side_effect=lambda: now), \
                     patch.object(play.time, 'sleep', side_effect=sleep), \
                     patch.object(play, 'poll_runs', side_effect=poll):
-                result, _ = self.non_engine_pr([pending], download, wait=5400)
+                result, _ = self.non_engine_pr([pending], download, wait=wait)
+                self.assertEqual(now, expected)
                 if uploaded is None:
                     self.assertIsInstance(result, RuntimeError)
-                    self.assertEqual(now, 1200)
+                    if wait == 5400:
+                        self.assertEqual(len(polls), 16)
                 else:
                     self.assertEqual(result, self.build)
-                    self.assertLess(now, 1200)
-                    self.assertLessEqual(now - uploaded, 5 if uploaded > 1180 else 60)
+
+    def test_late_reuse_lookup_has_bounded_grace_without_extending_polling(self):
+        pending = run(status='in_progress', conclusion=None)
+        for wait, limit in ((5400, 1215), (1203, 1203), (1200, 1200)):
+            now = 0
+
+            def sleep(seconds):
+                nonlocal now
+                now += seconds
+
+            def download(run, pr, production, receipt, deadline, **kwargs):
+                nonlocal now
+                if now < 1195:
+                    return None
+                self.assertEqual(deadline, limit)
+                now += 7  # Job and artifact metadata arrive after the last poll.
+                if now >= deadline:
+                    raise TimeoutError
+                return self.build
+
+            with self.subTest(wait=wait), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS='1200'), \
+                    patch.object(play.time, 'monotonic', side_effect=lambda: now), \
+                    patch.object(play.time, 'sleep', side_effect=sleep), \
+                    patch.object(play, 'poll_runs', return_value=[pending]):
+                result, _ = self.non_engine_pr([pending], download, wait=wait)
+                if wait == 1200:
+                    self.assertIsInstance(result, RuntimeError)
+                else:
+                    self.assertEqual(result, self.build)
+
+    def test_engine_change_keeps_the_two_minute_backoff_through_the_final_window(self):
+        pr = {'number': 7, 'head': SHA, 'base': 'b' * 40, 'merge': 'c' * 40}
+        pending = run(event='pull_request', pull_requests=[{'number': 7}], status='in_progress', conclusion=None)
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        with patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS='20'), \
+                patch.object(play, 'current_pr', return_value=pr), \
+                patch.object(contract, 'inputs', return_value='ours'), \
+                patch.object(play, 'inputs_at', side_effect=lambda rev: 'base' if rev == pr['base'] else 'ours'), \
+                patch.object(play, 'workflow_runs', return_value=[pending]), \
+                patch.object(play, 'poll_runs', return_value=[pending]), \
+                patch.object(play.time, 'monotonic', side_effect=lambda: now), \
+                patch.object(play.time, 'sleep', side_effect=sleep) as pause, \
+                patch.object(play, 'download_run', side_effect=[None, None, None, self.build]) as download:
+            self.assertEqual(play.fetch(wait=310), self.build)
+        self.assertEqual([call.args[0] for call in pause.call_args_list], [60, 120, 120])
+        self.assertEqual(download.call_args.args[4], 310)
 
     def test_smoke_reuse_fingerprints_checkout_and_base_only_once(self):
         pr = {'number': 7, 'head': SHA, 'base': 'b' * 40, 'merge': 'c' * 40}
