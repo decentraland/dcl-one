@@ -62,6 +62,13 @@ fn asks_to_seek(previous: Option<&AudioEmitter>, next: &AudioEmitter) -> bool {
         })
 }
 
+/// Whether a write of `emitter` replaces the play of its clip rather than keeping it: a changed
+/// write that asks to play from `seek_time` restarts a play that is running. A play still waiting
+/// for its clip to load is kept, and starts from where it was asked, so it never plays twice.
+pub(crate) fn replaces_play(emitter: &AudioEmitter, changed: bool, running: bool) -> bool {
+    changed && emitter.seek && running
+}
+
 fn same_playback(a: &AudioEmitter, b: &AudioEmitter) -> bool {
     a.playing == b.playing
         && a.playback_speed == b.playback_speed
@@ -152,13 +159,28 @@ fn map_scene_audio_sources(
 mod tests {
     use common::structs::AudioEmitter;
 
-    use super::asks_to_seek;
+    use super::{asks_to_seek, replaces_play};
 
     fn sent(seek_time: Option<f32>) -> AudioEmitter {
         AudioEmitter {
             seek_time,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_seek_write_replaces_only_a_running_play() {
+        let seek = AudioEmitter {
+            seek: true,
+            ..sent(Some(0.0))
+        };
+        assert!(replaces_play(&seek, true, true), "running play and a seek");
+        assert!(
+            !replaces_play(&seek, true, false),
+            "a play waiting for its clip is kept and retried"
+        );
+        assert!(!replaces_play(&sent(Some(0.0)), true, true), "no seek");
+        assert!(!replaces_play(&seek, false, true), "an unchanged write");
     }
 
     #[test]

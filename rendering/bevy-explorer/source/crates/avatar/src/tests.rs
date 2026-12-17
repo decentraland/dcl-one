@@ -3039,19 +3039,32 @@ fn a_prop_shows_on_the_frame_its_clip_starts() {
 
 /// The sound emitters under `body`: each one's sound, and the time it asks the sound to play from
 /// (`seek_time` when it `seek`s).
-fn sound_emitters(
-    world: &mut World,
-    body: Entity,
-) -> Vec<(Handle<bevy_kira_audio::AudioSource>, Option<f32>)> {
+fn sound_emitters(world: &mut World, body: Entity) -> Vec<SoundWrite> {
     world
-        .query::<(&common::structs::AudioEmitter, &ChildOf)>()
+        .query::<(Ref<common::structs::AudioEmitter>, &ChildOf)>()
         .iter(world)
         .filter(|(_, parent)| parent.parent() == body)
-        .map(|(emitter, _)| {
-            let seek = emitter.seek_time.filter(|_| emitter.seek);
-            (emitter.handle.clone(), seek)
+        .map(|(emitter, _)| SoundWrite {
+            sound: emitter.handle.clone(),
+            seek: emitter.seek_time.filter(|_| emitter.seek),
+            written: emitter.last_changed(),
         })
         .collect()
+}
+
+/// An avatar sound emitter as `sound_emitters` reads it: its clip, the time it asks to play from
+/// when it asks for a seek, and the tick of its last write.
+#[derive(Debug)]
+struct SoundWrite {
+    sound: Handle<bevy_kira_audio::AudioSource>,
+    seek: Option<f32>,
+    written: bevy::ecs::component::Tick,
+}
+
+impl SoundWrite {
+    fn asks(&self) -> (Handle<bevy_kira_audio::AudioSource>, Option<f32>) {
+        (self.sound.clone(), self.seek)
+    }
 }
 
 /// an emote's sound fired again while the last firing may still be playing (a looping emote's next
@@ -3072,7 +3085,7 @@ fn a_sound_fired_again_plays_from_the_top() {
     let first = sound_emitters(app.world_mut(), body);
     assert_eq!(first.len(), 1, "the sound plays");
     assert_eq!(
-        first[0],
+        first[0].asks(),
         (sound.clone(), None),
         "a first firing starts the sound"
     );
@@ -3082,7 +3095,7 @@ fn a_sound_fired_again_plays_from_the_top() {
     let again = sound_emitters(app.world_mut(), body);
     assert_eq!(again.len(), 1, "the same emitter plays it again");
     assert_eq!(
-        again[0],
+        again[0].asks(),
         (sound, Some(0.0)),
         "fired again, the sound restarts from the top"
     );
@@ -3124,17 +3137,11 @@ fn a_looping_emote_restarts_its_sound_every_loop() {
     let mut last_write = None;
     for _ in 0..12 {
         app.update();
-        let world = app.world_mut();
-        let mut emitters = world.query::<(Ref<common::structs::AudioEmitter>, &ChildOf)>();
-        for (emitter, parent) in emitters.iter(world) {
-            if parent.parent() != body || last_write == Some(emitter.last_changed()) {
-                continue;
+        for write in sound_emitters(app.world_mut(), body) {
+            if last_write != Some(write.written) {
+                last_write = Some(write.written);
+                fired.push(write.asks());
             }
-            last_write = Some(emitter.last_changed());
-            fired.push((
-                emitter.handle.clone(),
-                emitter.seek_time.filter(|_| emitter.seek),
-            ));
         }
     }
     assert!(

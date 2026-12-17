@@ -11,6 +11,8 @@ use common::{
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
 
+use crate::audio_source::replaces_play;
+
 pub struct AudioSourcePluginImpl;
 
 impl Plugin for AudioSourcePluginImpl {
@@ -79,12 +81,14 @@ fn manage_audio_sources(
             continue;
         }
 
-        // a write that asks to play from `seek_time` replaces the play rather than seeking it: a
-        // seek that reaches a play in its last audio block is dropped, as the play ends there
-        let restart = emitter.is_changed() && emitter.seek;
         let existing = match prev_instances.remove(&ent) {
             Some((id, h_instance)) => {
-                if id == emitter.handle.id() && !restart {
+                // a seek replaces the play rather than seeking it: a seek that reaches a play in its
+                // last audio block is dropped, as the play ends there
+                let running = instance_assets.contains(h_instance.id());
+                if id == emitter.handle.id()
+                    && !replaces_play(&emitter, emitter.is_changed(), running)
+                {
                     let Some(instance) = instance_assets.get_mut(h_instance.id()) else {
                         commands.entity(ent).try_insert(RetryEmitter);
                         instances.insert(ent, (id, h_instance));
