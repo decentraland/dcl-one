@@ -17285,11 +17285,11 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "4f877209590cb94bbd583320b193d71a2df5ef3b7d18046f8e8391df7b0d30b3"
+      "sha256": "c8d75eb9e3c116923e42505f52cdc0963d47dab745ee982ffa29c9b4a18117aa"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
-      "sha256": "fe7451a43c0b361033a28d89e9ae913694ef2fe4ab69a2c8fe2e9e30b5758835"
+      "sha256": "ef6883163f81a93a98eb79a68ed9b5d726374a5ae51890604f79b35b604ad93d"
     },
     {
       "path": "library/ui/apps/hud/design/Submenu.tsx",
