@@ -1898,10 +1898,7 @@ pub(super) fn spawn_prune(
         .with_error_backoff(Duration::from_secs(60));
     jobs.register_expiry_with_delay("account-listings-missing", schedule.clone(), move |_ctx| {
         let pool = pool.clone();
-        async move {
-            let (_, more) = missing_batch(&pool).await?;
-            Ok(crate::jobs::expiry_batch_delay(more, MISSING_INTERVAL))
-        }
+        async move { scheduled_missing(&pool).await }
     });
     let pool = state.pool.clone();
     jobs.register_expiry_with_delay(
@@ -1909,20 +1906,39 @@ pub(super) fn spawn_prune(
         schedule.with_jitter(Duration::from_secs(60)),
         move |_ctx| {
             let pool = pool.clone();
-            async move {
-                let capturing: bool = sqlx::query_scalar(
-                    "SELECT capturing FROM shop.account_listing_state WHERE singleton",
-                )
-                .fetch_one(&pool)
-                .await?;
-                if !capturing {
-                    return Ok(PRUNE_INTERVAL);
-                }
-                let (_, more) = prune_batch(&pool, Utc::now().naive_utc() - PRUNE_MARGIN).await?;
-                Ok(crate::jobs::expiry_batch_delay(more, PRUNE_INTERVAL))
-            }
+            async move { scheduled_prune(&pool).await }
         },
     );
+}
+
+// A concurrent catalogue writer can force the commit phase to retry
+// identity ordering. Yield to the writer, then repeat the rolled-back
+// batch without charging the dispatcher an operational failure.
+fn listing_batch_delay(batch: sqlx::Result<(i32, bool)>, idle: Duration) -> Result<Duration> {
+    let more = match batch {
+        Ok((_, more)) => more,
+        Err(err) if sql_code(&err).as_deref() == Some("40001") => true,
+        Err(err) => return Err(err.into()),
+    };
+    Ok(crate::jobs::expiry_batch_delay(more, idle))
+}
+
+async fn scheduled_missing(pool: &PgPool) -> Result<Duration> {
+    listing_batch_delay(missing_batch(pool).await, MISSING_INTERVAL)
+}
+
+async fn scheduled_prune(pool: &PgPool) -> Result<Duration> {
+    let capturing: bool =
+        sqlx::query_scalar("SELECT capturing FROM shop.account_listing_state WHERE singleton")
+            .fetch_one(pool)
+            .await?;
+    if !capturing {
+        return Ok(PRUNE_INTERVAL);
+    }
+    listing_batch_delay(
+        prune_batch(pool, Utc::now().naive_utc() - PRUNE_MARGIN).await,
+        PRUNE_INTERVAL,
+    )
 }
 
 /// Raise the watermark to `before` and drop the rows and offers expired by

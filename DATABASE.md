@@ -596,10 +596,13 @@ locks its candidates. Locked rows wait for a later pass. A persistent
 backlog or repeated failure extends retention.
 
 The scheduled client event, profile image, retired World scene and both
-account listing handlers return after one batch. They resume after 10 ms
-when a batch fills or the listing function reports more work. Errors and
-timeouts retry after five seconds, doubling to a minute. Effective throughput
-depends on database capacity. Normal intervals apply after draining.
+account listing handlers return after one batch. The profile and scene
+handlers resume after 10 ms when a batch fills. The listing handlers use
+the same delay for more work or an identity-ordering conflict (SQLSTATE
+`40001`), which rolls back the batch and leaves it available to retry.
+Full client event batches use 18 seconds to pace writes to the primary.
+Other errors and timeouts retry after five seconds, doubling to a minute.
+Normal intervals apply after draining.
 
 | Handler | Input and cutoff | Maximum per pass |
 | --- | --- | --- |
@@ -6528,8 +6531,12 @@ node's. Nothing references an event and an event references nothing: no FK.
 Deletion is the `client-events-purge` expiry handler only: hourly, leased, it deletes rows
 whose `created_at` is older than `CLIENT_EVENTS_RETENTION_DAYS` (default 30)
 in batches of 5,000 keys through `client_events_created_idx (created_at,
-key)`. Each full batch schedules another pass after 10 ms. A shorter batch
-restores the hourly check. The badge processor's cursor stays above the purge horizon
+key)`. A full batch waits 18 seconds before the next pass. This spreads
+the previous budget of 200 batches over the hour to limit write-ahead log
+traffic and replica lag. With continuous ownership the ceiling is one
+million rows per hour. Actual throughput depends on database latency and
+new lease holders can start a fresh pass. A shorter batch restores the
+hourly check. The badge processor's cursor stays above the purge horizon
 while it runs: it passes rows seconds after their insert, so the purge only
 reaches rows a stopped processor never read (their badges are then not
 counted, which is the accepted cost of the retention).

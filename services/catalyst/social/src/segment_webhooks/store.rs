@@ -115,11 +115,12 @@ mod tests {
         .await
         .unwrap();
         assert!(insert_client_event(&pool, &row("current")).await.unwrap());
-        assert_eq!(
-            purge(&pool, cutoff).await.unwrap(),
-            PURGE_BATCH.unsigned_abs()
-        );
-        assert_eq!(purge(&pool, cutoff).await.unwrap(), 1);
+        let first = purge(&pool, cutoff).await.unwrap();
+        assert_eq!(first, PURGE_BATCH.unsigned_abs());
+        assert_eq!(super::super::purge_delay(first), Duration::from_secs(18));
+        let last = purge(&pool, cutoff).await.unwrap();
+        assert_eq!(last, 1);
+        assert_eq!(super::super::purge_delay(last), Duration::from_secs(3600));
         assert_eq!(purge(&pool, cutoff).await.unwrap(), 0);
         assert!(!insert_client_event(&pool, &row("current")).await.unwrap());
     }

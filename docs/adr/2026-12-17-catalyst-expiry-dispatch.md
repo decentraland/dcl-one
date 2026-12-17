@@ -20,16 +20,21 @@ The serving process registers the following handlers with its existing
 | `client-events-purge` | 1 hour | Enforce client event retention |
 
 The index process starts its own `expiry-dispatch`. Its minute
-`account-listings-missing` pass handles missing entries even with capture
-off. Its ten-minute `account-listings-prune` pass drops expired listings
+`account-listings-missing` pass checks for unreferenced missing entries.
+The database function skips work when capture is off. Its ten-minute `account-listings-prune` pass drops expired listings
 and offers while capture is active. The CLI still performs both operations.
 An unreferenced missing entry can keep the reader on its wider path until
 the next successful minute pass.
 
 The listing, client event, profile image and retired scene handlers return
-after one batch. A full batch or an explicit indication of remaining work
-schedules another pass after 10 ms. A failed pass retries after five seconds
-with exponential backoff capped at one minute. These limits keep large
+after one batch. Full profile image and retired scene batches resume after
+10 ms. Listing batches resume after 10 ms for more work or a serialization
+conflict (`40001`). These conflicts are routine under concurrent catalogue
+writes and roll back the whole batch. Client events wait 18 seconds after
+each full 5,000-row batch to spread the previous 200-batch hourly budget
+across the hour and limit pressure on replicas. This is pacing per leader.
+Lease handoff can start a fresh pass. Other failures retry after five
+seconds with exponential backoff capped at one minute. These limits keep large
 backlogs moving without requiring the entire backlog to fit one deadline.
 Single slow batches can still time out. The CLI retains its own batch cap.
 

@@ -62,12 +62,23 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
+// Space full batches over the hour to preserve the original 200-batch
+// budget without a burst of deletes and WAL after a long outage.
+fn purge_delay(deleted: u64) -> Duration {
+    let hour = Duration::from_secs(3600);
+    if deleted == store::PURGE_BATCH.unsigned_abs() {
+        hour / 200
+    } else {
+        hour
+    }
+}
+
 impl State {
     pub fn new(pool: PgPool, settings: Settings) -> Self {
         Self { pool, settings }
     }
 
-    /// Check retention hourly and drain full batches on a short delay.
+    /// Check retention hourly and pace catch-up deletes across the hour.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
         jobs.register_expiry_with_delay(
@@ -84,10 +95,7 @@ impl State {
                         tracing::info!(deleted, "client events purge pass");
                         ctx.progress(format!("deleted {deleted}"));
                     }
-                    Ok(crate::jobs::expiry_batch_delay(
-                        deleted == store::PURGE_BATCH.unsigned_abs(),
-                        Duration::from_secs(3600),
-                    ))
+                    Ok(purge_delay(deleted))
                 }
             },
         );

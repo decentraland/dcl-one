@@ -1748,6 +1748,39 @@ async fn a_build_waits_for_a_captured_writer_that_read_before_a_start_window_wri
     db.drop().await;
 }
 
+#[tokio::test]
+async fn scheduled_listing_batches_resume_after_commit_conflicts_and_idle_when_drained() {
+    let Some(db) = OwnDb::create("listing_expiry_conflict").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    // No capture yet. The scheduled prune must leave the watermark alone.
+    assert_eq!(scheduled_prune(pool).await.unwrap(), PRUNE_INTERVAL);
+    build(pool).await.unwrap();
+    exec(pool, "
+        INSERT INTO shop.account_listing_missing VALUES ('matic:0x0000000000000000000000000000000000000001:9');
+        CREATE FUNCTION shop.retry_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'identity ordering' USING ERRCODE = '40001'; END $$;
+        CREATE CONSTRAINT TRIGGER retry_expiry_prune AFTER INSERT OR UPDATE ON shop.account_listing_pruned
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.retry_expiry();
+        CREATE CONSTRAINT TRIGGER retry_expiry_missing AFTER INSERT ON shop.account_listing_commit_marker
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.retry_expiry()").await;
+    let retry = std::time::Duration::from_millis(10);
+    assert_eq!(scheduled_prune(pool).await.unwrap(), retry);
+    assert_eq!(scheduled_missing(pool).await.unwrap(), retry);
+    exec(
+        pool,
+        "DROP TRIGGER retry_expiry_prune ON shop.account_listing_pruned;
+        DROP TRIGGER retry_expiry_missing ON shop.account_listing_commit_marker",
+    )
+    .await;
+    assert_eq!(scheduled_prune(pool).await.unwrap(), PRUNE_INTERVAL);
+    assert_eq!(scheduled_missing(pool).await.unwrap(), MISSING_INTERVAL);
+    assert!(listing_batch_delay(Err(sqlx::Error::PoolClosed), MISSING_INTERVAL).is_err());
+    db.drop().await;
+}
+
 /// Prune and the missing-set sweep cut each batch at the collection bound,
 /// mark no network dirty, and drop everything over their batches: 300
 /// collections, each with a token on an expired order and an unreferenced
@@ -1777,8 +1810,10 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
     build(pool).await.unwrap();
     assert_eq!(rows(pool).await.0.len(), 300);
     let before = Utc::now().naive_utc();
-    let first = prune_batch(pool, before).await.unwrap();
-    assert_eq!(first, (256, true));
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        std::time::Duration::from_millis(10)
+    );
     assert_eq!(prune(pool, before).await.unwrap(), 44);
     assert_eq!(rows(pool).await.0.len(), 0);
 
@@ -1788,8 +1823,10 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
          SELECT 'matic:0x' || lpad(to_hex(8192 + g), 40, '0') || ':9' FROM generate_series(1, 300) g",
     )
     .await;
-    let first = missing_batch(pool).await.unwrap();
-    assert_eq!(first, (256, true));
+    assert_eq!(
+        scheduled_missing(pool).await.unwrap(),
+        std::time::Duration::from_millis(10)
+    );
     // The scheduled prune leaves missing entries to the separate handler.
     assert_eq!(prune_batch(pool, before).await.unwrap(), (0, false));
     let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.account_listing_missing")

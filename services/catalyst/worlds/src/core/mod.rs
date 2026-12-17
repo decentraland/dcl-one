@@ -61,6 +61,17 @@ pub fn spool_root(storage: &catalyst_storage::Storage) -> std::path::PathBuf {
     storage.scratch_dir().join("worlds-uploads")
 }
 
+async fn eviction_pass(pool: &PgPool, ttl: Duration) -> anyhow::Result<Duration> {
+    let evicted = store::evict_retired_scenes(pool, ttl)
+        .await
+        .map_err(|e| anyhow::anyhow!("evicting retired scenes: {e:?}"))?;
+    tracing::info!(evicted, "retired world scenes evicted");
+    Ok(crate::jobs::expiry_batch_delay(
+        evicted == store::EVICTION_BATCH.unsigned_abs(),
+        Duration::from_secs(3600),
+    ))
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -569,17 +580,7 @@ impl CoreState {
                 .with_error_backoff(std::time::Duration::from_secs(60)),
             move |_ctx| {
                 let state = state.clone();
-                async move {
-                    let evicted =
-                        store::evict_retired_scenes(&state.pool, state.settings.scene_eviction_ttl)
-                            .await
-                            .map_err(|e| anyhow::anyhow!("evicting retired scenes: {e:?}"))?;
-                    tracing::info!(evicted, "retired world scenes evicted");
-                    Ok(crate::jobs::expiry_batch_delay(
-                        evicted == store::EVICTION_BATCH.unsigned_abs(),
-                        std::time::Duration::from_secs(3600),
-                    ))
-                }
+                async move { eviction_pass(&state.pool, state.settings.scene_eviction_ttl).await }
             },
         );
         let state = self.clone();
