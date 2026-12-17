@@ -1,0 +1,471 @@
+// A token an email account gives away on Ethereum, over a chain whose owner changes only when a transaction is mined.
+import { decodeFunctionData, encodeFunctionResult, keccak256, parseAbi, parseTransaction, toFunctionSelector, type Hex } from "viem";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { landNetwork } from "@shop/land/contracts";
+import { ERC721_ABI, manaToken } from "@shop/market/lib/contracts";
+import { registerBoundSender } from "@shop/market/lib/intentProvider";
+import { RpcError } from "../lib/rpc";
+import { keptPurchase, keptTransfer } from "./persisted";
+import { EthereumPurchaseStore, SETTLED_RECENT_MS, UNCONFIRMED_AFTER_MS } from "./purchase";
+import { LOST_AFTER_MS } from "./resolve";
+import { createEthereumSender } from "./sender";
+import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { intentPurchaseKey, purchaseKey, venueOf, venueState, type EthereumPurchase } from "./venue";
+
+const NOW = 1_800_000_000_000;
+const net = landNetwork(TEST_CHAIN);
+const LAND = net.land.toLowerCase();
+const ESTATE = net.estate.toLowerCase();
+const MANA = manaToken(TEST_CHAIN).address.toLowerCase();
+const ANA = `0x${"a7".repeat(20)}`;
+const BETO = `0x${"b8".repeat(20)}`;
+const SOMEBODY = `0x${"c9".repeat(20)}`;
+const FINGERPRINT = `0x${"f0".repeat(32)}` as Hex;
+const READS = parseAbi([
+  "function balanceOf(address) view returns (uint256)",
+  "function allowance(address,address) view returns (uint256)",
+  "function ownerOf(uint256) view returns (address)",
+  "function getEstateSize(uint256) view returns (uint256)",
+  "function verifyFingerprint(uint256,bytes) view returns (bool)",
+]);
+type Transfer = Extract<EthereumPurchase, { kind: "transfer" }>;
+
+describe("a transfer on Ethereum", () => {
+  let chain: FakeChain;
+  let restore: () => void;
+  let account: string;
+  let records: ReturnType<typeof memoryRecords>;
+  let signer: ReturnType<typeof testSigner>;
+  let clock: number;
+  let owner: string;
+  let size: bigint;
+  let sameParcels: boolean;
+  let code: Map<string, string>;
+  /** What becomes of what is sent: mined at once, kept by the node, or never got there. */
+  let fate: "mined" | "kept" | "lost";
+  let status: 0 | 1;
+  let raws: Hex[];
+  let turn: ReturnType<typeof pageTurn>;
+
+  const transfer = (to: string, over: Partial<Transfer> = {}): Transfer => ({ kind: "transfer", chainId: TEST_CHAIN, contractAddress: LAND, tokenId: "7", to, item: { name: "Parcel", kind: "LAND" }, ...over });
+  /** Time passes, and the test gets its turn. */
+  const pause = async (ms: number) => {
+    clock += ms;
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  const store = (purchase: EthereumPurchase) => {
+    const provider = { request: async () => Promise.reject(new Error("plain request")) };
+    const lock = queueLock();
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, capable: () => true });
+    registerBoundSender(provider, (tx, intent, step, live) => send(account, tx, intent, step, live), () => TEST_CHAIN);
+    return new EthereumPurchaseStore(purchase, { chainId: TEST_CHAIN, account, provider: () => provider, records, lock, turn, signedIn: () => true, now: () => clock, sleep: pause });
+  };
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 400 && !done(); i++) await new Promise((r) => setTimeout(r, 0));
+    expect(done()).toBe(true);
+  };
+  const sentTo = (raw: Hex) => (decodeFunctionData({ abi: ERC721_ABI, data: parseTransaction(raw).data! }).args as readonly unknown[])[1]!.toString().toLowerCase();
+  /** Mines a raw transaction: the token goes to who it names. */
+  const mine = (raw: Hex) => {
+    const tx = parseTransaction(raw);
+    if (status === 1) owner = sentTo(raw);
+    chain.receipts.set(keccak256(raw), { status, gasUsed: 130_000n, price: 1n, block: chain.block });
+    chain.minedNonce = BigInt(tx.nonce!) + 1n;
+    chain.pendingNonce = tx.nonce! + 1;
+  };
+  /** Sends a transfer the network never gets, long enough ago for it to count as lost. */
+  const lose = async (to: string) => {
+    fate = "lost";
+    const s = store(transfer(to));
+    await s.refresh();
+    await s.confirm();
+    expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+    clock += LOST_AFTER_MS;
+    fate = "mined";
+    return raws.at(-1)!;
+  };
+
+  beforeEach(() => {
+    chain = fakeChain();
+    signer = testSigner();
+    account = signer.address;
+    records = memoryRecords();
+    clock = NOW;
+    owner = account;
+    size = 2n;
+    sameParcels = true;
+    code = new Map();
+    fate = "mined";
+    status = 1;
+    raws = [];
+    turn = pageTurn();
+    const answer = (to: string, functionName: string, result: () => unknown) =>
+      chain.calls.set(`${to}:${toFunctionSelector(READS.find((f) => f.name === functionName)!)}`, () => encodeFunctionResult({ abi: READS, functionName, result: result() } as never));
+    answer(MANA, "balanceOf", () => 0n);
+    for (const contract of [LAND, ESTATE]) {
+      answer(MANA, "allowance", () => 0n);
+      answer(contract, "allowance", () => 0n);
+      answer(contract, "ownerOf", () => owner);
+    }
+    answer(ESTATE, "getEstateSize", () => size);
+    answer(ESTATE, "verifyFingerprint", () => sameParcels);
+    chain.code = (address) => code.get(address.toLowerCase()) ?? "0x";
+    chain.estimate = () => 130_000n;
+    chain.broadcast = (raw) => {
+      raws.push(raw);
+      if (fate === "lost") throw new RpcError("timeout", null);
+      if (fate === "mined") mine(raw);
+      else chain.pendingNonce += 1;
+      return keccak256(raw);
+    };
+    restore = installChain(chain);
+  });
+
+  afterEach(() => restore());
+
+  describe("when the account has the token", () => {
+    it("should review who it is for, with its fee and no MANA, and give it in one transaction", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({
+        funds: { mana: { needed: 0n } },
+        review: { price: 0n, approve: null, steps: ["transfer"], transfer: { to: ANA, contract: false, earlier: [] }, fee: { likely: 130_000n * 11_000_000_000n, max: 156_000n * 21_000_000_000n } },
+      });
+      expect(await s.confirm()).toBe(true);
+      expect(s.snapshot()).toMatchObject({ done: { kind: "transferred", steps: [{ step: "transfer", state: "confirmed", fee: 130_000n }] }, send: null, busy: false, mustStayOpen: false });
+      expect(raws).toHaveLength(1);
+      expect(decodeFunctionData({ abi: ERC721_ABI, data: parseTransaction(raws[0]!).data! })).toMatchObject({ functionName: "safeTransferFrom", args: [expect.stringMatching(new RegExp(account, "i")), expect.stringMatching(new RegExp(ANA, "i")), 7n] });
+    });
+
+    it("should keep no more than its key in the record, so the token's page doesn't take it for a purchase", async () => {
+      fate = "kept";
+      const s = store(transfer(ANA));
+      await s.refresh();
+      void s.confirm();
+      await until(() => records.show(account).length === 1);
+      const [record] = records.show(account);
+      expect(record).toMatchObject({ purchase: `1:transfer:${LAND}:7:${ANA}`, step: "buy", feePerGas: "21000000000", tipPerGas: "1000000000" });
+      expect(record).not.toHaveProperty("token");
+      const token = { chainId: TEST_CHAIN, contractAddress: LAND, tokenId: "7" };
+      expect(keptPurchase(account, token, { name: "Parcel", kind: "LAND" }, records)).toBeNull();
+      expect(keptTransfer(account, token, records)).toEqual({ to: ANA, others: [] });
+    });
+
+    it("should name the same purchase from the page's spelling and from what is confirmed", () => {
+      const spelled = transfer(ANA.toUpperCase().replace("0X", "0x"), { contractAddress: LAND.toUpperCase().replace("0X", "0x"), tokenId: "007" });
+      const key = purchaseKey(spelled, TEST_CHAIN);
+      expect(key).toBe(`1:transfer:${LAND}:7:${ANA}`);
+      expect(intentPurchaseKey({ chainId: TEST_CHAIN, venue: venueOf(spelled, account, TEST_CHAIN)! })).toBe(key);
+    });
+
+    it("should send what was reviewed, whatever the page calls the token meanwhile", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      s.adopt(transfer(ANA, { item: { name: "Another name", kind: "LAND" } }));
+      await s.confirm();
+      expect(raws.map(sentTo)).toEqual([ANA]);
+    });
+
+    it("should say when a contract lives at the address, and not for an account that borrows code", async () => {
+      code.set(ANA, "0x6001");
+      code.set(BETO, `0xef0100${"11".repeat(20)}`);
+      const contract = store(transfer(ANA));
+      await contract.refresh();
+      expect(contract.snapshot().review?.transfer?.contract).toBe(true);
+      const borrows = store(transfer(BETO));
+      await borrows.refresh();
+      expect(borrows.snapshot().review?.transfer?.contract).toBe(false);
+    });
+  });
+
+  describe("when the call would revert", () => {
+    beforeEach(() => {
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+    });
+
+    it("should say that the contract at that address can't receive it, with nothing sent", async () => {
+      code.set(ANA, "0x6001");
+      const s = store(transfer(ANA));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "cannot-receive", steps: [] } });
+    });
+
+    it("should blame nobody when no contract lives there", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: null, funds: { eth: null } });
+    });
+  });
+
+  it("should not blame the recipient's contract for a node that doesn't answer", async () => {
+    code.set(ANA, "0x6001");
+    chain.estimate = () => {
+      throw new RpcError("timeout", null);
+    };
+    const s = store(transfer(ANA));
+    await s.refresh();
+    expect(s.snapshot()).toMatchObject({ review: null, send: null, funds: { eth: null } });
+  });
+
+  it("should not send to a contract that would take more gas than a transfer may", async () => {
+    code.set(ANA, "0x6001");
+    chain.estimate = () => 500_001n;
+    const s = store(transfer(ANA));
+    await s.refresh();
+    expect(s.snapshot().send).toMatchObject({ cause: "cannot-receive" });
+  });
+
+  describe("when the token isn't the account's any more", () => {
+    it("should say so before anything is sent", async () => {
+      owner = SOMEBODY;
+      const s = store(transfer(ANA));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] }, wentTo: null });
+    });
+
+    it("should be done when its recipient already has it", async () => {
+      owner = ANA;
+      const s = store(transfer(ANA));
+      expect(await venueState(venueOf(transfer(ANA), account, TEST_CHAIN)!, account, TEST_CHAIN, chain.block, async () => {})).toEqual({ kind: "over" });
+      expect(await s.refresh()).toBe(true);
+      expect(s.snapshot()).toMatchObject({ done: { kind: "transferred", steps: [] }, send: null });
+    });
+
+    it("should refuse it between the review and the signature", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      owner = SOMEBODY;
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, wentTo: null });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should be done when the recipient got it between the review and the signature", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      owner = ANA;
+      expect(await s.confirm()).toBe(true);
+      expect(s.snapshot()).toMatchObject({ done: { kind: "transferred", steps: [] }, send: null, busy: false, mustStayOpen: false });
+      expect(signer.signed).toEqual([]);
+    });
+  });
+
+  describe("when it is an Estate", () => {
+    const estate = (over: Partial<Transfer> = {}) => transfer(ANA, { contractAddress: ESTATE, tokenId: "3", fingerprint: FINGERPRINT, item: { name: "Estate", kind: "Estate" }, ...over });
+
+    it("should give the one with the parcels on screen", async () => {
+      const s = store(estate());
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(owner).toBe(ANA);
+    });
+
+    it("should say that it has no parcels, and not that it can't be received", async () => {
+      size = 0n;
+      code.set(ANA, "0x6001");
+      const s = store(estate());
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ cause: "estate-empty" });
+    });
+
+    it("should refuse one whose parcels changed, at the review and after it", async () => {
+      const s = store(estate());
+      await s.refresh();
+      sameParcels = false;
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", cause: "estate-changed" });
+      expect(signer.signed).toEqual([]);
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ cause: "estate-changed" });
+    });
+
+    it("should make no review without its fingerprint", async () => {
+      const s = store(estate({ fingerprint: undefined }));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: null });
+    });
+
+    it("should still say that it arrived when it is only followed from its records", async () => {
+      const s = store(estate());
+      await s.refresh();
+      await s.confirm();
+      const again = store(estate({ fingerprint: undefined }));
+      again.start();
+      await until(() => again.snapshot().done !== null);
+      expect(again.snapshot()).toMatchObject({ done: { kind: "transferred", steps: [{ step: "transfer", state: "confirmed", fee: 130_000n }] } });
+    });
+  });
+
+  describe("when it was already sent", () => {
+    it("should say that it was turned down, with its fee", async () => {
+      status = 0;
+      const s = store(transfer(ANA));
+      await s.refresh();
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 130_000n }] });
+    });
+
+    it("should follow it after a reload, and never send it again beside it", async () => {
+      fate = "kept";
+      const first = store(transfer(ANA));
+      await first.refresh();
+      void first.confirm();
+      await until(() => raws.length === 1);
+      first.end();
+      const again = store(transfer(ANA));
+      again.start();
+      await until(() => again.snapshot().send !== null);
+      expect(again.snapshot().send).toMatchObject({ kind: "sending" });
+      mine(raws[0]!);
+      await until(() => again.snapshot().done !== null);
+      expect(again.snapshot().done).toMatchObject({ kind: "transferred" });
+      expect(raws).toHaveLength(1);
+    });
+
+    it("should still be done once its recipient passed it on", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      await s.confirm();
+      owner = SOMEBODY;
+      expect(await s.refresh()).toBe(true);
+      expect(s.snapshot()).toMatchObject({ done: { kind: "transferred" }, send: null });
+      clock += SETTLED_RECENT_MS;
+      expect(await s.refresh()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: { cause: "moved" }, wentTo: null });
+    });
+
+    it("should review it again once the token came back", async () => {
+      const first = store(transfer(ANA));
+      await first.refresh();
+      await first.confirm();
+      owner = account;
+      const again = store(transfer(ANA));
+      again.start();
+      await until(() => again.snapshot().review !== null);
+      expect(again.snapshot().done).toBeNull();
+    });
+
+    it("should make a transfer to somebody else wait for it", async () => {
+      fate = "kept";
+      const first = store(transfer(ANA));
+      await first.refresh();
+      void first.confirm();
+      await until(() => raws.length === 1);
+      const second = store(transfer(BETO));
+      await second.refresh();
+      expect(second.snapshot()).toMatchObject({ review: null, waitsForAnother: { hash: keccak256(raws[0]!) } });
+    });
+  });
+
+  describe("when the network lost it and it is sent to somebody else", () => {
+    it("should name who it was for, and take its place with an eighth more on both fees", async () => {
+      const lost = parseTransaction(await lose(ANA));
+      const s = store(transfer(BETO));
+      await s.refresh();
+      expect(s.snapshot().review?.transfer).toEqual({ to: BETO, contract: false, earlier: [ANA] });
+      expect(await s.confirm()).toBe(true);
+      const sent = parseTransaction(raws.at(-1)!);
+      expect(sent.nonce).toBe(lost.nonce);
+      expect(sent.maxFeePerGas! * 8n).toBeGreaterThanOrEqual(lost.maxFeePerGas! * 9n);
+      expect(sent.maxPriorityFeePerGas! * 8n).toBeGreaterThanOrEqual(lost.maxPriorityFeePerGas! * 9n);
+      expect(owner).toBe(BETO);
+    });
+
+    it("should offer more than the lost one though Ethereum is cheaper now", async () => {
+      const lost = parseTransaction(await lose(ANA));
+      chain.baseFee = 1_000_000_000n;
+      chain.tip = 1n;
+      const s = store(transfer(BETO));
+      await s.refresh();
+      await s.confirm();
+      expect(parseTransaction(raws.at(-1)!)).toMatchObject({ maxFeePerGas: (lost.maxFeePerGas! * 9n) / 8n, maxPriorityFeePerGas: (lost.maxPriorityFeePerGas! * 9n) / 8n });
+    });
+
+    it("should say who got it when the lost one is the one that arrives", async () => {
+      const lost = await lose(ANA);
+      fate = "kept";
+      const s = store(transfer(BETO));
+      await s.refresh();
+      const confirmed = s.confirm();
+      await until(() => raws.length === 2);
+      mine(lost);
+      expect(await confirmed).toBe(false);
+      expect(owner).toBe(ANA);
+      expect(s.snapshot()).toMatchObject({ done: null, send: { kind: "failed", reason: "dropped" }, wentTo: ANA });
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, wentTo: ANA });
+    });
+
+    it("should say who got it when the lost one arrived before the review, or after it", async () => {
+      const lost = await lose(ANA);
+      const s = store(transfer(BETO));
+      await s.refresh();
+      mine(lost);
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, wentTo: ANA });
+      expect(raws).toHaveLength(1);
+      const later = store(transfer(BETO));
+      await later.refresh();
+      expect(later.snapshot()).toMatchObject({ send: { cause: "moved" }, wentTo: ANA });
+      const toAna = store(transfer(ANA));
+      expect(await toAna.refresh()).toBe(true);
+    });
+
+    it("should open the page's dialog on the newest, and name the others", async () => {
+      const token = { chainId: TEST_CHAIN, contractAddress: LAND, tokenId: "7" };
+      await lose(ANA);
+      await lose(BETO);
+      await lose(SOMEBODY);
+      expect(keptTransfer(account, token, records)).toEqual({ to: SOMEBODY, others: [BETO, ANA] });
+      expect(keptTransfer(account, { ...token, tokenId: "8" }, records)).toBeNull();
+      const s = store(transfer(`0x${"da".repeat(20)}`));
+      await s.refresh();
+      expect(s.snapshot().review?.transfer?.earlier).toEqual([SOMEBODY, BETO, ANA]);
+    });
+
+    it("should try again to the same recipient at the same nonce", async () => {
+      const lost = parseTransaction(await lose(ANA));
+      const s = store(transfer(ANA));
+      s.start();
+      await until(() => s.snapshot().replaceable);
+      await s.refresh();
+      expect(s.snapshot().review?.transfer).toMatchObject({ to: ANA, earlier: [] });
+      expect(await s.confirm()).toBe(true);
+      expect(parseTransaction(raws.at(-1)!).nonce).toBe(lost.nonce);
+    });
+
+    it("should be done when the lost one arrives while the same is tried again", async () => {
+      const lost = await lose(ANA);
+      const s = store(transfer(ANA));
+      s.start();
+      await until(() => s.snapshot().replaceable);
+      await s.refresh();
+      mine(lost);
+      expect(await s.confirm()).toBe(true);
+      expect(s.snapshot().done).toMatchObject({ kind: "transferred" });
+      expect(raws).toHaveLength(1);
+    });
+
+    it("should open on no transfer once the newest was dismissed", async () => {
+      await lose(ANA);
+      const s = store(transfer(ANA));
+      s.start();
+      await until(() => s.snapshot().replaceable);
+      await s.dismiss();
+      expect(keptTransfer(account, { chainId: TEST_CHAIN, contractAddress: LAND, tokenId: "7" }, records)).toBeNull();
+    });
+  });
+
+  it("should not say how a transfer ended while the network may still be getting it", async () => {
+    fate = "kept";
+    const s = store(transfer(ANA));
+    await s.refresh();
+    await s.confirm();
+    expect(s.snapshot().send).toMatchObject({ kind: "unconfirmed" });
+    expect(clock - NOW).toBeGreaterThanOrEqual(UNCONFIRMED_AFTER_MS);
+    expect(s.snapshot().replaceable).toBe(false);
+  });
+});

@@ -30,10 +30,10 @@ import { ERC20_ABI } from "@shop/market/lib/contracts";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
 import { DeadlineError, withDeadline } from "./deadline";
 import { SendLockUnavailableError, type SendLock } from "./lock";
-import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
+import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
 import { SignInEndedError, type SignerFactory } from "./thirdweb";
-import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, venueState } from "./venue";
+import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, transfersOf, venueState, whyItFailed } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -155,9 +155,10 @@ export function createEthereumSender(deps: SenderDeps) {
       // Simulated where every step of the account that was mined shows, whichever node answers.
       const block = await readable(() => headAtLeast(chainId, minedFloor(all, chainId), deps.sleep));
       if (block === null) throw new SendRefusedError("unreadable");
-      // Before the first step: a purchase's own call is simulated below, but a cancel's goes through even when it is late.
-      if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel")) {
-        const state = await venueState(intent.venue, chainId, block, deps.sleep);
+      // Before the first step: a purchase's own call is simulated below, but a cancel's goes through even when it is late, and
+      // a transfer's whatever an Estate holds by now.
+      if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel" || intent.venue.kind === "transfer")) {
+        const state = await venueState(intent.venue, self, chainId, block, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "over") throw new SendRefusedError("simulation");
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
@@ -172,7 +173,7 @@ export function createEthereumSender(deps: SenderDeps) {
       try {
         estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
       } catch (e) {
-        const state = await venueState(intent.venue, chainId, block, deps.sleep);
+        const state = await whyItFailed(e, intent.venue, self, chainId, block, deps.sleep);
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         // Only a revert says the step wouldn't go through: a node that didn't answer says nothing of it.
         throw new SendRefusedError(isRevert(e) ? "simulation" : "unreadable");
@@ -180,6 +181,13 @@ export function createEthereumSender(deps: SenderDeps) {
       if (estimate > tx.gas) throw new SendRefusedError("fee");
 
       const nonce = await readable(() => nextNonce(self, chainId, all, purchase, deps));
+      // In the place of a lost transfer of this token to somebody else, it has to be the one a node would rather take.
+      if (intent.venue.kind === "transfer") {
+        const { contract, tokenId } = intent.venue;
+        const lost = transfersOf(all, chainId, contract, tokenId.toString()).flatMap(({ record }) => (record.nonce === nonce && record.purchase !== purchase && unresolved(record) ? [record] : []));
+        const floor = feeFloor(lost);
+        if (floor && (tx.maxFeePerGas < floor.maxFeePerGas || tx.maxPriorityFeePerGas < floor.maxPriorityFeePerGas)) throw new SendRefusedError("fee");
+      }
       const expected = step === "reset" ? resetCallData(intent) : step === "approve" ? approveCallData(intent) : venueCallData(intent);
       const to = (step === "buy" ? venueContract(intent) : intent.approve?.token) as Hex | undefined;
       if (!expected || !to || expected.toLowerCase() !== tx.data.toLowerCase() || to.toLowerCase() !== tx.to) throw new SendRefusedError("intent");
@@ -210,7 +218,7 @@ export function createEthereumSender(deps: SenderDeps) {
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.
       const same = all.find((r) => r.hash === hash);
-      const record: SendRecord = { purchase, ...recordToken(intent.venue), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), sentAt: deps.now() };
+      const record: SendRecord = { purchase, ...recordToken(intent.venue), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), feePerGas: tx.maxFeePerGas.toString(), tipPerGas: tx.maxPriorityFeePerGas.toString(), sentAt: deps.now() };
       const others = all.filter((r) => r !== same);
       try {
         deps.records.write(self, [...others, record]);

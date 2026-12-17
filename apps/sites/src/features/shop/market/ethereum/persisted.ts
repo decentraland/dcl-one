@@ -3,7 +3,7 @@
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { pageRecords, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
-import { isOfToken, purchaseKey, type EthereumPurchase } from "./venue";
+import { isOfToken, purchaseKey, transfersOf, type EthereumPurchase } from "./venue";
 
 /**
  * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
@@ -29,4 +29,23 @@ export function keptPurchase(
   const open = records.show(account).filter((r) => unresolved(r) && !r.dismissed && isOfToken(r, token.chainId as EthereumChainId, token.contractAddress, token.tokenId));
   const newest = open.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
   return newest && { kind: "kept", key: newest.purchase, item };
+}
+
+/**
+ * The account's transfer of a token that this browser hasn't seen end, from storage alone: who it is for, so its dialog opens
+ * on it and not on an empty form. The newest when there are more, with who the `others` are for, the newest first: the
+ * network lost those, and any of them can still be the one that arrives. Null when there is none, or once the newest was
+ * dismissed.
+ */
+export function keptTransfer(
+  account: string,
+  token: { chainId: number; contractAddress: string; tokenId: string },
+  records: RecordStore = pageRecords,
+): { to: string; others: readonly string[] } | null {
+  const open = transfersOf(records.show(account), token.chainId, token.contractAddress, token.tokenId)
+    .filter(({ record }) => unresolved(record))
+    .sort((a, b) => b.record.sentAt - a.record.sentAt);
+  const newest = open[0];
+  if (!newest || newest.record.dismissed) return null;
+  return { to: newest.to, others: [...new Set(open.map(({ to }) => to))].filter((to) => to !== newest.to) };
 }

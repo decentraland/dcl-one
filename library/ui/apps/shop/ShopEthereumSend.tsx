@@ -41,9 +41,11 @@ export type ShopEthereumCompleteSteps =
 /**
  * Why a purchase was stopped before it was sent, as the check before sending found it: the item was `sold`, its listing
  * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`). For a cancel, the offer
- * was accepted first (`accepted`).
+ * was accepted first (`accepted`). For a transfer: the token isn't the account's anymore (`moved`), the contract at the
+ * address can't hold it (`cannot-receive`), or it is an Estate with no parcels (`estate-empty`) or with other ones than
+ * were reviewed (`estate-changed`).
  */
-export type ShopEthereumRefusal = 'sold' | 'listing-ended' | 'name-taken' | 'accepted'
+export type ShopEthereumRefusal = 'sold' | 'listing-ended' | 'name-taken' | 'accepted' | 'moved' | 'cannot-receive' | 'estate-empty' | 'estate-changed'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -74,10 +76,10 @@ export type ShopEthereumSendState =
   | { kind: 'complete'; item: ShopEthereumItem; price?: bigint; steps: ShopEthereumCompleteSteps }
 
 /**
- * What is being sent: a purchase, the approval an offer needs, the approval of the open offers alone, or the cancellation of
- * an offer.
+ * What is being sent: a purchase, the approval an offer needs, the approval of the open offers alone, the cancellation of
+ * an offer, or a token to another account.
  */
-export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel'
+export type ShopEthereumPurpose = 'purchase' | 'offer' | 'approval' | 'cancel' | 'transfer'
 
 export type ShopEthereumSendProps = {
   state: ShopEthereumSendState
@@ -85,6 +87,8 @@ export type ShopEthereumSendProps = {
   purpose?: ShopEthereumPurpose
   /** The last transaction sent, on the block explorer. */
   txUrl?: string | null
+  /** A transfer that didn't go through: the address an earlier transfer of the account's took the token to. */
+  wentTo?: string | null
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
@@ -148,15 +152,22 @@ const TITLE = {
     failed: "Your offer wasn't cancelled",
     unconfirmed: 'Not confirmed yet',
     complete: 'Offer cancelled'
+  },
+  transfer: {
+    sending: 'Transfer in progress',
+    'fee-moved': 'The network fee went up',
+    failed: "The transfer didn't go through",
+    unconfirmed: 'Not confirmed yet',
+    complete: 'Transfer complete!'
   }
 } as const
 
 /** What is sent, inside a sentence. */
-const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation' } as const
+const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent
@@ -204,13 +215,18 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   sold: 'Someone else bought it first',
   'listing-ended': 'The listing is no longer available',
   'name-taken': 'Someone else registered this NAME first',
-  accepted: 'The seller already accepted this offer'
+  accepted: 'The seller already accepted this offer',
+  moved: "This isn't in your account anymore",
+  'cannot-receive': "The contract at that address can't receive this",
+  'estate-empty': "An Estate with no parcels can't be transferred",
+  'estate-changed': "This Estate's parcels changed since you reviewed it"
 }
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
   approval: "The network turned the authorization down. Your MANA wasn't spent.",
-  cancel: 'The network turned the cancellation down, so your offer is still open.'
+  cancel: 'The network turned the cancellation down, so your offer is still open.',
+  transfer: "The network turned the transfer down, so it didn't go to that address."
 } as const
 
 /** Why it stopped. `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
@@ -268,6 +284,7 @@ function Body({
   dismissFailed,
   onMyItems,
   usd,
+  wentTo,
   purpose = 'purchase',
   onClose
 }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
@@ -370,7 +387,11 @@ function Body({
       .join(' ')
     return (
       <>
-        <Status art={<Illustration src={illustrationError} />}>{failedLead(state, charged, purpose)}</Status>
+        <Status art={<Illustration src={illustrationError} />}>
+          {wentTo && state.reason !== 'reverted'
+            ? `Your earlier transfer already took it to ${wentTo}, so this one didn't go through.`
+            : failedLead(state, charged, purpose)}
+        </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
@@ -410,7 +431,7 @@ function Body({
     <>
       <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
         {onTryAgain
-          ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through. If you try again, the new one takes its place: you can't be charged for both.`
+          ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through. If you try again, the new one takes its place: ${purpose === 'transfer' ? 'only one of the two can go through' : "you can't be charged for both"}.`
           : onDismiss
             ? `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
             : `Ethereum hasn't confirmed ${thing} yet. It can still go through: check Etherscan before trying again.`}

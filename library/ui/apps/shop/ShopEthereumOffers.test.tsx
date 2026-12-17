@@ -4,7 +4,7 @@ import { ShopApproveOffers, ShopOffersUnauthorized } from './ShopApproveOffers'
 import { ShopCancelOffer } from './ShopCancelOffer'
 import { ShopEthereumNotice } from './ShopEthereumNotice'
 import { ShopEthereumReview } from './ShopEthereumReview'
-import { ShopEthereumSend } from './ShopEthereumSend'
+import { ShopEthereumSend, type ShopEthereumSendState } from './ShopEthereumSend'
 import type { ShopEthereumFunds } from './shopEthereumFunds'
 
 const MANA = 10n ** 18n
@@ -148,7 +148,8 @@ describe('ShopEthereumSend, by what is sent', () => {
   it.each([
     ['offer', 'approve', 'Authorizing your MANA', "Your offer wasn't sent", "Your offer wasn't sent and your MANA wasn't spent."],
     ['approval', 'approve', 'Authorizing your MANA', "Your MANA wasn't authorized", "Your MANA wasn't spent."],
-    ['cancel', 'cancel', 'Cancelling your offer', "Your offer wasn't cancelled", 'so your offer is still open.']
+    ['cancel', 'cancel', 'Cancelling your offer', "Your offer wasn't cancelled", 'so your offer is still open.'],
+    ['transfer', 'transfer', 'Transfer in progress', "The transfer didn't go through", "so it didn't go to that address."]
   ] as const)('should name it in the title for %s and say what its failure leaves', (purpose, step, sending, failed, left) => {
     const { rerender } = render(<ShopEthereumSend purpose={purpose} state={{ kind: 'sending', steps: [{ step, state: 'waiting' }] }} onClose={noop} />)
     expect(screen.getByRole('dialog', { name: sending })).not.toHaveTextContent(/purchase/i)
@@ -156,5 +157,36 @@ describe('ShopEthereumSend, by what is sent', () => {
     const dialog = screen.getByRole('dialog', { name: failed })
     expect(dialog).toHaveTextContent(left)
     expect(dialog).not.toHaveTextContent(/purchase/i)
+  })
+})
+
+describe('ShopEthereumSend for a transfer', () => {
+  const ANA = `0x${'a7'.repeat(20)}`
+  const failed = (state: Partial<Extract<ShopEthereumSendState, { kind: 'failed' }>>, wentTo?: string) =>
+    render(<ShopEthereumSend purpose="transfer" wentTo={wentTo} state={{ kind: 'failed', reason: 'rejected', steps: [], ...state } as ShopEthereumSendState} onClose={noop} />)
+
+  it.each([
+    ['moved', "This isn't in your account anymore, so nothing was sent."],
+    ['cannot-receive', "The contract at that address can't receive this, so nothing was sent."],
+    ['estate-empty', "An Estate with no parcels can't be transferred, so nothing was sent."],
+    ['estate-changed', "This Estate's parcels changed since you reviewed it, so nothing was sent."]
+  ] as const)('should say why it was refused as %s', (cause, text) => {
+    failed({ cause })
+    expect(screen.getByRole('status')).toHaveTextContent(text)
+  })
+
+  it.each([
+    ['refused', { cause: 'moved' }],
+    ['dropped', { reason: 'dropped', steps: [{ step: 'transfer', state: 'waiting' }] }]
+  ] as const)('should say who an earlier one took it to when this one is %s, and not that nothing was sent', (_, state) => {
+    failed(state as never, ANA)
+    expect(screen.getByRole('status')).toHaveTextContent(`Your earlier transfer already took it to ${ANA}, so this one didn't go through.`)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/nothing/i)
+  })
+
+  it('should say of a lost one that only one of the two can go through', () => {
+    render(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} onTryAgain={noop} onClose={noop} />)
+    expect(screen.getByRole('status')).toHaveTextContent("Ethereum doesn't have your transfer anymore")
+    expect(screen.getByRole('status')).toHaveTextContent('only one of the two can go through.')
   })
 })

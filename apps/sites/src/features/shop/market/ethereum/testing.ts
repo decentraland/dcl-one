@@ -25,6 +25,8 @@ export type FakeChain = {
   ethBalanceAt?: (block: bigint) => bigint;
   /** eth_call answers by `${to}:${selector}`; a function gets the call. Missing ones fail. */
   calls: Map<string, Hex | ((call: ChainCall) => Hex)>;
+  /** eth_getCode: no code anywhere unless it says so. */
+  code?: (address: string) => string;
   /** eth_estimateGas: a number, or a function that may throw (a revert). */
   estimate: (call: ChainCall) => bigint;
   /** `price`: null when the node leaves it out of the receipt. */
@@ -80,6 +82,8 @@ export function installChain(chain: FakeChain): () => void {
       }
       case "eth_estimateGas":
         return hex(chain.estimate(params[0] as ChainCall));
+      case "eth_getCode":
+        return chain.code?.(params[0] as string) ?? "0x";
       case "eth_getBalance":
         return hex(chain.ethBalanceAt?.(BigInt(params[1] as string)) ?? chain.ethBalance);
       case "eth_feeHistory":

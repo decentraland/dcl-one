@@ -16,6 +16,10 @@
 //  - a cancel: `cancelSignature([trade])` on the marketplace the offer was signed for, with one trade of this account's
 //    that gives MANA. It takes no MANA and no approve.
 //
+// And one that gives a token away, for good: a transfer, the token's own `safeTransferFrom(account, to, tokenId)` with no
+// data. The plain `transferFrom` is never sent: it also goes to a contract that can't hold the token, where it is lost. It
+// takes no MANA and no approve.
+//
 // What is checked does not rest on the intent alone. The allowance is the venue's own amount (the order's price, the
 // trade's MANA leg or the cap shown for a USD-pegged one, the NAME's price; for offers, the sum the screen showed, which
 // nothing here can work out, bounded), and a trade must have the shape a resale
@@ -30,14 +34,24 @@ import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
 import { controllerAbi } from "../../names/mana";
 import { NAME_PRICE_WEI, validateName } from "../../names/name";
-import { deployedOffChainMarketplaces, ERC20_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { ADDRESS, ASSET_TYPE, HEX, lower, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
+import { isSendable } from "./sendable";
 
 /** The chains an email account sends on: Ethereum, and Sepolia on a test build. */
 export type EthereumChainId = typeof CHAIN.ETHEREUM | typeof CHAIN.SEPOLIA;
 
 /** The most tip a send may offer, per gas: a bound on the account's ETH, not on who can take it. */
 export const MAX_PRIORITY_FEE_PER_GAS = 3_000_000_000n;
+
+/**
+ * The most tip a transfer may offer, per gas: one that takes the place of a lost one has to offer an eighth more than it did
+ * (`feeFloor` in the sender), and more than one may be lost.
+ */
+export const MAX_TRANSFER_PRIORITY_FEE_PER_GAS = 2n * MAX_PRIORITY_FEE_PER_GAS;
+
+/** The most gas a transfer may take: a contract that gets the token runs code of its own with it. */
+export const TRANSFER_GAS_CEILING = 500_000n;
 
 /** The most MANA offers may be approved for in all: one billion. No set of offers comes near it. */
 export const OFFERS_CEILING = 10n ** 27n;
@@ -73,7 +87,9 @@ export type EthereumVenue =
   /** The approval offers need. `open`: what the account's other open offers take; `price`: the new one, 0n for none. */
   | { kind: "offer"; marketplace: string; open: bigint; price: bigint }
   /** An offer of the account's, cancelled on the marketplace it was signed for. */
-  | { kind: "cancel"; marketplace: string; trade: OnChainTrade };
+  | { kind: "cancel"; marketplace: string; trade: OnChainTrade }
+  /** A token of the account's, given to `to`. `fingerprint`: an Estate's, as its screen showed it; null for anything else. */
+  | { kind: "transfer"; contract: string; tokenId: bigint; to: string; fingerprint: Hex | null };
 
 /** Whether `venue` ends in a call of its own (the step `buy`): all but the approval alone. */
 export const hasCall = (venue: EthereumVenue): boolean => venue.kind !== "offer";
@@ -107,7 +123,7 @@ export type ChainClock = { chain: bigint; device: number };
  */
 export const chainTime = ({ chain, device }: ChainClock, nowMs: number): bigint => chain + BigInt(Math.max(0, Math.floor((nowMs - device) / 1000)));
 
-/** `buy`: the venue's own call, a purchase or a cancel. */
+/** `buy`: the venue's own call: a purchase, a cancel or a transfer. */
 export type SendStep = "reset" | "approve" | "buy";
 
 /** An `eth_sendTransaction` request as a step makes it, read into numbers. The nonce is the sender's to choose. */
@@ -177,7 +193,7 @@ const sameAddress = (value: unknown, expected: string) => typeof value === "stri
 
 /** The contract the venue's own call goes to, and the spender its approve names: the book's address. */
 export function venueContract({ venue }: Pick<EthereumPurchaseIntent, "venue">): string {
-  return (venue.kind === "name" ? venue.controller : venue.marketplace).toLowerCase();
+  return (venue.kind === "name" ? venue.controller : venue.kind === "transfer" ? venue.contract : venue.marketplace).toLowerCase();
 }
 
 /** The MANA the venue itself takes, whatever the intent's approve says: the allowance may be exactly this. */
@@ -195,6 +211,7 @@ export function venueManaAmount(venue: EthereumVenue): bigint {
     case "offer":
       return venue.open + venue.price;
     case "cancel":
+    case "transfer":
       return 0n;
   }
 }
@@ -230,6 +247,27 @@ function checkCancel(venue: Extract<EthereumVenue, { kind: "cancel" }>, chainId:
   const [gives, ...more] = trade.sent;
   if (!gives || more.length > 0 || gives.assetType !== ASSET_TYPE.ERC20 || !sameAddress(gives.contractAddress, manaToken(chainId).address)) mismatch("sent");
   if (trade.received.length !== 1 || trade.received[0]!.assetType !== ASSET_TYPE.ERC721) mismatch("received");
+}
+
+/** Where a token is lost though nothing refuses it: the precompiles and other low addresses (`0x…01`, `0x…dEaD`), and `0xdead…`. */
+const isBurnAddress = (address: string) => BigInt(address) < 65_536n || address === "0xdead000000000000000000000000000000000000";
+
+/** Whether a token may be given to `to`, lowercase: never to nobody, back to the account, or to a contract of the book. */
+function isRecipient(to: string, venue: { contract: string }, chainId: EthereumChainId, account: string): boolean {
+  if (!ADDRESS.test(to) || to !== to.toLowerCase() || isBurnAddress(to)) return false;
+  const land = landNetwork(chainId);
+  const legacy = [LEGACY_MARKETPLACE[chainId], LEGACY_BID[chainId]].flatMap((c) => (c ? [c.address] : []));
+  const book = [account, venue.contract, land.land, land.estate, land.rentals, land.nameRegistrar, land.nameController, manaToken(chainId).address, ...legacy, ...deployedOffChainMarketplaces(chainId).map((m) => m.address)];
+  return !isSendable(to, chainId) && !book.some((address) => address.toLowerCase() === to);
+}
+
+function checkTransfer(venue: Extract<EthereumVenue, { kind: "transfer" }>, chainId: EthereumChainId, account: string): void {
+  if (!ADDRESS.test(venue.contract) || !isSendable(venue.contract, chainId)) mismatch("contract");
+  if (venue.tokenId < 0n || venue.tokenId >= 2n ** 256n) mismatch("intent");
+  if (!isRecipient(venue.to, venue, chainId, account)) mismatch("to");
+  // An Estate is given away only with the parcels the account reviewed; nothing else carries a fingerprint.
+  if (sameAddress(venue.contract, landNetwork(chainId).estate) !== (venue.fingerprint !== null)) mismatch("intent");
+  if (venue.fingerprint !== null && !WORD.test(venue.fingerprint)) mismatch("intent");
 }
 
 function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId: EthereumChainId, account: string): void {
@@ -292,10 +330,11 @@ export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buil
   else if (venue.kind === "name") checkName(venue, intent.chainId);
   else if (venue.kind === "offer") checkOffer(venue, intent.chainId);
   else if (venue.kind === "cancel") checkCancel(venue, intent.chainId, intent.account);
+  else if (venue.kind === "transfer") checkTransfer(venue, intent.chainId, intent.account);
   else mismatch("venue");
   const approve = intent.approve;
-  // The approval alone sends nothing without one, and a cancel takes no MANA.
-  if ((venue.kind === "offer" && approve === null) || (venue.kind === "cancel" && approve !== null)) mismatch("approve");
+  // The approval alone sends nothing without one, and a cancel or a transfer takes no MANA.
+  if ((venue.kind === "offer" && approve === null) || ((venue.kind === "cancel" || venue.kind === "transfer") && approve !== null)) mismatch("approve");
   if (approve !== null) {
     if (!sameAddress(approve.token, manaToken(intent.chainId).address)) mismatch("approve");
     if (!sameAddress(approve.spender, venueContract(intent))) mismatch("approve");
@@ -304,7 +343,8 @@ export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buil
   }
   const fee = intent.fee;
   if (fee.maxFeePerGas <= 0n || fee.maxPriorityFeePerGas < 0n || fee.maxPriorityFeePerGas > fee.maxFeePerGas) mismatch("fee");
-  if (fee.maxPriorityFeePerGas > MAX_PRIORITY_FEE_PER_GAS) mismatch("fee");
+  if (fee.maxPriorityFeePerGas > (venue.kind === "transfer" ? MAX_TRANSFER_PRIORITY_FEE_PER_GAS : MAX_PRIORITY_FEE_PER_GAS)) mismatch("fee");
+  if (venue.kind === "transfer" && fee.gas.buy > TRANSFER_GAS_CEILING) mismatch("fee");
   if (hasCall(venue) ? fee.gas.buy <= 0n : fee.gas.buy !== 0n) mismatch("fee");
   if ((approve === null) !== (fee.gas.approve === null) || (fee.gas.approve !== null && fee.gas.approve <= 0n)) mismatch("fee");
 }
@@ -323,6 +363,8 @@ export function venueCallData(intent: EthereumPurchaseIntent): Hex {
       return encodeFunctionData({ abi: controllerAbi, functionName: "register", args: [venue.name, intent.account as Hex] });
     case "cancel":
       return encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[venue.trade]] } as never);
+    case "transfer":
+      return encodeFunctionData({ abi: ERC721_ABI, functionName: "safeTransferFrom", args: [intent.account as Hex, venue.to as Hex, venue.tokenId] });
     case "offer":
       return mismatch("step");
   }
