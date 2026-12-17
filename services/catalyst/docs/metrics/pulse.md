@@ -20,12 +20,14 @@ when it first decided to. `reason` is the disconnect code the client receives, o
 `packet_corrupted`, `ip_connection_limit_exceeded`, `scene_listener_ip_limit_exceeded`,
 `invalid_scene_listener_field`, `scene_listener_grant_rejected`.
 
-A server shutdown closes its connections without counting them, and a connection the client or
-the transport ended counts as closed but not as a disconnect. A refusal at connect time counts as a
-disconnect for a connection that was never opened. Several reasons can end either kind of
-connection: the pre-auth, IP limit and `server_full` reasons are also used at handshake time, on a
-connection that was admitted. So closes minus disconnects is only an estimate of the connections the
-server did not choose to end; it is exact for no single reason.
+`graceful` is never counted. The server sends it only in two closes it does not count: a shutdown,
+and a WebTransport session that the WebTransport thread ends because it could not queue an
+application relay frame to the session's reliable stream. That session still counts as closed. A
+connection the client or the transport ended also counts as closed but not as a disconnect. A
+refusal at connect time counts as a disconnect for a connection that was never opened. Several
+reasons can end either kind of connection: the pre-auth, IP limit and `server_full` reasons are also
+used at handshake time, on a connection that was admitted. So closes minus disconnects is only an
+estimate of the connections the server did not choose to end; it is exact for no single reason.
 
 | Series | Type and labels | Notes |
 |---|---|---|
@@ -57,7 +59,13 @@ server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `
 (the peer is already being ended), `relay_not_enabled`, `not_pending_auth`, `already_authenticated`,
 `wrong_channel`, `scene_content_rate`, `avatar_not_admitted` or `empty_message`.
 
-`pulse_corrupted_packets_total{transport}` counts packets charged to the corruption budget.
+`pulse_corrupted_packets_total{transport}` counts packets that failed to decode, malformed
+WebTransport input (a stream frame over the message cap but within twice it, or a datagram too short
+for its header) and ENet packets over 4096 bytes, whether or not they ended the connection. All of
+these are charged to the corruption budget except an ENet packet over 8192 bytes, which ends the
+connection at once. A WebTransport stream frame over twice the message cap ends the connection
+without being counted here.
+
 `pulse_webtransport_drops_total{kind}` counts what the WebTransport host dropped: `datagram_stale`,
 `datagram_oversize`, `message_oversize`, and `refused_full`, a session refused because the host was
 full, which also counts as `pulse_disconnects_total{reason="server_full"}`. These series are
@@ -96,5 +104,5 @@ recorded once per base tick.
 | `nats_assignment_requests_throttled_total` | none | not carried | |
 | `resync_seq_gap` | `pulse_resync_seq_gap` | same meaning | Same buckets. |
 
-Disconnects now carry a reason the C# series lacked: one family, split by `reason`, replaces the
-separate refusal counters.
+The C# server kept one counter per kind of refusal. Here each is a `reason` of
+`pulse_disconnects_total`, which also counts the reasons the C# server had no counter for.

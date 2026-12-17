@@ -307,8 +307,8 @@ pub const FAMILIES: &[Descriptor] = &[
     ),
     Descriptor::counter(
         CORRUPTED,
-        "Packets that failed to decode or exceeded the receive size and were charged to the \
-         corruption budget, by transport. Counted whether or not the budget disconnected the peer.",
+        "Packets that failed to decode or were malformed, and ENet packets over 4096 bytes, by \
+         transport. Counted whether or not the packet ended the connection.",
         Some(Unit::Count),
         &["transport"],
     ),
