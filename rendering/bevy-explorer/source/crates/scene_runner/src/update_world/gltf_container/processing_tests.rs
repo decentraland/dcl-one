@@ -1705,6 +1705,20 @@ fn loaded_model(app: &mut App, name: &str) -> Handle<Gltf> {
     app.world().resource::<AssetServer>().add(gltf)
 }
 
+/// A file nothing serves, once the asset server reports that its load failed.
+fn failed_file(app: &mut App) -> Handle<Gltf> {
+    let file = app.world().resource::<AssetServer>().load("old.glb");
+    for _ in 0..1000 {
+        app.update();
+        let state = app.world().resource::<AssetServer>().load_state(&file);
+        if matches!(state, LoadState::Failed(_)) {
+            return file;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the file is still loading");
+}
+
 fn model_file(src: &str) -> PbGltfContainer {
     PbGltfContainer {
         src: src.to_owned(),
@@ -1712,43 +1726,40 @@ fn model_file(src: &str) -> PbGltfContainer {
     }
 }
 
-/// A container in `root` that holds `model` and was loaded for `loaded_for`, its model not
+/// A scene of [`written_app`] that is told of its models, and its root.
+fn told_scene() -> (App, Entity) {
+    let mut app = written_app();
+    let root = written_root(&mut app);
+    give_context(&mut app, root);
+    (app, root)
+}
+
+/// A container in `root` that holds `file` and was loaded for `loaded_for`, its model not
 /// spawned.
 fn spawn_unspawned(
     app: &mut App,
     root: Entity,
     definition: PbGltfContainer,
     loaded_for: PbGltfContainer,
-    model: Handle<Gltf>,
+    file: Handle<Gltf>,
 ) -> Entity {
     app.world_mut()
         .spawn((
             scene_entity(root),
             GltfDefinition(definition),
             GltfSource(loaded_for),
-            GltfHandle(model),
+            GltfHandle(file),
             ChildOf(root),
         ))
         .id()
 }
 
-fn is_spawned(app: &App, container: Entity) -> bool {
-    matches!(
-        app.world().get::<GltfLoaded>(container),
-        Some(GltfLoaded(Some(_)))
-    )
-}
-
-#[test]
-fn a_src_changed_before_the_loaded_model_spawns_spawns_the_new_model() {
-    let mut app = written_app();
-    let root = written_root(&mut app);
-    let old = loaded_model(&mut app, "old");
+/// The scene writes another src while `old`, the file of the src before, has spawned no model.
+/// The scene is told the new file loads, and the model it gets is that file's.
+fn assert_the_new_src_replaces(mut app: App, root: Entity, old: Handle<Gltf>) {
     let new = loaded_model(&mut app, "new");
     app.update();
 
-    // the old file has loaded and its model is not spawned yet, and the scene has written
-    // another src
     let container = spawn_unspawned(
         &mut app,
         root,
@@ -1758,7 +1769,7 @@ fn a_src_changed_before_the_loaded_model_spawns_spawns_the_new_model() {
     );
     app.update();
 
-    assert!(app.world().get::<GltfLoaded>(container).is_none());
+    assert_eq!(told(&app, root, container), Some(LoadingState::Loading));
     assert!(!has_node(&mut app, "old"));
 
     // the new file loads
@@ -1767,15 +1778,40 @@ fn a_src_changed_before_the_loaded_model_spawns_spawns_the_new_model() {
         .insert(GltfHandle(new));
     app.update();
 
-    assert!(is_spawned(&app, container));
+    assert_eq!(told(&app, root, container), Some(LoadingState::Finished));
     assert!(has_node(&mut app, "new"));
     assert!(!has_node(&mut app, "old"));
 }
 
 #[test]
+fn a_src_changed_before_the_loaded_model_spawns_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let old = loaded_model(&mut app, "old");
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_src_changed_after_its_file_failed_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let old = failed_file(&mut app);
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_src_changed_on_a_file_without_a_scene_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let (_, mut gltf) = model(&mut app, &["old"]);
+    gltf.default_scene = None;
+    let old = app.world().resource::<AssetServer>().add(gltf);
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
 fn a_model_whose_value_is_put_again_every_frame_is_spawned() {
-    let mut app = written_app();
-    let root = written_root(&mut app);
+    let (mut app, root) = told_scene();
     let model = loaded_model(&mut app, "model");
     let file = model_file("model.glb");
     let container = spawn_unspawned(&mut app, root, file.clone(), file.clone(), model);
@@ -1787,6 +1823,6 @@ fn a_model_whose_value_is_put_again_every_frame_is_spawned() {
         app.update();
     }
 
-    assert!(is_spawned(&app, container));
+    assert_eq!(told(&app, root, container), Some(LoadingState::Finished));
     assert!(has_node(&mut app, "model"));
 }
