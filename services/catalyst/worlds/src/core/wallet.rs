@@ -112,19 +112,40 @@ pub struct WalletStats {
     pub blocked_since: Option<String>,
 }
 
-/// GET /wallet/{wallet}/stats
-pub async fn get_wallet_stats(
-    State(state): State<SharedState>,
-    Path(wallet): Path<String>,
-) -> Result<Json<WalletStats>, ApiError> {
-    let address = Some(wallet.as_str())
+fn wallet_address(wallet: &str) -> Result<Address, ApiError> {
+    Some(wallet)
         .filter(|w| is_eth_address(w))
         .and_then(|w| Address::parse(w).ok())
         .ok_or_else(|| {
             ApiError::bad_request(
                 "Invalid request. Missing or invalid wallet in request url param.",
             )
-        })?;
+        })
+}
+
+/// Creator Hub reads storage contributions in MiB. Preserve the caller's
+/// address casing on the wire and use the canonical address for the cache.
+pub async fn account_holdings(
+    State(state): State<SharedState>,
+    Path(wallet): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let address = wallet_address(&wallet)?;
+    let holdings = state
+        .allowance
+        .account_holdings_if_idle(&address)
+        .await
+        .map_err(|_| ApiError::service_unavailable("Account holdings unavailable"))?;
+    Ok(Json(
+        serde_json::json!({ "data": holdings.response(&wallet) }),
+    ))
+}
+
+/// GET /wallet/{wallet}/stats
+pub async fn get_wallet_stats(
+    State(state): State<SharedState>,
+    Path(wallet): Path<String>,
+) -> Result<Json<WalletStats>, ApiError> {
+    let address = wallet_address(&wallet)?;
     // A names reader fault falls back to the stored owner.
     let held = state.held_worlds(&address).await.unwrap_or_else(|e| {
         tracing::warn!(wallet = %address.as_str(), error = %e, "wallet stats: held names unavailable");

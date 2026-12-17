@@ -61,6 +61,15 @@ pub trait SpaceAllowance: Send + Sync {
         self.allowance_bytes(wallet).await
     }
 
+    /// Only a balance source can report the breakdown. An unlimited or
+    /// fixed byte cap contains no information about the wallet's assets.
+    async fn account_holdings_if_idle(
+        &self,
+        _: &Address,
+    ) -> Result<super::holdings::AccountHoldings, String> {
+        Err("account holdings unavailable".to_owned())
+    }
+
     /// Whether a source is configured (else every allowance is unlimited).
     fn is_limited(&self) -> bool {
         true

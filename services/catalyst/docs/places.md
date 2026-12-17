@@ -37,6 +37,14 @@ URLs and `WORLD_MANIFEST_UPSTREAM_URL`. Use the
 for wanted catalogue rows, interactions and curation. Worlds content and
 permissions use their own [migration](../../../tooling/migration/sources/worlds-content-server/MAPPING.md).
 
+## World visibility
+
+A published world can appear in discovery without LAND or an active rental.
+The owner can opt out with `show_in_places`. Existing scene, blocking and
+moderation checks still apply. Storage allowance governs deployment size.
+Places removed the `/should-index` check in
+[Make All Worlds Discoverable](https://github.com/decentraland/places/pull/361).
+
 ## Places derived from scene deployments
 
 A Genesis City place this node derives from scene deployments serves the `owner` and `creator_address` its scene names, as the scene writes them: `owner` is the scene's `metadata.owner`, and `creator_address` is the creator the scene's `scene.json` names, else the entity metadata's `creator`. Where the scene names none (a missing, empty or blank value, or one longer than 256 bytes), the place serves the address that signed the deployment, lowercased; a deployment with no signer on record serves null. The 256-byte cap is a margin, not the limit: both values reach btree indexes whose entries cannot exceed about 2.7 KB, and one row over that fails its whole page and with it the derive pass. An address is 42 bytes and a name far shorter than 256, and the margin leaves room for lowercasing to grow a multibyte value. What a scene names is unauthenticated: any deployer can name any wallet. The derive pass recomputes both for every derived place on each pass, reading a `scene.json` again only when the deployment or its hash changed ([decision](../../../docs/adr/2026-12-04-place-served-and-signed-identities.md)).
