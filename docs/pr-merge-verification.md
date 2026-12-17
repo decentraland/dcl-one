@@ -16,10 +16,11 @@ checks and merge queue rules throughout.
 
    - For a checkout of the current PR head, use
      `git merge-base <target-tip-sha> <head-sha>`.
-   - For GitHub's PR test merge commit, take its SHA from the job's checkout
-     log, fetch it with `git fetch origin <tested-merge-sha>`, and read its parents with
-     `git show -s --format=%P <tested-merge-sha>`. Use the first parent as the tested
-     target revision. The second parent must be the current PR head.
+   - For a test merge, take its SHA from the job's checkout log or the local
+     test record. Fetch the commit if needed and read its parents with
+     `git show -s --format=%P <tested-merge-sha>`. Use the first parent as the
+     tested target revision only if the second parent is the current PR head.
+     A different head counts as missing evidence in step 3.
 
    If the tested target differs from the live tip, [assess the changes](#target-branch-changes).
    Treat a job whose checkout cannot be verified as missing evidence in step 3.
@@ -51,8 +52,10 @@ checks and merge queue rules throughout.
 
 ## Target branch changes
 
-Run `git merge-tree --write-tree <target-tip-sha> <head-sha>` to check for
-conflicts without pushing. Exit 0 means a clean merge. Exit 1 with a tree ID
+Use Git with `--write-tree` support (check `git merge-tree -h`). Run
+`git merge-tree --write-tree <target-tip-sha> <head-sha>` to check for
+conflicts without pushing. Exit 0 means a clean merge or squash. This check
+does not predict conflicts when rebasing individual commits. Exit 1 with a tree ID
 and conflict details means conflicts. Investigate other failures, including
 missing commits, before proceeding.
 
@@ -84,7 +87,12 @@ which checks need to run again.
   If another advance blocks a manual merge, repeat step 4 against the new tip.
 - **Impact or conflict.** Identify the affected behavior and checks. Resolve
   conflicts and run fresh CI for the affected checks on the combined result.
-  Prefer testing the merge candidate without pushing to the PR. Update the
+  Prefer testing the merge candidate without pushing to the PR. Rerunning
+  an old job on its original checkout cannot test a newer target. For a
+  separate test merge, verify its tree matches the clean `merge-tree` result
+  for those parents. Record the candidate SHA, both parents (target first),
+  command or run link and result in the review report. Local checks can
+  supplement CI but cannot replace required GitHub checks. Update the
   branch only when needed to deliver a fix, resolve a conflict or satisfy a
   required check or branch rule. Combine necessary changes into one push where possible.
   Limit follow-up analysis to the interaction, resolutions and new findings.
