@@ -17088,3 +17088,11 @@ ops approved for a studio's scene to pay players and every reward paid
   snapshot in `ops.admin_audit` in the same transaction. Audit failure rolls
   back the configuration write.
 - Not imported: the TS import does not read or write these tables.
+
+## Last verified chain head
+
+`meta.index_head` holds one observation per RPC endpoint and chain ID. Shop and LAND walks share the chain index writer. The root index exporter reads `endpoint` (SHA-256 of the configured URL), `chain_id`, `height` and `observed_at` (UTC immediately before the height request). Raw provider URLs stay out of the table. Endpoint rotation leaves an unused row until an operator removes it. The exporter selects only configured digests.
+
+Each observed walk attempts a best-effort upsert with a 250 ms deadline. The composite primary key serializes overlapping writers. A row normally changes at most once per 15 seconds. Later observations may lower the height after a reorg. A future timestamp more than one minute ahead can be replaced to recover from clock skew. Keep host clocks synchronized. Walks never consult this table to advance cursors or decide readiness.
+
+Run the additive schema migration before deploying the new index binary. Older processes ignore the table. During rollback it can stay in place.

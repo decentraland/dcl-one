@@ -157,6 +157,13 @@ mod tests {
         sample.refresh().await;
         let rendered = recorder.handle().render();
         assert!(rendered.contains("dcl_connector_islands 0"), "{rendered}");
+        assert!(rendered.contains("comms_population_known 0"), "{rendered}");
+        assert!(
+            rendered.lines().any(|line| line
+                .strip_prefix("dcl_connector_start_time_seconds ")
+                .is_some_and(|value| value.parse::<f64>().is_ok_and(|v| v > 0.0))),
+            "{rendered}"
+        );
         assert!(
             rendered.contains("dcl_connector_uptime_seconds "),
             "{rendered}"

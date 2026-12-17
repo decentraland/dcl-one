@@ -1310,12 +1310,14 @@ async fn attempt(
                 Err(err) => return (Attempt::Ran(Err(err)), None, false),
             }
         }
+        let recorder = crate::chain_index::observation::Recorder::new(&supervisor.pool);
         let source = Shadowed::new(
             AdmittedPortal::new(
                 chain_walk::RpcSource::new(
                     crate::chain_index::rpc::Rpc::at(&supervisor.http, &projection.url)
                         .with_cooldowns(&supervisor.cooldowns),
-                ),
+                )
+                .recording(&recorder),
                 supervisor.portal.as_deref(),
             ),
             supervisor.shadow.as_deref(),

@@ -15,13 +15,26 @@ groups:
           summary: Index metrics are missing or the sampler has stopped
       - alert: CatalystIndexSourceMetricsMissing
         expr: |
-          (catalyst_index_lag_limit_blocks{job="catalyst-index"} unless (catalyst_index_lag_blocks{job="catalyst-index"} >= 0))
-          or ((catalyst_index_mirror_age_limit_seconds{job="catalyst-index"} or catalyst_index_lag_limit_blocks{job="catalyst-index"})
+          ((catalyst_index_lag_limit_blocks{job="catalyst-index"}
+            unless ((catalyst_index_lag_blocks{job="catalyst-index"} >= 0)
+                    and (catalyst_index_source_observed{job="catalyst-index"} == 1)))
+           unless (catalyst_index_held_at_stop == 1 or catalyst_index_quarantined == 1))
+          or (catalyst_index_mirror_age_limit_seconds{job="catalyst-index"}
               unless (catalyst_index_source_observed{job="catalyst-index"} == 1))
         for: 5m
         labels: {team: operators, severity: warning}
         annotations:
           summary: 'Missing cursor, mirror or chain head for {{ $labels.source }} on {{ $labels.network }}'
+      # A stopped fleet cannot keep measuring its own distance from the chain.
+      - alert: CatalystIndexHeadUnavailable
+        expr: |
+          ((catalyst_index_head_age_seconds{job="catalyst-index"}
+            unless (catalyst_index_lag_blocks{job="catalyst-index"} >= 0))
+           unless (catalyst_index_held_at_stop == 1 or catalyst_index_quarantined == 1))
+        for: 15m
+        labels: {team: operators, severity: critical}
+        annotations:
+          summary: 'No usable head comparison for {{ $labels.source }} on {{ $labels.network }}'
       # Ignore an isolated unknown head, but expire the last valid comparison after four minutes.
       - record: catalyst_index:last_valid_lag_blocks
         expr: last_over_time((catalyst_index_lag_blocks{job="catalyst-index"} >= 0)[4m:1m])

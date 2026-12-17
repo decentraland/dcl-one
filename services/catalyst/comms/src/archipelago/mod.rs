@@ -129,6 +129,7 @@ pub async fn build_state_for_role(
         statistics,
         _statistics_subscription: statistics_subscription,
         started_at: std::time::Instant::now(),
+        started_unix_secs: crate::casts::unix_secs(),
         started: std::sync::atomic::AtomicBool::new(false),
         sockets: Arc::new(tokio::sync::Semaphore::new(
             settings.server.max_sockets as usize,

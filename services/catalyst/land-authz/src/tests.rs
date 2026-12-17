@@ -2098,6 +2098,7 @@ fn add_land(block: u64, index: u32, estate: &str, land: &str) -> Log {
 /// holding more than `cap` logs with the public endpoints' hint (the range
 /// that fits) and a range wider than `max_span` blocks without a hint.
 struct FakeChain {
+    chain_id: AtomicU64,
     head: AtomicU64,
     head_step: AtomicU64,
     logs: Mutex<Vec<Value>>,
@@ -2140,6 +2141,7 @@ struct FakeChain {
 impl FakeChain {
     fn new(head: u64, logs: Vec<Log>, cap: usize, max_span: u64) -> Arc<Self> {
         Arc::new(Self {
+            chain_id: AtomicU64::new(1),
             head: AtomicU64::new(head),
             head_step: AtomicU64::new(0),
             logs: Mutex::new(logs.iter().map(Log::json).collect()),
@@ -2272,6 +2274,10 @@ async fn rpc(
             })).into_response()
         }
 
+        Some("eth_chainId") => match chain.chain_id.load(Ordering::SeqCst) {
+            0 => reply(Value::Null).into_response(),
+            id => reply(json!(format!("0x{id:x}"))).into_response(),
+        },
         Some("eth_blockNumber") => {
             let hold = {
                 let mut left = chain.block_number_hold.lock();
@@ -2463,6 +2469,76 @@ fn fixture_chain() -> (Arc<FakeChain>, usize) {
     }
     let n = logs.len();
     (FakeChain::new(s + 1_000, logs, 12, 1_000_000), n)
+}
+
+#[tokio::test]
+async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_publication_fails()
+{
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(START + 50, vec![], 100, 1000);
+    let url = serve(chain.clone()).await;
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            ..Settings::for_tests()
+        },
+    );
+    let (_jobs, ctx) = job_ctx().await;
+    let observation = || async {
+        sqlx::query_as::<_, (i64, i64, chrono::NaiveDateTime)>(
+            "SELECT chain_id, height, observed_at FROM meta.index_head WHERE endpoint = $1",
+        )
+        .bind(crate::chain_index::observation::endpoint(&url))
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+    };
+    assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+    assert!(observation().await.is_none());
+
+    // Neither a malformed probe nor another network affects publication.
+    for id in [0, 11_155_111] {
+        chain.chain_id.store(id, Ordering::SeqCst);
+        let out = indexer::run_job_pass(&state, &ctx).await.unwrap();
+        assert!(out.published && out.requests == 0);
+        assert!(observation().await.is_none());
+    }
+    chain.chain_id.store(1, Ordering::SeqCst);
+    *chain.block_number_hold.lock() = Some(0);
+    let (result, held_at) = tokio::join!(indexer::run_job_pass(&state, &ctx), async {
+        chain.block_number_held.notified().await;
+        let held_at = Utc::now().naive_utc();
+        chain.block_number_release.notify_one();
+        held_at
+    });
+    let out = result.unwrap();
+    assert!(out.published && out.requests == 0);
+    let (id, height, observed_at) = observation().await.unwrap();
+    assert_eq!((id, height), (1, (START + 50) as i64));
+    assert!(observed_at <= held_at);
+
+    sqlx::raw_sql(
+        "DELETE FROM meta.index_head;
+        CREATE FUNCTION land_authz.fail_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'publication failed'; END $$;
+        CREATE TRIGGER fail_publication BEFORE UPDATE OF folded_at ON land_authz.index_cursor
+            FOR EACH STATEMENT EXECUTE FUNCTION land_authz.fail_publication()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    chain.head.store(START + 51, Ordering::SeqCst);
+    let error = indexer::run_job_pass(&state, &ctx).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("publication failed"),
+        "{error:#}"
+    );
+    assert_eq!(observation().await.unwrap().1, (START + 51) as i64);
+    db.drop().await;
 }
 
 #[tokio::test]

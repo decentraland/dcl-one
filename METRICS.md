@@ -3641,3 +3641,9 @@ The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and
 **What to read after the deploy.**
 - Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
 - Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
+
+## Connector and index observations
+
+The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.
+
+The index exporter reads durable progress on scrape. `catalyst_index_head_age_seconds{source,network}` measures time since a verified height request. A successful database sample updates `catalyst_index_sample_timestamp_seconds` even if a height is unavailable. Lag becomes unknown when its observation expires. See the [alert and rollout guide](infra/monitoring/README.md#index-alerts).

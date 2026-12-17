@@ -225,7 +225,7 @@ pub struct BlockHeader {
 #[derive(Clone, Copy)]
 pub struct Rpc<'a> {
     http: &'a crate::http::Outbound,
-    url: &'a str,
+    pub(crate) url: &'a str,
     /// Counts every HTTP request as it is sent, whatever its outcome.
     sent: Option<&'a std::sync::atomic::AtomicUsize>,
     /// One read's own count, kept the same way beside `sent`.

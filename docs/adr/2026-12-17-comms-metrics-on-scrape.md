@@ -11,3 +11,7 @@ Use the existing metrics endpoint. Attach the connector once it is available. Re
 ## Reduction and rollout
 
 Remove two periodic jobs per serving replica. Gauge freshness now follows the scrape cadence. Each replica exposes its own connector measurements. Webhook recovery and compaction retain their own schedules and lease rules, and the health endpoint performs no sampling. Monitor scrape latency and budget sample success during rollout. No schema change is required.
+
+## Local work
+
+The connector reads existing feed and socket counters without building an HTTP health response. The topology decoder counts visible islands as it validates incoming data. Only accepted topology changes update the count. Population gauges move to scrape time. The statistics reader wakes on deadlines for abandoned transfers and loss of known population, even when nobody scrapes. This removes the one-second interval while retaining the maintenance task.

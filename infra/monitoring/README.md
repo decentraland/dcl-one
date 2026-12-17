@@ -7,7 +7,7 @@ below run each suite locally.
 
 ## Index alerts
 
-Every `catalyst index` process starts its lag monitor and binds
+Every `catalyst index` process binds
 `127.0.0.1:5008` by default. Before deploying a second index process in the
 same network namespace, set `INDEX_METRICS_BIND` to an available loopback
 address for that instance. An occupied socket prevents startup. Scrape its `/metrics` endpoint every minute with
@@ -37,12 +37,26 @@ using the deployment's existing receiver credentials.
   receiver: operators
 ```
 
-The index worker checks the configured shop projections, LAND cursor and
-mirrors every minute. Projections in the same process that use one RPC
-endpoint share a head probe. The lag gauge measures the chain head minus the persisted last block.
+Run the additive schema migration first. Deploy the rules, then roll the index
+workers. Older workers do not populate `meta.index_head`. During mixed versions,
+watch for the first upgraded lease holder on each endpoint before interpreting
+missing-head alerts. A rollback can leave the new table in place.
+
+Each scrape refreshes the configured shop projections, LAND cursor and mirrors
+from PostgreSQL with a two-second deadline and a five-second cooldown. The
+lag gauge compares the latest verified raw chain height with the persisted
+last block. Indexers share observations only for the same endpoint and chain.
+Check `catalyst_index_head_age_seconds` to see how recent that height is.
+After the index interval plus three minutes without a fresh observation,
+lag becomes unknown. If all writers stop, the live distance is unknown too.
+An unavailable comparison warns after five minutes and becomes critical
+after 15 minutes on upgraded replicas. Inspect lease ownership, provider
+identity, connectivity and observation writes. Held and quarantined cursors
+are exempt from these two alerts.
+
 The threshold includes the index's confirmation depth and publication
 allowance. Rules use the most recent valid lag from the last four minutes, so a single
-missed head probe preserves lag, stall and unpublished warning timers. A walk held at its configured stop block, or in quarantine, is
+missing comparison preserves lag, stall and unpublished warning timers. A walk held at its configured stop block, or in quarantine, is
 excluded from both. A stationary block alerts while an active walk exceeds
 its lag threshold. A quarantine alerts even if the RPC is down. The published
 fold has its own height and age. Readers require a publication within

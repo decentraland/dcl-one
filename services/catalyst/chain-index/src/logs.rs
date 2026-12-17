@@ -160,11 +160,20 @@ pub trait LogSource: Send + Sync {
 #[derive(Clone, Copy)]
 pub struct RpcSource<'a> {
     rpc: Rpc<'a>,
+    recorder: Option<&'a crate::observation::Recorder<'a>>,
 }
 
 impl<'a> RpcSource<'a> {
     pub fn new(rpc: Rpc<'a>) -> Self {
-        Self { rpc }
+        Self {
+            rpc,
+            recorder: None,
+        }
+    }
+
+    pub fn recording(mut self, recorder: &'a crate::observation::Recorder<'a>) -> Self {
+        self.recorder = Some(recorder);
+        self
     }
 }
 
@@ -172,15 +181,26 @@ impl<'a> RpcSource<'a> {
 impl LogSource for RpcSource<'_> {
     async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
         let v = self.rpc.call("eth_chainId", json!([])).await?;
-        v.get("result")
+        let chain = v
+            .get("result")
             .and_then(Value::as_str)
             .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
-            .map(Read::one)
-            .ok_or_else(|| RpcError::Malformed(format!("eth_chainId returned {v}")))
+            .ok_or_else(|| RpcError::Malformed(format!("eth_chainId returned {v}")))?;
+        if let Some(recorder) = self.recorder {
+            let _ = recorder.chain.set(chain);
+        }
+        Ok(Read::one(chain))
     }
 
     async fn head(&self) -> Result<Read<u64>, RpcError> {
-        self.rpc.head_block().await.map(Read::one)
+        let at = chrono::Utc::now();
+        let head = self.rpc.head_block().await?;
+        if let Some(recorder) = self.recorder
+            && let Some(&chain) = recorder.chain.get()
+        {
+            crate::observation::record(recorder.pool, self.rpc.url, chain, head, at).await;
+        }
+        Ok(Read::one(head))
     }
 
     async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {

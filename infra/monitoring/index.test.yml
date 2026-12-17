@@ -488,3 +488,31 @@ tests:
           - exp_labels: {cluster: a, job: catalyst-index, network: matic, severity: warning, team: operators}
             exp_annotations:
               summary: 'Sales receipt retries on matic keep exceeding the transaction budget'
+
+  - name: scrapes succeed after all head writers stop
+    interval: 1m
+    input_series:
+      - series: 'up{job="catalyst-index"}'
+        values: '1x20'
+      - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index"}'
+        values: '0+60x20'
+      - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="nft"}'
+        values: '0+60x20'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="nft"}'
+        values: '37x20'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",source="nft"}'
+        values: '0x3 NaN+0x16'
+      - series: 'catalyst_index_source_observed{job="catalyst-index",source="nft"}'
+        values: '1x3 0x16'
+      - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="held"}'
+        values: 'NaN+0x20'
+      - series: 'catalyst_index_held_at_stop{job="catalyst-index",source="held"}'
+        values: '1x20'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="held"}'
+        values: '37x20'
+    promql_expr_test:
+      - expr: 'sum by (alertname,source) (ALERTS{alertname=~"CatalystIndex.*",alertstate="firing"})'
+        eval_time: 20m
+        exp_samples:
+          - {labels: '{alertname="CatalystIndexSourceMetricsMissing",source="nft"}', value: 1}
+          - {labels: '{alertname="CatalystIndexHeadUnavailable",source="nft"}', value: 1}
