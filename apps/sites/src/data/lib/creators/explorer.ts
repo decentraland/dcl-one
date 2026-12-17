@@ -1,9 +1,8 @@
 import { Env } from './config'
 import { config } from './config'
-import { siteUrl } from '../catalyst/bases'
 import { track } from './analytics'
 import { openExternal, openProtocolLink } from './navigation'
-import { playUrl } from '../catalyst/bases'
+import { playUrl, siteUrl } from '../catalyst/bases'
 
 /** Where Preview in World opens: the web Explorer at `/play`, or the desktop client through its deep link. */
 export type PreviewTarget = 'web' | 'desktop'
