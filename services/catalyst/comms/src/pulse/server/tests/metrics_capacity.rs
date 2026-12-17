@@ -92,8 +92,12 @@ struct RegionData(std::path::PathBuf);
 
 impl RegionData {
     fn new() -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("catalyst-pulse-rtt-geo-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "catalyst-pulse-rtt-geo-{}-{id}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("countryInfo.txt"),
@@ -114,6 +118,12 @@ impl Drop for RegionData {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn each_region_data_fixture_has_its_own_folder() {
+    let (first, second) = (RegionData::new(), RegionData::new());
+    assert_ne!(first.0, second.0);
 }
 
 #[test]
@@ -264,7 +274,8 @@ async fn runtime_gauges_are_set_on_flush() {
     let rendered = handle.render();
 
     assert_eq!(gauge(&rendered, "pulse_runtime_workers"), 1);
-    assert_eq!(gauge(&rendered, "pulse_runtime_alive_tasks"), 1);
+    // The test's runtime may hold tasks of its own besides the parked one.
+    assert!(gauge(&rendered, "pulse_runtime_alive_tasks") >= 1);
     assert_eq!(gauge(&rendered, "pulse_runtime_global_queue_depth"), 0);
     parked.abort();
 }
@@ -387,17 +398,20 @@ fn webtransport_queue_depth_reports_undrained_commands() {
         assert_eq!(queue(&handle.render(), "out"), 0);
 
         // Commands the thread has not taken are counted: the host's depth is what the gauge reads.
-        let set_depth = |transports: &Transports, depth: i64| {
-            transports
-                .wt_metrics()
-                .unwrap()
-                .outbound_depth
-                .store(depth, std::sync::atomic::Ordering::Relaxed);
-        };
-        set_depth(&transports, 4);
+        // Added and taken back rather than stored, so a change the live thread makes is kept.
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        transports
+            .wt_metrics()
+            .unwrap()
+            .outbound_depth
+            .fetch_add(4, ordering);
         server.flush_metrics(&mut transports);
         assert_eq!(queue(&handle.render(), "out"), 4);
-        set_depth(&transports, 0);
+        transports
+            .wt_metrics()
+            .unwrap()
+            .outbound_depth
+            .fetch_sub(4, ordering);
 
         // An event the transport produced and the server has not read is an inbound item.
         let (mut write, _read) = session.open_bi().await.unwrap();
@@ -412,7 +426,14 @@ fn webtransport_queue_depth_reports_undrained_commands() {
         }
         server.flush_metrics(&mut transports);
         let rendered = handle.render();
-        assert_eq!(queue(&rendered, "in"), 1);
+        // The server reads no event here, so the depth only grows: the session may have produced
+        // more than one event by the flush, and no more than are waiting after it.
+        let waiting = crate::casts::usize_u64(transports.wt_queue_depths().unwrap().0);
+        let inbound = queue(&rendered, "in");
+        assert!(
+            (1..=waiting).contains(&inbound),
+            "{inbound} inbound items, {waiting} waiting after the flush"
+        );
         assert_eq!(queue(&rendered, "out"), 0);
     });
 }
