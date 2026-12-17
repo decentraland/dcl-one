@@ -49,19 +49,23 @@ checks and merge queue rules throughout.
 ## Target branch changes
 
 Run `git merge-tree --write-tree <target-tip-sha> <head-sha>` to check for
-conflicts without pushing. Exit status 0
-means a clean merge and 1 means conflicts. Investigate any other error
-before proceeding.
+conflicts without pushing. Exit 0 means a clean merge. Exit 1 with a tree ID
+and conflict details means conflicts. Investigate other failures, including
+missing commits, before proceeding.
 
 Group jobs by tested target revision. For each group, use its tested revision
 as `<previous-tip-sha>` unless the PR's review report in `.agent-work/` records
 a completed assessment for the same head, jobs and tested revision. In that
-case, use the last assessed tip and account for cumulative effects.
+case, use the last assessed tip and account for cumulative effects. Checks
+required by earlier assessments must still pass even if later changes are
+unrelated.
 
 Run `git merge-base --is-ancestor <previous-tip-sha> <target-tip-sha>`.
 On exit 0, inspect `git diff <previous-tip-sha> <target-tip-sha>`. On exit 1,
-discard the earlier assessment. Compare the tested revision and the live tip
-from their common ancestor to cover both removed and added changes.
+discard the earlier assessment and inspect `git diff <tested-target-sha> <target-tip-sha>`
+to cover both removed and added changes. On other errors, fetch missing
+commits and retry. If the saved tip is unavailable, start from the tested
+revision. If that revision is unavailable too, follow step 3 for missing evidence.
 
 Trace how the changes affect the PR through callers, shared contracts,
 dependencies, build inputs and relevant CI workflows. File overlap alone
@@ -69,11 +73,13 @@ does not establish impact. Record the PR head, jobs, tested revisions and
 assessed tip in the review report. Explain which results still apply and
 which checks need to run again.
 
-- **Clean merge with unrelated changes.** Reuse CI and review. Leave the branch untouched.
+- **Clean merge with unrelated changes.** Reuse CI and review. If branch rules
+  require an up-to-date branch, update it once and let required checks run.
+  Otherwise leave it untouched.
 - **Impact or conflict.** Identify the affected behavior and checks. Resolve
   conflicts and run fresh CI for the affected checks on the combined result.
   Prefer testing the merge candidate without pushing to the PR. Update the
   branch only when needed to deliver a fix, resolve a conflict or satisfy a
-  required check. Combine necessary changes into one push where possible.
+  required check or branch rule. Combine necessary changes into one push where possible.
   Limit follow-up analysis to the interaction, resolutions and new findings.
   Reuse unaffected evidence and obtain any required review of a new head.
