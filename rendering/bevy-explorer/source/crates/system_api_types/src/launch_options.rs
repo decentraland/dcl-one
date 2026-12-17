@@ -240,7 +240,7 @@ pub struct ClientOptions {
     pub self_preview_wearables: Option<String>,
 
     /// Self preview: comma-separated emote URNs; the Backpack's emotes grid lists the base
-    /// emotes and these. Saves nothing, as `selfPreviewWearables`
+    /// emotes and these. Saves nothing, as `--self-preview-wearables`
     #[arg(long, value_name = "urn,urn", help_heading = DEBUG)]
     pub self_preview_emotes: Option<String>,
 

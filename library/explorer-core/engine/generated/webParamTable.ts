@@ -318,7 +318,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "selfPreviewEmotes",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Self preview: comma-separated emote URNs; the Backpack's emotes grid lists the base emotes and these. Saves nothing, as `selfPreviewWearables`"
+    "doc": "Self preview: comma-separated emote URNs; the Backpack's emotes grid lists the base emotes and these. Saves nothing, as `--self-preview-wearables`"
   },
   {
     "name": "forceOpenBackpack",

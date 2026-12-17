@@ -15,14 +15,14 @@ active: boolean,
  */
 builderCollections: Array<string>, 
 /**
- * Wearable item URNs that parse as wearables.
+ * The wearable list's valid item URNs; the check is of their form, not of their kind.
  */
 wearables: Array<string>, 
 /**
- * Emote item URNs that parse as emotes.
+ * The emote list's valid item URNs, checked the same way.
  */
 emotes: Array<string>, 
 /**
- * Launch values left out as invalid or over the cap.
+ * Launch values left out as invalid, each cut at 100 characters.
  */
 skipped: Array<string>, };

@@ -3,8 +3,8 @@
 //! launcher does (docs/guidelines/running.md, "Test commands").
 //!
 //! No running client receives a place link today. A link reaches a client as its `--deep-link`
-//! at launch (main.rs), where `realm`, `position`, `dclenv`, `gateway` and `referrer` become launch
-//! options.
+//! at launch (main.rs), where `realm`, `position`, `dclenv`, `gateway`, `referrer`,
+//! `force-open-backpack` and the `self-preview-*` lists become launch options.
 //! The only link a running client reads is the sign-in one, from the launcher's bridge file
 //! (`platform::deeplink::await_signin`, which leaves any other link there); where the client is
 //! the scheme handler, the OS starts a new client for a place link. So there is no hand-over to
@@ -32,8 +32,7 @@ pub struct DeepLinkPlugin;
 impl Plugin for DeepLinkPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(not(target_arch = "wasm32"))]
-        app.init_resource::<common::self_preview::SelfPreview>()
-            .add_console_command::<place::OpenDeepLinkCommand, _>(place::open_deep_link_cmd);
+        app.add_console_command::<place::OpenDeepLinkCommand, _>(place::open_deep_link_cmd);
         #[cfg(target_arch = "wasm32")]
         let _ = app;
     }
@@ -101,14 +100,7 @@ mod place {
                 place.self_preview_wearables.as_deref(),
                 place.self_preview_emotes.as_deref(),
             );
-            let lists = |p: &SelfPreview| {
-                (
-                    p.builder_collections.clone(),
-                    p.wearables.clone(),
-                    p.emotes.clone(),
-                )
-            };
-            if lists(&linked) != lists(preview) {
+            if linked != *preview {
                 return Err(
                     "the link names other self-preview items than this client runs \
                      (fixed when the client starts)"
@@ -368,6 +360,9 @@ mod place {
             assert!(other.contains("fixed when the client starts"), "{other}");
             // a preview link to a normal session, and a link without one to a preview session
             assert!(destination(same, ORG, &SelfPreview::default()).is_err());
+            // only an invalid value: at launch that still starts a session that saves nothing
+            let invalid = "decentraland://open?position=1,2&self-preview-wearables=x";
+            assert!(destination(invalid, ORG, &SelfPreview::default()).is_err());
             assert!(destination("decentraland://open?position=1,2", ORG, &running).is_ok());
             assert!(destination(
                 "decentraland://open?position=1,2&force-open-backpack=true",
