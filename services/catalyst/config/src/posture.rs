@@ -237,9 +237,7 @@ fn collections_owned(lookup: &Lookup, network: CollectionsNetwork) -> bool {
 /// collections index owns both networks: the lambdas catalogue falls back
 /// to whichever of them is set while the index's snapshot refuses a read
 /// (`shop/src/market/lambdas_catalog.rs`, over
-/// `chain_index::graph::any_collections_reader`). The Builder's own routes
-/// read the index, not these; its rarities read is the last one left on the
-/// Polygon one (#3301).
+/// `chain_index::graph::any_collections_reader`).
 pub const CATALOGUE_FALLBACK_READS: &str =
     "the lambdas catalogue falls back to it while the collections index refuses a read";
 
@@ -284,13 +282,6 @@ fn mirrors_default(lookup: &Lookup) -> Option<String> {
 /// LAND and DCL NAMEs from its own indexes.
 fn marketplace_subgraph(lookup: &Lookup) -> Option<String> {
     (!mainnet(lookup)).then(|| "https://subgraph.decentraland.org/marketplace".into())
-}
-
-/// Decentraland's registry subgraph for the node's own Polygon chain, on a
-/// Sepolia/Amoy node: a mainnet node reads its own registry index, and no
-/// node ever reads another chain's registry.
-fn third_party_registry_subgraph(lookup: &Lookup) -> Option<String> {
-    sepolia(lookup).then(|| "https://subgraph.decentraland.org/tpr-matic-amoy".into())
 }
 
 fn credits_manager(lookup: &Lookup) -> Option<String> {
@@ -488,7 +479,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MATIC_COLLECTIONS_SUBGRAPH_URL",
         From(
-            "collections subgraph of the served matic chain, for its mirror, the lambdas catalogue's fallback and the Builder's rarities read",
+            "collections subgraph of the served matic chain, for its mirror, the lambdas catalogue's fallback and historical curation repair",
             matic_collections_source,
         ),
         Is(""),
@@ -520,13 +511,11 @@ const ROWS: &[Row] = &[
         "NFT_WORKER_BASE_URL",
         "https://nfts.decentraland.org",
     ),
+    // Retain the legacy input for existing configurations. Registry reads use the index.
     row(
         "mirrors",
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
-        From(
-            "Amoy registry subgraph when ETH_NETWORK selects Sepolia",
-            third_party_registry_subgraph,
-        ),
+        Default("no registry subgraph"),
         Is(""),
         Is(""),
     ),
@@ -904,12 +893,10 @@ pub fn startup_line(config: &Config) -> String {
 /// The mirror posture keeps both mainnet collections subgraphs, for the
 /// mirror of a network the collections index leaves to it and for the
 /// lambdas catalogue's fallback ([`CATALOGUE_FALLBACK_READS`]); it sets no
-/// marketplace or registry subgraph and
-/// no mirror over owned networks. Anything else on was set explicitly, in the
-/// environment or the arguments. A node that does not project the mainnet
-/// catalogue (another posture, or the index off) says so rather than that the
-/// marketplace reads its own indexes. `None` off mainnet, where the subgraphs
-/// are the sources.
+/// marketplace subgraph and no mirror over owned networks. Anything else on
+/// was set explicitly, in the environment or the arguments. A node with the
+/// mainnet catalogue projection off reports that state. `None` off mainnet,
+/// where the subgraphs are the sources.
 pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     if ChainPair::from_eth_network(&config.node.eth_network) != Some(ChainPair::Mainnet) {
         return None;
@@ -965,19 +952,10 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
         };
         kept.push(format!("{key} ({why})"));
     }
-    for (key, url) in [
-        (
-            "MARKETPLACE_SUBGRAPH_URL",
-            &upstreams.marketplace_subgraph_url,
-        ),
-        (
-            "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
-            &config.validator.third_party_registry_l2_subgraph_url,
-        ),
-    ] {
-        if Config::non_empty(url).is_some() {
-            kept.push(format!("{key} (set explicitly (environment or arguments))"));
-        }
+    if Config::non_empty(&upstreams.marketplace_subgraph_url).is_some() {
+        kept.push(
+            "MARKETPLACE_SUBGRAPH_URL (set explicitly (environment or arguments))".to_string(),
+        );
     }
     if market.marketplace_mirrors_enabled
         && [ETH_COLLECTIONS, MATIC_COLLECTIONS].into_iter().all(owned)

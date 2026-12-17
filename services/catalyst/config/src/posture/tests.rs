@@ -489,13 +489,11 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     assert!(!reader.contains("the collections mirror fills"), "{reader}");
     let registry = line(&[(
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
-        "https://subgraph.decentraland.org/tpr-matic-mainnet",
+        "https://registry.example",
     )])
     .unwrap();
     assert!(
-        registry.contains(
-            "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL (set explicitly (environment or arguments))"
-        ),
+        !registry.contains("THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL"),
         "{registry}"
     );
     // An explicitly owned network with a replay bound keeps its mirror.
@@ -1210,7 +1208,7 @@ fn a_mirror_indexes_the_third_party_registry_without_a_subgraph() {
 }
 
 #[test]
-fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
+fn a_sepolia_mirror_indexes_the_registry_without_defaulting_to_a_subgraph() {
     const URL: &str = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL";
     let pairs = [
         ("DATABASE_URL", "postgres:///catalyst"),
@@ -1223,13 +1221,7 @@ fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
             .marketplace
             .marketplace_third_party_registry_index_enabled
     );
-    assert_eq!(
-        config
-            .validator
-            .third_party_registry_l2_subgraph_url
-            .as_deref(),
-        Some("https://subgraph.decentraland.org/tpr-matic-amoy")
-    );
+    assert_eq!(config.validator.third_party_registry_l2_subgraph_url, None);
     let custom = parsed(&[
         pairs[0],
         pairs[1],
@@ -1239,6 +1231,16 @@ fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
     assert_eq!(
         custom
             .validator
+            .third_party_registry_l2_subgraph_url
+            .as_deref(),
+        Some("https://registry.example")
+    );
+    let flag = parsed_with_flags(
+        &pairs,
+        &["--third-party-registry-l2-subgraph-url=https://registry.example"],
+    );
+    assert_eq!(
+        flag.validator
             .third_party_registry_l2_subgraph_url
             .as_deref(),
         Some("https://registry.example")
