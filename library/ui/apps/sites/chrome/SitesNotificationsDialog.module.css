@@ -187,3 +187,69 @@ a.row:focus-visible {
   background: var(--dcl-action-primary);
   content: '';
 }
+
+.action,
+.read {
+  border: 0;
+  background: transparent;
+  color: var(--dcl-text-primary);
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--dcl-radius-md);
+}
+.action {
+  padding: var(--dcl-space-8);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.action:hover,
+.read:hover {
+  background: var(--dcl-transparencies-white-10);
+}
+.action:focus-visible,
+.read:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.action:disabled,
+.read:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.list li:has(.read) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  align-items: center;
+}
+.list li:has(.read) .row::after {
+  content: none;
+}
+.read {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+}
+.read::before {
+  content: '';
+  border-radius: 50%;
+  width: var(--dcl-space-8);
+  height: var(--dcl-space-8);
+  background: var(--dcl-action-primary);
+}
+.read:is(:hover, :focus-visible)::before {
+  background: transparent;
+  width: 6px;
+  height: 12px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  transform: rotate(45deg);
+}
+.limit {
+  text-align: center;
+  font-size: 13px;
+  margin: var(--dcl-space-16) 0 0;
+}

@@ -29,17 +29,26 @@ type Row = {
 }
 export default function SitesNotificationsDialog({
   onClose,
+  onRetry,
+  onMarkRead,
+  markingRead,
+  readFailed,
   presentation = 'modal',
   state,
   rows,
   Link
 }: {
   onClose: () => void
+  onRetry?: () => void
+  onMarkRead?: ((ids: string[]) => void) | undefined
+  markingRead?: boolean
+  readFailed?: boolean
   presentation?: 'modal' | 'popover'
   state: 'loading' | 'error' | 'ready'
   rows: Row[]
   Link: ComponentType<NavBarLinkProps>
 }) {
+  const unread = rows.filter((row) => row.unread)
   const ref = useRef<HTMLDialogElement>(null)
   const openerRef = useRef<HTMLElement | null>(null)
   const titleId = useId()
@@ -181,18 +190,35 @@ export default function SitesNotificationsDialog({
         title="Notifications"
         titleId={titleId}
         actions={
-          <CloseButton
-            variant="filled"
-            size="sm"
-            className={styles.close}
-            aria-label="Close"
-            onClick={() => {
-              if (isPopover) dismissPopover()
-              else dismissModal()
-            }}
-          />
+          <>
+            {onMarkRead && unread.length > 0 && (
+              <button
+                type="button"
+                className={styles.action}
+                disabled={markingRead}
+                onClick={() => onMarkRead(unread.map((row) => row.id))}
+              >
+                {rows.length === 50 ? `Mark ${unread.length} read` : 'Mark all read'}
+              </button>
+            )}
+            <CloseButton
+              variant="filled"
+              size="sm"
+              className={styles.close}
+              aria-label="Close"
+              onClick={() => {
+                if (isPopover) dismissPopover()
+                else dismissModal()
+              }}
+            />
+          </>
         }
       >
+        {readFailed && (
+          <p role="alert" className={styles.status}>
+            Couldn’t mark notifications as read. Try again.
+          </p>
+        )}
         {state === 'loading' ? (
           <p className={styles.status} role="status">
             Loading notifications…
@@ -203,6 +229,11 @@ export default function SitesNotificationsDialog({
             {rows.length > 0
               ? 'Couldn’t refresh notifications. Showing previous notifications.'
               : 'Couldn’t load notifications.'}
+            {onRetry && (
+              <button type="button" className={styles.action} onClick={onRetry}>
+                Retry
+              </button>
+            )}
           </p>
         ) : null}
         {state === 'ready' && rows.length === 0 ? (
@@ -224,6 +255,21 @@ export default function SitesNotificationsDialog({
         {state !== 'loading' && rows.length > 0 ? (
           <ul className={styles.list}>
             {rows.map((row) => {
+              const openRow = () => {
+                if (row.unread) onMarkRead?.([row.id])
+                onClose()
+              }
+              const readAction =
+                row.unread && onMarkRead ? (
+                  <button
+                    type="button"
+                    className={styles.read}
+                    disabled={markingRead}
+                    aria-label={`Mark as read: ${row.title}`}
+                    title="Mark as read"
+                    onClick={() => onMarkRead([row.id])}
+                  />
+                ) : null
               const eventBadge = eventEntryBadge(row.type)
               if (eventBadge) {
                 const { href } = row
@@ -236,17 +282,18 @@ export default function SitesNotificationsDialog({
                       description={row.description}
                       time={row.time}
                       image={row.eventImage}
-                      unread={row.unread}
+                      unread={row.unread && !readAction}
                       renderLink={
                         href
                           ? ({ className, children }) => (
-                              <Link className={className} href={href} onClick={onClose}>
+                              <Link className={className} href={href} onClick={openRow}>
                                 {children}
                               </Link>
                             )
                           : undefined
                       }
                     />
+                    {readAction}
                   </li>
                 )
               }
@@ -285,17 +332,19 @@ export default function SitesNotificationsDialog({
               return (
                 <li key={row.id} data-unread={row.unread || undefined}>
                   {row.href ? (
-                    <Link className={styles.row} href={row.href} onClick={onClose}>
+                    <Link className={styles.row} href={row.href} onClick={openRow}>
                       {body}
                     </Link>
                   ) : (
                     <div className={styles.row}>{body}</div>
                   )}
+                  {readAction}
                 </li>
               )
             })}
           </ul>
         ) : null}
+        {rows.length === 50 && <p className={styles.limit}>Showing your latest 50 notifications</p>}
       </NotificationsPanel>
     </dialog>
   )

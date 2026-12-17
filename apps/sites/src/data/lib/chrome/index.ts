@@ -1,4 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
+import { parseNotificationsLoose } from "@web-core/notifications/notificationsView";
 
 export type ChromeNotificationsFetcher = (
   signal?: AbortSignal,
@@ -20,10 +21,17 @@ export function chromeNotificationsQuery(
 ) {
   return queryOptions({
     queryKey: chromeKeys.notifications(account),
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       if (!account || !fetcher)
         throw new Error("Notifications are unavailable.");
-      return fetcher(signal);
+      const response = await fetcher(signal);
+      const items = response && typeof response === "object" && "notifications" in response
+        ? response.notifications
+        : response;
+      if (!Array.isArray(items)) throw new Error("Invalid notification list.");
+      const rows = parseNotificationsLoose(items);
+      if (items.length && !rows.length) throw new Error("Invalid notifications.");
+      return rows;
     },
     retry: false,
   });

@@ -21261,11 +21261,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "f5ab90ffdc7335471784c5bb84010f91b2d045d9dfce3532228828aea4619953"
+      "sha256": "95514235ca2326441674c0278e3027ac55f3d1ec628e602b096580b3566ea1ad"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "46443fafae06e2455b40f89bc22a6dee6da698efcab48085b34a42816c4f8a84"
+      "sha256": "ca32625801471b4e2e4624549445203998f132b34ca665d8299b20ac26f9387f"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -22089,7 +22089,7 @@
     },
     {
       "path": "library/ui/components/AppChrome/chrome-auth.ts",
-      "sha256": "392691f4b9ba731d4e5e4f4c53c9edab8eea58e153d550b3b14754389c30a24f"
+      "sha256": "1383ccfe5665a9d7c3695722fed6278fc316266ac72b8adfbb983c54839b2b3d"
     },
     {
       "path": "library/ui/components/AppChrome/chrome-nav.ts",
