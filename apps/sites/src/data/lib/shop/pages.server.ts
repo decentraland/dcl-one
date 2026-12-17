@@ -7,7 +7,8 @@
 
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import { fetchTransport } from "@web-core/auth/shopRequest";
-import { SHOP_API_PREFIX } from "@shop/api/endpoints";
+import { ENDPOINTS as E, SHOP_API_PREFIX } from "@shop/api/endpoints";
+import { memberName } from "@web-core/catalyst/memberProfiles";
 import { fetchCollection } from "@shop/discovery/api";
 import { fetchItemMeta, fetchPrimaryListingForItem, fetchTokenById, itemListingKey, type OwnedToken } from "@shop/detail/api";
 import { LAND_NETWORKS } from "@shop/land/contracts";
@@ -25,6 +26,7 @@ import type { Campaign } from "@catalyst-api/market/Campaign";
 
 import { catalystUrl, processEnv, publicPageUrl, type BaseEnv } from "../catalyst/bases";
 import { fetchProfile } from "../catalyst/social/profile";
+import { isUuid } from "../creators/ids";
 import { dappsFlagsAnswer, hasCachedDappsFlags, type DappsFlags, type DappsFlagsAnswer, type DappsFlagVariants } from "../feature-flags.server";
 import { serverShopApiMode } from "./mode";
 import { defaultShopSeo, type PrimedQuery, type ShopPageData, type ShopSeo } from "./pages";
@@ -70,10 +72,9 @@ export type ProfileNameRead = (address: string, signal: AbortSignal) => Promise<
 
 const profileNameFrom = (env: BaseEnv): ProfileNameRead => async (address, signal) => {
   const avatar = await fetchProfile(address, { base: catalystUrl(undefined, env), signal });
-  const name = avatar?.name?.trim();
-  // The plain name, as the page's own title writes it once it has read the profile. A profile without a name of
-  // its own is named after its address, which says nothing in a card.
-  return !name || name.toLowerCase() === address ? null : name;
+  // The name as the page's own title writes it once it has read the profile: a profile without a name of its own
+  // is named after an address, which says nothing in a card.
+  return memberName(avatar?.name ?? "") || null;
 };
 
 /** `redirect`: where the document sends the visitor instead (the campaign page, with no campaign running). */
@@ -180,7 +181,6 @@ const sharedIf = (ctx: ReadCtx, wellFormed: boolean): ReadCtx => (wellFormed ? c
 
 type Collected = { queries: PrimedQuery[]; seo: ShopSeo; status: number };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BLOB_HASH = /^[0-9a-f]{64}$/;
 const COORDINATE = /^-?\d{1,3}$/;
 
@@ -212,7 +212,8 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 function itemKind(rarity: string | null | undefined, category: string | null | undefined): string | undefined {
   if (category !== "wearable" && category !== "emote") return undefined;
   const words = rarity && /^[a-z]+$/.test(rarity) ? `${rarity} ${category}` : category;
-  return `${/^[aeiou]/.test(words) ? "an" : "a"} ${words}`;
+  // "a unique wearable": the one rarity that starts with a vowel and not with its sound.
+  return `${/^[aeiou]/.test(words) && !words.startsWith("uni") ? "an" : "a"} ${words}`;
 }
 
 type TokenCard = { socialTitle?: string; description?: string };
@@ -226,7 +227,9 @@ function tokenCard(token: OwnedToken): TokenCard {
     return { socialTitle: title, description: `LAND parcel ${at} in Decentraland's Genesis City.` };
   }
   if (token.category === "estate" && Number.isInteger(token.estateSize) && token.estateSize! > 0) {
-    return { description: `${token.name}, an Estate of ${count(token.estateSize!, "parcel", "parcels")} in Decentraland's Genesis City.` };
+    const size = `Estate of ${count(token.estateSize!, "parcel", "parcels")} in Decentraland's Genesis City.`;
+    // An unnamed Estate is called "Estate" by the index, which the sentence already says.
+    return { description: token.name && token.name !== "Estate" ? `${token.name}, an ${size}` : `An ${size}` };
   }
   if (token.category === "ens" && token.name) return { description: `${token.name}.dcl.eth, a Decentraland NAME.` };
   return {};
@@ -344,7 +347,7 @@ async function outfitPage(request: Request, client: ShopClient, params: ShopLoad
   const id = routeSegment(params.id) ?? "";
   const seo = defaultShopSeo("outfitDetail", publicPageUrl(request, `/shop/items/outfits/${id}`, env));
   // The node keys an outfit by its lowercase id as text: an id in another case is an unknown outfit there, and here.
-  if (!UUID.test(id) || id !== id.toLowerCase()) return { queries: [], seo, status: 200 };
+  if (!isUuid(id) || id !== id.toLowerCase()) return { queries: [], seo, status: 200 };
   type Outfit = { id?: unknown; name?: unknown; items?: unknown; thumbnailHash?: unknown; published?: unknown };
   const read = await freshRead(request, (signal) => client.outfits.get<{ outfit?: Outfit }>(id, { signal }));
   const outfit = read.ok ? read.value?.outfit : undefined;
@@ -359,7 +362,7 @@ async function outfitPage(request: Request, client: ShopClient, params: ShopLoad
       ...seo,
       title: name,
       description: items > 0 ? `${name}, an outfit of ${count(items, "item", "items")} in the Decentraland Shop.` : `${name}, an outfit in the Decentraland Shop.`,
-      ...(hash ? { image: publicPageUrl(request, `${SHOP_API_PREFIX}/v1/outfits/thumbnails/${hash}`, env), imageAlt: name } : {}),
+      ...(hash ? { image: publicPageUrl(request, `${SHOP_API_PREFIX}${E.outfitThumbnail.path.replace("{hash}", hash)}`, env), imageAlt: name } : {}),
     },
     status: 200,
   };
@@ -375,7 +378,7 @@ async function favoriteListPage(request: Request, client: ShopClient, params: Sh
   const raw = routeSegment(params.listId) ?? "";
   const seo = defaultShopSeo("favoriteList");
   const id = raw.toLowerCase();
-  if (!UUID.test(raw) || id === DEFAULT_LIST_ID) return { queries: [], seo, status: 200 };
+  if (!isUuid(raw) || id === DEFAULT_LIST_ID) return { queries: [], seo, status: 200 };
   type List = { id?: unknown; name?: unknown; description?: unknown; isPrivate?: unknown; itemsCount?: unknown };
   const read = await freshRead(request, (signal) => client.lists.list<{ ok?: unknown; data?: List }>(id, { signal }));
   const list = read.ok && read.value?.ok === true ? read.value.data : undefined;
@@ -386,13 +389,17 @@ async function favoriteListPage(request: Request, client: ShopClient, params: Sh
   return { queries: [], seo: { ...seo, title: name, description: cardText(list.description, 200) ?? fallback }, status: 200 };
 }
 
-/** A creator's page under their profile name. Without one (no profile, a failed read) the card keeps its default. */
-async function creatorPage(ctx: ReadCtx, params: ShopLoadInput["params"], env: BaseEnv, readName: ProfileNameRead | null): Promise<Collected> {
+/**
+ * A creator's page under their profile name. Without one (no profile, a failed read) the card keeps its default.
+ * Read for this document alone: any well-formed address is a creator's page, so a shared read would let made-up
+ * addresses push real pages out of the share.
+ */
+async function creatorPage(request: Request, params: ShopLoadInput["params"], env: BaseEnv, readName: ProfileNameRead | null): Promise<Collected> {
   const address = (routeSegment(params.address) ?? "").toLowerCase();
-  const seo = defaultShopSeo("creator", publicPageUrl(ctx.request, `/shop/items/creator/${address}`, env));
+  const seo = defaultShopSeo("creator", publicPageUrl(request, `/shop/items/creator/${address}`, env));
   if (!readName || !ADDRESS.test(address)) return { queries: [], seo, status: 200 };
-  const read = await settle(publicRead(ctx, JSON.stringify(["creator-card", address]), (signal) => readName(address, signal), SHOP_SSR_STALE_MS));
-  const name = read.ok ? cardText(read.value.value, 80) : undefined;
+  const read = await freshRead(request, (signal) => readName(address, signal));
+  const name = read.ok ? cardText(read.value, 80) : undefined;
   if (!name) return { queries: [], seo, status: 200 };
   return { queries: [], seo: { ...seo, title: name, description: `Wearables and emotes by ${name} in the Decentraland Shop.` }, status: 200 };
 }
@@ -472,6 +479,21 @@ export function readBodyThenWait(fetchImpl: typeof fetch, ready: Promise<unknown
   };
 }
 
+/** The page of an outfit, a list or a creator, whose card depends on no flag; null for any other page. */
+function flaglessPage(page: ShopPageId, input: ShopLoadInput, env: BaseEnv): Promise<Collected> | null {
+  const { request, params } = input;
+  switch (page) {
+    case "outfitDetail":
+      return outfitPage(request, input.client ?? serverShopClient(env), params, env);
+    case "favoriteList":
+      return favoriteListPage(request, input.client ?? serverShopClient(env), params);
+    case "creator":
+      return creatorPage(request, params, env, input.readProfileName ?? (input.client ? null : profileNameFrom(env)));
+    default:
+      return null;
+  }
+}
+
 /** The SSR data for one /shop page: its head, its primed public reads and the HTTP status. */
 export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Promise<ShopPageLoad> {
   const env = input.env ?? processEnv();
@@ -491,17 +513,8 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
     creatorSales = remoteFlagOn(answer, REMOTE_FLAG.creatorSales);
     return answer;
   });
-  // An outfit's, a list's or a creator's card depends on no flag: its read starts beside the flags, so the document
-  // waits for the slower of the two under one read's budget, never for one after the other.
-  const flagless: Promise<Collected> | null =
-    page === "outfitDetail"
-      ? outfitPage(request, input.client ?? serverShopClient(env), params, env)
-      : page === "favoriteList"
-        ? favoriteListPage(request, input.client ?? serverShopClient(env), params)
-        : page === "creator"
-          ? // A profile name is the same under every flag answer, so its shared read is keyed under none.
-            creatorPage({ request, now, shareTarget: input.client ? null : shopTarget(env).key, creatorSales: false }, params, env, input.readProfileName ?? (input.client ? null : profileNameFrom(env)))
-          : null;
+  // Started beside the flags, so the document waits for the slower of the two under one read's budget.
+  const flagless = flaglessPage(page, input, env);
   if (!coldDetail) await ready;
   const client = input.client ?? serverShopClient(env, coldDetail ? readBodyThenWait((...args) => fetch(...args), ready) : undefined);
   const ctx: ReadCtx = {
@@ -525,7 +538,8 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
       )
     : Promise.resolve({ queries: [], none: false });
   let collected: Collected;
-  switch (page) {
+  if (flagless) collected = await flagless;
+  else switch (page) {
     case "itemDetail":
     case "tokenDetail":
       collected = await itemPage(ctx, client, params, env, page === "tokenDetail");
@@ -538,11 +552,6 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
       break;
     case "items":
       collected = await itemsPage(ctx, client, env);
-      break;
-    case "outfitDetail":
-    case "favoriteList":
-    case "creator":
-      collected = await flagless!;
       break;
     case "names":
       collected = { queries: [], seo: { ...defaultShopSeo(page, publicPageUrl(request, pathname, env)), socialTitle: "Decentraland NAMEs" }, status: 200 };

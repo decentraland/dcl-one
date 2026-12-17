@@ -609,6 +609,9 @@ describe("the cards of the pages people share", () => {
     expect(one.data.seo.description).toBe("Solo, an Estate of 1 parcel in Decentraland's Genesis City.");
     const five = await token(land.estate.toLowerCase(), { name: "Example Estate", category: "estate", data: { estate: { size: 5, parcels: [] } } });
     expect(five.data.seo.description).toBe("Example Estate, an Estate of 5 parcels in Decentraland's Genesis City.");
+    // The index calls an unnamed Estate "Estate", which the sentence does not repeat.
+    const unnamed = await token(land.estate.toLowerCase(), { name: "Estate", category: "estate", data: { estate: { size: 3, parcels: [] } } });
+    expect(unnamed.data.seo.description).toBe("An Estate of 3 parcels in Decentraland's Genesis City.");
     expect(five.data.seo.socialTitle).toBeUndefined();
   });
 
@@ -628,6 +631,8 @@ describe("the cards of the pages people share", () => {
     const load = (item: object) => loadShopPage("itemDetail", { request: request(`/shop/item/${C}/7`), params: { contractAddress: C, itemId: "7" }, client: node(routes(item)).client, now, env: {} });
     expect((await load({})).data.seo).toMatchObject({ description: "Pirate Hat, an epic wearable from Sea Things in the Decentraland Shop.", imageAlt: "Pirate Hat" });
     expect((await load({ rarity: "rare", category: "emote" })).data.seo.description).toBe("Pirate Hat, a rare emote from Sea Things in the Decentraland Shop.");
+    expect((await load({ rarity: "unique" })).data.seo.description).toBe("Pirate Hat, a unique wearable from Sea Things in the Decentraland Shop.");
+    expect((await load({ rarity: "uncommon" })).data.seo.description).toBe("Pirate Hat, an uncommon wearable from Sea Things in the Decentraland Shop.");
     // A rarity or category the row does not carry is left out, never guessed.
     expect((await load({ rarity: "<b>", category: "wearable" })).data.seo.description).toBe("Pirate Hat, a wearable from Sea Things in the Decentraland Shop.");
     expect((await load({ rarity: "epic", category: undefined })).data.seo.description).toBe("Pirate Hat from Sea Things in the Decentraland Shop.");
@@ -983,12 +988,15 @@ describe("the cards of the pages people share", () => {
     const env = { CATALYST_URL: "http://node.test" };
     const avatar = (address: string, name: string) => ({ avatars: [{ name, hasClaimedName: true, description: "", ethAddress: address }] });
     const other = "0xdecaf000decaf000decaf000decaf000decaf000";
+    const third = "0xfeedface00feedface00feedface00feedface00";
     const asked: string[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       asked.push(url.origin + url.pathname);
       if (url.pathname === `/lambdas/profile/${CREATOR}`) return Response.json(avatar(CREATOR, "Ada"));
       if (url.pathname === `/lambdas/profile/${other}`) return Response.json(avatar(other, other.toUpperCase().replace("0X", "0x")));
+      // Named after another wallet's address, as the page's own title would refuse it.
+      if (url.pathname === `/lambdas/profile/${third}`) return Response.json(avatar(third, CREATOR));
       return new Response("{}", { status: 404 });
     });
     onTestFinished(() => {
@@ -1004,6 +1012,12 @@ describe("the cards of the pages people share", () => {
     // The profile of a wallet with no name carries its address, in whatever case, which names nothing.
     expect(other.toUpperCase()).not.toBe(other);
     expect((await load(other)).data.seo.title).toBe("Creator");
+    expect((await load(third)).data.seo.title).toBe("Creator");
+    // Each document asks the node again: a creator's name is not kept between documents.
+    asked.length = 0;
+    await load(CREATOR);
+    await load(CREATOR);
+    expect(asked).toEqual([`http://node.test/lambdas/profile/${CREATOR}`, `http://node.test/lambdas/profile/${CREATOR}`]);
   });
 
   it("the NAMEs page's card is titled for NAMEs while its tab keeps the page's own title", async () => {
