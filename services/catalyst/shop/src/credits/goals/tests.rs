@@ -156,17 +156,20 @@ async fn writers_share_a_dispatcher_for_timed_notices_without_a_flag_source() {
     );
     assert_eq!(
         jobs.delivery_names(),
-        ["credits-reminders", "credits-daily-summary"]
+        [
+            "credits-reminders",
+            "credits-photo-goals",
+            "credits-daily-summary"
+        ]
     );
     jobs.start_notification_dispatcher();
-    let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
-    names.sort();
-    assert_eq!(names, ["credits-photo-goals", "notification-dispatch"]);
+    let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    assert_eq!(names, ["notification-dispatch"]);
     jobs.shutdown(Duration::from_secs(2)).await;
 }
 
 #[tokio::test]
-async fn reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
+async fn photo_goals_and_reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
     use crate::credits::daily_summary::{self, DailySummary, NoChain};
     use crate::jobs::LeaseSettings;
 
@@ -188,7 +191,7 @@ async fn reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
         .unwrap();
     let jobs = Jobs::with_leases(db.pool.clone(), settings).with_first_pass_now(true);
     let state = fixture_state(db.pool.clone(), false);
-    reminders::spawn(&state, &jobs);
+    spawn_job(&state, &jobs);
     daily_summary::spawn(
         &jobs,
         state.credits.clone(),
@@ -217,6 +220,7 @@ async fn reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
         .unwrap();
     };
     wait_for_pass("credits-reminders").await;
+    wait_for_pass("credits-photo-goals").await;
     let queued = "SELECT count(*) FROM credits.alerts WHERE kind = 'daily_summary'";
     assert_eq!(count(&db.pool, queued).await, 0);
     legacy.release().await;
@@ -582,17 +586,15 @@ fn trial_state(pool: sqlx::PgPool) -> SharedState {
 }
 
 #[tokio::test]
-async fn a_trial_writer_registers_only_the_photo_goal_job() {
+async fn a_trial_writer_registers_only_the_photo_goal_handler() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://localhost/credits_flags_test")
         .unwrap();
     let state = trial_state(pool);
     let jobs = Jobs::new();
     spawn_job(&state, &jobs);
-    // Check both registration paths so a reminder cannot move to the shared dispatcher.
-    let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
-    names.extend(jobs.delivery_names());
-    assert_eq!(names, ["credits-photo-goals"]);
+    assert!(jobs.report().is_empty());
+    assert_eq!(jobs.delivery_names(), ["credits-photo-goals"]);
     jobs.shutdown(Duration::from_secs(2)).await;
 }
 

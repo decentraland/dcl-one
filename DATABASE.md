@@ -8603,7 +8603,10 @@ row per finalised upload, written in the transaction that sets
 statement that changes it. `payload` is the upstream body `{type: "camera",
 subType, key, timestamp, metadata}`. Writes follow the upload rate.
 
-The Credits photo-goal worker reads committed `photo-taken` rows lacking a
+Outside trials, a successful upload signals `photo_taken` on `catalyst_jobs`
+after commit. The `credits-photo-goals` handler in `notification-dispatch`
+batches signals and scans every five seconds to cover missed signals,
+older uploaders and repairs. It reads committed `photo-taken` rows lacking a
 receipt in `credits.photo_goal_receipts`. Receipt and effects commit together;
 the outbox holds no consumer state. This anti-join also sees transactions
 that commit after a higher event ID has already been processed. A sequence
@@ -8636,8 +8639,8 @@ WHERE e.kind = 'photo-taken' AND NOT EXISTS (
 
 An empty snapshot cannot rule out a later commit by an old writer. Keep the
 scan in mixed fleets. At startup a backlog, read error or three-second timeout
-keeps the scan running until the next restart. Check that `credits-photo-goals`
-is absent after a clean cutover. Before rolling a writer back, restore the
+keeps the scan running until the next restart. Check the delivery handlers
+for the absence of `credits-photo-goals` after a clean cutover. Before rolling a writer back, restore the
 scan on a trial writer and verify registration. Outside trials the switch
 has no effect.
 

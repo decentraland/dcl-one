@@ -698,9 +698,11 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     }
     let state = Arc::clone(state);
     let last_sample = Arc::new(parking_lot::Mutex::new(None));
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "credits-photo-goals",
-        PeriodicCfg::every(Duration::from_secs(5)),
+        PeriodicCfg::every(Duration::from_secs(5))
+            .with_wake(crate::shared::notifications::wake::PHOTO_TAKEN)
+            .with_batched_wakes(),
         move |ctx| {
             let state = state.clone();
             let last_sample = last_sample.clone();

@@ -150,6 +150,39 @@ async fn upload_requires_metadata_address_to_be_the_signer_in_any_case() {
 }
 
 #[tokio::test]
+async fn publishing_an_upload_signals_photo_goals_without_sending_photo_data() {
+    let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let (state, dir) = state(pool).await;
+    let address = "0x0000000000000000000000000000000000000001";
+    let response = finalize_upload(
+        &state,
+        address,
+        png(),
+        Some("image/png".into()),
+        Some("shot.png"),
+        metadata(address, None),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while listener.recv().await.unwrap().payload()
+            != crate::shared::notifications::wake::PHOTO_TAKEN
+        {}
+    })
+    .await
+    .unwrap();
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
 async fn uploaded_screen_rect_survives_database_roundtrip_and_metadata_response() {
     let Some(pool) = catalyst_db::scratch::pool(4).await else {
         return;
