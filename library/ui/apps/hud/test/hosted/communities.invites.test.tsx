@@ -266,13 +266,13 @@ describe('opening a card', () => {
 })
 
 describe('the Invite to Community submenu', () => {
-  function renderProfileCard(mutate: (s: EngineSession) => void, opts: { invite?: boolean } = {}): EngineSession {
+  function renderProfileCard(mutate: (s: EngineSession) => void): EngineSession {
     const s = fakeSession()
     s.profile = fakeProfileState({ data: { address: ME, name: 'Me', hasClaimedName: true, isGuest: false } as never })
     mutate(s)
     render(
       <SessionProvider value={s}>
-        <ProfileCard userId="0xfriend" x={10} y={10} invite={opts.invite} onClose={vi.fn()} />
+        <ProfileCard userId="0xfriend" x={10} y={10} onClose={vi.fn()} />
       </SessionProvider>
     )
     return s
@@ -314,13 +314,11 @@ describe('the Invite to Community submenu', () => {
     expect(screen.queryByRole('menuitem', { name: /Invite to Community/ })).toBeNull()
   })
 
-  it('reads nothing for a guest, nor from a menu that has no invite (the voice panel)', () => {
+  it('reads nothing for a guest', () => {
     const guest = renderProfileCard((s) => {
       s.profile = fakeProfileState({ data: { address: ME, name: 'Me', hasClaimedName: false, isGuest: true } as never })
     })
     expect(vi.mocked(guest.communities.loadInvitable)).not.toHaveBeenCalled()
-    const voice = renderProfileCard(() => undefined, { invite: false })
-    expect(vi.mocked(voice.communities.loadInvitable)).not.toHaveBeenCalled()
   })
 })
 

@@ -6,7 +6,7 @@ import { FriendCTA, type FriendCTALabels } from '@dcl/one-ui'
 import type { Relationship } from '@explorer-core/lib/relationship'
 
 /** The icon size of a row on the `user` surface. */
-export const USER_MENU_ICON = 22
+export const USER_MENU_ICON = 20
 
 const LABELS: Partial<FriendCTALabels> = {
   add: 'Add Friend',

@@ -14685,7 +14685,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "e782d445b043e7e68d132f9a9b7255e11749e005697d075a1db677620b163037"
+      "sha256": "0d852568a2abd3f9386de1ed4c1f23e642a0dd7afc0779bfbfe89e8226922905"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -17549,7 +17549,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
-      "sha256": "d502543853de002e4ca4e42d9d9af35108793f3bd2ae7f3bae573a8cf8f6af7d"
+      "sha256": "6a684577a5b2f39f152a346562306ecef1577cf74a315ee78de1d86bc25fcd77"
     },
     {
       "path": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
@@ -17565,11 +17565,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/MemberMenu.module.css",
-      "sha256": "6e1fc363271a7dabdb6bacd08d9c580047d465870c32489c0fd2699744c40f2b"
+      "sha256": "0c467424ba17d2078edb794c7791ed769a10312d4309ea3cf2a0698fd3d89ee0"
     },
     {
       "path": "library/ui/apps/hud/features/communities/MemberMenu.tsx",
-      "sha256": "21eed4166efbd2eadde49b5cb128f1426ed223ee084387e3ce68ab975df8a95a"
+      "sha256": "5d4868f4ec98b2e2b2026936362381a523f7af4b2672820686c4e0785cb4c459"
     },
     {
       "path": "library/ui/apps/hud/features/communities/RequestRowActions.tsx",
@@ -18481,11 +18481,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
-      "sha256": "1031df8a70e242326c0599edbafbbaeaa5ef89cb87ba9335d6868c9ff7712aff"
+      "sha256": "36b9028ceda25697427667949aeddcfb08d3c418c62b19cf521869e66c4cfdb9"
     },
     {
       "path": "library/ui/apps/hud/features/profileCard/userMenu.tsx",
-      "sha256": "c405d0107b4a44ae3d065a5133403cb5fae57381fec2ca435be34121666ee7a0"
+      "sha256": "12569d01c654459498f940229eb566bd8137936e1c0b13cba185a56971a069b6"
     },
     {
       "path": "library/ui/apps/hud/features/rewards/RewardPopup.module.css",
@@ -18785,7 +18785,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/voiceChat/VoiceChatPanel.tsx",
-      "sha256": "a7d84a0c59d1a119e3ccd291b35450c8b353db2b315d8badf1effce85a9e5793"
+      "sha256": "507f7b784454ae34925ae9fa6dd2cdda0f639efba29adb7c0ba32a3f9b785c45"
     },
     {
       "path": "library/ui/apps/hud/features/voiceChat/callGate.ts",
@@ -18845,7 +18845,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "62fca77d937755c549806a81e8b2134a8d31f8d3b32c6e20ec8aa270f5fa466b"
+      "sha256": "1adc0aa513ed5e7b4d972d7a20482b1f933e413f20313406cda0f2e3836007c2"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19173,7 +19173,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.clicks.test.tsx",
-      "sha256": "01385634bf6df95b1e79efa8c76f50078efb72cc40a3bea2031d3bd7d4eaef73"
+      "sha256": "5e193ecf09a6e20872d1b9e711d7f6d8a5c1ebbffd7daf97473f7e9c861105f3"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.events.test.tsx",
@@ -19181,7 +19181,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.invites.test.tsx",
-      "sha256": "cb2e7b40cced6bd44aecd886499f0c816101f1716d87123a61a17068d5af9ba4"
+      "sha256": "2f9691d259bdd123c27dc383551477716fe42cd6c0ffab3e47aecf814f4749fd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.join.test.tsx",
@@ -19189,7 +19189,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.memberMenu.test.tsx",
-      "sha256": "0a01d538254779a0846d372b871a05d0d6928215be04066ca1572245bc42ec13"
+      "sha256": "e94c5d808ef18753998a208078f3f9e831ae612e3b1721d95526f5501c314973"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
@@ -19593,7 +19593,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/voiceChat.test.tsx",
-      "sha256": "54a30d5fe0bdf9e9279a0457ff60269dfeaf5ed914821253437597e7c98bdac0"
+      "sha256": "9adefff1d1dfd824bd7abc5545abcd4c925af88385f1e109756d17c72f6bcb69"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/voiceChatToasts.test.tsx",
@@ -22253,11 +22253,11 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "127d9e5e25706aa042c950c8bef7c62bdf6d6bbc04ebc60018edf52e1a02ccfd"
+      "sha256": "3cf3f1e609bf57d09e5a8a680feaa8ac95f931c7a04977b8ed88c8e79086d1c8"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "f223edc312cba15bbf6c9b88091ef4dc145057f97ab50896e432cdbf5e4c04b6"
+      "sha256": "ca5e1c43a08ed8f65c0ef7f30a4c1cd42c32367ca8af7d016346b747bd94ce58"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
@@ -22265,11 +22265,11 @@
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
-      "sha256": "2bfe82c75ed4c0dc457acbce585756555670d654ced7900bc7857c6c1a206338"
+      "sha256": "328584e156aa1d291c04c6f42fc6936acbfcc416d64e3b7176d4283ac39c2976"
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.tsx",
-      "sha256": "9e588627f6c07f6edf909c73df0574dc4ee97cc96298f33044eb2a864fa53c23"
+      "sha256": "55d46bfa2f518d575842b652360fd3806b595d0b881353f7a57156e52eb436c8"
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",

@@ -1012,14 +1012,23 @@ The card stays a `dialog` named "Profile" around a `menu` named "Options for <na
   the card.
 - Up, Down, Home and End move between the rows and the header's copy rows; Right opens the Invite to
   Community list; Cancel closes that list first, then the card. The engine hears none of these keys.
-- A change to a row's icon uses the shared `Menus*` set at `USER_MENU_ICON` (22px).
+- A change to a row's icon uses the shared `Menus*` set at `USER_MENU_ICON` (20px).
+- The Invite to Community list is as wide as the menu (240px) and 10px beside it. A community's name
+  stays on one line: its text shrinks from 14px to no less than 12px, then ends in an ellipsis, and
+  a list taller than 600px scrolls with its rows fading at an edge that has more past it.
+- A community member's menu lists the owner's or moderator's actions after a separator: Promote to
+  Moderator or Demote Moderator, Make Community Owner, Remove Member and Ban from Community, the
+  ban in the destructive colour as Block and Report are.
+- Invite to Community is offered from every card on another player, the voice stream panel's
+  included, for the communities the user owns or moderates that the player is not in.
 
 Tests: `library/ui/apps/hud/test/profileCard.test.tsx` (order, friendship, keys),
 `hosted/profileCardContainer.test.tsx`, `hosted/communities.memberMenu.test.tsx`,
 `hosted/communities.requestMenu.test.tsx`, `profile.passport.test.tsx`, and the shared
 `library/ui/components/ContextMenu/*.test.tsx`. jsdom has no layout: after a change to the surface or
 the header, open each of the three in `?mock=1` at two window sizes, near the right and bottom edges,
-and check the Invite to Community list beside its row.
+and check the Invite to Community list beside its row, with a name too long for it and with more
+communities than fit its height (`?mock=1&previousLogin=1&mockinvitable=many` lists both).
 
 ## UI sounds
 

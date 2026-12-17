@@ -23,6 +23,8 @@ export interface CardAction {
   label: string
   icon: React.ReactNode
   onClick: () => void
+  /** A destructive action (Ban from Community): the row is drawn in the destructive colour. */
+  danger?: boolean
   /** Why the row cannot run; it shows greyed out. */
   disabledReason?: string
 }
@@ -108,7 +110,7 @@ function MemberMenu({ member, x, y, options, onClose }: { member: CommunityMembe
   if (options.communityActions.length > 0) {
     items.push({ kind: 'separator' })
     for (const a of options.communityActions) {
-      items.push(a.disabledReason != null ? { label: a.label, icon: a.icon, disabledReason: a.disabledReason } : { label: a.label, icon: a.icon, onClick: then(a.onClick) })
+      items.push(a.disabledReason != null ? { label: a.label, icon: a.icon, disabledReason: a.disabledReason } : { label: a.label, icon: a.icon, danger: a.danger, onClick: then(a.onClick) })
     }
   }
   items.push({ kind: 'separator' })

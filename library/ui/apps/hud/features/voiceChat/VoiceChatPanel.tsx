@@ -266,7 +266,7 @@ function ParticipantMenu({ p, me, moderator, community }: { p: VoiceChatParticip
     }
     const viewProfile = (): void => {
       const r = ref.current?.getBoundingClientRect()
-      openProfileCard(p.address, r?.right ?? 0, r?.top ?? 0, { above: true, invite: false, gift: false })
+      openProfileCard(p.address, r?.right ?? 0, r?.top ?? 0, { above: true, gift: false })
     }
     const list: ContextMenuItem[] = [{ label: 'View profile', onClick: then(viewProfile) }]
     if (moderator && !isModerator(p.role)) {
@@ -338,7 +338,7 @@ function CommunityStream({ state, collapsed, setCollapsed, people, setPeople }: 
   }, [state.participants, query])
 
   const openProfile = (p: VoiceChatParticipant) => (e: React.MouseEvent): void => {
-    openProfileCard(p.address, e.clientX, e.clientY, { invite: false, gift: false })
+    openProfileCard(p.address, e.clientX, e.clientY, { gift: false })
   }
   const shown = (p: VoiceChatParticipant): string => (p.address.toLowerCase() === me ? 'You' : splitName(p.name || p.address).base)
 

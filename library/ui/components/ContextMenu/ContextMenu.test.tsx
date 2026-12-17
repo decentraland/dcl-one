@@ -280,6 +280,63 @@ describe('ContextMenu', () => {
     expect(list.className.split(' ')).not.toContain(added[0])
   })
 
+  it("gives the list a user surface's row opens the surface's width and one-line labels, and no other surface's", () => {
+    const items = [{ kind: 'submenu' as const, label: 'Invite', items: [{ label: 'Pixel Builders' }] }]
+    const listOf = (): HTMLElement => screen.getByRole('menuitem', { name: 'Pixel Builders' }).closest('[role="menu"]') as HTMLElement
+    const view = render(<ContextMenu aria-label="Player" items={items} />)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invite' }))
+    expect(listOf().style.getPropertyValue('--menu-width')).toBe('')
+    const wrapping = screen.getByText('Pixel Builders').className
+    view.unmount()
+    render(<ContextMenu aria-label="Player" surface="user" items={items} />)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invite' }))
+    // the rows scroll inside the surface, which carries the width
+    expect((listOf().parentElement as HTMLElement).style.getPropertyValue('--menu-width')).toBe('240px')
+    expect(screen.getByText('Pixel Builders').className.split(' ')).toHaveLength(wrapping.split(' ').length + 1)
+    expect(screen.getByRole('menuitem', { name: 'Pixel Builders' })).toBeInTheDocument()
+  })
+
+  it('marks a fitted list that scrolls at each edge with rows past it, and no other list', () => {
+    const names = [{ label: 'Pixel Builders' }, { label: 'Neon Club' }]
+    const view = render(<ContextMenu aria-label="Communities" items={names} scroll labels="fit" />)
+    const list = screen.getByRole('menu', { name: 'Communities' })
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, value: 300 }
+    })
+    fireEvent.scroll(list, { target: { scrollTop: 0 } })
+    expect(list).not.toHaveAttribute('data-more-up')
+    expect(list).toHaveAttribute('data-more-down')
+    fireEvent.scroll(list, { target: { scrollTop: 80 } })
+    expect(list).toHaveAttribute('data-more-up')
+    expect(list).toHaveAttribute('data-more-down')
+    fireEvent.scroll(list, { target: { scrollTop: 200 } })
+    expect(list).toHaveAttribute('data-more-up')
+    expect(list).not.toHaveAttribute('data-more-down')
+    view.unmount()
+    render(<ContextMenu aria-label="Communities" items={names} scroll />)
+    const plain = screen.getByRole('menu', { name: 'Communities' })
+    fireEvent.scroll(plain, { target: { scrollTop: 80 } })
+    expect(plain).not.toHaveAttribute('data-more-up')
+  })
+
+  it('shrinks a fitted label that is too wide, no further than 12px, and gives a cut one its text as a title', () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(196)
+    // 14px text 210px wide fits at 13px; 400px wide does not fit at 12px
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.textContent === 'Neon Club After Hours' ? (this.style.fontSize === '' ? 210 : 196) : this.textContent === 'Pixel' ? 40 : 400
+    })
+    render(<ContextMenu items={[{ label: 'Pixel' }, { label: 'Neon Club After Hours' }, { label: 'The Decentraland Architects Guild' }]} labels="fit" />)
+    expect(screen.getByText('Pixel').style.fontSize).toBe('')
+    expect(screen.getByText('Pixel')).not.toHaveAttribute('title')
+    expect(screen.getByText('Neon Club After Hours').style.fontSize).toBe('13px')
+    expect(screen.getByText('Neon Club After Hours')).not.toHaveAttribute('title')
+    expect(screen.getByText('The Decentraland Architects Guild').style.fontSize).toBe('12px')
+    expect(screen.getByText('The Decentraland Architects Guild')).toHaveAttribute('title', 'The Decentraland Architects Guild')
+    width.mockRestore()
+    scroll.mockRestore()
+  })
+
   it('fits its rows unless given a width, which it takes in px', () => {
     const view = render(<ContextMenu items={[]} />)
     expect(screen.getByRole('menu')).not.toHaveAttribute('style')

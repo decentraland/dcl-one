@@ -1841,6 +1841,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getInvitableCommunities') {
       const communities = mockCommunities.filter((c) => c.role === 'owner' || c.role === 'moderator').map((c) => ({ id: c.id, name: c.name }))
+      // ?mockinvitable=many: names too long for the list, and more communities than fit its height.
+      if (new URLSearchParams(location.search).get('mockinvitable') === 'many') {
+        communities.push({ id: 'c-long-1', name: 'Neon Club After Hours Society' }, { id: 'c-long-2', name: 'The Decentraland Architects and Builders Guild of Genesis City' })
+        for (let n = 1; n <= 20; n++) communities.push({ id: `c-many-${n}`, name: `Parcel Explorers ${n}` })
+      }
       setTimeout(() => reply({ kind: 'invitableCommunities', address: msg.address, communities }), 300)
       return
     }

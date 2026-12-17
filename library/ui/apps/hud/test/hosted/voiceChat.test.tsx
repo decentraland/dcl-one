@@ -246,6 +246,20 @@ describe('community stream panel', () => {
     }
   })
 
+  it("a participant's card offers Invite to Community, with the communities the user may invite them to", async () => {
+    const pravus = '0x1e105bb213754519903788022b962fe2b9c4b263'
+    const s = renderPanel(inStream({ localRole: 'user' }))
+    s.communities.invitable = { kind: 'invitableCommunities', address: pravus, communities: [{ id: 'c8', name: 'Builders' }] }
+    await userEvent.click(screen.getByRole('button', { name: 'People' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Options for Pravus' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'View profile' }))
+    expect(vi.mocked(s.communities.loadInvitable)).toHaveBeenCalledWith(pravus)
+    const card = screen.getByRole('dialog', { name: 'Profile' })
+    await userEvent.click(within(card).getByRole('menuitem', { name: /Invite to Community/ }))
+    await userEvent.click(within(card).getByRole('menuitem', { name: 'Builders' }))
+    expect(vi.mocked(s.communities.invite)).toHaveBeenCalledWith('c8', pravus)
+  })
+
   it('a speaker who is not a moderator can leave the stage', async () => {
     const s = renderPanel(inStream({ localRole: 'user', localSpeaker: true }))
     await userEvent.click(screen.getByRole('button', { name: 'Leave stage' }))

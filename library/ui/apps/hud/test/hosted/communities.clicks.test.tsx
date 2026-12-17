@@ -1556,7 +1556,7 @@ describe('community card members', () => {
   }
   const openMembers = async (): Promise<void> => userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
   /** The member menu's rows as the card's opener got them. */
-  const menuFor = async (s: ReturnType<typeof renderCard>, name: string): Promise<{ labels: string[]; actions: { label: string; onClick: () => void; disabledReason?: string }[] }> => {
+  const menuFor = async (s: ReturnType<typeof renderCard>, name: string): Promise<{ labels: string[]; actions: CardAction[] }> => {
     await userEvent.click(screen.getByRole('button', { name: `More options for ${name}` }))
     const actions: CardAction[] = vi.mocked(s.onMemberMenu).mock.calls.at(-1)?.[2] ?? []
     return { labels: actions.map((a) => a.label), actions }
@@ -1680,14 +1680,17 @@ describe('community card members', () => {
   it("the owner can demote a moderator, hand over, remove or ban; promote a member", async () => {
     const s = renderCard('owner')
     await openMembers()
-    expect((await menuFor(s, 'Mod')).labels).toEqual(['Demote Moderator', 'Make Community Owner', 'Remove Member', 'Ban'])
-    expect((await menuFor(s, 'Plain')).labels).toEqual(['Promote Moderator', 'Make Community Owner', 'Remove Member', 'Ban'])
+    expect((await menuFor(s, 'Mod')).labels).toEqual(['Demote Moderator', 'Make Community Owner', 'Remove Member', 'Ban from Community'])
+    const plain = await menuFor(s, 'Plain')
+    expect(plain.labels).toEqual(['Promote to Moderator', 'Make Community Owner', 'Remove Member', 'Ban from Community'])
+    // the ban alone is drawn as a destructive row
+    expect(plain.actions.filter((a) => a.danger === true).map((a) => a.label)).toEqual(['Ban from Community'])
   })
 
   it('a moderator can remove or ban plain members only', async () => {
     const s = renderCard('moderator')
     await openMembers()
-    expect((await menuFor(s, 'Plain')).labels).toEqual(['Remove Member', 'Ban'])
+    expect((await menuFor(s, 'Plain')).labels).toEqual(['Remove Member', 'Ban from Community'])
     expect((await menuFor(s, 'Mod')).labels).toEqual([])
     expect((await menuFor(s, 'Boss')).labels).toEqual([])
   })
@@ -1704,13 +1707,13 @@ describe('community card members', () => {
     const s = renderCard('owner')
     await openMembers()
     const { actions } = await menuFor(s, 'Plain')
-    await act(async () => actions.find((a) => a.label === 'Promote Moderator')?.onClick())
+    await act(async () => actions.find((a) => a.label === 'Promote to Moderator')?.onClick())
     expect(s.onMemberAction).toHaveBeenCalledWith('c1', '0xabcd1234', 'promote')
   })
 
   it.each([
     ['Remove Member', 'Are you sure you want to remove [Plain] from the [Builders] Community?', 'KICK', 'kick'],
-    ['Ban', 'Are you sure you want to ban [Plain] from the [Builders] Community?', 'BAN', 'ban']
+    ['Ban from Community', 'Are you sure you want to ban [Plain] from the [Builders] Community?', 'BAN', 'ban']
   ] as const)('%s asks first', async (label, question, confirm, action) => {
     const s = renderCard('owner')
     await openMembers()

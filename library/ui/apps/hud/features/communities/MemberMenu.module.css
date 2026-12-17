@@ -1,11 +1,8 @@
 /* The member menu's place on screen. Fixed to the viewport (the popup layer has no transformed ancestor), so the
-   HUD's scale is applied here, from the top-left corner the menu opens at. The ring is the member menu's rim, around
-   the shared menu's own corners. */
+   HUD's scale is applied here, from the top-left corner the menu opens at. */
 .anchor {
   position: fixed;
   z-index: calc(var(--z-modal, 1000) + 1);
   transform: scale(var(--ui-scale, 1));
   transform-origin: top left;
-  border-radius: var(--dcl-radius-md);
-  box-shadow: 0 0 0 1px var(--menu-rim);
 }

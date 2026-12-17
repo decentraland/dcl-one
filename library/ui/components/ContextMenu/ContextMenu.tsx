@@ -59,16 +59,23 @@ export interface ContextMenuProps {
   'aria-label'?: string
   /** Scroll past a long list's maximum height (a submenu's list of names). */
   scroll?: boolean
-  /** The surface's width in px. Unset, it fits its rows, from 180 to 280px. */
+  /** The surface's width in px. Unset, it fits its rows, from 180 to 280px (the `user` surface is 240px). */
   width?: number
+  /**
+   * `wrap` (the default): a label too long for one line wraps. `fit`: a list of names people chose, each on one
+   * line, its text shrinking from 14px to 12px before it is cut with an ellipsis; with `scroll`, its rows fade at
+   * an edge that has more of them past it.
+   */
+  labels?: 'wrap' | 'fit'
   /** Handed to each list this menu opens beside a row. */
   whileSubmenuOpen?: MenuWhileOpen
   /** Left on a row: this list is a page another row turned to, and goes back to it. */
   onBack?: () => void
   /**
    * `menu` (the default) is the design system's bold/menu surface. `panel` is the Explorer Annex's me-panel: 16px
-   * padding, no border and no shadow, its separators 8px from what they divide. `user` is the Explorer's menu on
-   * another player: 250px wide, its rows 5px apart with a 22px icon, its separators from edge to edge.
+   * padding, no border and no shadow, its separators 8px from what they divide. `user` is the menu on another
+   * player (bold/context-menu, user type): the default surface 240px wide, a destructive label in the primary action's
+   * colour, and the list a row opens 10px beside it, 240px wide with `labels="fit"`.
    */
   surface?: 'menu' | 'panel' | 'user'
   /** Drawn under the rows across the surface's full width, outside the rows the arrow keys move between. */
@@ -115,6 +122,7 @@ export function ContextMenu({
   items,
   scroll = false,
   width,
+  labels = 'wrap',
   whileSubmenuOpen,
   onBack,
   surface = 'menu',
@@ -127,11 +135,23 @@ export function ContextMenu({
   const [current, setCurrent] = useState<number | null>(null)
   const stop = current != null && items[current] != null && isRow(items[current]) ? current : items.findIndex(isRow)
   const tabIndex = (index: number): number => (index === stop ? 0 : -1)
-  const surfaceClass = classes(styles.ctx, surface === 'panel' && styles.panel, surface === 'user' && styles.user, scroll && styles.scroll)
+  // A fitted list that scrolls keeps its rows in a box of their own, so their fade leaves the surface's border whole.
+  const fade = scroll && labels === 'fit'
+  const wrapped = footer != null || fade
+  const surfaceClass = classes(
+    styles.ctx,
+    surface === 'panel' && styles.panel,
+    surface === 'user' && styles.user,
+    scroll && !fade && styles.scroll,
+    fade && styles.fitSurface
+  )
   const surfaceStyle = width != null ? ({ '--menu-width': `${width}px` } as CSSProperties) : undefined
+  const rowLabel = (label: ReactNode): ReactNode =>
+    labels === 'fit' ? <FitLabel>{label}</FitLabel> : <span className={styles.label}>{label}</span>
+  const edges = useScrollEdges(fade)
   const menu = (
       <div
-        {...(footer == null ? { className: surfaceClass, style: surfaceStyle } : {})}
+        {...(wrapped ? (fade ? { className: styles.scroll, ref: edges } : {}) : { className: surfaceClass, style: surfaceStyle })}
         role="menu"
         aria-label={ariaLabel}
         onFocus={(event) => {
@@ -212,7 +232,12 @@ export function ContextMenu({
                 data-menu-row={index}
                 disabled={item.disabled}
               >
-                <ContextMenu items={item.items} scroll whileSubmenuOpen={whileSubmenuOpen} />
+                <ContextMenu
+                  items={item.items}
+                  scroll
+                  whileSubmenuOpen={whileSubmenuOpen}
+                  {...(surface === 'user' ? { width: USER_LIST_WIDTH, labels: 'fit' as const } : {})}
+                />
               </Submenu>
             )
           }
@@ -253,7 +278,7 @@ export function ContextMenu({
               }
             >
               {item.icon != null && <span className={styles.icon} aria-hidden="true">{item.icon}</span>}
-              <span className={styles.label}>{item.label}</span>
+              {rowLabel(item.label)}
               {item.kind === 'submenu' && <Chevron />}
             </button>
           )
@@ -262,17 +287,72 @@ export function ContextMenu({
   )
   return (
     <InMenu.Provider value={true}>
-      {footer == null ? (
-        menu
-      ) : (
+      {wrapped ? (
         // the footer is no row: it sits beside the menu on the same surface, outside the arrow keys' reach
         <div className={surfaceClass} style={surfaceStyle}>
           {menu}
-          <div className={styles.footer}>{footer}</div>
+          {footer != null && <div className={styles.footer}>{footer}</div>}
         </div>
+      ) : (
+        menu
       )}
     </InMenu.Provider>
   )
+}
+
+/** The width of the list a row of the `user` surface opens: the surface's own. */
+const USER_LIST_WIDTH = 240
+
+/** The sizes a fitted label takes: the row's 14px down to 12px. */
+const FIT_MAX = 14
+const FIT_MIN = 12
+
+/**
+ * A label on one line: its text shrinks until it fits, no further than 12px, and what is left over is cut with an
+ * ellipsis. The whole text stays the row's name, and a cut one is also the label's `title`.
+ */
+function FitLabel({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const label = ref.current
+    if (label == null) return
+    label.style.fontSize = ''
+    label.removeAttribute('title')
+    if (label.clientWidth === 0 || label.scrollWidth <= label.clientWidth) return
+    // Text is as wide as its size: the size that fits, rounded down to a tenth of a pixel.
+    const size = Math.max(FIT_MIN, Math.floor(((FIT_MAX * label.clientWidth) / label.scrollWidth) * 10) / 10)
+    label.style.fontSize = `${size}px`
+    if (label.scrollWidth > label.clientWidth && label.textContent != null) label.title = label.textContent
+  }, [children])
+  return (
+    <span ref={ref} className={classes(styles.label, styles.labelFit)}>
+      {children}
+    </span>
+  )
+}
+
+/**
+ * Marks a scrolling list with `data-more-up` and `data-more-down` while it has rows past that edge. The ref it returns
+ * goes on the list; with `on` false it does nothing.
+ */
+function useScrollEdges(on: boolean): (list: HTMLDivElement | null) => void {
+  const [list, setList] = useState<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (!on || list == null) return
+    const mark = (): void => {
+      list.toggleAttribute('data-more-up', list.scrollTop > 1)
+      list.toggleAttribute('data-more-down', list.scrollTop + list.clientHeight < list.scrollHeight - 1)
+    }
+    mark()
+    list.addEventListener('scroll', mark, { passive: true })
+    const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(mark)
+    resized?.observe(list)
+    return () => {
+      list.removeEventListener('scroll', mark)
+      resized?.disconnect()
+    }
+  }, [on, list])
+  return setList
 }
 
 function Chevron() {

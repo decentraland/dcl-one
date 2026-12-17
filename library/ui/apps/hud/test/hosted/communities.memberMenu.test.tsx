@@ -55,19 +55,19 @@ const layout = (): string[] =>
 describe('community member menu', () => {
   it('lists the rows in their groups, the actions after a separator and Block and Report after another', async () => {
     const promote = vi.fn()
-    open({ communityActions: [{ label: 'Promote Moderator', icon: null, onClick: promote }] })
+    open({ communityActions: [{ label: 'Promote to Moderator', icon: null, onClick: promote }] })
     expect(layout()).toEqual([
       '—',
       'View Profile',
       'Chat',
       'Call',
       '—',
-      'Promote Moderator',
+      'Promote to Moderator',
       '—',
       'Block',
       'Report'
     ])
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Promote Moderator' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Promote to Moderator' }))
     expect(promote).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('menu')).toBeNull()
   })

@@ -23,7 +23,6 @@ export function ProfileCard({
   y,
   above,
   context,
-  invite = true,
   gift = true,
   onMessage,
   onCall,
@@ -34,8 +33,6 @@ export function ProfileCard({
   y: number
   above?: boolean
   context?: MenuContext
-  /** Offer Invite to Community (the voice panel's menu does not). */
-  invite?: boolean
   /** Offer Gift where this session can gift (the voice panel's menu does not). */
   gift?: boolean
   /** Replaces opening the DM (a card opened over another popup closes that one first). */
@@ -50,7 +47,7 @@ export function ProfileCard({
   const act = session.friends.act
   // the user menus and the member menus offer it; the friend request and blocked lists' menus do not
   const isMe = session.profile.data?.address?.toLowerCase() === userId.toLowerCase()
-  const inviteItems = useInviteToCommunityItems(userId, invite && offersInvite(isMe, context))
+  const inviteItems = useInviteToCommunityItems(userId, offersInvite(isMe, context))
   const canGift = useGiftingAvailable() && gift && !isMe
   return (
     <ProfileCardPresentation
@@ -87,8 +84,6 @@ export interface ProfileCardOptions {
   /** (x, y) is the card's bottom-left; it grows upward (a row's menu button). */
   above?: boolean
   context?: MenuContext
-  /** Offer Invite to Community; on unless false. */
-  invite?: boolean
   /** Offer Gift where this session can gift; on unless false. */
   gift?: boolean
   /** Replaces opening the DM with the user. */
@@ -102,7 +97,7 @@ export interface ProfileCardOptions {
 /** Open the world profile card as a popup, anchored at the given screen coords. */
 export function openProfileCard(userId: string, x: number, y: number, opts: ProfileCardOptions = {}): () => void {
   return openPopup(
-    (close) => <ProfileCard userId={userId} x={x} y={y} above={opts.above} context={opts.context} invite={opts.invite} gift={opts.gift} onMessage={opts.onMessage} onCall={opts.onCall} onClose={close} />,
+    (close) => <ProfileCard userId={userId} x={x} y={y} above={opts.above} context={opts.context} gift={opts.gift} onMessage={opts.onMessage} onCall={opts.onCall} onClose={close} />,
     { dim: false, onClose: opts.onClose }
   ) // anchored popover, no scrim dim
 }

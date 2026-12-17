@@ -54,59 +54,42 @@
   margin: var(--dcl-space-8) calc(-1 * var(--menu-pad, var(--dcl-space-8))) calc(-1 * var(--menu-pad, var(--dcl-space-8)));
 }
 
-/* The Explorer's menu on another player: 250px wide, 20px over its head, 15px at its sides and 25px under its last
-   row, with no border and no shadow. Its rows sit 5px apart, 8px in from the padding, a 22px icon 10px before the
-   label, and fill with Pale Black under the pointer and black when pressed; a destructive row is the primary action's
-   colour throughout. A separator is a 20px band whose rule crosses the padding, 15px under the row before it. None of
-   the 5, 10, 15, 20, 22 and 25px has a token. */
+/* Figma's bold/context-menu, user type: the menu on another player. It is the default surface at a fixed 240px, with
+   the list a row opens (the communities of Invite to Community) 10px beside it. A destructive row's label keeps the
+   primary action's colour, as its icon has on every surface. */
 .user {
-  --menu-pad: 15px;
-  --menu-edge: var(--menu-pad);
-  /* The edge of the list a row opens, the default surface's: that list's first row stays level with its row. */
-  --menu-list-edge: calc(var(--dcl-space-8) + 2px);
-  --menu-row-pad: 0 var(--dcl-space-8);
-  --menu-row-gap: 10px;
-  --menu-row-radius: 10px;
-  --menu-row-hover: var(--dcl-neutrals-pale-black);
-  --menu-row-pressed: var(--dcl-neutrals-black);
-  --menu-icon: 22px;
+  --menu-list-gap: 10px;
   --menu-danger: var(--dcl-action-primary);
-  --menu-chev: var(--dcl-neutrals-cloudy-sky);
-  width: var(--menu-width, 250px);
-  min-width: var(--menu-width, 250px);
-  max-width: var(--menu-width, 250px);
-  padding: 20px var(--menu-pad) 25px;
-  border: 0;
-  box-shadow: none;
-}
-.user[role='menu'],
-.user > [role='menu'] {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.user > .sep,
-.user > [role='menu'] > .sep {
-  flex: none;
-  box-sizing: border-box;
-  height: 20px;
-  margin: 0 calc(-1 * var(--menu-pad));
-  /* the rule on a whole pixel, not across two: 10px under the band's top */
-  padding-top: 10px;
-  background: none;
-}
-.user > .sep::before,
-.user > [role='menu'] > .sep::before {
-  content: '';
-  display: block;
-  height: 1px;
-  background: var(--dcl-transparencies-white-20);
+  width: var(--menu-width, 240px);
+  min-width: var(--menu-width, 240px);
+  max-width: var(--menu-width, 240px);
 }
 
 /* A long list scrolls past this height. */
 .scroll {
   max-height: 600px;
   overflow-y: auto;
+}
+
+/* A list of names people chose (`labels="fit"`). Its surface holds the scrolling rows, so the surface's border stays
+   whole while the rows fade at an edge with more of them past it. The 24px fade has no token. */
+.fitSurface {
+  display: flex;
+  flex-direction: column;
+}
+.fitSurface > .scroll {
+  min-height: 0;
+  /* 600px for the surface: its padding and border are outside the rows */
+  max-height: calc(600px - 2 * var(--menu-edge));
+}
+.fitSurface > [data-more-up] {
+  mask-image: linear-gradient(transparent, #000 24px);
+}
+.fitSurface > [data-more-down] {
+  mask-image: linear-gradient(#000 calc(100% - 24px), transparent);
+}
+.fitSurface > [data-more-up][data-more-down] {
+  mask-image: linear-gradient(transparent, #000 24px, #000 calc(100% - 24px), transparent);
 }
 
 /* Figma's section-title row: label/xs-caps in the secondary text colour. */
@@ -145,7 +128,7 @@
 }
 
 /* Figma's option row: a 20px icon, the label (body/sm-strong) and what trails it, 36px high. A label too long for
-   one line wraps and the row grows: names people choose (a community's) are never cut. */
+   one line wraps and the row grows, except in a list whose labels fit (below). */
 .item {
   box-sizing: border-box;
   width: 100%;
@@ -221,6 +204,14 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* `labels="fit"`: one line. The menu shrinks the text from 14px towards 12px (in the element's style), and what
+   still does not fit ends in an ellipsis. */
+.labelFit {
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .chev {
   flex: none;
   display: flex;
@@ -254,15 +245,16 @@
   color: rgba(255, 255, 255, 0.45); /* = HUD --ink-45 */
   font-size: 1.05rem; /* = HUD --fs-lg */
 }
-/* Beside the row, a 4px gap from the surface it opens from, its first row level with the row. The box starts at the
+/* Beside the row, a 4px gap from the surface it opens from (10px from the user surface), its first row level with the
+   row. The box starts at the
    row's edge and that distance is its padding: the pointer crossing it stays inside the row's wrapper, so the list
    stays open on the way to it. */
 .flyout {
   --menu-width: initial;
   position: absolute;
-  top: calc(-1 * var(--menu-list-edge, var(--menu-edge, 0px)));
+  top: calc(-1 * var(--menu-edge, 0px));
   left: 100%;
-  padding-left: calc(var(--menu-edge, 0px) + var(--dcl-space-4));
+  padding-left: calc(var(--menu-edge, 0px) + var(--menu-list-gap, var(--dcl-space-4)));
   z-index: 10000; /* = HUD --z-popup */
 }
 /* No room on the right: the list opens on the row's left. */
@@ -270,12 +262,12 @@
   left: auto;
   right: 100%;
   padding-left: 0;
-  padding-right: calc(var(--menu-edge, 0px) + var(--dcl-space-4));
+  padding-right: calc(var(--menu-edge, 0px) + var(--menu-list-gap, var(--dcl-space-4)));
 }
 /* No room below: the list's last row lines up with the row. */
 .flyoutUp {
   top: auto;
-  bottom: calc(-1 * var(--menu-list-edge, var(--menu-edge, 0px)));
+  bottom: calc(-1 * var(--menu-edge, 0px));
 }
 
 /* The menu a kebab button opens: below it, right-aligned. */

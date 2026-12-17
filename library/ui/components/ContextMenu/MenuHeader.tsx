@@ -104,7 +104,7 @@ export function MenuHeader({ tabbable = false, ...props }: MenuHeaderProps & {
               onClick={copy}
             >
               {state === 'copied' ? <span className={styles.copiedText}>Name copied!</span> : <span className={styles.nameRun}>{nameParts}</span>}
-              <GeneralCopy size={16} className={styles.lineIcon} aria-hidden="true" />
+              <GeneralCopy size={14} className={styles.lineIcon} aria-hidden="true" />
             </button>
           )}
         </CopyFeedback>
@@ -134,7 +134,7 @@ export function MenuHeader({ tabbable = false, ...props }: MenuHeaderProps & {
               <span className={styles.addressText} aria-hidden="true">
                 {state === 'copied' ? 'Wallet copied!' : shortWallet(address)}
               </span>
-              <GeneralCopy size={16} className={styles.lineIcon} aria-hidden="true" />
+              <GeneralCopy size={14} className={styles.lineIcon} aria-hidden="true" />
             </button>
           )}
         </CopyFeedback>

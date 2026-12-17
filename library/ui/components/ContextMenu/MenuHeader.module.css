@@ -122,26 +122,19 @@
   justify-content: center;
 }
 
-/* The Explorer's header on another player (addressLook 'line'): the picture, the name (16px, its tag and the wallet
-   in white 30 %, a 14px badge) and the wallet (14px) centred 2px apart, each a button that copies itself beside a
-   16px copy icon in white 10 %, then the host's action 6px under them. The Explorer blends in linear light, where
-   white 30 % reads as white 50 % here and white 10 % as white 30 %; neither has a token, nor do the 2 and 6px. */
+/* The header on another player (addressLook 'line'), Figma's menu-header of the user type: 8px over and under it, the
+   picture, then 8px under it the name (heading/5, the 18px badge) and the wallet (body/xs in the secondary text colour)
+   centred 2px apart, each a button that copies itself with a 14px copy icon in a 22px box after it, then the host's
+   action 8px under them. The name's tag keeps the Explorer's white 50 %, which has no token, nor do the 2 and 6px. */
 .profileLine {
   gap: 2px;
+  padding: var(--dcl-space-8) 0;
 }
 .profileLine .picture {
-  margin-bottom: var(--dcl-space-4);
-}
-.profileLine .profileName {
-  height: auto;
-  font-size: 16px;
+  margin-bottom: 6px;
 }
 .profileLine .profileTag {
   color: rgba(255, 255, 255, 0.5);
-}
-.profileLine .verified {
-  width: 14px;
-  height: 14px;
 }
 /* The name, its tag and its badge as one run: the copy icon's gap follows the run, not each part. */
 .nameRun {
@@ -154,7 +147,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--dcl-space-4);
   min-width: 0;
   max-width: 100%;
   margin: 0 auto;
@@ -168,11 +160,10 @@
   transition: background 0.1s ease;
 }
 .addressLine {
-  color: rgba(255, 255, 255, 0.5); /* white 30 % in the Explorer's linear-light blending */
-  font-size: 14px;
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
   font-weight: 400;
-  /* whole pixels, so the rows under the header start on one */
-  line-height: 18px;
+  line-height: 1.5;
   white-space: nowrap;
 }
 .copyName:hover,
@@ -191,12 +182,14 @@
 }
 .lineIcon {
   flex: none;
-  width: 16px;
-  height: 16px;
-  color: rgba(255, 255, 255, 0.3); /* white 10 % in the Explorer's linear-light blending */
+  box-sizing: content-box;
+  width: 14px;
+  height: 14px;
+  padding: var(--dcl-space-4);
+  color: var(--dcl-text-secondary);
 }
 .action {
   display: flex;
   flex-direction: column;
-  margin-top: var(--dcl-space-4);
+  margin-top: 6px;
 }

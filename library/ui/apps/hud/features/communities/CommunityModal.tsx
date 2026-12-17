@@ -420,10 +420,10 @@ function ActionableEventRow({ event, onTravelled }: { event: EventData; onTravel
 
 const MEMBER_ACTION_LABEL: Record<CommunityMemberAction, string> = {
   demote: 'Demote Moderator',
-  promote: 'Promote Moderator',
+  promote: 'Promote to Moderator',
   transfer: 'Make Community Owner',
   kick: 'Remove Member',
-  ban: 'Ban'
+  ban: 'Ban from Community'
 }
 const MEMBER_ACTION_ICON: Record<CommunityMemberAction, React.ReactNode> = {
   demote: <MenusRevokeOp size={USER_MENU_ICON} />,
@@ -715,6 +715,7 @@ export function CommunityModal({
         : memberActions(community.role, member).map(({ action, needsName }) => ({
             label: MEMBER_ACTION_LABEL[action],
             icon: MEMBER_ACTION_ICON[action],
+            ...(action === 'ban' ? { danger: true } : {}),
             onClick: () => askMemberAction(member, action),
             ...(needsName === true ? { disabledReason: TRANSFER_NEEDS_NAME } : {})
           }))

@@ -840,7 +840,7 @@ export const navigationEntries: GalleryEntry[] = [
       {
         id: 'user',
         title:
-          "Another player's menu, as the Explorer draws it: the user surface, the picture in the header and the friendship button under the wallet",
+          "Another player's menu: the user surface, the picture in the header and the friendship button under the wallet. Point at Invite to Community: its list is as wide as the menu, and a long name shrinks, then ends in an ellipsis",
         render: () => (
           <div style={{ minHeight: 620 }}>
             <ContextMenu
@@ -869,21 +869,25 @@ export const navigationEntries: GalleryEntry[] = [
                   action: <FriendCTA status="add" labels={{ add: 'Add Friend' }} />
                 },
                 { kind: 'separator' },
-                { label: 'Mention', icon: <MenusMention size={22} /> },
-                { label: 'View Profile', icon: <MenusPassport size={22} /> },
-                { label: 'Chat', icon: <MenusChatDm size={22} /> },
-                { label: 'Call', icon: <MenusCall size={22} /> },
-                { label: 'Hush', icon: <MenusHush size={22} /> },
-                { label: 'Gift', icon: <MenusGift size={22} /> },
+                { label: 'Mention', icon: <MenusMention size={20} /> },
+                { label: 'View Profile', icon: <MenusPassport size={20} /> },
+                { label: 'Chat', icon: <MenusChatDm size={20} /> },
+                { label: 'Call', icon: <MenusCall size={20} /> },
+                { label: 'Hush', icon: <MenusHush size={20} /> },
+                { label: 'Gift', icon: <MenusGift size={20} /> },
                 {
                   kind: 'submenu',
                   label: 'Invite to Community',
-                  icon: <MenusCommunity size={22} />,
-                  items: [{ label: 'Pixel Builders' }, { label: 'Neon Club' }]
+                  icon: <MenusCommunity size={20} />,
+                  items: [
+                    { label: 'Pixel Builders' },
+                    { label: 'Neon Club After Hours Society' },
+                    { label: 'The Decentraland Architects and Builders Guild' }
+                  ]
                 },
                 { kind: 'separator' },
-                { label: 'Report', icon: <MenusReport size={22} />, danger: true },
-                { label: 'Block', icon: <MenusBlock size={22} />, danger: true }
+                { label: 'Report', icon: <MenusReport size={20} />, danger: true },
+                { label: 'Block', icon: <MenusBlock size={20} />, danger: true }
               ]}
             />
           </div>
