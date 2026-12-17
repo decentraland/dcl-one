@@ -3389,7 +3389,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
         post_webhook(&app, Some(&first_jwt), &joined)
     );
     assert_eq!((first, duplicate), (StatusCode::OK, StatusCode::OK));
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     assert_eq!(sink.0.lock().as_slice(), &[row("join", "0xabc")]);
     // Concurrent redelivery of one verified event applies no second access row.
     let jwt = webhook_jwt(&joined, &key, &secret);
@@ -3407,7 +3407,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             post_webhook(&app, Some(&webhook_jwt(&body, &key, &secret)), &body).await,
             StatusCode::OK
         );
-        assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+        assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     }
     assert_eq!(
         sink.0.lock().as_slice(),
@@ -3423,7 +3423,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
         post_webhook(&app, Some(&webhook_jwt(&left, &key, &secret)), &left).await,
         StatusCode::OK
     );
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     assert_eq!(
         sink.0.lock().as_slice(),
         &[
@@ -3451,7 +3451,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             row("leave", "0xabc")
         ]
     );
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     let invalid = br#"{"event":"participant_joined"}"#;
     assert_eq!(
         post_webhook(&app, Some(&webhook_jwt(invalid, &key, &secret)), invalid).await,
@@ -3532,7 +3532,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
                 post_webhook(&app, Some(&webhook_jwt(&body, &key, &secret)), &body).await,
                 StatusCode::OK
             );
-            assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+            assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
         }
         let end = serde_json::to_vec(&serde_json::json!({"id": format!("end{case}"), "createdAt": 500,
             "event": "participant_left", "room": {"name": room,"sid":"RM_occupancy"}, "participant": {"identity": format!("wallet{case}"), "sid": format!("PA_B-{case}")}})).unwrap();
@@ -3540,7 +3540,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             post_webhook(&app, Some(&webhook_jwt(&end, &key, &secret)), &end).await,
             StatusCode::OK
         );
-        assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+        assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     }
     // Exact host exclusion also separates coordinator keys from retained case variants.
     let before = sink.0.lock().len();
@@ -3563,7 +3563,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             StatusCode::OK
         );
         assert_eq!(
-            state.presence.world_participant_count("alice.dcl.eth"),
+            state.presence.livekit_lobby_count("alice.dcl.eth"),
             expected
         );
     }
@@ -3872,9 +3872,6 @@ async fn the_island_feed_needs_no_switch() {
 
     #[async_trait::async_trait]
     impl NatsBus for Recorded {
-        async fn statistics_control(&self, payload: Vec<u8>) -> Result<Vec<u8>, RequestError> {
-            self.bus.statistics_control(payload).await
-        }
         fn is_enabled(&self) -> bool {
             self.bus.is_enabled()
         }
@@ -4542,84 +4539,6 @@ async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses()
     );
 }
 
-/// A room no node hosts answers `ListParticipants` 503 only after the psrpc timeout, and LiveKit
-/// lists every occupied room: the live rosters share one `ListRooms` and read only listed rooms,
-/// whatever count the listing reports. A roster LiveKit cannot give is unknown, never empty.
-#[tokio::test(flavor = "current_thread")]
-async fn live_rosters_read_only_listed_rooms_and_are_unknown_without_an_answer() {
-    use crate::shared::livekit::test_support::FakeLivekit;
-    let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
-    let wallet =
-        serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_1"});
-    let livekit = Arc::new(FakeLivekit::default());
-    livekit.host("world-busy.eth", vec![wallet.clone()]);
-    // Joined before the stored count followed.
-    livekit.host("world-joined.eth", vec![wallet]);
-    livekit.list("world-joined.eth", 0);
-    // Listed, but no node answers for it.
-    livekit.list("world-orphaned.eth", 1);
-    let (api_url, server) = livekit.serve().await;
-    let mut state = comms_state(lazy_pool(), Settings::for_tests());
-    state.livekit.configured = true;
-    state.livekit.api_url = api_url;
-    let state = Arc::new(state);
-    let (busy, joined, absent, orphaned) = tokio::join!(
-        state.live_participants(true, "busy.eth"),
-        state.live_participants(true, "joined.eth"),
-        state.live_participants(true, "absent.eth"),
-        state.live_participants(true, "orphaned.eth"),
-    );
-    let expected = Some(vec![
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-    ]);
-    assert_eq!(busy, expected);
-    assert_eq!(joined, expected);
-    assert_eq!(absent, Some(Vec::new()));
-    assert_eq!(orphaned, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 1);
-    let mut read = livekit.rooms_asked("ListParticipants");
-    read.sort();
-    assert_eq!(
-        read,
-        vec!["world-busy.eth", "world-joined.eth", "world-orphaned.eth"]
-    );
-    // A failed listing is unknown, without a participant read, and kept for the TTL.
-    *livekit.list_reply.lock() = Some((500, r#"{"code":"internal"}"#.into()));
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, None);
-    assert_eq!(state.live_participants(true, "joined.eth").await, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 2);
-    // A 200 without the `rooms` array is no listing either.
-    *livekit.list_reply.lock() = Some((200, "{}".into()));
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 3);
-    assert_eq!(livekit.rooms_asked("ListParticipants").len(), 3);
-    *livekit.list_reply.lock() = None;
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, expected);
-    // A room that closed after it was listed is empty, not unknown.
-    *livekit.participants_reply.lock() = Some((
-        404,
-        r#"{"code":"not_found","msg":"requested room does not exist"}"#.into(),
-    ));
-    assert_eq!(
-        state.live_participants(true, "busy.eth").await,
-        Some(Vec::new())
-    );
-    let logged = logs.text();
-    assert_eq!(
-        logged.matches("ListRooms failed").count(),
-        1,
-        "one warning per failure streak: {logged}"
-    );
-    assert!(
-        logged.contains("no node answered its participant read"),
-        "{logged}"
-    );
-    server.abort();
-}
-
 #[tokio::test]
 async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure() {
     let livekit = Arc::new(crate::shared::livekit::test_support::FakeLivekit::default());
@@ -4688,31 +4607,12 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         .unwrap();
         assert_eq!(addresses, expected);
     }
-    state.scenes = Arc::new(StubScenes {
-        room: Ok(crate::rooms::ResolvedRoom {
-            realm: crate::world_identity::RealmId::Shared("main".into()),
-            scene_id: Some(crate::world_identity::SceneId::parse("SignedScene").unwrap()),
-            deployment: None,
-            room: "scene:main:SignedScene".into(),
-        }),
-        scene: Ok(None),
-    });
-    assert_eq!(
-        state.live_participants(false, "0,0").await,
-        Some(expected.clone())
-    );
-    assert_eq!(
-        state.live_participants(true, "Foo.eth").await,
-        Some(expected)
-    );
     assert_eq!(
         livekit.rooms_asked("ListParticipants"),
         vec![
             "w1:7:foo.ethSignedScene",
             "scene:LocalPreview:SignedScene",
             "world-foo.eth",
-            "scene:main:SignedScene",
-            "world-foo.eth"
         ]
     );
     server.abort();

@@ -263,6 +263,22 @@ impl Registry {
         bind: SocketAddr,
         routes: axum::Router,
     ) -> anyhow::Result<PrometheusHandle> {
+        self.listen_with_scrape_hook(builder, bind, routes, || async {})
+    }
+
+    /// Run a service's bounded async refresh immediately before a scrape.
+    /// The health route and other routes never wait for this hook.
+    pub fn listen_with_scrape_hook<F, Fut>(
+        &self,
+        builder: PrometheusBuilder,
+        bind: SocketAddr,
+        routes: axum::Router,
+        refresh: F,
+    ) -> anyhow::Result<PrometheusHandle>
+    where
+        F: Fn() -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
         let runtime = tokio::runtime::Handle::try_current()?;
         let listener = std::net::TcpListener::bind(bind)
             .with_context(|| format!("binding metrics listener on {bind}"))?;
@@ -281,7 +297,14 @@ impl Registry {
         let app = axum::Router::new()
             .route(
                 "/metrics",
-                axum::routing::get(move || render(scrape_handle.clone())),
+                axum::routing::get(move || {
+                    let handle = scrape_handle.clone();
+                    let refresh = refresh();
+                    async move {
+                        refresh.await;
+                        render(handle).await
+                    }
+                }),
             )
             .merge(routes);
         runtime.spawn(upkeep(handle.clone()));

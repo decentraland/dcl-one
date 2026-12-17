@@ -19,6 +19,9 @@ import {
   GeneralZoomIn,
   GeneralRightArrow,
   HintsButton,
+  IconButtonSplit,
+  GeneralUndo,
+  GeneralRedo,
   KeyCap,
   FavoriteCounter,
   MarkAsFavorite,
@@ -589,6 +592,34 @@ export const actionEntries: GalleryEntry[] = [
                 Fill layout
               </Button>
             </div>
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'IconButtonSplit',
+    group: 'Actions',
+    summary: 'Two square icon buttons on one dark plate, such as undo and redo.',
+    components: ['IconButtonSplit'],
+    examples: [
+      {
+        id: 'undo-redo',
+        title: 'Undo and redo: md with redo turned off, and sm stacked',
+        render: () => (
+          <div className={layout.row}>
+            <IconButtonSplit
+              aria-label="History"
+              start={{ label: 'Undo', icon: <GeneralUndo />, onClick: () => undefined }}
+              end={{ label: 'Redo', icon: <GeneralRedo />, disabled: true }}
+            />
+            <IconButtonSplit
+              orientation="vertical"
+              size="sm"
+              aria-label="History, vertical"
+              start={{ label: 'Undo', icon: <GeneralUndo />, onClick: () => undefined }}
+              end={{ label: 'Redo', icon: <GeneralRedo />, onClick: () => undefined }}
+            />
           </div>
         )
       }

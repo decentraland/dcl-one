@@ -31,6 +31,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/account-holdings/{wallet}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["account_holdings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/access-log": {
         parameters: {
             query?: never;
@@ -137,8 +153,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * `GET /admin/forwarding` -- **admin**: the upstream forwarding records, newest first.
-         * @description One record per local publish queued for `WORLDS_FORWARD_UPSTREAM_URL`; terminal records are kept 30 days. `next` is the `before` of the following page, null on the last.
+         * `GET /admin/forwarding` -- **admin**: historical forwarding records, newest first.
+         * @description Local publishes no longer create records. `next` is the `before` of the following page, null on the last.
          */
         get: operations["list_forwarding"];
         put?: never;
@@ -176,8 +192,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * `POST /admin/forwarding/{entity_id}/retry` -- **admin**: queue a record again for the current upstream.
-         * @description Moves a `queued`, `rejected` or `failed` record back to `queued` for the configured upstream, due now, its attempts reset. 409 for a record in another state or an entity signed longer ago than the upstream accepts (five minutes); 503 while `WORLDS_FORWARD_UPSTREAM_URL` is unset.
+         * `POST /admin/forwarding/{entity_id}/retry` -- **admin**: legacy retry endpoint.
+         * @description Forwarding has been retired. Authorized requests receive 503 without modifying the record.
          */
         post: operations["retry_forwarding"];
         delete?: never;
@@ -1057,7 +1073,7 @@ export interface components {
              */
             next: number | null;
         };
-        /** @description One local publish's forwarding to the upstream worlds server. */
+        /** @description A historical forwarding record for a local publish. */
         ForwardRecord: {
             /** Format: int32 */
             attempts: number;
@@ -1068,7 +1084,7 @@ export interface components {
             lastError: string | null;
             /**
              * Format: date-time
-             * @description When the record is due; null once terminal
+             * @description Always null because delivery is disabled
              */
             nextAttemptAt: string | null;
             /** @enum {string} */
@@ -1311,6 +1327,52 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ServerAboutResponse"];
                 };
+            };
+        };
+    };
+    account_holdings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                wallet: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Wallet storage contributions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            /** @description LAND parcels, including parcels held in estates. */
+                            ownedLands: number;
+                            ownedMana: number;
+                            ownedNames: number;
+                            owner: string;
+                            /** @description Storage allowance in MiB */
+                            spaceAllowance: number;
+                        };
+                    };
+                };
+            };
+            /** @description Invalid wallet address */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Account holdings unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -1675,39 +1737,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForwardRecord"];
-                };
-            };
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiErrorBody"];
-                };
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiErrorBody"];
-                };
-            };
-            500: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -118,7 +118,7 @@ export {
   namePricePosition,
   type ShopNamesFiltersProps
 } from './names/ShopNamesFilters'
-export { ShopSellForm, ShopRemoveListingActions } from './ShopSellForm'
+export { ShopSellForm } from './ShopSellForm'
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
@@ -150,6 +150,7 @@ export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
 // The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
 // illustration slot takes the caller's artwork.
 export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
+export { default as shopModalIllustrationSuccessUrl } from './assets/modal/illustration-success.png'
 export { HolidayLights } from './holiday/HolidayLights'
 export { HolidaySnowflake } from './holiday/HolidaySnowflake'
 export { Snowfall, type SnowArea, type SnowDepth } from './holiday/Snowfall'

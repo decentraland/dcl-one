@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -313,6 +314,25 @@ fn max_limit_reached(max_images: u64) -> ApiError {
     ))
 }
 
+// A database abort is safe to retry. Transport failures at commit may
+// have an unknown outcome and must not invite a second upload.
+fn upload_database_error(error: sqlx::Error, message: &str) -> ApiError {
+    if let sqlx::Error::Database(db) = &error
+        && matches!(
+            db.code().as_deref(),
+            Some("57014" | "55P03" | "40P01" | "40001")
+        )
+    {
+        tracing::warn!(%error, "image upload transaction interrupted");
+        return ApiError::RetryLater {
+            message: "the image store is busy; retry later".to_owned(),
+            after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+        };
+    }
+    tracing::error!(%error, "{message}");
+    ApiError::Internal(message.to_owned())
+}
+
 async fn finalize_upload(
     state: &SharedState,
     address: &str,
@@ -372,10 +392,12 @@ async fn finalize_upload(
     // the shared store lock, so an unlink batch either ran before the write (which then stores
     // the bytes again) or sees the committed row. `store` keeps a blob already stored with the
     // same length and restarts its age.
-    let mut tx = state.db.pool().begin().await.map_err(|e| {
-        tracing::error!("failed to store image metadata: {e}");
-        ApiError::Internal("failed to store image metadata".to_string())
-    })?;
+    let mut tx = state
+        .db
+        .pool()
+        .begin()
+        .await
+        .map_err(|error| upload_database_error(error, "failed to store image metadata"))?;
     let current_images = crate::db::Database::insert_image_within_limit_on(
         &mut tx,
         &new_image,
@@ -384,10 +406,7 @@ async fn finalize_upload(
         Some(&content_type),
     )
     .await
-    .map_err(|e| {
-        tracing::error!("failed to store image metadata: {e}");
-        ApiError::Internal("failed to store image metadata".to_string())
-    })?
+    .map_err(|error| upload_database_error(error, "failed to store image metadata"))?
     .ok_or_else(|| max_limit_reached(max_images))?;
     match crate::storage::gc::lock_store_shared_within(
         &mut tx,
@@ -397,9 +416,13 @@ async fn finalize_upload(
     {
         Ok(()) => {}
         Err(crate::storage::gc::GcError::LockTimeout) => {
-            return Err(ApiError::ServiceUnavailable(
-                "the image store is being collected; retry later".to_owned(),
-            ));
+            return Err(ApiError::RetryLater {
+                message: "the image store is being collected; retry later".to_owned(),
+                after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+            });
+        }
+        Err(crate::storage::gc::GcError::Database(error)) => {
+            return Err(upload_database_error(error, "failed to upload image"));
         }
         Err(error) => {
             tracing::error!(%error, "failed to lock the image store");
@@ -425,28 +448,20 @@ async fn finalize_upload(
             }
         }
     }
-    tx.commit().await.map_err(|error| {
-        tracing::error!(%error, "failed to store image metadata");
-        ApiError::Internal("failed to upload image".to_owned())
-    })?;
+    let verdict = state
+        .db
+        .finish_upload_on(&mut tx, &new_image)
+        .await
+        .map_err(|error| upload_database_error(error, "failed to upload image"))?;
+    tx.commit()
+        .await
+        .map_err(|error| upload_database_error(error, "failed to upload image"))?;
 
-    {
+    // The projection reads the current verdict after commit. Never wait for
+    // the local gate while holding a connection that its owner may need.
+    if !verdict.released.is_empty() {
         let _verdict = state.blob_verdict.lock().await;
-        let released = state
-            .db
-            .release_deleted_upload(new_image.id)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "failed to restore uploaded image availability");
-                ApiError::Internal("failed to upload image".to_owned())
-            })?;
-        state.apply_verdict(&released).await;
-    }
-
-    // PhotoTaken's counter handler is best-effort upstream. Retain the false
-    // publication marker on failure so the repair pass can retry after restart.
-    if let Err(error) = state.db.publish_ranking(new_image.id).await {
-        tracing::error!(%error, image_id=%new_image.id, "photo ranking publication deferred");
+        state.apply_verdict(&verdict).await;
     }
 
     let response = UploadResponse {
@@ -637,38 +652,34 @@ impl crate::State {
         Ok(progress)
     }
 
-    pub fn spawn_ranking_job(self: &std::sync::Arc<Self>, jobs: &crate::jobs::Jobs) {
+    /// Older writers can commit a pending photo after startup. Keep checking
+    /// the partial index under the same lease as the standalone repair loop.
+    pub fn register_ranking_repair(self: &Arc<Self>, jobs: &crate::jobs::Jobs) {
         let state = self.clone();
-        jobs.spawn_leased("camera-photo-ranking", move |ctx| {
-            let state = state.clone();
-            async move {
-                let mut schedule = RankingSchedule::new(Instant::now());
-                loop {
-                    let result = tokio::select! {
-                        _ = ctx.cancel.cancelled() => return Ok(()),
-                        result = state.repair_ranking_pass(
-                            &mut schedule, Instant::now() + RANKING_PASS_BUDGET,
-                        ) => result,
-                    };
-                    match result {
-                        Ok(progress) => ctx.progress(format!(
-                            "{} photo ranking publications repaired; {} pages, {} inspected, {} deferred, {} row errors; pass timed out: {}",
-                            progress.published, progress.pages, progress.inspected,
-                            progress.deferred, progress.errors, progress.timed_out,
-                        )),
-                        Err(error) => {
-                            ctx.error(error.to_string());
-                            tracing::error!(%error, "photo ranking repair pass failed");
-                        }
-                    }
-                    ctx.pass_done();
-                    tokio::select! {
-                        _ = ctx.cancel.cancelled() => return Ok(()),
-                        _ = tokio::time::sleep(RANKING_TICK) => {},
-                    }
+        let schedule = Arc::new(tokio::sync::Mutex::new(
+            RankingSchedule::new(Instant::now()),
+        ));
+        jobs.register_delivery(
+            "camera-photo-ranking",
+            crate::jobs::PeriodicCfg::every(RANKING_TICK),
+            move |ctx| {
+                let state = state.clone();
+                let schedule = schedule.clone();
+                async move {
+                    let mut schedule = schedule.lock().await;
+                    let progress = ctx.interruptible(state.repair_ranking_pass(
+                        &mut schedule,
+                        Instant::now() + RANKING_PASS_BUDGET,
+                    )).await??;
+                    ctx.progress(format!(
+                        "{} photo ranking publications repaired; {} pages, {} inspected, {} deferred, {} row errors; pass timed out: {}",
+                        progress.published, progress.pages, progress.inspected,
+                        progress.deferred, progress.errors, progress.timed_out,
+                    ));
+                    Ok(())
                 }
-            }
-        });
+            },
+        );
     }
 }
 

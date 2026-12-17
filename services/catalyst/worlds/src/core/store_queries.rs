@@ -409,6 +409,7 @@ pub async fn admin_block_wallet(pool: &PgPool, wallet: &Address) -> Result<(), A
     .bind(wallet)
     .execute(pool)
     .await?;
+    crate::jobs::notify(pool, crate::comms::interfaces::CONNECTED_BANS).await;
     Ok(())
 }
 

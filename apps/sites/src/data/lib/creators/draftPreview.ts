@@ -16,6 +16,7 @@ export type PreviewDraft = {
   rarity: string
   isSmart: boolean
   requiredPermissions: string[]
+  useVertexColor?: boolean
   metrics: ItemMetrics | null
   /** Data URL of the current thumbnail; also stored as contents['thumbnail.png'] once final. */
   thumbnail: string | null

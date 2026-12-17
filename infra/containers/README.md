@@ -183,6 +183,32 @@ are external. Explorer images: pipeline.
   corresponding source is Chromium's `third_party/ffmpeg` at the revision the `DEPS` of WebRTC
   commit `a545de4` pins (the archive's tag, `webrtc-a545de4-prefixed-2`). `cast-bot` itself is
   built from this tree, so it can be relinked against a modified libwebrtc.
+- Cast media uses the image's `CAST_FFMPEG_BIN` and `CAST_FFPROBE_BIN` for
+  clips embedded in PPTX. The headless FFmpeg executables come from the
+  locked nixpkgs input. They provide container probing and local audio and
+  video decoding in a separate process. The statically linked WebRTC codecs
+  do not provide these executables. The standalone FFmpeg 9.0.2 bin closure
+  measured 218 MiB on arm64 Darwin with `nix path-info -Sh`. Shared runtime
+  dependencies and platform differences affect the Linux image size.
+  The bot needs writable temporary storage for one
+  anonymous clip per playing session (up to 100 MiB each). Allow room for the
+  decoder and its audio and video tracks when setting `MAX_CONCURRENT_PRESENTATIONS`.
+  The presenter renders slides on demand. Complex Office effects can differ.
+  The primary answers `GET /cast-presenter-service/ping` with plain text `/ping`
+  even if all slots are occupied. Use an actual presentation to check media readiness.
+- The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
+  a single forward byte range for a public video active in a presentation.
+  An operator can authorize additional public file IDs with the comma-separated
+  `DRIVE_VIDEO_ALLOWED_FILE_IDS` or `DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE`.
+  Leave this empty to require playback. Session grants expire after 60 seconds
+  of pause and are checked throughout a transfer. The URL contains no room
+  token. Anyone with the ID can request the video during that window.
+  Only video MIME types are accepted. Forward ranges are capped at 8 MiB.
+  The node allows 64 concurrent transfers with up to eight per IPv4 address
+  or IPv6 /64. Preserve trusted client IP information through the proxy.
+  Transfers close after 30 seconds without progress.
+  `DRIVE_VIDEO_CORS_ORIGIN` optionally restricts browser reads to one origin.
+  Preserve Range and Content-Range through the edge and bypass shared caches.
 - Cast client composition: `CAST_PRESENTER_PUBLIC_URL=https://cast-presenter-service.<base domain>`
   on the APIs lets a client that composes the slides fetch the slide pictures (the Unity
   Explorer fetches them only from that host); unset or blank, clients show the bot's slide
@@ -330,16 +356,50 @@ A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Switching wallet flags to the admin API
 
-For an HTTP-only deployment, first move every producer to an already
-authorized admin service. Keep the operator bearer private. Serialize changes
-per wallet and reconcile an ambiguous response against the flag list and
-audit history before submitting another command. Repeating a POST can write
-another audit entry. Stop channel producers, drain outstanding writes and
-compare the intended wallet set with `GET /credits/admin/flags`. Then set
-`CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica. Writers require
-a configured admin bearer in that mode. To roll back, restore the leased
-`credits-wallet-flags` writer and verify its subscription before resuming
-notifications. Messages sent without a subscribed writer cannot be replayed.
+1. Inventory all producers, including manual scripts. Keep detection policy,
+   exemptions and enrollment checks upstream. A raw `addressesLinked`
+   report may require no action. Send only a final decision through an
+   authorized admin service. Keep `CATALYRST_CREDITS_ADMIN_TOKEN` inside that
+   trusted service and send it as the bearer to a writer.
+2. Run `catalyst schema migrate` and upgrade every writer before relying on
+   retries. An older writer ignores the header and can apply a command again.
+   Verify that proxies forward `Idempotency-Key` on POST and DELETE. Test a
+   duplicate on a second replica in staging and check the audit history.
+3. Send `POST /credits/admin/flags` with `{"addresses":["<wallet>"],"source":"<source>"}`
+   and an optional `ip`, or `DELETE /credits/admin/flags/{address}`. POST
+   flags every listed wallet, up to 100. The same handlers also serve
+   `/shop-api/admin/flags`. Persist a unique operation ID before dispatch
+   and send it as a single `Idempotency-Key` header (1–200 ASCII letters,
+   digits or `._:-`). Use a UUID or prefix a stable event ID with its
+   producer name. Reuse that key only for retries of the same decision.
+   Wallet handlers do not trim the header and reject empty, repeated or
+   invalid values with HTTP 400. Omit the header for an unkeyed operation.
+   Credits grants take `idempotencyKey` in the JSON body instead. The grant
+   handler trims surrounding whitespace, treats an empty result as unkeyed
+   and accepts up to 200 printable, non-space ASCII characters. Grants
+   reserve the case-insensitive `mana-topup:` prefix for recovery. It
+   requires a valid transaction hash and records a purchase.
+4. Serialize decisions for each affected wallet, including linked wallets.
+   Expect HTTP 200 with `replayed: false` on first commit or `replayed: true`
+   and the original result on a duplicate. Replay never restores an old
+   flag or deletes a newer one. A key cannot order different decisions.
+   Resolve a lost response by retrying the identical keyed request before
+   sending a later decision. Stop and reconcile a conflict (409), a missing
+   `replayed` field or an unresolved delivery against the current flag list
+   and audit rows. Unkeyed operator requests retain their original behavior
+   and can write another audit entry on retry.
+5. Stop channel sends and drain outstanding writes before switching each
+   producer. Never submit the same decision by both transports. Compare the
+   intended wallet set with `GET /credits/admin/flags`. Once every producer
+   uses HTTP, set `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving
+   replica. Writers require the admin bearer. Verify that no replica can
+   acquire the `credits-wallet-flags` job.
+
+For rollback, pause producers and reconcile unconfirmed decisions first.
+Keep the receipt table. Restore the leased writer and verify its subscription
+before resuming notifications. Messages sent without a subscribed writer
+cannot be replayed. Disable automated HTTP retries before restoring an
+older binary.
 
 In API-only mode the shared `job-wakes` listener warns once per process and
 increments `credits_wallet_flags_ignored_total` for each message it receives.
@@ -872,6 +932,7 @@ stored metadata. Explicit custom icon URLs and navigation links stay intact.
 
 - `NOTIFICATIONS_BROADCAST_HORIZON_DAYS` now defaults to 0: producer broadcasts are kept and listed forever, as upstream. Set it to 90 to keep the previous hide-and-prune behaviour.
 - Without `SENDGRID_API_KEY`, a sender, a template or `SENDGRID_API_URL`, notification emails stay pending (expiring after `NOTIFICATION_DELIVERY_MAX_AGE_SECS`) instead of ending skipped. `SENDGRID_EMAIL_FROM` and `SENDGRID_EMAIL_TEMPLATE_ID` are accepted as fallbacks.
+- `SENDGRID_ACCOUNT_API_KEY` overrides the shared key for Account confirmation only. To send just those confirmations, set this key, `SENDGRID_FROM_EMAIL`, `SENDGRID_VALIDATE_EMAIL_TEMPLATE_ID` and the local account page URL in `ACCOUNT_BASE_URL`. Leave `SENDGRID_API_KEY` unset to keep Credits, receipts, referrals and other notification mail disabled.
 - confirm-email runs Turnstile only while `TURNSTILE_SECRET_KEY` is set and the `dapps-turnstile-verification` flag is on (`FF_URL` or a local flag override); the node warns at start when the secret is set and the flag is off.
 - set-email and confirm-email refuse the domains of `DISPOSABLE_EMAIL_DOMAINS_URL` and the `dapps-credits-blacklisted-domains` flag variant. Only `NODE_POSTURE=mirror` sets the URL; under island, journey or no posture it is empty and no disposable domain is refused unless the URL is set. A download with fewer than `DISPOSABLE_EMAIL_DOMAINS_MIN` (1000) domains keeps the previous list; lower it for a shorter list of your own.
 

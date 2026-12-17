@@ -278,6 +278,7 @@ pub async fn publish(
     }
     let item_curations =
         crate::curation::record_item_curations(&mut tx, grant, &submitted, "pending").await?;
+    crate::items::sent::items_sent(&mut tx, &request.items).await?;
     crate::curation::record_collection_curation(&mut tx, grant, "pending", None).await?;
     crate::review::on_third_party_publish(&mut tx, state, grant.id()).await?;
     tx.commit().await?;
@@ -292,7 +293,7 @@ pub async fn publish(
             &state.items,
             &ids,
             crate::items::body::Reached::InList,
-            true,
+            crate::access::View::Team,
             None,
         )
         .await?,

@@ -29,6 +29,7 @@ type Variant =
   | 'iconOnly'
   | 'inline'
   | 'translucent'
+  | 'transparentLight'
 type NativeProps =
   | (Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
       href?: never
@@ -135,7 +136,11 @@ type DefaultLook = (
   ({ variant?: Exclude<Variant, 'iconOnly'> } | ({ variant: 'iconOnly' } & AccessibleName)) &
   ({ tone?: never } | { tone?: 'danger'; variant?: 'primary' | 'outline'; iconOnly?: false }) &
   (
-    | { round?: never; square?: never; variant?: Exclude<Variant, 'translucent'> }
+    | {
+        round?: never
+        square?: never
+        variant?: Exclude<Variant, 'translucent' | 'transparentLight'>
+      }
     | {
         /**
          * A small round icon-only button this many pixels across, set beside text or on a picture.
@@ -156,14 +161,15 @@ type DefaultLook = (
       }
     | {
         /**
-         * Figma's `button-icon`, Squared Dark: a square icon-only button of this size (xl 56px, lg 48, md 40,
-         * sm 32, xs 22, xxs 16), its icon 40, 32, 24, 22, 16 and 14px. Its one look is `translucent`: 40% black
-         * under the default icon colour, 10% white on hover and press. It takes no `size` or `viewport`.
+         * Figma's `button-icon`, squared: a square icon-only button of this size (xl 56px, lg 48, md 40, sm 32,
+         * xs 22, xxs 16), its icon 40, 32, 24, 22, 16 and 14px. `translucent` is Squared Dark, 60% black under the
+         * default icon colour and 80% on hover and press; `transparentLight` is Squared Transparent Light, no fill
+         * and 10% white on hover and press. It takes no `size` or `viewport`.
          */
         square: ButtonSquareSize
         round?: never
         iconOnly: true
-        variant: 'translucent'
+        variant: 'translucent' | 'transparentLight'
         size?: never
         viewport?: never
         tone?: never

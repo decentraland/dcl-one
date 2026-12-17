@@ -20,18 +20,18 @@ describe('backpack filter & sort', () => {
     const bp = renderBackpack()
     fireEvent.click(screen.getByRole('button', { name: /filter & sort/i }))
     const labels = screen.getAllByRole('menuitemradio').map((el) => el.textContent)
-    expect(labels).toEqual(['Newest', 'Oldest', 'Rarest', 'Less rare', 'Name A-Z', 'Name Z-A', 'All Items', 'Collectibles only', 'Smart Wearables only'])
+    expect(labels).toEqual(['Newest', 'Rarest', 'Less Rare', 'Name A-Z', 'Name Z-A', 'Oldest', 'All Items', 'Collectibles Only', 'Smart Wearables Only'])
     expect(screen.getByRole('menuitemradio', { name: 'Newest' })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Name A-Z' }))
     expect(bp.query).toHaveBeenLastCalledWith(expect.objectContaining({ orderBy: 'name', direction: 'asc' }))
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Collectibles only' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Collectibles Only' }))
     expect(bp.query).toHaveBeenLastCalledWith(expect.objectContaining({ collectiblesOnly: true }))
   })
 
-  it('Smart Wearables only asks the server for smart items only', () => {
+  it('Smart Wearables Only asks the server for smart items only', () => {
     const bp = renderBackpack()
     fireEvent.click(screen.getByRole('button', { name: /filter & sort/i }))
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Smart Wearables only' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Smart Wearables Only' }))
     expect(bp.query).toHaveBeenLastCalledWith(expect.objectContaining({ smartOnly: true, collectiblesOnly: false }))
   })
 
