@@ -55,6 +55,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         },
         writes_enabled: config.ops.ops_writes_enabled,
         admin_token: non_empty(&config.shop.catalyrst_credits_admin_token),
+        wallet_flags_api_only: config.shop.credits_wallet_flags_api_only,
         read_admin_addresses: config.shop.credits_read_admin_addresses.clone(),
         write_admin_addresses: config.shop.credits_write_admin_addresses.clone(),
         admin_writes_require_bound_body: config.shop.credits_admin_writes_require_bound_body,

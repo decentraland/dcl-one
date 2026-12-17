@@ -104,7 +104,7 @@ const CollectionsPage = () => {
   })
   const summary = useCollectionsSummary(address, search)
   const counts = summary.data?.counts
-  const linkedTotal = summary.data?.linkedTotal ?? 0
+  const linkedTotal = summary.data?.linkedTotal
 
   const [isCreateOpen, setCreateOpen] = useState(false)
   const saveCollection = useSaveCollection(address)
@@ -213,14 +213,25 @@ const CollectionsPage = () => {
   const shown = data?.results.length ?? 0
   const hasActiveFilters = !!search || status !== CollectionStatusFilter.ALL
   const allCount = counts
-    ? counts.published + counts.draft + counts.under_review + counts.rejected + counts.disabled + linkedTotal
+    ? counts.published + counts.draft + counts.under_review + counts.rejected + counts.disabled + (linkedTotal ?? 0)
     : 0
-  // Counts ignore the status filter but follow the search, so only an unsearched list proves there are no collections.
-  const isEmpty = !!counts && !search && allCount === 0
-  const isLinkedEmpty = !!counts && !search && isLinkedSection && linkedTotal === 0
+  // The list and the counts are separate reads that can fall on either side of an outage, so the list's own answer
+  // decides what an empty page says; the counts only tell a status filter that nothing is under the others.
+  const isLinkedUnavailable =
+    total === 0 && !!data?.isLinkedUnavailable && (isLinkedSection || status === CollectionStatusFilter.ALL)
+  const provesNothing = !data || total > 0 || !!search || isLinkedUnavailable
+  const isEmpty =
+    !provesNothing &&
+    (status === CollectionStatusFilter.ALL || (!!counts && linkedTotal !== undefined && allCount === 0))
+  const isLinkedEmpty = !provesNothing && isLinkedSection
   const noResults = !!data && total === 0 && hasActiveFilters && !isEmpty && !isLinkedEmpty
+  // The previous filter's or search's empty answer says nothing about the one that is loading.
+  const isStaleEmpty = collections.isPlaceholderData && total === 0
   const isLoading =
-    !restored || contractLink.isResolving || (!!address && (collections.isLoading || (collections.isFetching && !data)))
+    !restored ||
+    isStaleEmpty ||
+    contractLink.isResolving ||
+    (!!address && (collections.isLoading || (collections.isFetching && !data)))
   // Debounce window (input ahead of the URL) or a refetch with a search applied.
   const isSearching = searchInput.trim() !== search || (!!search && collections.isFetching)
 
@@ -265,9 +276,11 @@ const CollectionsPage = () => {
                 data-testid={`status-filter-${filter}`}
                 onClick={() => changeParams({ status: filter === CollectionStatusFilter.ALL ? null : filter })}
               >
-                {t(`collections_page.filter.${filter}`, {
-                  count: filter === CollectionStatusFilter.ALL ? allCount : counts[filter]
-                })}
+                {filter !== CollectionStatusFilter.ALL
+                  ? t(`collections_page.filter.${filter}`, { count: counts[filter] })
+                  : linkedTotal === undefined
+                    ? t('collections_page.filter.all_uncounted')
+                    : t('collections_page.filter.all', { count: allCount })}
                 {filter === CollectionStatusFilter.REJECTED && !!counts.rejected && (
                   <span className={styles.chipDot} data-testid="rejected-dot" aria-hidden />
                 )}
@@ -282,12 +295,14 @@ const CollectionsPage = () => {
                 data-active={status === LINKED_FILTER || undefined}
                 data-testid={`status-filter-${LINKED_FILTER}`}
                 onClick={() => {
-                  track('bd_linked_collections_filtered', { count: linkedTotal })
+                  if (linkedTotal !== undefined) track('bd_linked_collections_filtered', { count: linkedTotal })
                   changeParams({ status: LINKED_FILTER })
                 }}
               >
                 <LinkIcon fontSize="small" />
-                {t('collections_page.filter.linked', { count: linkedTotal })}
+                {linkedTotal === undefined
+                  ? t('collections_page.filter.linked_uncounted')
+                  : t('collections_page.filter.linked', { count: linkedTotal })}
               </button>
             </>
           )}
@@ -341,6 +356,22 @@ const CollectionsPage = () => {
             {refusalText(boundRefusal(collections.error)) ?? t('collections_page.error.description')}
           </p>
           <Button type="button" variant="secondary" onClick={() => void collections.refetch()}>
+            {t('collections_page.error.retry')}
+          </Button>
+        </section>
+      ) : isLinkedUnavailable ? (
+        <section className={shared.panel} data-testid="linked-collections-unavailable">
+          <h2 className={shared.panelTitle}>{t('collections_page.linked_unavailable.title')}</h2>
+          <p className={shared.panelText}>{t('collections_page.linked_unavailable.description')}</p>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={collections.isFetching}
+            onClick={() => {
+              void collections.refetch()
+              void summary.refetch()
+            }}
+          >
             {t('collections_page.error.retry')}
           </Button>
         </section>

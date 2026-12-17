@@ -25,6 +25,19 @@ describe("the minimap's realm", () => {
     expect(linkRealm(h)).toBe('mana.dcl.eth')
   })
 
+  it("is the world of the realm's address where the realm goes by another name", async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'arca', baseUrl: 'https://worlds.example/worlds-content-server/world/arca.dcl.eth', satelliteView: null, preview: false }))
+    expect(linkRealm(h)).toBe('arca.dcl.eth')
+
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'boedo.dcl.eth', baseUrl: 'https://worlds.example/world', satelliteView: null, preview: false }))
+    expect(linkRealm(h)).toBe('boedo.dcl.eth')
+
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'arca', baseUrl: 'https://realm.example', satelliteView: null, preview: false }))
+    expect(linkRealm(h)).toBeNull()
+  })
+
   it('is none in a scene preview and in a realm that is neither', async () => {
     const h = renderSession()
     await enterAsGuest(h)

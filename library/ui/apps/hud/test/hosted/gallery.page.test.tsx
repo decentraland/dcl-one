@@ -849,6 +849,24 @@ describe('selecting', () => {
     expect(screen.getByRole('button', { name: 'SELECT ALL' })).toBeEnabled()
   })
 
+  it('a cancelled Select all cannot replace the next selection', async () => {
+    viewport()
+    const reel = reelOf(130)
+    let finish!: (page: ReelPage) => void
+    const fetchPage = (offset: number, limit: number): Promise<ReelPage> =>
+      offset === 0
+        ? Promise.resolve({ ok: true, photos: reel.slice(0, limit), total: 130, max: 500 })
+        : new Promise((resolve) => { finish = resolve })
+    mountPage(gallery(reel, { fetchPage }))
+    await startSelecting()
+    await press('SELECT ALL')
+    await press('CANCEL')
+    await press('SELECT')
+    await userEvent.click(boxes()[1])
+    await act(async () => finish({ ok: true, photos: reel.slice(100), total: 130, max: 500 }))
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+  })
+
   it('says nothing about a failed load when the Gallery is closed during Select all', async () => {
     viewport()
     const reel = reelOf(230)

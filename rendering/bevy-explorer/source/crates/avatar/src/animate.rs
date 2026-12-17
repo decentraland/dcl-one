@@ -18,6 +18,7 @@ use bevy::{
     },
     gltf::Gltf,
     math::Vec3Swizzles,
+    pbr::NotShadowCaster,
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
@@ -1809,6 +1810,7 @@ fn show_prop(
                 mesh.try_insert(DynamicSkinnedMeshBounds);
             }
             if let (Some(material), Some(base)) = (material, base) {
+                let blended = !crate::drawn_opaque(base.alpha_mode);
                 let scene_material = params.prop_materials.get_or_add(
                     PropMatKey::new(material.id(), bounds.clone(), oob),
                     &mut params.scene_materials,
@@ -1818,6 +1820,11 @@ fn show_prop(
                 // before the material, so the scene material's own tag bits add to it
                 mesh.try_insert(MeshTag(tag));
                 insert_gltf_scene_material(&mut mesh, scene_material, &params.scene_materials);
+                // Shadow maps have no partial coverage, so translucent flames and smoke
+                // would cast solid shadows.
+                if blended {
+                    mesh.try_insert(NotShadowCaster);
+                }
             }
         }
         if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
@@ -4115,6 +4122,24 @@ mod prop_tests {
         // the glb's rule for scene models: an unlit material casts no shadow
         assert!(prop_material(&app, unlit).base.unlit);
         assert!(world.get::<NotShadowCaster>(unlit).is_some());
+    }
+
+    #[test]
+    fn a_blended_emote_prop_mesh_casts_no_shadow() {
+        use bevy::pbr::NotShadowCaster;
+
+        let (mut app, lit) = prop_app(SceneBounds::unbounded(), false);
+        app.world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .get_mut(lit)
+            .unwrap()
+            .alpha_mode = AlphaMode::Blend;
+        // the prop is spawned, then set up once its scene is in
+        app.update();
+        app.update();
+
+        let flame = named(&mut app, "Glider");
+        assert!(app.world().get::<NotShadowCaster>(flame).is_some());
     }
 
     #[test]

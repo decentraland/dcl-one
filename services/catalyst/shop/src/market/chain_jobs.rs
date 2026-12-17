@@ -182,6 +182,8 @@ pub struct Supervisor {
     /// How long a projection's own step in a shared walk (its gate, its
     /// opening, its filters, its commit) may take before it leaves the walk.
     pub member_deadline: Duration,
+    /// Maximum wait across all idle closes of a shared walk.
+    pub post_fold_wait: Duration,
     /// What the shared walks cost, summed.
     pub stats: Arc<SharedStats>,
     /// Where accepted windows are compared (`CHAIN_LOGS_SOURCE=shadow`).
@@ -329,7 +331,7 @@ impl Acquisition {
     }
 }
 
-mod schedule;
+use crate::chain_index::runtime::schedule;
 use schedule::Phase;
 
 /// A task in flight: the slots it runs for and, for a shared walk, the count
@@ -350,14 +352,12 @@ impl Running {
 
 type Slot = schedule::Slot<Acquisition, Checkpoint, Budget>;
 
-impl Slot {
-    /// Its state was cut short: a fresh index, its checkpoint read again.
-    fn suspect(&mut self, projection: &Projection) {
-        if let Some(a) = self.acquisition.as_mut() {
-            a.index = (projection.make)();
-        }
-        self.forget_checkpoint();
+/// An interrupted attempt must start with a fresh index and checkpoint.
+fn restart(slot: &mut Slot, projection: &Projection) {
+    if let Some(a) = slot.acquisition.as_mut() {
+        a.index = (projection.make)();
     }
+    slot.forget_checkpoint();
 }
 
 async fn run(
@@ -543,7 +543,7 @@ fn dispatch_attempt(
     tasks: &mut JoinSet<Done>,
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
-    let budget = slot.begin_attempt(|| Budget::fresh(&supervisor.settings));
+    let budget = slot.begin_attempt(|| Budget::fresh(supervisor.settings.requests_per_pass));
     let acquisition = slot
         .acquisition
         .as_ref()
@@ -846,7 +846,34 @@ async fn settle(
             for &j in &members {
                 slots[j].phase = Phase::Idle;
             }
-            for (j, end) in ends {
+            // Companions use one network and endpoint. Only closes of
+            // this walk may share a fresh post-fold read.
+            let mut count = 0;
+            let mut idle = true;
+            for (_, end) in &ends {
+                if let MemberEnd::Walked {
+                    close: Some(_),
+                    out,
+                    ..
+                } = end
+                {
+                    count += 1;
+                    idle &= out.blocks() == 0 && !out.rebuilt && out.reorg_rewound_to.is_none();
+                }
+            }
+            let batch = (idle && count > 1).then(|| {
+                Arc::new(chain_walk::PostFoldBatch::new(
+                    count,
+                    supervisor.post_fold_wait,
+                ))
+            });
+            for (j, mut end) in ends {
+                if let MemberEnd::Walked {
+                    close: Some(close), ..
+                } = &mut end
+                {
+                    close.batch = batch.clone();
+                }
                 settle_member(
                     ctx, supervisor, cfgs, slots, j, end, tasks, running, leases, stopping,
                 );
@@ -868,7 +895,7 @@ async fn settle(
                 let projection = &supervisor.projections[j];
                 let slot = &mut slots[j];
                 slot.phase = Phase::Idle;
-                slot.suspect(projection);
+                restart(slot, projection);
                 slot.due = now;
                 slot.line = "a shared walk was cut short".into();
                 if slot
@@ -1083,13 +1110,13 @@ async fn settle_one(
             let wait = cfg.wait_after_failure(acquisition.failures);
             slot.due = now + wait;
             // A fresh index for the retry; the old one's state may be poisoned.
-            slot.suspect(projection);
+            restart(slot, projection);
             slot.line = format!("panicked; next in {} s", wait.as_secs());
             tracing::error!(lease = %projection.lease, acquisition = number, panic = %msg, "marketplace chain index pass panicked");
             ctx.error(format!("{}: panic: {msg}", projection.lease));
         }
         Attempt::Interrupted => {
-            slot.suspect(projection);
+            restart(slot, projection);
         }
     }
     if slot
@@ -1193,7 +1220,7 @@ fn settle_member(
                     .stats
                     .cut_short
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                slot.suspect(projection);
+                restart(slot, projection);
             }
             slot.due = now + cfg.interval;
             slot.forget_checkpoint();
@@ -1214,7 +1241,7 @@ fn settle_member(
                     .stats
                     .cut_short
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                slot.suspect(projection);
+                restart(slot, projection);
             }
             slot.forget_checkpoint();
             slot.line = format!("failed in a shared walk; next in {} s", wait.as_secs());
@@ -1685,6 +1712,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 settings: state.settings.market.indexes.clone(),
                 projections,
                 member_deadline: Duration::from_secs(60),
+                post_fold_wait: Duration::from_millis(1),
                 stats: Arc::default(),
                 shadow,
                 portal: admission,
@@ -2017,6 +2045,7 @@ mod tests {
             settings: IndexSettings::default(),
             projections,
             member_deadline: Duration::from_secs(60),
+            post_fold_wait: Duration::from_millis(1),
             stats: Arc::default(),
             shadow: None,
             portal: None,
@@ -2041,10 +2070,7 @@ mod tests {
         assert!(rpc.head_block().await.is_err());
         let until = sup.cooldowns.until(&url).unwrap();
         let now = Instant::now();
-        let budget = Budget {
-            remaining: 3,
-            first_window_used: true,
-        };
+        let budget = Budget::strict(3, 0);
         for (i, p) in sup.projections.iter().enumerate() {
             let mut s = slot(p, Some(checkpoint(50)), now);
             fall_back(&mut s, budget, now);
