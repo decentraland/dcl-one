@@ -51,8 +51,10 @@ fn main() {
         .keys()
         .filter_map(|name| {
             let component = name.strip_prefix(&format!(".{COMPONENTS}."))?;
-            (!component.contains('.'))
-                .then(|| format!("{component}\t{}\n", shape_of(name, &messages)))
+            (!component.contains('.')).then(|| {
+                let shape = shape_of(name, &messages);
+                format!("{component}{}{shape}\n", grammar::TABLE)
+            })
         })
         .collect::<Vec<_>>();
     shapes.sort();
@@ -88,9 +90,12 @@ fn shape_of(name: &str, messages: &HashMap<String, &DescriptorProto>) -> String 
             .chain(retired.map(|number| {
                 let retired = grammar::Field {
                     number: number as u32,
-                    property: "",
+                    property: grammar::Property {
+                        union: None,
+                        member: "",
+                    },
                     how: How::Retired,
-                    kind: "",
+                    kind: grammar::Kind::Scalar(""),
                 };
                 retired.to_string()
             }))
@@ -106,23 +111,25 @@ fn said(
     message: &DescriptorProto,
     order: &mut Vec<String>,
 ) -> String {
+    let method = field
+        .r#type()
+        .as_str_name()
+        .trim_start_matches("TYPE_")
+        .to_lowercase();
     let kind = match field.r#type() {
         // the SDK writes an enum's number
-        Type::Enum => "int32".to_owned(),
+        Type::Enum => grammar::Kind::Scalar("int32"),
         Type::Message => {
             let name = field.type_name().to_owned();
             let at = order.iter().position(|of| *of == name).unwrap_or_else(|| {
                 order.push(name);
                 order.len() - 1
             });
-            format!("#{at}")
+            grammar::Kind::Message(at)
         }
-        kind => kind
-            .as_str_name()
-            .trim_start_matches("TYPE_")
-            .to_lowercase(),
+        _ => grammar::Kind::Scalar(&method),
     };
-    let property = field.json_name();
+    let member = field.json_name();
     let union = field
         .oneof_index
         .filter(|_| !field.proto3_optional())
@@ -132,20 +139,18 @@ fn said(
         field.r#type(),
         Type::Message | Type::String | Type::Bytes | Type::Group
     ) && field.options.as_ref().and_then(|options| options.packed) != Some(false);
-    let (property, how) = match (field.label(), union) {
-        (Label::Repeated, _) if packed => (property.to_owned(), How::Packed),
-        (Label::Repeated, _) => (property.to_owned(), How::Repeated),
-        (_, Some(union)) => (format!("{union}.{property}"), How::Oneof),
-        _ if field.proto3_optional() || field.r#type() == Type::Message => {
-            (property.to_owned(), How::Present)
-        }
-        _ => (property.to_owned(), How::Default),
+    let (union, how) = match (field.label(), union) {
+        (Label::Repeated, _) if packed => (None, How::Packed),
+        (Label::Repeated, _) => (None, How::Repeated),
+        (_, Some(union)) => (Some(union), How::Oneof),
+        _ if field.proto3_optional() || field.r#type() == Type::Message => (None, How::Present),
+        _ => (None, How::Default),
     };
     let field = grammar::Field {
         number: field.number() as u32,
-        property: &property,
+        property: grammar::Property { union, member },
         how,
-        kind: &kind,
+        kind,
     };
     field.to_string()
 }

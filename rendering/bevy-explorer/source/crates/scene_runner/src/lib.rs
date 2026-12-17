@@ -1418,8 +1418,11 @@ mod unsupported_scene_tests {
 
     #[test]
     fn a_title_is_told_quoted_on_one_line_and_short() {
-        assert_eq!(as_told("Somewhere"), "\"Somewhere\"");
-        assert_eq!(as_told(" Some\nwhere\u{7}\t"), "\"Some where\"");
+        assert_eq!(as_told(" Somewhere "), "\"Somewhere\"");
+        // nothing that ends the line or turns it round
+        for title in ["Some\nwhere", "Some\u{2028}where", "Some\u{202E}where"] {
+            assert_eq!(as_told(title), "\"Some where\"", "{title:?}");
+        }
         let long = "x".repeat(100);
         assert_eq!(as_told(&long), format!("\"{}…\"", "x".repeat(40)));
     }
@@ -2198,17 +2201,9 @@ fn send_scene_updates(
 /// at most `TOLD_TITLE` characters of it.
 fn as_told(title: &str) -> String {
     const TOLD_TITLE: usize = 40;
-    let title = title
-        .split(char::is_control)
-        .filter(|part| !part.trim().is_empty())
-        .map(str::trim)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut told = title.chars().take(TOLD_TITLE).collect::<String>();
-    if told.len() < title.len() {
-        told.push('…');
-    }
-    format!("\"{told}\"")
+    use common::text::{capped, is_escaped_format_char};
+    let on_one_line = |c| if is_escaped_format_char(c) { ' ' } else { c };
+    format!("\"{}\"", capped(title.trim(), TOLD_TITLE, on_one_line))
 }
 
 // system to run the current active script

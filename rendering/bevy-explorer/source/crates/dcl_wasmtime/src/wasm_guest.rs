@@ -2088,7 +2088,7 @@ mod tests {
 
     // Whatever the rewrite says a codec writes, it says in a shape the guest's core writes a
     // component in: one it did not take would leave the component to the scene's javascript,
-    // and say nothing.
+    // and say nothing. A component's name alone, with no shape, it does not write.
     #[test]
     #[cfg_attr(
         not(feature = "embed-scene-runtime"),
@@ -2132,12 +2132,50 @@ mod tests {
                     '1:a:default:number', '1:a:repeated:float', '1:a:packed:string', '1:a:oneof:float',
                 ];
                 console.log(`taken ${{not.filter(takes).join(' ')}}.`);
+                const own = {{ iterator() {{}}, has() {{}}, get() {{}} }};
+                const bare = store.take(id++, 'PBGltfContainer', new Map(), new Set(), own, (value) => value);
+                console.log(`by its name alone ${{bare.written}}.`);
             }}
             "##,
             shapes = serde_json::to_string(&shapes).unwrap()
         );
         let logs = http::run_script_in(interpreter().unwrap(), &script, Engine::default(), None, 3);
-        http::assert_logged(&logs, &["refused .", "taken ."]);
+        http::assert_logged(&logs, &["refused .", "taken .", "by its name alone false."]);
+    }
+
+    // Every shape the rewrite gives a stock bundle, its own components' and those only the
+    // library has (in the engine's shapes), is one the guest's core writes a component in.
+    #[test]
+    #[ignore = "needs the guest built, and the rewrite inputs built"]
+    fn the_guest_takes_every_shape_a_rewritten_bundle_is_given() {
+        prepare_runtime_files();
+        let file = format!("{GUESTS}/built/rewrite/ui-compare-7.24.3.core.js");
+        let bundle = std::fs::read_to_string(&file).expect("build the rewrite inputs first");
+        let given = bundle
+            .split_once("(require(\"~system/EngineApi\"),")
+            .and_then(|(_, after)| after.split_once(");"))
+            .map(|(shapes, _)| shapes)
+            .expect("the shapes at the start of the bundle");
+        let shapes: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(given).unwrap();
+        assert!(shapes.contains_key("PBUiInputBinding"), "{shapes:?}");
+        let script = format!(
+            r##"
+            const store = require('~system/EngineApi').ecs.store;
+            let id = 5000;
+            async function run() {{
+                const shapes = {shapes};
+                const own = {{ iterator() {{}}, has() {{}}, get() {{}} }};
+                const refused = Object.values(shapes).filter(
+                    (kind) => !store.take(id++, kind, new Map(), new Set(), own, (value) => value).written
+                );
+                console.log(`refused ${{refused.join(' ')}}.`);
+            }}
+            "##,
+            shapes = given
+        );
+        let logs = http::run_script_in(interpreter().unwrap(), &script, Engine::default(), None, 3);
+        http::assert_logged(&logs, &["refused ."]);
     }
 
     // What the core writes in a shape is what a codec of that shape writes: the bytes here are
@@ -2451,7 +2489,10 @@ mod tests {
     /// half of the run.
     fn time_a_case(engine: Engine, ticks: usize) -> Played {
         let bundle = match std::env::var("DCL_TIMING_BUNDLE") {
-            Ok(bundle) => std::fs::read_to_string(bundle).expect("DCL_TIMING_BUNDLE"),
+            Ok(bundle) => as_a_host_runs(
+                std::fs::read_to_string(&bundle).expect("DCL_TIMING_BUNDLE"),
+                &bundle,
+            ),
             Err(_) => built_in_tree("ui-compare"),
         };
         let scene_js = SceneJsFile(std::sync::Arc::new(bundle));
@@ -3400,24 +3441,33 @@ mod tests {
         assert!(error.contains("not taken"), "{error}");
     }
 
+    /// A bundle as a host runs it: rewritten, which gives a bundle of this repository's SDK the
+    /// shapes its components are in and nothing else (`for_the_interpreter`). Without them the
+    /// core writes none of its components.
+    fn as_a_host_runs(text: String, named: &str) -> String {
+        let rewrite = rewriter().expect("the scene runtime, with its rewrite");
+        on_a_scene_thread(move || {
+            rewritten_by(rewrite, &text, MAX_REWRITE_MEMORY_BYTES, MAX_REWRITE_TIME)
+                .map(|rewritten| rewritten.text)
+                .map_err(|why| why.to_string())
+        })
+        .unwrap_or_else(|why| panic!("{named} is not rewritten: {why}"))
+    }
+
     /// A scene of `scene-runtime/scenes` built against the SDK in this repository, as a host runs
-    /// it: rewritten, which gives it the shapes its components are in and nothing else
-    /// (`for_the_interpreter`). Without them the core writes none of its components.
+    /// it (`as_a_host_runs`), rewritten once for every test.
     fn built_in_tree(scene: &'static str) -> String {
         static BUILT: std::sync::Mutex<Vec<(&str, String)>> = std::sync::Mutex::new(Vec::new());
-        let mut built = BUILT.lock().unwrap();
+        // a test that failed while it held the lock leaves what is built as it was
+        let mut built = BUILT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((_, text)) = built.iter().find(|(name, _)| *name == scene) {
             return text.clone();
         }
         let text = std::fs::read_to_string(format!("{GUESTS}/scenes/{scene}/bin/index.js"))
             .unwrap_or_else(|_| panic!("build scene-runtime/scenes/{scene} first"));
-        let rewrite = rewriter().expect("the scene runtime, with its rewrite");
-        let rewritten = on_a_scene_thread(move || {
-            rewritten_by(rewrite, &text, MAX_REWRITE_MEMORY_BYTES, MAX_REWRITE_TIME)
-                .map(|rewritten| rewritten.text)
-                .map_err(|why| why.to_string())
-        })
-        .unwrap_or_else(|why| panic!("{scene} is not rewritten: {why}"));
+        let rewritten = as_a_host_runs(text, scene);
         built.push((scene, rewritten.clone()));
         rewritten
     }

@@ -603,6 +603,13 @@ return t.take.apply(t,a)}}}})}})}})({HOST},{{{shapes}}});"
     )
 }
 
+/// Whether a script names a protobuf message, in a string of any quotes.
+fn names(text: &str, message: &str) -> bool {
+    ['"', '\'', '`']
+        .iter()
+        .any(|quote| text.contains(&format!("{quote}{message}{quote}")))
+}
+
 /// Whether a bundle's own transport brings its engine the host's core (`core: engineApi.ecs`),
 /// as this repository's SDK does and no stock one.
 fn offers_the_core(text: &str) -> bool {
@@ -629,11 +636,8 @@ pub(crate) fn unsupported(shapes: &codecs::Shapes) -> Option<String> {
     const MAX_UNSUPPORTED_BYTES: usize = 1024;
     let mut said = support::supported(&shapes.read, false).err()?;
     if said.len() > MAX_UNSUPPORTED_BYTES {
-        let end = (0..=MAX_UNSUPPORTED_BYTES)
-            .rev()
-            .find(|&end| said.is_char_boundary(end))
-            .unwrap_or(0);
-        said.truncate(end);
+        said.truncate(said.floor_char_boundary(MAX_UNSUPPORTED_BYTES));
+        said.push('…');
     }
     Some(said)
 }
@@ -1055,11 +1059,11 @@ pub(crate) fn rewritten(
     let at = STRICT.len() as u32;
     // The library's own components the bundle has not got (those its renderer of the user
     // interface needs, say), as this repository's SDK writes them: in the engine's shapes,
-    // which the build holds that SDK to (`support.rs`). None the bundle names at all, which may
-    // be one of its own that was not read.
+    // which the build holds that SDK to (`support.rs`). None the bundle names in a string,
+    // which may be one of its own that was not read.
     let library = codecs::defined(library_text).filter_map(|(name, ..)| name);
     let library = library
-        .filter(|name| !shapes.contains_key(name) && !left.contains(name) && !text.contains(name))
+        .filter(|name| !shapes.contains_key(name) && !left.contains(name) && !names(text, name))
         .filter_map(|name| Some((name, support::engine_shape(name)?)))
         .collect::<BTreeMap<_, _>>();
     let written = shapes
@@ -1164,14 +1168,30 @@ mod tests {
         );
     }
 
+    // a script names a message in a string, and not as a part of another's name
+    #[test]
+    fn a_message_is_named_in_a_string_of_any_quotes() {
+        for text in [r#"a="PBUiInput""#, "a='PBUiInput'", "a=`PBUiInput`"] {
+            assert!(names(text, "PBUiInput"), "{text}");
+        }
+        for text in [r#"a="PBUiInputResult""#, "PBUiInput.encode(a)"] {
+            assert!(!names(text, "PBUiInput"), "{text}");
+        }
+    }
+
     // the engine's shape of a component has no number it has retired
     #[test]
     fn the_engine_shape_of_a_component_has_nothing_retired() {
         let shape = support::engine_shape("PBAnimator").unwrap();
-        assert!(
-            !shape.contains("retired") && shape.contains(":states:"),
-            "{shape}"
-        );
+        let fields = shape
+            .split([crate::grammar::MESSAGES, crate::grammar::FIELDS])
+            .filter(|field| !field.is_empty())
+            .map(|field| crate::grammar::Field::of(field).expect(field))
+            .collect::<Vec<_>>();
+        assert!(fields
+            .iter()
+            .all(|field| field.how != crate::grammar::How::Retired));
+        assert!(fields.iter().any(|field| field.property.member == "states"));
         assert_eq!(support::engine_shape("PBNothing"), None);
     }
 

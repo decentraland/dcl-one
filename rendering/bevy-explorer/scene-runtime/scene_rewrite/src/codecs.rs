@@ -530,15 +530,24 @@ fn shape_of(codecs: &[Vec<Field>]) -> Result<String, String> {
                         field.number
                     ));
                 }
-                Kind::Scalar(method) => method.clone(),
-                Kind::Message(at) => format!("#{at}"),
+                Kind::Scalar(method) => grammar::Kind::Scalar(method),
+                Kind::Message(at) => grammar::Kind::Message(*at),
             };
-            let property = field.path.join(".");
+            let property = match &field.path[..] {
+                [union, member] => grammar::Property {
+                    union: Some(union),
+                    member,
+                },
+                _ => grammar::Property {
+                    union: None,
+                    member: field.path.last().map_or("", String::as_str),
+                },
+            };
             let field = grammar::Field {
                 number: field.number,
-                property: &property,
+                property,
                 how: field.how,
-                kind: &kind,
+                kind,
             };
             said.push(field.to_string());
         }

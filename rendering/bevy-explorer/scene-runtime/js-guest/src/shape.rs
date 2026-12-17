@@ -104,18 +104,17 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
             label: Some(Label::Optional as i32),
             ..FieldDescriptorProto::default()
         };
-        match kind.strip_prefix('#') {
-            Some(at) => {
-                let at: usize = at.parse().ok()?;
+        match kind {
+            grammar::Kind::Message(at) => {
                 (at < count).then_some(())?;
                 proto.set_type(Type::Message);
                 proto.type_name = Some(format!(".{package}.M{at}"));
             }
-            None => proto.set_type(scalar(kind)?),
+            grammar::Kind::Scalar(method) => proto.set_type(scalar(method)?),
         }
-        let name = match how {
-            How::Oneof => {
-                let (union, member) = property.split_once('.')?;
+        let name = match (how, property.union) {
+            (How::Oneof, Some(union)) => {
+                let member = property.member;
                 let at = match unions.iter().position(|of| of == union) {
                     Some(at) => at,
                     None => {
@@ -126,23 +125,24 @@ fn message(fields: &str, count: usize, package: &str) -> Option<DescriptorProto>
                 proto.oneof_index = Some(at as i32);
                 member
             }
-            How::Present if !matches!(proto.r#type(), Type::Message) => {
+            (_, Some(_)) | (How::Oneof, None) => return None,
+            (How::Present, None) if !matches!(proto.r#type(), Type::Message) => {
                 // an `optional` field: a oneof of its own, after the real ones
-                optionals.push(property.to_owned());
+                optionals.push(property.member.to_owned());
                 proto.proto3_optional = Some(true);
-                property
+                property.member
             }
-            How::Present | How::Default => property,
-            How::Repeated | How::Packed => {
+            (How::Present | How::Default, None) => property.member,
+            (How::Repeated | How::Packed, None) => {
                 proto.set_label(Label::Repeated);
                 // the writer packs every list of numbers, and no other
                 let numbers = !matches!(proto.r#type(), Type::Message | Type::String | Type::Bytes);
                 if numbers != (how == How::Packed) {
                     return None;
                 }
-                property
+                property.member
             }
-            How::Retired => return None,
+            (How::Retired, None) => return None,
         };
         if name.is_empty() || name.contains('.') {
             return None;

@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::grammar::{self, How};
+use crate::grammar::{self, How, Kind};
 
 /// What the engine reads each component as (`build.rs`).
 const ENGINE: &str = include_str!(concat!(env!("OUT_DIR"), "/engine_shapes.txt"));
@@ -39,20 +39,20 @@ struct Field<'s> {
     /// its name, without that of the oneof it is a member of
     name: &'s str,
     how: How,
-    kind: &'s str,
+    kind: Kind<'s>,
 }
 
 impl Field<'_> {
     /// Which type of the wire it is read as: the numbers written alike are one.
     fn wire(&self) -> &str {
         match self.kind {
-            "int32" | "int64" | "uint32" | "uint64" | "bool" => "a whole number",
-            "sint32" | "sint64" => "a signed whole number",
-            "fixed32" | "sfixed32" => "a whole number of 4 bytes",
-            "fixed64" | "sfixed64" => "a whole number of 8 bytes",
-            "string" | "bytes" => "text",
-            kind if kind.starts_with('#') => "a message",
-            kind => kind,
+            Kind::Scalar("int32" | "int64" | "uint32" | "uint64" | "bool") => "a whole number",
+            Kind::Scalar("sint32" | "sint64") => "a signed whole number",
+            Kind::Scalar("fixed32" | "sfixed32") => "a whole number of 4 bytes",
+            Kind::Scalar("fixed64" | "sfixed64") => "a whole number of 8 bytes",
+            Kind::Scalar("string" | "bytes") => "text",
+            Kind::Message(_) => "a message",
+            Kind::Scalar(kind) => kind,
         }
     }
 
@@ -82,7 +82,7 @@ fn messages(shape: &str) -> Vec<Vec<Field<'_>>> {
                     Some(Field {
                         text,
                         number: field.number,
-                        name: field.property.rsplit('.').next()?,
+                        name: field.property.member,
                         how: field.how,
                         kind: field.kind,
                     })
@@ -96,7 +96,10 @@ fn messages(shape: &str) -> Vec<Vec<Field<'_>>> {
 /// are not gone without.
 fn mismatch(component: &str, scene: &str, engine: &str, strict: bool) -> Option<String> {
     let (scene, engine) = (messages(scene), messages(engine));
-    let inside = |field: &Field| field.kind.strip_prefix('#')?.parse::<usize>().ok();
+    let inside = |field: &Field| match field.kind {
+        Kind::Message(at) => Some(at),
+        Kind::Scalar(_) => None,
+    };
     // the messages to hold to one another, one of each side
     let mut pairs = vec![(0, 0)];
     let mut at = 0;
@@ -147,8 +150,8 @@ fn mismatch(component: &str, scene: &str, engine: &str, strict: bool) -> Option<
 /// The engine's shape of a component, for the core to write it in: without the numbers the
 /// protocol has retired, which have nothing to write.
 pub fn engine_shape(component: &str) -> Option<String> {
-    let engine = ENGINE.lines().filter_map(|line| line.split_once('\t'));
-    let (_, shape) = engine.into_iter().find(|(name, _)| *name == component)?;
+    let mut engine = grammar::table(ENGINE);
+    let (_, shape) = engine.find(|(name, _)| *name == component)?;
     let fields = |message: &str| {
         let written = message.split(grammar::FIELDS).filter(|field| {
             grammar::Field::of(field).is_some_and(|field| field.how != How::Retired)
@@ -168,7 +171,7 @@ pub fn engine_shape(component: &str) -> Option<String> {
 /// Whether the engine knows each component, and all of it, in the shape a bundle has it: if not,
 /// which it does not and why. `strict` is without the fields a scene is let go without.
 pub fn supported(shapes: &BTreeMap<&str, Vec<String>>, strict: bool) -> Result<(), String> {
-    let engine = ENGINE.lines().filter_map(|line| line.split_once('\t'));
+    let engine = grammar::table(ENGINE);
     let engine = engine.collect::<HashMap<_, _>>();
     for (component, shapes) in shapes {
         let Some(engine) = engine.get(component) else {

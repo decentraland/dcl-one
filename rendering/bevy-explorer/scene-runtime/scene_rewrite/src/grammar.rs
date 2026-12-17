@@ -60,14 +60,70 @@ impl How {
     }
 }
 
+/// Where on a value a field is: a property, or a member of a `oneof` (`oneof.member`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Property<'s> {
+    pub union: Option<&'s str>,
+    pub member: &'s str,
+}
+
+impl<'s> Property<'s> {
+    pub fn of(said: &'s str) -> Self {
+        match said.split_once('.') {
+            Some((union, member)) => Property {
+                union: Some(union),
+                member,
+            },
+            None => Property {
+                union: None,
+                member: said,
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for Property<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.union {
+            Some(union) => write!(f, "{union}.{}", self.member),
+            None => f.write_str(self.member),
+        }
+    }
+}
+
+/// What a field is written as: a writer's method (`float`, `string` ...), or the `n`th message
+/// of the shape (`#n`). A retired number's is empty.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind<'s> {
+    Scalar(&'s str),
+    Message(usize),
+}
+
+impl<'s> Kind<'s> {
+    pub fn of(said: &'s str) -> Option<Self> {
+        match said.strip_prefix('#') {
+            Some(at) => Some(Kind::Message(at.parse().ok()?)),
+            None => Some(Kind::Scalar(said)),
+        }
+    }
+}
+
+impl std::fmt::Display for Kind<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Kind::Scalar(method) => f.write_str(method),
+            Kind::Message(at) => write!(f, "#{at}"),
+        }
+    }
+}
+
 /// A field of a shape.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Field<'s> {
     pub number: u32,
-    /// its property, after the name of the `oneof` it is a member of and a `.`, if it is
-    pub property: &'s str,
+    pub property: Property<'s>,
     pub how: How,
-    pub kind: &'s str,
+    pub kind: Kind<'s>,
 }
 
 impl<'s> Field<'s> {
@@ -78,9 +134,9 @@ impl<'s> Field<'s> {
         };
         Some(Field {
             number: number.parse().ok()?,
-            property,
+            property: Property::of(property),
             how: How::of(how)?,
-            kind,
+            kind: Kind::of(kind)?,
         })
     }
 }
@@ -97,29 +153,65 @@ impl std::fmt::Display for Field<'_> {
     }
 }
 
+/// Between a component's name and its shape in a table of them, a line each (the engine's,
+/// `build.rs`).
+pub const TABLE: char = '\t';
+
+/// A table's lines: each component's name and its shape.
+pub fn table(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().filter_map(|line| line.split_once(TABLE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_field_reads_as_it_is_written() {
+        let properties = [
+            Property {
+                union: Some("shape"),
+                member: "size",
+            },
+            Property {
+                union: None,
+                member: "size",
+            },
+        ];
         for how in How::ALL {
-            let field = Field {
-                number: 7,
-                property: "shape.size",
-                how,
-                kind: "#2",
-            };
-            let said = field.to_string();
-            assert_eq!(Field::of(&said), Some(field), "{said}");
+            for property in properties {
+                for kind in [Kind::Message(2), Kind::Scalar("float")] {
+                    let field = Field {
+                        number: 7,
+                        property,
+                        how,
+                        kind,
+                    };
+                    let said = field.to_string();
+                    assert_eq!(Field::of(&said), Some(field), "{said}");
+                }
+            }
         }
+        assert_eq!(
+            Field::of("7:shape.size:oneof:#2").map(|field| (field.property.union, field.kind)),
+            Some((Some("shape"), Kind::Message(2)))
+        );
         for said in [
             "7:x:default",
             "x:x:default:float",
             "7:x:sometimes:float",
             "7:x:default:float:1",
+            "7:x:present:#x",
         ] {
             assert_eq!(Field::of(said), None, "{said}");
         }
+        let table = table("PBA\t1:x:default:float\nPBB\t1:y:present:#1|1:z:default:bool\n");
+        assert_eq!(
+            table.collect::<Vec<_>>(),
+            [
+                ("PBA", "1:x:default:float"),
+                ("PBB", "1:y:present:#1|1:z:default:bool")
+            ]
+        );
     }
 }
