@@ -12,6 +12,7 @@ import type { Account } from "@catalyst-api/market/Account";
 import type { Bid } from "@catalyst-api/market/Bid";
 import type { BidsEnvelope } from "@catalyst-api/market/BidsEnvelope";
 import type { Collection } from "@catalyst-api/market/Collection";
+import type { Item } from "@catalyst-api/market/Item";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { Order } from "@catalyst-api/market/Order";
 import type { Owner } from "@catalyst-api/market/Owner";
@@ -19,6 +20,7 @@ import type { Sale } from "@catalyst-api/market/Sale";
 import { isShopApiError } from "../../api/client";
 import { catalogCategoryParams } from "../../discovery/lib/categories";
 import { type ShopClient } from "../../api/shop";
+import { isPolygon } from "../../model/chain";
 import { parseManaWei, type ManaWei } from "../../model/money";
 
 export type { Account, Bid, Collection, Order, Owner, Sale };
@@ -286,6 +288,61 @@ export async function fetchBidsByAddress(client: ShopClient, address: string): P
     client.market.bids({ bidder: owner, status: "open", limit: 1000 }),
   ]);
   return { received: bidsPage(received).results, made: bidsPage(made).results };
+}
+
+/** What a bid is on, for a list: its name, its picture, its rarity (none for LAND and NAMEs) and a token's number. */
+export type BidAsset = { name: string; image: string; rarity: string | null; category: string; issuedId: string | null };
+
+type BidTarget = Pick<Bid, "chainId" | "contractAddress" | "tokenId" | "itemId">;
+
+/** A bid's asset in `fetchBidAssets`' answer. The chain is part of it: two can hold the same contract and number. */
+export const bidAssetKey = (bid: BidTarget): string => `${bid.chainId}:${bid.tokenId ? "token" : "item"}:${assetId(bid)}`;
+
+/** The id the API gives an asset, which says no chain. */
+const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()}-${bid.tokenId ?? bid.itemId ?? ""}`;
+
+/** Assets asked for at once: a token's id and its contract take up to 190 characters of the address. */
+const ASSETS_PER_READ = 40;
+
+function chunks<T>(all: readonly T[], size: number): T[][] {
+  return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => all.slice(i * size, (i + 1) * size));
+}
+
+/**
+ * The assets of a list of bids. Of each chain, the items in one read, Polygon's tokens in another and Ethereum's in one for
+ * each contract (the server answers a read that names its contracts sooner, and one of LAND or NAMEs alone). An asset is
+ * kept only under its own chain, kind, contract and number, and only if that read asked for it: one the server doesn't know,
+ * or answers for another chain, is left out.
+ */
+export async function fetchBidAssets(client: ShopClient, bids: readonly BidTarget[]): Promise<Record<string, BidAsset>> {
+  const groups = new Map<string, Map<string, BidTarget>>();
+  for (const bid of bids) {
+    const group = `${bid.chainId}:${!bid.tokenId ? "items" : isPolygon(bid.chainId) ? "tokens" : bid.contractAddress.toLowerCase()}`;
+    if (!groups.has(group)) groups.set(group, new Map());
+    groups.get(group)!.set(bidAssetKey(bid), bid);
+  }
+  const assets: Record<string, BidAsset> = {};
+  const read = async (targets: BidTarget[]) => {
+    const asked = new Set(targets.map(bidAssetKey));
+    const keep = (of: BidTarget, asset: BidAsset) => {
+      const key = bidAssetKey(of);
+      if (asked.has(key)) assets[key] = asset;
+    };
+    const id = targets.map(assetId);
+    if (!targets[0]!.tokenId) {
+      for (const item of (await client.catalog.items<{ data?: Item[] }>({ id, first: id.length })).data ?? []) {
+        keep({ chainId: item.chainId, contractAddress: item.contractAddress, itemId: item.itemId }, { name: item.name, image: item.thumbnail, rarity: item.rarity || null, category: item.category, issuedId: null });
+      }
+      return;
+    }
+    const contractAddress = [...new Set(targets.map((bid) => bid.contractAddress.toLowerCase()))];
+    for (const { nft } of (await client.market.nfts({ id, contractAddress, first: id.length })).data) {
+      const data = nft.data as { wearable?: { rarity?: string }; emote?: { rarity?: string } };
+      keep({ chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId }, { name: nft.name, image: nft.image, rarity: data.wearable?.rarity ?? data.emote?.rarity ?? null, category: nft.category, issuedId: nft.issuedId });
+    }
+  };
+  await Promise.all([...groups.values()].flatMap((targets) => chunks([...targets.values()], ASSETS_PER_READ).map(read)));
+  return assets;
 }
 
 /**

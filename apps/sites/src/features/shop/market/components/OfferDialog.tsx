@@ -40,6 +40,7 @@ const DAY = 86_400_000;
 export const WALLETS_HREF = "/account/wallets";
 
 const PHASE_TEXT: Record<BidPhase, string> = {
+  clearing: "First, clear your earlier MANA authorization in your wallet…",
   approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
   signing: "Sign your bid in your wallet…",
   publishing: "Publishing your bid…",

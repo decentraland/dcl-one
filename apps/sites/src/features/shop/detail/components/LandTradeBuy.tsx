@@ -63,6 +63,7 @@ type LandTradeBuyProps = {
 type Phase = { kind: "review" } | { kind: "working"; step: OrderPhase } | { kind: "success"; txHash: string } | PurchaseFailure;
 
 const STEP_TEXT: Record<OrderPhase, string> = {
+  clearing: "First, clear your earlier MANA authorization in your wallet…",
   approving: "Allow the marketplace to use your MANA in your wallet…",
   confirming: "Confirm the purchase in your wallet…",
   pending: "Waiting for the transaction to confirm…",
