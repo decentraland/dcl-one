@@ -8,7 +8,8 @@ const instance = figma.selectedInstance
 const style = instance.getEnum('style', {
   filled: ' variant="filled"',
   'filled-sm': ' variant="filled" size="sm"',
-  plain: ' variant="plain"'
+  plain: ' variant="plain"',
+  subtle: ' variant="subtle"'
 })
 // Hover is the look the component draws under the pointer.
 const state = instance.getEnum('state', { default: '', hover: '' })

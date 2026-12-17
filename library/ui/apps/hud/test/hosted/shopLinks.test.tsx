@@ -185,7 +185,7 @@ describe('the claim-a-NAME buttons on a host with the in-world Shop', () => {
     act(() => {
       openCommunityCreateModal(false, vi.fn())
     })
-    await userEvent.click(screen.getByRole('button', { name: 'GET A NAME' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
     await waitFor(() => expect(session.shop.openSection).toHaveBeenCalledWith('names'))
     expect(screen.queryByRole('dialog', { name: 'Get a NAME' })).toBeNull()
     expect(webPage).not.toHaveBeenCalled()
@@ -269,7 +269,7 @@ describe('the same links on a host without the in-world Shop', () => {
     act(() => {
       openCommunityCreateModal(false, vi.fn())
     })
-    await userEvent.click(screen.getByRole('button', { name: 'GET A NAME' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
     expect(webPage).toHaveBeenCalledWith(WEB_NAMES, '_blank', 'noopener')
     expect(screen.getByRole('dialog', { name: 'Get a NAME' })).toBeInTheDocument()
   })

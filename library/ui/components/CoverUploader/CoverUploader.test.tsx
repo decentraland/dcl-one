@@ -116,3 +116,68 @@ describe('when CoverUploader has a picture or an error', () => {
     expect(onSelect).not.toHaveBeenCalled()
   })
 })
+
+describe('when CoverUploader has a remove button', () => {
+  it('should show it beside the edit button only while there is a picture', async () => {
+    const onRemove = vi.fn()
+    const { rerender } = render(
+      <CoverUploader label="Choose a picture" editLabel="Edit" removeLabel="Remove" onRemove={onRemove} onSelect={() => {}} />
+    )
+    expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument()
+    rerender(
+      <CoverUploader
+        label="Choose a picture"
+        editLabel="Edit"
+        removeLabel="Remove"
+        image="data:image/png;base64,AA=="
+        onRemove={onRemove}
+        onSelect={() => {}}
+      />
+    )
+    const remove = screen.getByRole('button', { name: 'Remove' })
+    expect(screen.getByRole('button', { name: 'Edit' }).compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await userEvent.click(remove)
+    expect(onRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it('should not show it without a handler', () => {
+    render(<CoverUploader label="Choose a picture" removeLabel="Remove" image="data:image/png;base64,AA==" onSelect={() => {}} />)
+    expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument()
+  })
+})
+
+describe('when CoverUploader is uploading', () => {
+  it('should cover the box with a named spinner and take no pick, drop or press', async () => {
+    const onSelect = vi.fn()
+    const onRemove = vi.fn()
+    const { container } = render(
+      <CoverUploader
+        label="Choose a picture"
+        editLabel="Edit"
+        removeLabel="Remove"
+        image="data:image/png;base64,AA=="
+        loading
+        loadingLabel="Reading the picture"
+        onRemove={onRemove}
+        onSelect={onSelect}
+      />
+    )
+    const root = container.firstElementChild as HTMLElement
+    expect(root).toHaveAttribute('data-loading', 'true')
+    expect(root).toHaveAttribute('aria-busy', 'true')
+    expect(root).not.toHaveAttribute('data-disabled')
+    expect(screen.getByRole('progressbar', { name: 'Reading the picture' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Choose a picture' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled()
+    const dataTransfer = { files: [picture()], dropEffect: 'copy' }
+    expect(fireEvent.drop(root, { dataTransfer })).toBe(false)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('should draw no spinner otherwise', () => {
+    const { container } = render(<CoverUploader label="Choose a picture" onSelect={() => {}} />)
+    expect(container.firstElementChild).not.toHaveAttribute('data-loading')
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+})

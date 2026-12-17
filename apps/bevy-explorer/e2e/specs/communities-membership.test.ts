@@ -166,7 +166,7 @@ scenario("the create form keeps CREATE disabled until it is filled, and CANCEL d
   )
   if (opened === 'gate') {
     t.diagnostic('the account owns no NAME: the gate shows instead of the form, which is not exercised')
-    assert.ok(await explorer.hud.isVisible({ name: 'GET A NAME', role: 'button' }), 'the gate should offer GET A NAME')
+    assert.ok(await explorer.hud.isVisible({ name: 'Get a NAME', role: 'button' }), 'the gate should offer Get a NAME')
     await explorer.hud.click(CANCEL_BUTTON)
     await explorer.hud.waitHidden(GATE, TEXT_TIMEOUT_MS)
     await closePage(explorer, 'communities')

@@ -741,6 +741,42 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'hero',
+        title: 'ModalCard `hero`: the content beside a banner picture that reaches the card edges',
+        render: () => (
+          <div className={layout.hudHost}>
+            <ModalCard look="hero" ariaLabel="Get a NAME" modal={false}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 32, width: 472 }}>
+                <p style={{ margin: 0, fontSize: 32, fontWeight: 700, lineHeight: 1.25 }}>
+                  Get a NAME to Unlock Community Creation
+                </p>
+                <p style={{ margin: 0, fontSize: 16, lineHeight: 1.5 }}>
+                  NAMEs are unique Decentraland usernames.
+                </p>
+                <div style={{ display: 'flex', gap: 24, paddingTop: 10 }}>
+                  <Button variant="secondaryDark" size="lg" style={{ flex: 1 }}>
+                    Cancel
+                  </Button>
+                  <Button variant="primary" size="lg" style={{ flex: 1 }}>
+                    Get a NAME
+                  </Button>
+                </div>
+              </div>
+              <div
+                aria-hidden="true"
+                style={{
+                  flex: 'none',
+                  width: 394,
+                  height: 425,
+                  background:
+                    'linear-gradient(160deg, var(--dcl-rarities-mythic), var(--dcl-brand-purple))'
+                }}
+              />
+            </ModalCard>
+          </div>
+        )
+      },
+      {
         id: 'card',
         title: 'ModalCard with its own layout: a title and a column of actions',
         render: () => (

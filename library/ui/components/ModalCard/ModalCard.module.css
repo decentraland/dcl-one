@@ -56,6 +56,21 @@
     }
   }
 
+  /* Figma explorer-modal/exception/hero-banner: the content and a banner picture in a row that hugs them, at least
+     600px wide. 64px before the content, 24px to the picture, nothing elsewhere: the picture ends the row and the
+     card's corners cut it. */
+  .card[data-look='hero'] {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-24);
+    width: fit-content;
+    min-width: min(600px, 100%);
+    padding: var(--dcl-space-0) var(--dcl-space-0) var(--dcl-space-0) var(--dcl-space-64);
+    overflow: hidden;
+    color: var(--dcl-text-primary);
+  }
+
   /* The confirmation dialog's card. Its two glows are the mythic pink at 10% off the top-right corner and 15% under
      the bottom edge, defined in linear light: the stops are the colour and alpha that give the same result over
      Brand/Purple Dark in a browser's sRGB blending. They are computed values with no token. */

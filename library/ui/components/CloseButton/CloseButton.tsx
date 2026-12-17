@@ -8,9 +8,10 @@ import styles from './CloseButton.module.css'
  * section or a whole view; at `size="sm"`, Figma's `filled-sm`, the 30px one with a 16px thick cross that closes the web
  * notifications panel on a phone. `plain`: the 32px button without a background, for modals, panels and toasts.
  * `thick`: the same 32px button with the 20px thick cross, the web modal's title bar `button-icon`; at `size="lg"`, the
- * 48px button with a 36px thick cross that closes Figma's `shop-filters-sheet`.
+ * 48px button with a 36px thick cross that closes Figma's `shop-filters-sheet`. `subtle`: Figma's 24px button on a
+ * dark surface, the thin cross in a 16px box on White 10, for a small remove or dismiss control inside a row.
  */
-export type CloseButtonVariant = 'solid' | 'filled' | 'plain' | 'thick'
+export type CloseButtonVariant = 'solid' | 'filled' | 'plain' | 'thick' | 'subtle'
 
 export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
   /** The button has no visible text. Its name defaults to "Close"; pass the localized word. */
@@ -41,7 +42,7 @@ export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'ch
         size: 'sm'
       }
     | {
-        /** Any look at its own size, also chosen at run time. The other two looks have one size. */
+        /** Any look at its own size, also chosen at run time. The other three looks have one size. */
         variant?: CloseButtonVariant
         appearance?: never
         size?: never
@@ -131,7 +132,12 @@ export function CloseButton({
           aria-hidden="true"
         />
       ) : (
-        <GeneralCloseThin className={styles.icon} size={24} focusable="false" aria-hidden="true" />
+        <GeneralCloseThin
+          className={styles.icon}
+          size={variant === 'subtle' ? 16 : 24}
+          focusable="false"
+          aria-hidden="true"
+        />
       )}
     </button>
   )

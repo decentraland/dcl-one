@@ -3,17 +3,15 @@
 // and places, in that order. The form waits for the places (the user's own LANDs and Worlds, and
 // the community's linked ones when editing) before it can be filled, as unity-explorer's does. Submits through the bridge (signed multipart POST or PUT, the
 // picture as a file part) and waits for the answer: success opens the new community (create) or
-// closes the form (edit), a refusal from the content check shows its findings, and any other
-// failure is a toast with the form left as it was. An edit sends only what changed; only the owner
+// closes the form (edit), a refusal from the content check shows its findings in a modal over the form, and any
+// other failure is a toast with the form left as it was. An edit sends only what changed; only the owner
 // can change the name, membership and discoverability.
 
-import { Button, CharCounter, CoverUploader, Dropdown, FieldError, InputExplorerNames, MaskIcon, ScrollThumb, Spinner } from '@dcl/one-ui'
+import { Button, CharCounter, CloseButton, CoverUploader, Dropdown, FieldError, InputExplorerNames, ModalCard, ScrollThumb, Spinner } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
-import { openPopup, showConfirm, showToast } from '../../design'
+import { GetNameButton, openPopup, showConfirm, showToast } from '../../design'
 import type { Community, CommunityPlaceOption, CommunityPlaceOptionsMessage } from '@explorer-core/engine/protocol'
-import closeIcon from '../../assets/events/close-icn-thin.png'
-import verifiedIcon from '../../assets/communities/verified-outline.png'
 import getANameArt from '../../assets/communities/get-a-name.png'
 import type { CommunitySave, CreateCommunityInput, UpdateCommunityInput } from '../session/useEngineSession'
 import { useSession } from '../session/SessionContext'
@@ -69,6 +67,8 @@ const UPDATE_ERROR = 'There was an error updating community. Please try again.'
 const IMAGE_GENERAL_ERROR = 'Invalid image file selected. Please check file type and size.'
 const IMAGE_WEIGHT_ERROR = 'Selected image exceeds 500KB size limit.'
 const IMAGE_RESOLUTION_ERROR = 'Selected image exceeds 512x512 px size limit.'
+// What the uploader's box says for a picture the checks refuse, as the design draws it: one line for every reason.
+const PICTURE_ERROR = 'The file is too large or format not supported.'
 const PLACES_DROPDOWN_TITLE = 'Select LAND or World'
 
 /** The ids to send, as unity-explorer's form collects them: lands first, then worlds. */
@@ -84,7 +84,7 @@ const openLink = (url: string): void => {
 }
 
 /** unity-explorer's checks on a chosen picture: PNG or JPEG, at most 500 KB and 512×512 px. Resolves
- *  to the picture as a data URL, or to the message to show. The dimensions are read from the file
+ *  to the picture as a data URL, or to the reason it was refused. The dimensions are read from the file
  *  itself, and only a picture that passes is read into a data URL, so a large photo is refused
  *  without being copied as text first. */
 export async function readCommunityPicture(file: File): Promise<{ dataUrl: string } | { error: string }> {
@@ -164,6 +164,10 @@ export function CommunityCreateModal({
   const [visibility, setVisibility] = useState(initial.visibility)
   // a newly chosen picture (data URL); the current one shows until then
   const [pfp, setPfp] = useState<string | null>(null)
+  // the last pick was refused; and a pick being read, counted so an earlier read cannot answer for a later one
+  const [pfpRefused, setPfpRefused] = useState(false)
+  const [readingPfp, setReadingPfp] = useState(false)
+  const pfpRead = useRef(0)
   const scroller = useRef<HTMLDivElement>(null)
   // the linked places (tags): the community's once its places arrive, none on create
   const [places, setPlaces] = useState<CommunityPlaceOption[]>([])
@@ -243,10 +247,22 @@ export function CommunityCreateModal({
   }, [result, onClearSave])
 
   const pickPfp = (file: File): void => {
+    const read = ++pfpRead.current
+    setReadingPfp(true)
+    setPfpRefused(false)
     void readCommunityPicture(file).then((picked) => {
-      if ('error' in picked) showToast(picked.error, { tone: 'error' })
+      if (read !== pfpRead.current) return
+      setReadingPfp(false)
+      if ('error' in picked) setPfpRefused(true)
       else setPfp(picked.dataUrl)
     })
+  }
+  // The chosen picture goes; an edit shows the community's own again, which the form cannot remove.
+  const removePfp = (): void => {
+    pfpRead.current++
+    setReadingPfp(false)
+    setPfpRefused(false)
+    setPfp(null)
   }
   // as unity-explorer: on create every tag can go; on edit the owner may unlink any place, a
   // moderator only the places they own (which includes every place they just added)
@@ -289,67 +305,81 @@ export function CommunityCreateModal({
 
   if (!isEdit && !canCreate) {
     return (
-      <div className={styles.gate} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Get a NAME">
-        <img className={styles.gateArt} src={getANameArt} alt="" />
-        <h2 className={styles.gateTitle}>Get a NAME to Unlock Community Creation</h2>
-        <p className={styles.gateBody}>
-          NAMEs are unique Decentraland usernames that come with a{' '}
-          <button type="button" className={styles.link} onClick={() => openLink(worldsUrl())}>World</button>, the ability to create
-          Communities, and 100 Voting Power in the DAO.
-          <br />
-          <br />
-          Get your own for the full Decentraland experience!
-        </p>
-        <div className={styles.gateBtns}>
-          <button type="button" className={styles.gateCancel} onClick={onClose}>CANCEL</button>
-          <button type="button" className={styles.gateGetName} onClick={shop.names}>
-            <MaskIcon src={verifiedIcon} size={14} />
-            GET A NAME
-          </button>
+      <ModalCard look="hero" ariaLabel="Get a NAME">
+        <div className={styles.gateText}>
+          <h2 className={styles.gateTitle}>Get a NAME to Unlock Community Creation</h2>
+          <p className={styles.gateBody}>
+            NAMEs are unique Decentraland usernames that come with a{' '}
+            <button type="button" className={styles.link} onClick={() => openLink(worldsUrl())}>World</button>, the ability to create
+            Communities, and 100 Voting Power in the DAO.
+            <br />
+            <br />
+            Get your own for the full Decentraland experience!
+          </p>
+          <div className={styles.gateBtns}>
+            <Button variant="secondaryDark" size="lg" onClick={onClose}>
+              CANCEL
+            </Button>
+            <GetNameButton size="lg" onClick={shop.names} />
+          </div>
         </div>
-      </div>
+        <img className={styles.gateArt} src={getANameArt} alt="" />
+      </ModalCard>
     )
   }
 
+  // The content check refused the save: its findings, or that it could not run, in a modal over the form, which
+  // stays as it was underneath.
   const moderation = result?.moderation
-  if (moderation != null) {
-    // unity-explorer shows "Created" for both; an edit says "Updated" here (decisions guide)
-    const refused = isEdit ? "Your Community Couldn't Be Updated" : "Your Community Couldn't Be Created"
-    return (
-      <div className={styles.modal} role="dialog" aria-modal="true" aria-label={refused} onClick={(e) => e.stopPropagation()}>
-        <h2 className={styles.title}>{refused}</h2>
-        {moderation.unavailable ? (
-          <p className={styles.notice}>Content verification is temporarily unavailable. Please try again later.</p>
-        ) : (
-          <>
-            <p className={styles.notice}>
-              The following content has been flagged as violating{' '}
-              <button type="button" className={styles.link} onClick={() => openLink(CODE_OF_ETHICS_URL)}>Decentraland&apos;s Guidelines</button>:
-            </p>
-            <ul className={styles.issues}>
-              {issueLines(moderation.issues).map((l) => (
-                <li key={l}>{l}</li>
-              ))}
-            </ul>
-            <p className={styles.notice}>Please remove any rule-breaking content to continue. If you believe this was a mistake, please reach out to Support.</p>
-          </>
-        )}
-        <div className={styles.actions}>
+  // unity-explorer shows "Created" for both; an edit says "Updated" here (decisions guide)
+  const refused = isEdit ? "Your Community Couldn't Be Updated" : "Your Community Couldn't Be Created"
+  const refusal =
+    moderation == null ? null : (
+      <div className={styles.refusalLayer} onClick={(e) => e.stopPropagation()}>
+        <ModalCard look="explorer" ariaLabel={refused} className={styles.refusal}>
+          <h2 className={styles.refusalTitle}>{refused}</h2>
           {moderation.unavailable ? (
-            <>
-              <button type="button" className={styles.ghost} onClick={onClearSave}>CANCEL</button>
-              <button type="button" className={styles.primary} onClick={submit}>RETRY</button>
-            </>
+            <p className={`${styles.refusalText} ${styles.refusalNote}`}>Content verification is temporarily unavailable. Please try again later.</p>
           ) : (
             <>
-              <button type="button" className={styles.ghost} onClick={onClose}>CANCEL</button>
-              <button type="button" className={styles.primary} onClick={onClearSave}>EDIT COMMUNITY</button>
+              <p className={styles.refusalText}>
+                The following content has been flagged as violating{' '}
+                <button type="button" className={styles.link} onClick={() => openLink(CODE_OF_ETHICS_URL)}>Decentraland&apos;s Guidelines</button>
+              </p>
+              <ul className={styles.issues}>
+                {issueLines(moderation.issues).map((l) => (
+                  <li key={l}>{l}</li>
+                ))}
+              </ul>
+              <p className={`${styles.refusalText} ${styles.refusalNote}`}>
+                Please remove any rule-breaking content to continue. If you believe this was a mistake, please reach out to Support.
+              </p>
             </>
           )}
-        </div>
+          <div className={styles.refusalActions}>
+            {moderation.unavailable ? (
+              <>
+                <Button variant="secondaryDark" size="lg" onClick={onClearSave}>
+                  CANCEL
+                </Button>
+                <Button variant="primary" size="lg" onClick={submit}>
+                  RETRY
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button variant="secondaryDark" size="lg" onClick={onClose}>
+                  CANCEL
+                </Button>
+                <Button variant="primary" size="lg" onClick={onClearSave}>
+                  EDIT COMMUNITY
+                </Button>
+              </>
+            )}
+          </div>
+        </ModalCard>
       </div>
     )
-  }
 
   const title = isEdit ? 'Edit Community' : 'Create a Community'
   // A field's title: the caps style the form gives every field, with a ruby mark on the required ones.
@@ -367,12 +397,16 @@ export function CommunityCreateModal({
   // it in. stopPropagation keeps a click on the card from reaching the scrim. While the content check runs
   // the fields keep their look but take no input (inert), and the progress row stands in for the actions.
   return (
+    <>
     <div
       className={styles.form}
       role="dialog"
       aria-modal="true"
       aria-label={title}
       aria-busy={saving}
+      // Under the refusal the form shows and takes nothing: the modal over it is the dialog.
+      inert={refusal != null}
+      aria-hidden={refusal != null || undefined}
       onClick={(e) => e.stopPropagation()}
       // A picture dropped beside the uploader is not opened by the browser in place of the HUD.
       onDragOver={(e) => e.preventDefault()}
@@ -397,6 +431,11 @@ export function CommunityCreateModal({
                   editLabel="Edit profile picture"
                   accept="image/png,image/jpeg"
                   image={shownPfp}
+                  error={pfpRefused ? PICTURE_ERROR : undefined}
+                  loading={readingPfp}
+                  loadingLabel="Reading the picture"
+                  removeLabel="Remove profile picture"
+                  onRemove={pfp != null ? removePfp : undefined}
                   onSelect={pickPfp}
                 />
               </div>
@@ -482,15 +521,7 @@ export function CommunityCreateModal({
                           {p.ownerName !== '' && <span className={styles.placeOwner}>{p.ownerName}</span>}
                         </span>
                         {removable(p) && (
-                          <button
-                            type="button"
-                            className={styles.placeRemove}
-                            aria-label={`Remove ${p.label}`}
-                            disabled={linkedFailed}
-                            onClick={() => removePlace(p.id)}
-                          >
-                            <MaskIcon src={closeIcon} size={10} />
-                          </button>
+                          <CloseButton variant="subtle" aria-label={`Remove ${p.label}`} disabled={linkedFailed} onClick={() => removePlace(p.id)} />
                         )}
                       </li>
                     ))}
@@ -534,6 +565,8 @@ export function CommunityCreateModal({
         </button>
       </p>
     </div>
+    {refusal}
+    </>
   )
 }
 

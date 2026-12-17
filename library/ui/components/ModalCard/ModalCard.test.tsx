@@ -68,6 +68,23 @@ describe('when a ModalCard has the explorer look', () => {
     expect(card.style.width).toBe('')
   })
 
+  it('should mark the hero look, which hugs its content and its picture', () => {
+    render(
+      <ModalCard look="hero" ariaLabel="Get a NAME">
+        body
+      </ModalCard>
+    )
+    const card = screen.getByRole('dialog', { name: 'Get a NAME' })
+    expect(card).toHaveAttribute('data-look', 'hero')
+    expect(card.style.width).toBe('')
+    const sheet = readFileSync(join(__dirname, 'ModalCard.module.css'), 'utf8')
+    const hero = /\.card\[data-look='hero'\] \{([^}]*)\}/.exec(sheet)?.[1] ?? ''
+    expect(hero).toContain('padding: var(--dcl-space-0) var(--dcl-space-0) var(--dcl-space-0) var(--dcl-space-64)')
+    expect(hero).toContain('gap: var(--dcl-space-24)')
+    expect(hero).toContain('min-width: min(600px, 100%)')
+    expect(hero).toContain('width: fit-content')
+  })
+
   it('should leave the HUD look as it was', () => {
     render(<ModalCard ariaLabel="Plain">body</ModalCard>)
     expect(screen.getByRole('dialog', { name: 'Plain' })).not.toHaveAttribute('data-look')

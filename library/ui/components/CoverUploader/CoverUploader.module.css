@@ -45,13 +45,37 @@
   .root[data-filled] {
     background: var(--cover-image) center / cover no-repeat;
   }
+  /* The picture's hairline, White 10 inside the box's edge; the error's rim takes its place. */
+  .root[data-filled]:not([data-state='error'])::before {
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--dcl-transparencies-white-10);
+    border-radius: inherit;
+    pointer-events: none;
+    content: '';
+  }
   .root[data-disabled] {
     opacity: 0.4;
     cursor: not-allowed;
   }
   /* A disabled button keeps a drag over it to itself in some browsers, and the file would open in place of the page. */
-  .root[data-disabled] :is(.pick, .actions) {
+  .root:is([data-disabled], [data-loading]) :is(.pick, .actions) {
     pointer-events: none;
+  }
+  /* Uploading, which Figma describes in a note and does not draw: Black 60 over the box, whatever it shows, with
+     the spinner in its centre. */
+  .loading {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: inherit;
+    background: var(--dcl-transparencies-black-60);
+  }
+  /* The empty box's icon and texts would show through the layer, under the spinner. */
+  .root[data-loading] .content {
+    visibility: hidden;
   }
   .pick {
     display: flex;
@@ -116,7 +140,7 @@
     width: 16px;
     height: 16px;
   }
-  /* The edit button, 12px from the top and right edges. */
+  /* The edit and remove buttons, 8px apart, 12px from the top and right edges. */
   .actions {
     position: absolute;
     top: var(--dcl-space-12);

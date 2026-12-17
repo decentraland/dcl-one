@@ -1054,11 +1054,49 @@ describe('community create modal', () => {
     const gif = new File(['GIF89a'], 'pic.gif', { type: 'image/gif' })
     const uploader = screen.getByLabelText('Profile picture').closest('[data-state]') as HTMLElement
     fireEvent.drop(uploader, { dataTransfer: { files: [gif] } })
-    // the dropped file reached the picture's checks, which refuse a GIF
-    expect(await screen.findByText('Invalid image file selected. Please check file type and size.')).toBeInTheDocument()
+    // the dropped file reached the picture's checks, which refuse a GIF: the box says so, and no toast does
+    await waitFor(() => expect(uploader).toHaveAttribute('data-state', 'error'))
+    expect(within(uploader).getByText('The file is too large or format not supported.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Profile picture' })).toHaveAccessibleDescription('The file is too large or format not supported.')
+    expect(screen.queryByText('Invalid image file selected. Please check file type and size.')).toBeNull()
     const title = screen.getByRole('heading', { name: 'Create a Community' })
     expect(fireEvent.dragOver(title, { dataTransfer: { files: [gif] } })).toBe(false)
     expect(fireEvent.drop(title, { dataTransfer: { files: [gif] } })).toBe(false)
+  })
+
+  it('covers the uploader while a picture is read, then shows it with a remove button that takes it away', async () => {
+    // jsdom has no object URLs: the check reads the dimensions from one, here when the test says so
+    URL.createObjectURL = vi.fn(() => 'blob:pic')
+    URL.revokeObjectURL = vi.fn()
+    let loaded: (() => void) | null = null
+    vi.stubGlobal(
+      'Image',
+      class {
+        onload: (() => void) | null = null
+        naturalWidth = 256
+        naturalHeight = 256
+        set src(_: string) {
+          loaded = () => this.onload?.()
+        }
+      }
+    )
+    try {
+      renderCreate()
+      const uploader = screen.getByLabelText('Profile picture').closest('[data-state]') as HTMLElement
+      expect(screen.queryByRole('button', { name: 'Remove profile picture' })).toBeNull()
+      fireEvent.drop(uploader, { dataTransfer: { files: [new File([new Uint8Array(10)], 'pic.png', { type: 'image/png' })] } })
+      expect(uploader).toHaveAttribute('data-loading', 'true')
+      expect(within(uploader).getByRole('progressbar', { name: 'Reading the picture' })).toBeInTheDocument()
+      act(() => loaded?.())
+      await waitFor(() => expect(uploader).toHaveAttribute('data-state', 'filled'))
+      expect(uploader).not.toHaveAttribute('data-loading')
+      expect(screen.getByRole('button', { name: 'Edit profile picture' })).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Remove profile picture' }))
+      expect(uploader).toHaveAttribute('data-state', 'empty')
+      expect(screen.queryByRole('button', { name: 'Remove profile picture' })).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("closes an open list on the engine's Cancel, and leaves the form open", async () => {
@@ -1120,7 +1158,18 @@ describe('community create modal', () => {
         result: { kind: 'communitySaveResult', mode: 'create', moderation: { issues: { name: ['Hate speech', 'Slur'], description: [], image: ['Violence'] }, unavailable: false } }
       })
     )
-    expect(screen.getByRole('heading', { name: "Your Community Couldn't Be Created" })).toBeInTheDocument()
+    // a modal over the form, which stays underneath and takes nothing
+    const refusal = screen.getByRole('dialog', { name: "Your Community Couldn't Be Created" })
+    expect(within(refusal).getByRole('heading', { name: "Your Community Couldn't Be Created" })).toBeInTheDocument()
+    expect(refusal).toHaveAttribute('data-look', 'explorer')
+    expect(within(refusal).getByText(/^The following content has been flagged as violating/).textContent).toBe(
+      "The following content has been flagged as violating Decentraland's Guidelines"
+    )
+    const form = screen.getByRole('heading', { name: 'Create a Community', hidden: true }).closest('[role="dialog"]') as HTMLElement
+    expect(form).toHaveAttribute('inert')
+    expect(form).toHaveAttribute('aria-hidden', 'true')
+    expect(within(refusal).getByRole('button', { name: 'CANCEL' })).toHaveAttribute('data-variant', 'secondaryDark')
+    expect(within(refusal).getByRole('button', { name: 'EDIT COMMUNITY' })).toHaveAttribute('data-variant', 'primary')
     expect(screen.getByText('COMMUNITY NAME: [Hate speech], [Slur]')).toBeInTheDocument()
     expect(screen.getByText('COMMUNITY IMAGE: [Violence]')).toBeInTheDocument()
     expect(screen.queryByText(/COMMUNITY DESCRIPTION/)).toBeNull()
@@ -1128,6 +1177,8 @@ describe('community create modal', () => {
     await userEvent.click(screen.getByRole('button', { name: 'EDIT COMMUNITY' }))
     expect(communities.clearSave).toHaveBeenCalled()
     act(() => setSave(null))
+    expect(screen.queryByRole('dialog', { name: "Your Community Couldn't Be Created" })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Create a Community' })).not.toHaveAttribute('inert')
     expect((screen.getByLabelText(/community name/i) as HTMLInputElement).value).toBe('Builders')
   })
 
@@ -1140,7 +1191,9 @@ describe('community create modal', () => {
         result: { kind: 'communitySaveResult', mode: 'create', moderation: { issues: { name: [], description: [], image: [] }, unavailable: true } }
       })
     )
-    expect(screen.getByText('Content verification is temporarily unavailable. Please try again later.')).toBeInTheDocument()
+    const refusal = screen.getByRole('dialog', { name: "Your Community Couldn't Be Created" })
+    expect(within(refusal).getByText('Content verification is temporarily unavailable. Please try again later.')).toBeInTheDocument()
+    expect(within(refusal).getByRole('button', { name: 'CANCEL' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
     expect(communities.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Builders', description: 'We build things' }))
   })
@@ -1155,7 +1208,12 @@ describe('community create modal', () => {
     act(() => {
       openCommunityCreateModal(false, vi.fn())
     })
-    expect(screen.getByRole('dialog', { name: 'Get a NAME' })).toBeInTheDocument()
+    const gate = screen.getByRole('dialog', { name: 'Get a NAME' })
+    expect(gate).toHaveAttribute('data-look', 'hero')
+    // the design system's buttons: the secondary dark one and the Get a NAME call to action, both large
+    expect(within(gate).getByRole('button', { name: 'CANCEL' })).toHaveAttribute('data-variant', 'secondaryDark')
+    expect(within(gate).getByRole('button', { name: 'CANCEL' })).toHaveAttribute('data-size', 'lg')
+    expect(within(gate).getByRole('button', { name: 'Get a NAME' })).toHaveAttribute('data-size', 'lg')
     expect(session.communities.loadPlaceOptions).not.toHaveBeenCalled()
   })
 
@@ -1207,6 +1265,7 @@ describe('community create modal', () => {
     expect(tags).toHaveTextContent('Me')
 
     // removing one offers it again
+    expect(screen.getByRole('button', { name: `Remove ${land.label}` })).toHaveAttribute('data-variant', 'subtle')
     await userEvent.click(screen.getByRole('button', { name: `Remove ${land.label}` }))
     await userEvent.click(screen.getByRole('combobox', { name: /places/i }))
     await userEvent.click(screen.getByRole('option', { name: land.label }))
@@ -1428,7 +1487,7 @@ describe('community delete', () => {
   })
 })
 
-// The checks on a picked picture, with their three messages.
+// The checks on a picked picture, with their three reasons; the form's uploader shows one line for all of them.
 describe('community picture checks', () => {
   const file = (bytes: number, type = 'image/png'): File => new File([new Uint8Array(bytes)], 'pic', { type })
   const stubImage = (w: number, h: number): void => {

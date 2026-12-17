@@ -1211,6 +1211,37 @@ export const formEntries: GalleryEntry[] = [
             />
           </div>
         )
+      },
+      {
+        id: 'remove-and-uploading',
+        title: 'At 200px: filled with the edit and remove buttons, uploading, and an error',
+        render: () => (
+          <div className={layout.row}>
+            <CoverUploader
+              label="Choose a picture"
+              editLabel="Edit picture"
+              removeLabel="Remove picture"
+              image={covers.plaza}
+              className={layout.square200}
+              onRemove={() => {}}
+              onSelect={() => {}}
+            />
+            <CoverUploader
+              label="Choose a picture"
+              editLabel="Edit picture"
+              className={layout.square200}
+              loading
+              onSelect={() => {}}
+            />
+            <CoverUploader
+              label="Choose a picture"
+              editLabel="Edit picture"
+              className={layout.square200}
+              error="The file is too large or format not supported."
+              onSelect={() => {}}
+            />
+          </div>
+        )
       }
     ]
   },

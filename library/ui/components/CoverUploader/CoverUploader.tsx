@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type CSSProperties, type DragEvent } from 'react'
-import { GeneralWarningError } from '../../foundations/icons/general'
+import { GeneralDelete, GeneralWarningError } from '../../foundations/icons/general'
 import { Button } from '../Button/Button'
+import { Spinner } from '../Spinner/Spinner'
 import styles from './CoverUploader.module.css'
 
 export type CoverUploaderProps = {
@@ -18,6 +19,19 @@ export type CoverUploaderProps = {
   error?: string
   /** Shows Figma's edit button in the top-right corner, named by this text; it opens the picker too. */
   editLabel?: string
+  /**
+   * Shows Figma's remove button beside the edit one while there is a picture, named by this text. It needs
+   * `onRemove`, which the caller answers by dropping the picture.
+   */
+  removeLabel?: string
+  onRemove?: () => void
+  /**
+   * The uploading state: a dark layer with a spinner over the box while the caller reads or sends the file. The
+   * box takes no pick, drop or button press meanwhile.
+   */
+  loading?: boolean
+  /** The spinner's accessible name while `loading`. Defaults to "Uploading". */
+  loadingLabel?: string
   /** The file types the picker offers, as the `accept` attribute takes them. */
   accept?: string
   disabled?: boolean
@@ -47,8 +61,9 @@ function EditIcon() {
 
 /**
  * Figma's cover-uploader, vertical: a dashed box that picks a picture on a click or takes one dropped on it. Empty
- * it shows the gallery icon and its texts; with `image` it shows the picture; with `error` it draws a red rim and
- * the message, over the picture when there is one. Dragging a file over it, or hovering it, is Figma's hover state.
+ * it shows the gallery icon and its texts; with `image` it shows the picture inside a hairline; with `error` it draws
+ * a red rim and the message, over the picture when there is one; with `loading` a dark layer and a spinner cover it.
+ * Dragging a file over it, or hovering it, is Figma's hover state.
  */
 export function CoverUploader({
   label,
@@ -59,6 +74,10 @@ export function CoverUploader({
   sizeHint,
   error,
   editLabel,
+  removeLabel,
+  onRemove,
+  loading = false,
+  loadingLabel = 'Uploading',
   accept,
   disabled = false,
   className
@@ -69,13 +88,16 @@ export function CoverUploader({
   const filled = typeof image === 'string' && image !== ''
   const failed = !!error?.trim()
   const state = failed ? 'error' : filled ? 'filled' : 'empty'
+  // While it uploads the box is as closed as a disabled one, without the faded look.
+  const closed = disabled || loading
+  const showRemove = filled && !!removeLabel && onRemove != null
   const pick = () => {
-    if (!disabled) input.current?.click()
+    if (!closed) input.current?.click()
   }
   const over = (event: DragEvent<HTMLDivElement>) => {
     // Taken over even while disabled: left to the browser, a file dropped here would open in place of the page.
     event.preventDefault()
-    if (disabled) {
+    if (closed) {
       event.dataTransfer.dropEffect = 'none'
       return
     }
@@ -85,7 +107,7 @@ export function CoverUploader({
     event.preventDefault()
     setDragging(false)
     const file = event.dataTransfer.files[0]
-    if (file && !disabled) onSelect(file)
+    if (file && !closed) onSelect(file)
   }
   return (
     <div
@@ -94,6 +116,8 @@ export function CoverUploader({
       data-filled={filled || undefined}
       data-dragging={dragging || undefined}
       data-disabled={disabled || undefined}
+      data-loading={loading || undefined}
+      aria-busy={loading || undefined}
       style={
         filled ? ({ '--cover-image': `url(${JSON.stringify(image)})` } as CSSProperties) : undefined
       }
@@ -114,7 +138,7 @@ export function CoverUploader({
         className={styles.pick}
         aria-label={label}
         aria-describedby={failed ? errorId : undefined}
-        disabled={disabled}
+        disabled={closed}
         onClick={pick}
       >
         {(!filled || failed) && (
@@ -138,20 +162,40 @@ export function CoverUploader({
           </span>
         )}
       </button>
-      {editLabel && (
+      {(editLabel || showRemove) && (
         <div className={styles.actions}>
-          <Button
-            iconOnly
-            square="sm"
-            variant="translucent"
-            aria-label={editLabel}
-            tooltip="top"
-            disabled={disabled}
-            onClick={pick}
-          >
-            <EditIcon />
-          </Button>
+          {editLabel && (
+            <Button
+              iconOnly
+              square="sm"
+              variant="translucent"
+              aria-label={editLabel}
+              tooltip="top"
+              disabled={closed}
+              onClick={pick}
+            >
+              <EditIcon />
+            </Button>
+          )}
+          {showRemove && (
+            <Button
+              iconOnly
+              square="sm"
+              variant="translucent"
+              aria-label={removeLabel}
+              tooltip="top"
+              disabled={closed}
+              onClick={onRemove}
+            >
+              <GeneralDelete aria-hidden="true" focusable="false" />
+            </Button>
+          )}
         </div>
+      )}
+      {loading && (
+        <span className={styles.loading}>
+          <Spinner variant="light" size={40} label={loadingLabel} />
+        </span>
       )}
       <input
         ref={input}

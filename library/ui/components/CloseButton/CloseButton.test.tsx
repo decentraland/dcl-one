@@ -28,7 +28,7 @@ describe('CloseButton', () => {
     })
   })
 
-  describe.each(['solid', 'filled', 'plain', 'thick'] as const)(
+  describe.each(['solid', 'filled', 'plain', 'thick', 'subtle'] as const)(
     'when the variant is %s',
     (variant) => {
       it('draws one glyph and records the variant', () => {
@@ -80,6 +80,16 @@ describe('CloseButton', () => {
       const button = screen.getByRole('button', { name: 'Close' })
       expect(button).toHaveAttribute('data-size', 'lg')
       expect(button.querySelector('svg')).toHaveAttribute('width', '36')
+    })
+  })
+
+  describe('when the look is subtle', () => {
+    it('should draw the thin cross at 16px', () => {
+      render(<CloseButton variant="subtle" aria-label="Remove" />)
+      const button = screen.getByRole('button', { name: 'Remove' })
+      expect(button).toHaveAttribute('data-variant', 'subtle')
+      expect(button).not.toHaveAttribute('data-size')
+      expect(button.querySelector('svg')).toHaveAttribute('width', '16')
     })
   })
 

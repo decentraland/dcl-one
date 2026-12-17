@@ -26,8 +26,12 @@ export interface ModalCardProps {
    * The caller lays out the content and has no close button: the modal's buttons dismiss it.
    * `confirmation` is the confirmation dialog's card: 600px wide with a 396px column and two fainter glows of its
    * own. It is a positioned box, so its caller can lay a picture's light behind the content.
+   * `hero` is the Explorer modal with a banner (`explorer-modal/exception/hero-banner`): a row of the content and a
+   * picture that hug their sizes, at least 600px wide, 64px before the content, 24px between the two and no
+   * padding elsewhere, so the picture the caller puts last reaches the card's top, right and bottom edges and is
+   * cut by its corners.
    */
-  look?: 'hud' | 'explorer' | 'confirmation'
+  look?: 'hud' | 'explorer' | 'confirmation' | 'hero'
   ariaLabel?: string
   role?: string
   /** `false` sets `aria-modal="false"`. */
