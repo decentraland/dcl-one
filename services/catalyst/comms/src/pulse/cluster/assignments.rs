@@ -300,6 +300,13 @@ impl CurrentAssignments {
             }
         }
         crate::pulse::metrics::recovery_capacity(view.records.len(), refused);
+        let (pending, blocked) = view
+            .records
+            .values()
+            .fold((0, false), |(pending, blocked), r| {
+                (pending + r.pending.len(), blocked || r.blocked)
+            });
+        crate::pulse::metrics::capacity::recovery_state(pending, blocked || refused > 0);
         if refused > 0 {
             tracing::warn!(
                 refused,
@@ -1370,6 +1377,63 @@ mod current_tests {
         );
     }
 
+    #[tokio::test]
+    async fn recovery_gauges_report_pending_and_blocked() {
+        let current = CurrentAssignments::default();
+        let read = |rendered: &str, name: &str| -> String {
+            rendered
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("{name} missing in `{rendered}`"))
+                .to_string()
+        };
+        let quiet = crate::pulse::metrics::render_recorded(|| {
+            pass(&current, 1, "a");
+        });
+        assert_eq!(read(&quiet, "pulse_recovery_pending_operations"), "0");
+        assert_eq!(read(&quiet, "pulse_recovery_capacity_blocked"), "0");
+
+        {
+            let mut view = current.view.lock().expect("view lock poisoned");
+            let record = view.records.get_mut("wallet").unwrap();
+            for n in 0..RECOVERY_ROOMS {
+                record.pending.push((
+                    crate::protocol::pulse::decentraland::pulse::PendingTakeover {
+                        takeover_id: format!("old-{n}"),
+                        displaced_session: "old".into(),
+                        displaced_cluster_id: format!("room-{n}"),
+                        displaced_realm: "realm".into(),
+                    },
+                    0,
+                ));
+            }
+        }
+        let blocked = crate::pulse::metrics::render_recorded(|| {
+            pass(&current, 2, "b");
+        });
+        assert_eq!(
+            read(&blocked, "pulse_recovery_pending_operations"),
+            RECOVERY_ROOMS.to_string()
+        );
+        assert_eq!(read(&blocked, "pulse_recovery_capacity_blocked"), "1");
+
+        current.complete(
+            "wallet",
+            &TakeoverCompleted {
+                takeover_id: "old-0".into(),
+                revoke_before: 100,
+            },
+        );
+        let resumed = crate::pulse::metrics::render_recorded(|| {
+            pass(&current, 3, "b");
+        });
+        assert_eq!(
+            read(&resumed, "pulse_recovery_pending_operations"),
+            RECOVERY_ROOMS.to_string()
+        );
+        assert_eq!(read(&resumed, "pulse_recovery_capacity_blocked"), "0");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn saturation_never_truncates_or_evicts_unfinished_plans() {
         let current = CurrentAssignments::default();
@@ -1387,6 +1451,8 @@ mod current_tests {
             current.replace(2, Duration::from_secs(2), assignments);
         });
         assert!(recorded.contains("pulse_recovery_refused_total 1"));
+        assert!(recorded.contains("pulse_recovery_capacity_blocked 1\n"));
+        assert!(recorded.contains("pulse_recovery_pending_operations 0\n"));
         assert!(recorded.contains(&format!("pulse_recovery_wallets {RECOVERY_WALLETS}")));
         assert!(current.lookup("excess", "extra").is_none());
         // Fill every retained record with pending work, depart, and age past the

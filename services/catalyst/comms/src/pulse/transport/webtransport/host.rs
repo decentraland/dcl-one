@@ -2,7 +2,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver as StdReceiver, Sender as StdSender};
 use std::time::Duration;
 
@@ -53,6 +53,9 @@ pub struct WtMetrics {
     pub drain_samples: Mutex<Vec<u32>>,
     /// Samples dropped because the buffer was full.
     pub drain_samples_dropped: AtomicU64,
+    /// Commands the server has queued for the transport thread that it has not drained yet. Not
+    /// cumulative: it rises on every send and falls on every drain.
+    pub outbound_depth: AtomicI64,
 }
 
 impl Default for WtMetrics {
@@ -70,6 +73,7 @@ impl Default for WtMetrics {
             stream_write_failures: Arc::default(),
             drain_samples: Mutex::new(Vec::with_capacity(Self::DRAIN_SAMPLES)),
             drain_samples_dropped: AtomicU64::default(),
+            outbound_depth: AtomicI64::default(),
         }
     }
 }
@@ -259,13 +263,25 @@ impl WtHost {
         ))
     }
 
+    /// Queues `command` for the transport thread and counts it in the outbound depth until the
+    /// thread drains it.
+    fn enqueue(&self, command: Outbound) -> Result<(), std::sync::mpsc::SendError<Outbound>> {
+        self.metrics.outbound_depth.fetch_add(1, Ordering::Relaxed);
+        let sent = self.outbound_tx.send(command);
+        if sent.is_err() {
+            self.metrics.outbound_depth.fetch_sub(1, Ordering::Relaxed);
+        }
+        sent
+    }
+
+    /// Bytes of the global data and control send budgets held by queued application packets.
+    pub(in crate::pulse::transport) fn application_budget_used(&self) -> (usize, usize) {
+        self.application.global.used()
+    }
+
     /// Hands `packet` to the WebTransport thread; `false` when the thread had stopped.
     pub fn send(&self, peer: u32, packet: Packet) -> bool {
-        if self
-            .outbound_tx
-            .send(Outbound::Send { peer, packet })
-            .is_err()
-        {
+        if self.enqueue(Outbound::Send { peer, packet }).is_err() {
             self.metrics
                 .send_failures_host_stopped
                 .fetch_add(1, Ordering::Relaxed);
@@ -308,29 +324,26 @@ impl WtHost {
                 )
             })?;
         let permit = destination.budget.reserve(packet.data.len() + 4, control)?;
-        self.outbound_tx
-            .send(Outbound::Application {
-                peer,
-                connection: destination.connection,
-                packet,
-                permit,
-            })
-            .map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "application transport closed",
-                )
-            })
+        self.enqueue(Outbound::Application {
+            peer,
+            connection: destination.connection,
+            packet,
+            permit,
+        })
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "application transport closed",
+            )
+        })
     }
 
     pub fn disconnect(&self, peer: u32, reason: u32) {
-        let _ = self.outbound_tx.send(Outbound::Disconnect { peer, reason });
+        let _ = self.enqueue(Outbound::Disconnect { peer, reason });
     }
 
     pub(in crate::pulse::transport) fn refuse_connection(&self, connection: u64, reason: u32) {
-        let _ = self
-            .outbound_tx
-            .send(Outbound::RefuseConnection { connection, reason });
+        let _ = self.enqueue(Outbound::RefuseConnection { connection, reason });
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -388,6 +401,7 @@ fn run_loop(
         }
         let mut drain_started = None;
         while let Ok(cmd) = outbound_rx.try_recv() {
+            metrics.outbound_depth.fetch_sub(1, Ordering::Relaxed);
             drain_started.get_or_insert_with(std::time::Instant::now);
             match cmd {
                 Outbound::Application {
@@ -715,4 +729,53 @@ fn parse_ip(remote_addr: &str) -> String {
         .parse::<SocketAddr>()
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| remote_addr.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pulse::transport::packet::PacketFlags;
+
+    /// A host whose command queue nobody drains.
+    fn undrained() -> (WtHost, StdReceiver<Outbound>) {
+        let (outbound_tx, outbound_rx) = std::sync::mpsc::channel();
+        let host = WtHost {
+            outbound_tx,
+            local_addr: "127.0.0.1:0".parse().unwrap(),
+            metrics: Arc::new(WtMetrics::default()),
+            rtt: Arc::new(RttBoard::default()),
+            application: Arc::new(ApplicationSenders {
+                global: ApplicationBudget::global(),
+                peers: Mutex::new(HashMap::new()),
+            }),
+            max_message_bytes: 4096,
+            max_datagram_bytes: 1200,
+        };
+        (host, outbound_rx)
+    }
+
+    fn depth(host: &WtHost) -> i64 {
+        host.counters().outbound_depth.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn webtransport_queue_depth_reports_undrained_commands() {
+        let (host, commands) = undrained();
+        assert_eq!(depth(&host), 0);
+
+        host.disconnect(1, 0);
+        host.refuse_connection(7, 0);
+        let packet = Packet {
+            channel: 0,
+            flags: PacketFlags(0),
+            data: bytes::Bytes::from_static(b"x"),
+        };
+        assert!(host.send(2, packet));
+        assert_eq!(depth(&host), 3);
+
+        // A command the stopped thread cannot take is not queued, so it does not count.
+        drop(commands);
+        host.disconnect(3, 0);
+        assert_eq!(depth(&host), 3);
+    }
 }

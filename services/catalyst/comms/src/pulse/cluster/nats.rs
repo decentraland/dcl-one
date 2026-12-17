@@ -31,6 +31,7 @@ use crate::pulse::cluster::feed::{
     topology_message,
 };
 use crate::pulse::cluster::{ClusterPass, ClusterSession};
+use crate::pulse::metrics::capacity::LookupRefusal;
 
 /// Distinct peers that may hold a pending change at once. Capacity eviction is counted, but core
 /// NATS delivery can also be lost after a successful local enqueue.
@@ -675,6 +676,110 @@ fn private_reply(subject: &str) -> bool {
         })
 }
 
+/// The encoded answer to one lookup request. A request answered with nothing counts its reason
+/// and returns `None`.
+fn resolve_lookup(
+    shared: &Shared,
+    subject: &str,
+    reply: Option<&str>,
+    request_payload: &[u8],
+    selection_view: &mut Option<(
+        tokio::time::Instant,
+        crate::protocol::bus::selection_view::SelectionView,
+    )>,
+) -> Option<Vec<u8>> {
+    match admit_lookup(shared, reply)
+        .and_then(|()| answer_lookup(shared, subject, request_payload, selection_view))
+    {
+        Ok(payload) => Some(payload),
+        Err(refusal) => {
+            crate::pulse::metrics::capacity::lookup_refused(refusal);
+            None
+        }
+    }
+}
+
+/// Whether a lookup request may be answered at all: the generation still stands and the request
+/// names a private inbox to answer in.
+fn admit_lookup(shared: &Shared, reply: Option<&str>) -> Result<(), LookupRefusal> {
+    if shared
+        .generation
+        .as_ref()
+        .is_some_and(|authority| authority.lost().is_cancelled())
+    {
+        return Err(LookupRefusal::GenerationLost);
+    }
+    match reply {
+        Some(subject) if private_reply(subject) => Ok(()),
+        _ => Err(LookupRefusal::ReplySubject),
+    }
+}
+
+/// The encoded answer to one lookup request, or why there is none.
+fn answer_lookup(
+    shared: &Shared,
+    subject: &str,
+    request_payload: &[u8],
+    selection_view: &mut Option<(
+        tokio::time::Instant,
+        crate::protocol::bus::selection_view::SelectionView,
+    )>,
+) -> Result<Vec<u8>, LookupRefusal> {
+    let payload = if let Some(view_request) =
+        crate::protocol::bus::selection_view::ViewRequest::decode(subject, request_payload)
+    {
+        let authority = shared
+            .generation
+            .as_ref()
+            .filter(|authority| &view_request.generation == authority.binding())
+            .ok_or(LookupRefusal::ViewMismatch)?;
+        crate::protocol::bus::selection_view::SelectionView::cached_page(
+            selection_view,
+            &view_request,
+            || {
+                shared
+                    .current
+                    .selection_view_checked(authority.binding(), Some(&shared.control))
+            },
+        )
+        .ok_or(LookupRefusal::NoViewPage)?
+    } else if let Some(lookup) =
+        crate::protocol::bus::selection_view::FencedLookup::decode(subject, request_payload)
+    {
+        if shared
+            .generation
+            .as_ref()
+            .is_none_or(|authority| &lookup.generation != authority.binding())
+        {
+            return Err(LookupRefusal::FencedGeneration);
+        }
+        shared
+            .current
+            .lookup_checked(&lookup.wallet, &lookup.session, Some(&shared.control))
+            .ok_or(LookupRefusal::NotFound)?
+            .encode_to_vec()
+    } else if let Some(lookup) = SelectionRetirementLookup::decode(subject, request_payload) {
+        shared
+            .current
+            .lookup_retirement_checked(&lookup, Some(&shared.control))
+            .and_then(|reply| reply.encode())
+            .ok_or(LookupRefusal::NotFound)?
+    } else {
+        let lookup = ClusterLookup::decode(subject, request_payload)
+            .map_err(|_| LookupRefusal::DecodeFailed)?;
+        crate::pulse::metrics::cluster_lookup_requested();
+        shared
+            .current
+            .lookup_checked(&lookup.wallet, &lookup.session, Some(&shared.control))
+            .ok_or(LookupRefusal::NotFound)?
+            .encode_to_vec()
+    };
+    if payload.len() > MAX_REPLY_BYTES {
+        return Err(LookupRefusal::ReplyTooLarge);
+    }
+    Ok(payload)
+}
+
 async fn serve_lookups(shared: &Shared, client: &async_nats::Client) {
     let Ok(Ok(requests)) =
         tokio::time::timeout(REQUEST_DEADLINE, client.subscribe(ClusterLookup::SUBJECTS)).await
@@ -703,89 +808,18 @@ async fn serve_lookups(shared: &Shared, client: &async_nats::Client) {
         crate::protocol::bus::selection_view::SelectionView,
     )> = None;
     while let Some(request) = requests.next().await {
-        if shared
-            .generation
-            .as_ref()
-            .is_some_and(|authority| authority.lost().is_cancelled())
-        {
-            continue;
-        }
-        let Some(reply) = request
-            .reply
-            .filter(|subject| private_reply(subject.as_str()))
-        else {
-            continue;
-        };
-        let payload = if let Some(view_request) =
-            crate::protocol::bus::selection_view::ViewRequest::decode(
-                request.subject.as_str(),
-                &request.payload,
-            ) {
-            let Some(authority) = &shared.generation else {
-                continue;
-            };
-            if &view_request.generation != authority.binding() {
-                continue;
-            }
-            let Some(payload) = crate::protocol::bus::selection_view::SelectionView::cached_page(
-                &mut selection_view,
-                &view_request,
-                || {
-                    shared
-                        .current
-                        .selection_view_checked(authority.binding(), Some(&shared.control))
-                },
-            ) else {
-                continue;
-            };
-            payload
-        } else if let Some(lookup) = crate::protocol::bus::selection_view::FencedLookup::decode(
+        let Some(payload) = resolve_lookup(
+            shared,
             request.subject.as_str(),
+            request.reply.as_ref().map(|reply| reply.as_str()),
             &request.payload,
-        ) {
-            let Some(authority) = &shared.generation else {
-                continue;
-            };
-            if &lookup.generation != authority.binding() {
-                continue;
-            }
-            let Some(snapshot) = shared.current.lookup_checked(
-                &lookup.wallet,
-                &lookup.session,
-                Some(&shared.control),
-            ) else {
-                continue;
-            };
-            snapshot.encode_to_vec()
-        } else if let Some(lookup) =
-            SelectionRetirementLookup::decode(request.subject.as_str(), &request.payload)
-        {
-            let Some(payload) = shared
-                .current
-                .lookup_retirement_checked(&lookup, Some(&shared.control))
-                .and_then(|reply| reply.encode())
-            else {
-                continue;
-            };
-            payload
-        } else {
-            let Ok(lookup) = ClusterLookup::decode(request.subject.as_str(), &request.payload)
-            else {
-                continue;
-            };
-            crate::pulse::metrics::cluster_lookup_requested();
-            let Some(snapshot) = shared.current.lookup_checked(
-                &lookup.wallet,
-                &lookup.session,
-                Some(&shared.control),
-            ) else {
-                continue;
-            };
-            snapshot.encode_to_vec()
-        };
-        if payload.len() > MAX_REPLY_BYTES {
+            &mut selection_view,
+        ) else {
             continue;
-        }
+        };
+        let Some(reply) = request.reply else {
+            continue;
+        };
         if !matches!(
             tokio::time::timeout(REQUEST_DEADLINE, client.publish(reply, payload.into())).await,
             Ok(Ok(()))
@@ -1016,6 +1050,67 @@ mod tests {
         assert!(connection_is_gone(PublishErrorKind::Send));
         assert!(!connection_is_gone(PublishErrorKind::MaxPayloadExceeded));
         assert!(!connection_is_gone(PublishErrorKind::InvalidSubject));
+    }
+
+    #[test]
+    fn each_unanswered_lookup_counts_its_reason() {
+        let lookup = ClusterLookup {
+            wallet: format!("0x{}", "a".repeat(40)),
+            session: format!("0x{}", "b".repeat(40)),
+        };
+        let inbox = Some("_INBOX.test.1");
+        let rendered = crate::pulse::metrics::render_recorded(|| {
+            crate::pulse::metrics::register_all_series();
+            let shared = feed_shared(1);
+            let mut view = None;
+            let mut resolve = |shared: &Shared, subject: &str, reply: Option<&str>, body: &[u8]| {
+                resolve_lookup(shared, subject, reply, body, &mut view)
+            };
+            // No private inbox to answer in: twice, once with none and once a public subject.
+            assert!(resolve(&shared, &lookup.subject(), None, &lookup.encode()).is_none());
+            assert!(
+                resolve(&shared, &lookup.subject(), Some("peer.x"), &lookup.encode()).is_none()
+            );
+            // A subject that names no wallet, and a payload that names no session.
+            assert!(resolve(&shared, "peer.cluster_lookup", inbox, &lookup.encode()).is_none());
+            assert!(resolve(&shared, &lookup.subject(), inbox, b"not-a-session").is_none());
+            // A well-formed lookup for a wallet that has no record.
+            assert!(resolve(&shared, &lookup.subject(), inbox, &lookup.encode()).is_none());
+
+            // A revoked generation answers nothing, whatever the request.
+            let lost = tokio_util::sync::CancellationToken::new();
+            let mut revoked = Arc::into_inner(feed_shared(1)).expect("fresh shared state");
+            revoked.generation = Some(Arc::new(Generation {
+                binding: crate::interfaces::PulseGenerationBinding {
+                    audience: "audience".into(),
+                    epoch: 1,
+                    source_incarnation: uuid::Uuid::new_v4().to_string(),
+                },
+                lost: lost.clone(),
+            }));
+            lost.cancel();
+            assert!(resolve(&revoked, &lookup.subject(), inbox, &lookup.encode()).is_none());
+        });
+
+        let count = |reason: LookupRefusal| {
+            metric_value(
+                &rendered,
+                &format!(
+                    "pulse_cluster_lookups_refused_total{{reason=\"{}\"}}",
+                    reason.label()
+                ),
+            )
+        };
+        let expected = |reason: LookupRefusal| match reason {
+            LookupRefusal::ReplySubject => Some(2.0),
+            LookupRefusal::DecodeFailed => Some(2.0),
+            LookupRefusal::NotFound => Some(1.0),
+            LookupRefusal::GenerationLost => Some(1.0),
+            _ => Some(0.0),
+        };
+        for reason in LookupRefusal::ALL {
+            assert_eq!(count(reason), expected(reason), "{reason:?}: {rendered}");
+        }
     }
 
     struct FlakySink {

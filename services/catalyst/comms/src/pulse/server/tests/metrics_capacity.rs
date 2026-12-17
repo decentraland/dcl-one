@@ -228,3 +228,189 @@ fn a_webtransport_peer_is_sampled_from_the_transports_board() {
         );
     });
 }
+
+fn gauge(rendered: &str, name: &str) -> u64 {
+    reading(rendered, name)
+}
+
+fn queue(rendered: &str, direction: &str) -> u64 {
+    gauge(
+        rendered,
+        &format!(
+            "pulse_transport_queue_depth{{transport=\"webtransport\",direction=\"{direction}\"}}"
+        ),
+    )
+}
+
+fn budget(rendered: &str, transport: &str, kind: &str) -> u64 {
+    gauge(
+        rendered,
+        &format!("pulse_application_budget_used{{transport=\"{transport}\",kind=\"{kind}\"}}"),
+    )
+}
+
+#[tokio::test]
+async fn runtime_gauges_are_set_on_flush() {
+    let (handle, _guard) = recorder();
+    let (mut transports, _client, _slot) = connected_enet(2).await;
+    let mut server = PulseServer::new();
+    // A task that never finishes, run once so it waits instead of sitting in a queue.
+    let parked = tokio::spawn(std::future::pending::<()>());
+    tokio::task::yield_now().await;
+
+    server.flush_metrics(&mut transports);
+    let rendered = handle.render();
+
+    assert_eq!(gauge(&rendered, "pulse_runtime_workers"), 1);
+    assert_eq!(gauge(&rendered, "pulse_runtime_alive_tasks"), 1);
+    assert_eq!(gauge(&rendered, "pulse_runtime_global_queue_depth"), 0);
+    parked.abort();
+}
+
+#[test]
+fn flush_outside_a_runtime_leaves_the_runtime_gauges_alone() {
+    let (handle, _guard) = recorder();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut transports = runtime.block_on(async { connected_enet(2).await.0 });
+    let mut server = PulseServer::new();
+
+    server.flush_metrics(&mut transports);
+
+    assert_eq!(gauge(&handle.render(), "pulse_runtime_workers"), 0);
+}
+
+#[tokio::test]
+async fn the_limiter_gauge_and_bypass_counter_are_recorded_once_per_event() {
+    let (handle, _guard) = recorder();
+    let (mut transports, _client, _slot) = connected_enet(2).await;
+    let mut server = PulseServer::new();
+    server.ip_limiter_options = crate::pulse::ip_limiter::IpLimiterOptions {
+        enabled: true,
+        max_concurrency: 1,
+        whitelist: crate::pulse::hardening::IpWhitelist::parse("192.0.2.1").unwrap(),
+        ..Default::default()
+    };
+    let options = server.ip_limiter_options.clone();
+    assert!(server.ip_limiter.acquire(1, "192.0.2.1", &options));
+    assert!(server.ip_limiter.acquire(2, "192.0.2.1", &options));
+    assert!(server.ip_limiter.acquire(3, "192.0.2.2", &options));
+
+    server.flush_metrics(&mut transports);
+    server.flush_metrics(&mut transports);
+    let rendered = handle.render();
+
+    assert_eq!(gauge(&rendered, "pulse_ip_limiter_tracked_ips"), 2);
+    assert_eq!(
+        gauge(
+            &rendered,
+            "pulse_ip_limiter_whitelist_bypass_total{class=\"player\"}"
+        ),
+        1
+    );
+    assert_eq!(
+        gauge(
+            &rendered,
+            "pulse_ip_limiter_whitelist_bypass_total{class=\"scene_listener\"}"
+        ),
+        0
+    );
+}
+
+#[tokio::test]
+async fn queued_application_bytes_show_in_the_enet_budget() {
+    let (handle, _guard) = recorder();
+    let (mut transports, _client, slot) = connected_enet(2).await;
+    let mut server = PulseServer::new();
+    let packet = |len: usize| Packet {
+        channel: 0,
+        flags: crate::pulse::transport::packet::PacketFlags(
+            crate::pulse::transport::packet::PacketFlags::RELIABLE,
+        ),
+        data: bytes::Bytes::from(vec![0u8; len]),
+    };
+    transports
+        .send_application(slot, packet(100))
+        .await
+        .unwrap();
+
+    server.flush_metrics(&mut transports);
+    let rendered = handle.render();
+
+    // The packet's size plus the fixed cost each queued packet is charged.
+    assert_eq!(budget(&rendered, "enet", "data"), 164);
+    assert_eq!(budget(&rendered, "enet", "control"), 0);
+    assert_eq!(budget(&rendered, "webtransport", "data"), 0);
+}
+
+#[test]
+fn webtransport_queue_depth_reports_undrained_commands() {
+    let (handle, _guard) = recorder();
+    let listening = testing::listen(1);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        let (mut transports, connected) = testing::connect(listening, 1).await;
+        let (peer, session) = (connected[0].0, &connected[0].1);
+        let mut server = PulseServer::new();
+
+        // The transport thread drains what the server queues, so the depth settles at zero.
+        for _ in 0..3 {
+            let sent = transports
+                .send(
+                    peer,
+                    Packet {
+                        channel: 0,
+                        flags: crate::pulse::transport::packet::PacketFlags(0),
+                        data: bytes::Bytes::from_static(b"x"),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(sent);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while transports.wt_queue_depths().unwrap().1 != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "commands never drained"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        server.flush_metrics(&mut transports);
+        assert_eq!(queue(&handle.render(), "out"), 0);
+
+        // Commands the thread has not taken are counted: the host's depth is what the gauge reads.
+        let set_depth = |transports: &Transports, depth: i64| {
+            transports
+                .wt_metrics()
+                .unwrap()
+                .outbound_depth
+                .store(depth, std::sync::atomic::Ordering::Relaxed);
+        };
+        set_depth(&transports, 4);
+        server.flush_metrics(&mut transports);
+        assert_eq!(queue(&handle.render(), "out"), 4);
+        set_depth(&transports, 0);
+
+        // An event the transport produced and the server has not read is an inbound item.
+        let (mut write, _read) = session.open_bi().await.unwrap();
+        write
+            .write_all(&crate::pulse::transport::webtransport::framing::stream_frame(b"hello"))
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while transports.wt_queue_depths().unwrap().0 == 0 {
+            assert!(std::time::Instant::now() < deadline, "event never arrived");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        server.flush_metrics(&mut transports);
+        let rendered = handle.render();
+        assert_eq!(queue(&rendered, "in"), 1);
+        assert_eq!(queue(&rendered, "out"), 0);
+    });
+}

@@ -544,6 +544,11 @@ impl Host {
         self.queue_application(peer, packet, false).await
     }
 
+    /// Bytes of the global data and control send budgets held by queued application packets.
+    pub(super) fn application_budget_used(&self) -> (usize, usize) {
+        self.application_global.used()
+    }
+
     pub(super) async fn queue_application(
         &mut self,
         peer: PeerId,

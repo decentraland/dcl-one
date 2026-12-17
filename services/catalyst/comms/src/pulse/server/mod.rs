@@ -27,7 +27,9 @@ use crate::pulse::interest::{
     SceneListenerState, SpatialAreaOfInterest, SpatialAreaOfInterestOptions,
 };
 use crate::pulse::ip_limiter::{IpLimiter, IpLimiterOptions};
-use crate::pulse::metrics::capacity::{RTT_SAMPLE_INTERVAL, RttHandles};
+use crate::pulse::metrics::capacity::{
+    self, BudgetKind, BypassClass, QueueDirection, RTT_SAMPLE_INTERVAL, RttHandles,
+};
 use crate::pulse::metrics::labels::Transport;
 use crate::pulse::metrics::lifecycle::{self, HardeningTallies, IgnoredReason};
 use crate::pulse::metrics::traffic::TrafficTallies;
@@ -1882,9 +1884,11 @@ impl PulseServer {
                     let now = elapsed_tick(started);
                     self.run_tick(&mut transports, now).await?;
                     self.end_expired_listener_grants(&mut transports, chrono::Utc::now().timestamp_millis()).await?;
+                    let tick_duration = tick_started.elapsed();
+                    capacity::tick_finished(tick_duration, std::time::Duration::from_millis(tick_ms));
                     crate::pulse::metrics::simulation_tick(
                         tick_started.saturating_duration_since(scheduled),
-                        tick_started.elapsed(),
+                        tick_duration,
                         self.admitted_connections.len(),
                         self.pre_auth.in_flight(),
                     );
@@ -2389,6 +2393,27 @@ impl PulseServer {
         crate::pulse::metrics::traffic::record_delivery(&delivery);
         self.simulation.recycle_delivery_metrics(delivery);
         self.sample_rtt(transports);
+        self.flush_capacity(transports);
+    }
+
+    /// Records the queue depths, send budgets, limiter state and runtime gauges as they stand.
+    fn flush_capacity(&mut self, transports: &Transports) {
+        if let Some((inbound, outbound)) = transports.wt_queue_depths() {
+            capacity::queue_depth(QueueDirection::In, inbound);
+            capacity::queue_depth(QueueDirection::Out, outbound);
+        }
+        for transport in Transport::ALL {
+            if let Some((data, control)) = transports.application_budget_used(transport) {
+                capacity::budget_used(transport, BudgetKind::Data, data);
+                capacity::budget_used(transport, BudgetKind::Control, control);
+            }
+        }
+        capacity::tracked_ips(self.ip_limiter.tracked_ips());
+        let bypasses = self.ip_limiter.take_bypasses();
+        for class in BypassClass::ALL {
+            capacity::whitelist_bypass(class, bypasses[class.index()]);
+        }
+        capacity::record_runtime();
     }
 
     /// Every [`RTT_SAMPLE_INTERVAL`] of the server's clock, records one round-trip sample for

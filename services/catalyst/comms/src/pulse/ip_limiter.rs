@@ -2,6 +2,8 @@
 use std::{collections::HashMap, net::IpAddr};
 
 use super::hardening::IpWhitelist;
+use super::metrics::capacity::BypassClass;
+use super::metrics::tally::Tally;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IpLimiterOptions {
@@ -32,11 +34,23 @@ enum Class {
 pub struct IpLimiter {
     counts: HashMap<IpAddr, [usize; 2]>,
     reservations: HashMap<u32, (IpAddr, Class)>,
+    /// Whitelisted connections admitted past a cap since the last [`IpLimiter::take_bypasses`].
+    bypasses: Tally<2>,
 }
 
 impl IpLimiter {
     pub fn contains_peer(&self, peer: u32) -> bool {
         self.reservations.contains_key(&peer)
+    }
+
+    /// Source addresses holding at least one slot.
+    pub fn tracked_ips(&self) -> usize {
+        self.counts.len()
+    }
+
+    /// The bypasses counted since the last call, by [`BypassClass::index`].
+    pub fn take_bypasses(&mut self) -> [u64; 2] {
+        self.bypasses.take()
     }
     /// Acquire and bind together: the loop already has a transport ID and owns every rollback.
     /// Unidentified connections remain uncounted while enforcement is off, as in upstream.
@@ -50,11 +64,11 @@ impl IpLimiter {
         };
         let ip = ip.to_canonical();
         let count = self.counts.get(&ip).map_or(0, |counts| counts[0]);
-        if enforcing
-            && count >= options.max_concurrency
-            && !options.whitelist.contains(&ip.to_string())
-        {
-            return false;
+        if enforcing && count >= options.max_concurrency {
+            if !options.whitelist.contains(&ip.to_string()) {
+                return false;
+            }
+            self.bypasses.add(BypassClass::Player.index(), 1);
         }
         self.counts.entry(ip).or_default()[0] += 1;
         self.reservations.insert(peer, (ip, Class::Player));
@@ -71,12 +85,11 @@ impl IpLimiter {
         }
         let counts = self.counts.get_mut(&ip).expect("reservation has counts");
         let cap = options.scene_listener_max_concurrency;
-        if options.enabled
-            && cap > 0
-            && counts[1] >= cap
-            && !options.whitelist.contains(&ip.to_string())
-        {
-            return false;
+        if options.enabled && cap > 0 && counts[1] >= cap {
+            if !options.whitelist.contains(&ip.to_string()) {
+                return false;
+            }
+            self.bypasses.add(BypassClass::SceneListener.index(), 1);
         }
         counts[0] -= 1;
         counts[1] += 1;
@@ -106,6 +119,55 @@ mod tests {
             scene_listener_max_concurrency: 1,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn whitelisted_ips_at_the_cap_count_a_bypass() {
+        let mut limiter = IpLimiter::default();
+        let mut options = enabled();
+        options.whitelist = IpWhitelist::parse("192.0.2.1").unwrap();
+        // Under the caps nothing is bypassed.
+        assert!(limiter.acquire(1, "192.0.2.1", &options));
+        assert!(limiter.acquire(2, "192.0.2.1", &options));
+        assert!(limiter.reclassify_listener(1, &options));
+        assert_eq!(limiter.take_bypasses(), [0, 0]);
+
+        // Peer 1 is a listener, so one player slot is free; the next player fills the cap and the
+        // one after goes past it. The second listener goes past the listener cap.
+        assert!(limiter.acquire(3, "192.0.2.1", &options));
+        assert_eq!(limiter.take_bypasses(), [0, 0]);
+        assert!(limiter.acquire(4, "192.0.2.1", &options));
+        assert!(limiter.reclassify_listener(2, &options));
+        assert_eq!(limiter.take_bypasses(), [1, 1]);
+        assert_eq!(limiter.take_bypasses(), [0, 0]);
+
+        // An address that is not whitelisted is refused and counts nothing.
+        assert!(limiter.acquire(5, "192.0.2.9", &options));
+        assert!(limiter.acquire(6, "192.0.2.9", &options));
+        assert!(!limiter.acquire(7, "192.0.2.9", &options));
+        assert_eq!(limiter.take_bypasses(), [0, 0]);
+
+        // With enforcement off no cap applies, so nothing is a bypass.
+        options.enabled = false;
+        assert!(limiter.acquire(8, "192.0.2.1", &options));
+        assert_eq!(limiter.take_bypasses(), [0, 0]);
+    }
+
+    #[test]
+    fn tracked_ips_follow_reservations() {
+        let mut limiter = IpLimiter::default();
+        let options = enabled();
+        assert_eq!(limiter.tracked_ips(), 0);
+        assert!(limiter.acquire(1, "192.0.2.1", &options));
+        assert!(limiter.acquire(2, "192.0.2.1", &options));
+        assert!(limiter.acquire(3, "192.0.2.2", &options));
+        assert_eq!(limiter.tracked_ips(), 2);
+        limiter.release(1);
+        assert_eq!(limiter.tracked_ips(), 2);
+        limiter.release(2);
+        assert_eq!(limiter.tracked_ips(), 1);
+        limiter.release(3);
+        assert_eq!(limiter.tracked_ips(), 0);
     }
 
     #[test]

@@ -4,6 +4,9 @@ use crate::pulse::transport::host::{Event, Host, HostTraffic};
 use crate::pulse::transport::silence::RelaySilence;
 use crate::pulse::transport::webtransport::{WtHost, WtMetrics};
 
+use crate::pulse::metrics::labels::Transport;
+
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -44,6 +47,24 @@ impl Transports {
     /// The WebTransport host's cumulative drop counters, when one is configured.
     pub(crate) fn wt_metrics(&self) -> Option<&WtMetrics> {
         self.wt.as_ref().map(WtHost::counters)
+    }
+
+    /// The depth of the WebTransport queues: events from the transport thread the server has not
+    /// read, and commands for the thread it has not drained. `None` without a WebTransport host.
+    pub(crate) fn wt_queue_depths(&self) -> Option<(usize, usize)> {
+        let wt = self.wt.as_ref()?;
+        let inbound = self.wt_events.as_ref().map_or(0, UnboundedReceiver::len);
+        let outbound = wt.counters().outbound_depth.load(Ordering::Relaxed);
+        Some((inbound, usize::try_from(outbound).unwrap_or(0)))
+    }
+
+    /// Bytes of `transport`'s global data and control send budgets held by queued application
+    /// packets. `None` for WebTransport without a host.
+    pub(crate) fn application_budget_used(&self, transport: Transport) -> Option<(usize, usize)> {
+        match transport {
+            Transport::Enet => Some(self.enet.application_budget_used()),
+            Transport::WebTransport => self.wt.as_ref().map(WtHost::application_budget_used),
+        }
     }
 
     /// What the ENet host sent and failed to send since the last call.
