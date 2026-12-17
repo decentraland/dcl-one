@@ -172,6 +172,8 @@ pub(crate) struct PerformanceMeasurementPlugin;
 impl Plugin for PerformanceMeasurementPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<common::perf::SamplingPause>()
+            // written by Auto Graphics; without it the offer reads it as off
+            .init_resource::<common::perf::AutoGraphicsWorking>()
             .insert_resource(frame_inputs::FrameInputs::new())
             .insert_resource(populating_sample::PerformancePopulatingSample::new())
             .insert_resource(frame_time_breakdown::MainWorldFrameTimer::new())

@@ -160,7 +160,16 @@ not shown while a popup is open or on an unattended run. One offer per episode: 
 nothing is offered until a sample completes at 15 FPS or more, and after the player answers an
 offer (Report or Dismiss) the HUD shows none for 10 minutes.
 
-The Performance section shows the detector's episode latch and the last issue offered.
+A low frame rate waits for Auto Graphics: while it is still working (a descent under way, no
+reading yet, or the last reading kept a rung above the lowest; `working` in
+`/auto_graphics_state`), a slow sample is logged but not offered and the episode stays open, so
+the next slow sample after it finishes is offered. The 10th slow sample of an episode (150 s of
+sampled time, a new Auto Graphics run's full descent) is offered whatever Auto Graphics is doing.
+Freezes do not wait. A frame that completes a sample is read as a freeze before its sample is
+read as a low frame rate.
+
+The Performance section shows the detector's episode latch (or the slow samples held for Auto
+Graphics) and the last issue offered.
 **Simulate a freeze** (`/simulate_freeze`) feeds it a 2.5 s frame, whatever the latch; that issue
 is logged at info level, never as a `perf` warning.
 
