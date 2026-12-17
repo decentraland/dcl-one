@@ -225,11 +225,12 @@ drained. ENet is serviced inside the server loop and has no queue to measure, so
 These are not the C# message pipe: the C# `incoming_queue_depth` and `outgoing_queue_depth` measured
 that pipe between the transports and the simulation.
 
-`pulse_application_budget_used{transport,kind}` is the bytes of a transport's global send budget
-held by application-relay packets that are queued and not yet sent. `kind` is `data` for ordinary
-packets and `control` for the reserve that lets control messages through when the data budget is
-full. Each queued packet is charged its size plus 64 bytes, and WebTransport adds 4 for the stream
-frame header. The budgets are 8 MiB (data) and 2 MiB (control) per transport.
+`pulse_application_budget_used_bytes{transport,kind}` is the bytes of a transport's global send
+budget held by application-relay packets that are queued and not yet sent. `kind` is `data` for
+ordinary packets and `control` for the reserve that lets control messages through when the data
+budget is full. The value includes a per-packet overhead, so it is more than the queued payload:
+each queued packet is charged its size plus 64 bytes, and WebTransport adds 4 for the stream frame
+header. The budgets are 8 MiB (data) and 2 MiB (control) per transport.
 
 `pulse_ip_limiter_tracked_ips` is the number of source addresses holding at least one connection in
 the per-address limiter. `pulse_ip_limiter_whitelist_bypass_total{class}` counts connections that a

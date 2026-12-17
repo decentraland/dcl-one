@@ -245,7 +245,9 @@ fn queue(rendered: &str, direction: &str) -> u64 {
 fn budget(rendered: &str, transport: &str, kind: &str) -> u64 {
     gauge(
         rendered,
-        &format!("pulse_application_budget_used{{transport=\"{transport}\",kind=\"{kind}\"}}"),
+        &format!(
+            "pulse_application_budget_used_bytes{{transport=\"{transport}\",kind=\"{kind}\"}}"
+        ),
     )
 }
 

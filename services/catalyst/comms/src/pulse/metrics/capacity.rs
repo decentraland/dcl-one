@@ -11,7 +11,7 @@ use crate::pulse::geo::Continent;
 
 const PEER_RTT: &str = "pulse_peer_rtt_seconds";
 const QUEUE_DEPTH: &str = "pulse_transport_queue_depth";
-const BUDGET_USED: &str = "pulse_application_budget_used";
+const BUDGET_USED: &str = "pulse_application_budget_used_bytes";
 const TRACKED_IPS: &str = "pulse_ip_limiter_tracked_ips";
 const WHITELIST_BYPASS: &str = "pulse_ip_limiter_whitelist_bypass_total";
 const TICK_OVERRUNS: &str = "pulse_simulation_tick_overruns_total";
@@ -165,8 +165,9 @@ pub const FAMILIES: &[Descriptor] = &[
     Descriptor::gauge(
         BUDGET_USED,
         "Bytes of a transport's global send budget held by application packets queued and not \
-         yet sent, by transport and kind: `data` for ordinary packets, `control` for the reserve \
-         that lets control messages through when data is full.",
+         yet sent, each charged its size plus 64 bytes (and 4 more on WebTransport), by transport \
+         and kind: `data` for ordinary packets, `control` for the reserve that lets control \
+         messages through when data is full.",
         Some(Unit::Bytes),
         &["transport", "kind"],
     ),
@@ -405,7 +406,7 @@ mod tests {
         for transport in Transport::ALL {
             for kind in BudgetKind::ALL {
                 expected.push(format!(
-                    "pulse_application_budget_used{{transport=\"{}\",kind=\"{}\"}} 0",
+                    "pulse_application_budget_used_bytes{{transport=\"{}\",kind=\"{}\"}} 0",
                     transport.label(),
                     kind.label()
                 ));
