@@ -1071,7 +1071,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       reads: [
         { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
         { abi: erc20Abi, name: "allowance", answer: () => 0n },
-        ...rentableReads(OWNER),
+        ...rentableReads(rentalListing()),
       ],
       writes: [rentalsAbi],
     });
@@ -1192,7 +1192,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       reads: [
         { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
         { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA },
-        ...rentableReads(OWNER),
+        ...rentableReads(rentalListing({ contractAddress: NET.estate, tokenId: "4213" })),
       ],
       writes: [rentalsAbi],
     });
@@ -1213,7 +1213,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
   });
 
   it("shows a declined wallet request as an answer, with a way back", async () => {
-    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA }, ...rentableReads(OWNER)], writes: [rentalsAbi] });
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA }, ...rentableReads(rentalListing())], writes: [rentalsAbi] });
     wallet.reject.add("eth_sendTransaction");
     renderRent("web3", renting(), { wallet });
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
@@ -1225,15 +1225,52 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
   });
 
   it.each([
-    ["its owner didn't let the Rentals contract move it", renting(), { every: false }, "The owner hasn't let the Rentals contract move this LAND, so it can't be rented right now."],
+    ["its owner didn't let the Rentals contract move it", renting(), { every: false }, "The Rentals contract can't take this LAND from its owner, so it can't be rented right now."],
     ["it is an Estate with no parcels", estateResult({ parcels: [], rental: rentalListing({ contractAddress: NET.estate, tokenId: "4213" }) }), {}, "This Estate has no parcels, so there is no land to rent."],
   ])("offers no period and no payment when %s", async (_why, result, held, says) => {
-    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, ...rentableReads(OWNER, held)] });
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, ...rentableReads(result.rental!, held)] });
     renderRent("web3", result, { wallet });
     expect(await screen.findByText(says)).toBeInTheDocument();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Pay with MANA" })).toBeNull();
+  });
+
+  it("offers the LAND no more once a rental finds that its owner took the permission back", async () => {
+    let every = true;
+    const wallet = fakeWallet({
+      account: TENANT,
+      chainId: 1,
+      reads: [
+        { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
+        { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA },
+        ...rentableReads(rentalListing(), { every: () => every }),
+      ],
+      writes: [rentalsAbi],
+    });
+    renderRent("web3", renting(), { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    fireEvent.click(await enabledButton("Rent"));
+    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
+    every = false;
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(screen.queryByRole("radio")).toBeNull());
+    expect(screen.getByText(/The Rentals contract can't take this LAND from its owner/)).toBeInTheDocument();
+    expect(wallet.sent).toEqual([]);
+  });
+
+  it("opens again when the permission can't be read after the wallet changed, whatever the read before it said", async () => {
+    let down = false;
+    const every = () => {
+      if (down) throw new Error("the node is down");
+      return false;
+    };
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA }, ...rentableReads(rentalListing(), { every })] });
+    renderRent("web3", renting(), { wallet });
+    await screen.findByText(/The Rentals contract can't take this LAND/);
+    down = true;
+    await act(async () => wallet.emit("accountsChanged", ["0x00000000000000000000000000000000000000cc"]));
+    expect(await screen.findByRole("radio", { name: "7 days" })).toBeInTheDocument();
   });
 
   it("stays open when the permission can't be read: renting reads it again", async () => {

@@ -10,7 +10,7 @@ import { U256_MAX } from "@shop/model/decimal";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { LAND_NETWORKS } from "@shop/land/contracts";
-import { ensureAllowance, erc20Abi, erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
+import { ensureAllowance, erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import {
   canBeClaimed,
   canCreateANewRental,
@@ -254,7 +254,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     const wallet = fakeWallet({
       account: TENANT,
       chainId: 1,
-      reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(LESSOR)],
+      reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(listing())],
       writes: [rentalsAbi],
     });
     const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "executed", tenant: TENANT }) } } });
@@ -285,7 +285,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
 
   describe("of a LAND the Rentals contract may not be able to take", () => {
     const rent = (held: Parameters<typeof rentableReads>[1], allowance = 10n ** 30n, onStage: (stage: string, wallet: ReturnType<typeof fakeWallet>) => void = () => {}) => {
-      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowance }, ...rentableReads(LESSOR, held)], writes: [erc20Abi, rentalsAbi] });
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowance }, ...rentableReads(listing(), held)], writes: [erc20Abi, rentalsAbi] });
       const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "executed" }) } } });
       const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
       const done = acceptRentalListing({ review: reviewAttempt(), provider: wallet, account: TENANT, asset, rental: listing(), periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, reader: readerOf(wallet), client, poll, wait, onStage: (s) => onStage(s, wallet) });
@@ -300,7 +300,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       const { wallet, done } = rent(held, 0n);
       const failed = await done.catch((e: unknown) => e);
       expect(failed).toBeInstanceOf(RentalUnavailableError);
-      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "The owner hasn't let the Rentals contract move this LAND, so it can't be rented right now. Nothing was sent." });
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "The Rentals contract can't take this LAND from its owner, so it can't be rented right now. Nothing was sent." });
       expect(wallet.sent).toEqual([]);
     });
 
@@ -318,7 +318,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       const wallet = fakeWallet({
         account: TENANT,
         chainId: 1,
-        reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(LESSOR).filter((r) => r.name !== "isApprovedForAll"), { abi: erc721Abi, name: "isApprovedForAll", answer: () => every }],
+        reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(listing(), { every: () => every })],
         writes: [erc20Abi, rentalsAbi],
       });
       const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
@@ -350,7 +350,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     beforeEach(() => void readEstateAsShown.mockReset().mockResolvedValue({ fingerprint: FP, asShown: true }));
 
     const rent = (allowance: bigint, parcels?: typeof PARCELS) => {
-      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowance }, ...rentableReads(LESSOR)], writes: [erc20Abi, rentalsAbi] });
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowance }, ...rentableReads(listing({ contractAddress: MAINNET.estate, tokenId: "9" }))], writes: [erc20Abi, rentalsAbi] });
       const reader = readerOf(wallet);
       const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/r": { body: { ok: true, data: listing({ status: "executed" }) } } });
       const asset = { chainId: 1, contractAddress: MAINNET.estate, tokenId: "9", openRentalId: "r" };
@@ -424,7 +424,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
   });
 
   it("does not send from another account than the one that started", async () => {
-    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(LESSOR)], writes: [rentalsAbi] });
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(listing())], writes: [rentalsAbi] });
     wallet.emit("accountsChanged", ["0x00000000000000000000000000000000000000bb"]);
     await expect(
       acceptRentalListing({ review: reviewAttempt(),

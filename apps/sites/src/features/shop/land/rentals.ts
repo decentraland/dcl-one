@@ -307,6 +307,9 @@ export function listingTuple(rental: RentalListing) {
   };
 }
 
+/** What a LAND says that the Rentals contract can't take: its owner never let it, took it back, or isn't the lessor any more. */
+export const NOT_TAKEN = "The Rentals contract can't take this LAND from its owner, so it can't be rented right now.";
+
 /**
  * Whether the Rentals contract can take the listing's LAND: it holds it already, or the lessor still owns it and lets the
  * contract move it. Without that the rental reverts, after the tenant paid for a MANA approval.
@@ -348,7 +351,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
   await requireChain(provider, asset.chainId);
   const reader = input.reader ?? rpcReader(asset.chainId);
   const rentable = async (unsent: string): Promise<Hex> => {
-    if (!(await rentalsCanTake(reader, rental))) throw new RentalUnavailableError(`The owner hasn't let the Rentals contract move this LAND, so it can't be rented right now. ${unsent}`);
+    if (!(await rentalsCanTake(reader, rental))) throw new RentalUnavailableError(`${NOT_TAKEN} ${unsent}`);
     if (category.category !== "estate") return ZERO_FINGERPRINT;
     const parcels = input.parcels ?? [];
     if (parcels.length === 0) throw new RentalUnavailableError(`This Estate has no parcels, so there is no land to rent. ${unsent}`);

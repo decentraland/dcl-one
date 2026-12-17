@@ -2,6 +2,8 @@ import { decodeFunctionData, encodeFunctionResult, toFunctionSelector, type Abi,
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
+import type { RentalListing } from "@catalyst-api/market/RentalListing";
+import { landNetwork } from "@shop/land/contracts";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ShopSigner, TransportRequest } from "@shop/api/signer";
 
@@ -124,10 +126,24 @@ export function fakeWallet(opts: {
   return wallet;
 }
 
-/** The reads of a LAND its lessor owns and lets the Rentals contract move, or as `held` changes them. */
-export function rentableReads(lessor: string, held: { owner?: string; approved?: string; every?: boolean } = {}): { abi: Abi; name: string; answer: CallAnswer }[] {
-  const read = (name: string, value: unknown) => ({ abi: erc721Abi as Abi, name, answer: () => value });
-  return [read("ownerOf", held.owner ?? lessor), read("getApproved", held.approved ?? `0x${"0".repeat(40)}`), read("isApprovedForAll", held.every ?? true)];
+/** A LAND its lessor owns and lets the Rentals contract move, or as `held` changes it, read by its own contract and token alone. */
+export function rentableReads(
+  { contractAddress, tokenId, lessor }: Pick<RentalListing, "contractAddress" | "tokenId" | "lessor">,
+  held: { owner?: string; approved?: string; every?: boolean | (() => boolean) } = {},
+): { abi: Abi; name: string; answer: CallAnswer }[] {
+  const read = (name: string, asked: readonly unknown[], value: unknown) => ({
+    abi: erc721Abi as Abi,
+    name,
+    answer: (args: readonly unknown[], to: string) => {
+      if (to !== contractAddress.toLowerCase() || JSON.stringify(args.map(String)) !== JSON.stringify(asked.map((a) => String(a).toLowerCase()))) throw new Error(`${name}(${args.map(String).join()}) asked of ${to}`);
+      return typeof value === "function" ? (value as () => unknown)() : value;
+    },
+  });
+  return [
+    read("ownerOf", [tokenId], held.owner ?? lessor),
+    read("getApproved", [tokenId], held.approved ?? `0x${"0".repeat(40)}`),
+    read("isApprovedForAll", [lessor, landNetwork(1).rentals], held.every ?? true),
+  ];
 }
 
 type Answered = { status?: number; body: unknown };

@@ -33,7 +33,7 @@ import {
   rentalEndDate,
   type RentalListing,
 } from "@shop/land/rentalTerms";
-import { acceptRentalListing, rentalsCanTake, type RentalTxStage } from "./rentals";
+import { acceptRentalListing, NOT_TAKEN, RentalUnavailableError, rentalsCanTake, type RentalTxStage } from "./rentals";
 import { fetchTiles, type TilesResult } from "./tiles";
 import { txOutcome, type TxOutcome } from "./txText";
 import { useLandWallet } from "./useLandWallet";
@@ -214,11 +214,13 @@ export default function RentPage(props: RentPageProps) {
 
   const open = isRentalOpen(rental);
   const partOfEstate = d.kind === "parcel" && !!d.estate;
+  // A failed read keeps the answer before it, which may be of another listing.
+  const notTaken = taken.status !== "error" && taken.data === false;
   const unavailable =
     d.kind === "estate" && d.parcels.length === 0
       ? "This Estate has no parcels, so there is no land to rent."
-      : taken.data === false
-        ? "The owner hasn't let the Rentals contract move this LAND, so it can't be rented right now."
+      : notTaken
+        ? NOT_TAKEN
         : null;
   const isOwner = !!wallet.account && isOwnedBy({ chainId, contractAddress, tokenId, owner: result.nft.owner }, wallet.account, rental);
   const offer = rental ? rentalOffer(rental, periodIndex, wallet.session, now) : null;
@@ -402,6 +404,11 @@ export default function RentPage(props: RentPageProps) {
                           });
                           setPhase({ kind: "done", rental: out.rental, txHash: out.txHash });
                         } catch (e) {
+                          // What the page shows no longer holds: it is read again, so it doesn't offer the same rental.
+                          if (e instanceof RentalUnavailableError) {
+                            taken.reload();
+                            asset.reload();
+                          }
                           const outcome = txOutcome(e);
                           setPhase({ kind: "outcome", outcome, txHash: hash });
                         }
