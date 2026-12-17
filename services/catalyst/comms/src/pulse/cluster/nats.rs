@@ -676,22 +676,24 @@ fn private_reply(subject: &str) -> bool {
         })
 }
 
-/// The encoded answer to one lookup request. A request answered with nothing counts its reason
-/// and returns `None`.
-fn resolve_lookup(
+/// The inbox to answer one lookup request in and the encoded answer. A request answered with
+/// nothing counts its reason and returns `None`.
+fn resolve_lookup<R: AsRef<str>>(
     shared: &Shared,
     subject: &str,
-    reply: Option<&str>,
+    reply: Option<R>,
     request_payload: &[u8],
     selection_view: &mut Option<(
         tokio::time::Instant,
         crate::protocol::bus::selection_view::SelectionView,
     )>,
-) -> Option<Vec<u8>> {
-    match admit_lookup(shared, reply)
-        .and_then(|()| answer_lookup(shared, subject, request_payload, selection_view))
-    {
-        Ok(payload) => Some(payload),
+) -> Option<(R, Vec<u8>)> {
+    let answered = admit_lookup(shared, reply).and_then(|reply| {
+        answer_lookup(shared, subject, request_payload, selection_view)
+            .map(|payload| (reply, payload))
+    });
+    match answered {
+        Ok(answered) => Some(answered),
         Err(refusal) => {
             crate::pulse::metrics::capacity::lookup_refused(refusal);
             None
@@ -699,9 +701,9 @@ fn resolve_lookup(
     }
 }
 
-/// Whether a lookup request may be answered at all: the generation still stands and the request
-/// names a private inbox to answer in.
-fn admit_lookup(shared: &Shared, reply: Option<&str>) -> Result<(), LookupRefusal> {
+/// The private inbox a lookup request may be answered in, if it may be answered at all: the
+/// generation still stands and the request names one.
+fn admit_lookup<R: AsRef<str>>(shared: &Shared, reply: Option<R>) -> Result<R, LookupRefusal> {
     if shared
         .generation
         .as_ref()
@@ -710,7 +712,7 @@ fn admit_lookup(shared: &Shared, reply: Option<&str>) -> Result<(), LookupRefusa
         return Err(LookupRefusal::GenerationLost);
     }
     match reply {
-        Some(subject) if private_reply(subject) => Ok(()),
+        Some(subject) if private_reply(subject.as_ref()) => Ok(subject),
         _ => Err(LookupRefusal::ReplySubject),
     }
 }
@@ -808,16 +810,13 @@ async fn serve_lookups(shared: &Shared, client: &async_nats::Client) {
         crate::protocol::bus::selection_view::SelectionView,
     )> = None;
     while let Some(request) = requests.next().await {
-        let Some(payload) = resolve_lookup(
+        let Some((reply, payload)) = resolve_lookup(
             shared,
             request.subject.as_str(),
-            request.reply.as_ref().map(|reply| reply.as_str()),
+            request.reply,
             &request.payload,
             &mut selection_view,
         ) else {
-            continue;
-        };
-        let Some(reply) = request.reply else {
             continue;
         };
         if !matches!(
@@ -1063,9 +1062,10 @@ mod tests {
             crate::pulse::metrics::register_all_series();
             let shared = feed_shared(1);
             let mut view = None;
-            let mut resolve = |shared: &Shared, subject: &str, reply: Option<&str>, body: &[u8]| {
-                resolve_lookup(shared, subject, reply, body, &mut view)
-            };
+            let mut resolve =
+                |shared: &Shared, subject: &str, reply: Option<&'static str>, body: &[u8]| {
+                    resolve_lookup(shared, subject, reply, body, &mut view)
+                };
             // No private inbox to answer in: twice, once with none and once a public subject.
             assert!(resolve(&shared, &lookup.subject(), None, &lookup.encode()).is_none());
             assert!(
@@ -1077,19 +1077,79 @@ mod tests {
             // A well-formed lookup for a wallet that has no record.
             assert!(resolve(&shared, &lookup.subject(), inbox, &lookup.encode()).is_none());
 
-            // A revoked generation answers nothing, whatever the request.
+            // An answered lookup is answered in the inbox the request named. A reply over the size
+            // limit is refused where it is built, so the same lookup is then not found.
+            let assignment = |cluster_id: String| CurrentAssignment {
+                wallet: lookup.wallet.clone(),
+                session: lookup.session.clone(),
+                cluster_id,
+                realm: "realm".into(),
+                owner_epoch: 1,
+                selected_origin: 2,
+                owner_peer: 0,
+                registration: None,
+            };
+            // A selected assignment is live while a control position backs it.
+            {
+                let mut control = shared.control.lock().unwrap();
+                control.enable("audience").unwrap();
+                assert!(
+                    control.ingest(crate::protocol::bus::control_position::ControlPosition {
+                        audience: "audience".into(),
+                        wallet: lookup.wallet.clone(),
+                        session: lookup.session.clone(),
+                        epoch: 1,
+                        sequence: 1,
+                        realm: "realm".into(),
+                        position: Some([0.0; 3]),
+                    })
+                );
+            }
+            shared
+                .current
+                .replace(1, Duration::from_secs(60), vec![assignment("room".into())]);
+            let answered = resolve(&shared, &lookup.subject(), inbox, &lookup.encode());
+            assert_eq!(answered.map(|(reply, _)| reply), inbox);
+            shared.current.replace(
+                2,
+                Duration::from_secs(60),
+                vec![assignment("r".repeat(MAX_REPLY_BYTES))],
+            );
+            assert!(resolve(&shared, &lookup.subject(), inbox, &lookup.encode()).is_none());
+
+            // Selection requests name a generation: this state serves none.
+            let binding = crate::interfaces::PulseGenerationBinding {
+                audience: "audience".into(),
+                epoch: 1,
+                source_incarnation: uuid::Uuid::new_v4().to_string(),
+            };
+            let view_request = crate::protocol::bus::selection_view::ViewRequest {
+                generation: binding.clone(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                view_id: None,
+                offset: 0,
+            };
+            let view_body = view_request.encode().expect("valid view request");
+            assert!(resolve(&shared, &view_request.subject(), inbox, &view_body).is_none());
+            let fenced = crate::protocol::bus::selection_view::FencedLookup {
+                generation: binding.clone(),
+                wallet: lookup.wallet.clone(),
+                session: lookup.session.clone(),
+            };
+            let fenced_body = fenced.encode().expect("valid fenced lookup");
+            assert!(resolve(&shared, &fenced.subject(), inbox, &fenced_body).is_none());
+
+            // A generation of its own, with no assignment pass to page through yet; then revoked,
+            // when it answers nothing, whatever the request.
             let lost = tokio_util::sync::CancellationToken::new();
-            let mut revoked = Arc::into_inner(feed_shared(1)).expect("fresh shared state");
-            revoked.generation = Some(Arc::new(Generation {
-                binding: crate::interfaces::PulseGenerationBinding {
-                    audience: "audience".into(),
-                    epoch: 1,
-                    source_incarnation: uuid::Uuid::new_v4().to_string(),
-                },
+            let mut serving = Arc::into_inner(feed_shared(1)).expect("fresh shared state");
+            serving.generation = Some(Arc::new(Generation {
+                binding,
                 lost: lost.clone(),
             }));
+            assert!(resolve(&serving, &view_request.subject(), inbox, &view_body).is_none());
             lost.cancel();
-            assert!(resolve(&revoked, &lookup.subject(), inbox, &lookup.encode()).is_none());
+            assert!(resolve(&serving, &lookup.subject(), inbox, &lookup.encode()).is_none());
         });
 
         let count = |reason: LookupRefusal| {
@@ -1104,9 +1164,13 @@ mod tests {
         let expected = |reason: LookupRefusal| match reason {
             LookupRefusal::ReplySubject => Some(2.0),
             LookupRefusal::DecodeFailed => Some(2.0),
-            LookupRefusal::NotFound => Some(1.0),
+            LookupRefusal::NotFound => Some(2.0),
             LookupRefusal::GenerationLost => Some(1.0),
-            _ => Some(0.0),
+            LookupRefusal::ViewMismatch => Some(1.0),
+            LookupRefusal::NoViewPage => Some(1.0),
+            LookupRefusal::FencedGeneration => Some(1.0),
+            // Every reply is bounded where it is built, so no request reaches this check.
+            LookupRefusal::ReplyTooLarge => Some(0.0),
         };
         for reason in LookupRefusal::ALL {
             assert_eq!(count(reason), expected(reason), "{reason:?}: {rendered}");
