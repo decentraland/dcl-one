@@ -306,7 +306,11 @@ pub(super) fn build_routes(
                             config.social.max_concurrent_presentations,
                             Config::non_empty(&config.social.cast_presenter_public_url),
                         ),
-                        &config.social.drive_video_allowed_file_ids,
+                        config
+                            .social
+                            .drive_video_allowed_file_ids
+                            .as_deref()
+                            .unwrap_or_default(),
                         config.social.drive_video_cors_origin.as_deref(),
                     )
                 } else {

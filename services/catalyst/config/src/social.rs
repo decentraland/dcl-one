@@ -518,14 +518,10 @@ pub struct SocialConfig {
     #[arg(long, env = "CAST_BOT_BIN")]
     pub cast_bot_bin: Option<std::path::PathBuf>,
 
-    /// Comma-separated public Google Drive file IDs accessible outside active Cast playback.
-    #[arg(
-        long,
-        env = "DRIVE_VIDEO_ALLOWED_FILE_IDS",
-        default_value = "",
-        hide_env_values = true
-    )]
-    pub drive_video_allowed_file_ids: String,
+    /// Comma-separated public Drive IDs accessible outside active Cast playback
+    /// (or DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE).
+    #[arg(long, env = "DRIVE_VIDEO_ALLOWED_FILE_IDS", hide_env_values = true)]
+    pub drive_video_allowed_file_ids: Option<String>,
 
     /// Browser origin for Drive playback. Unset uses the presenter's credential-free wildcard.
     #[arg(long, env = "DRIVE_VIDEO_CORS_ORIGIN", value_parser = drive_video_origin)]
