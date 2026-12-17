@@ -30,6 +30,11 @@ on:
         description: Most avatars in one renderer run, each compared with every number of workers, comma-separated
         type: string
         default: '8,1'
+      jobs_per_process:
+        description: Consecutive jobs per Bevy process when the batch size is 1
+        type: choice
+        options: ['1', '8']
+        default: '8'
       arch:
         description: Processor of the runner; arm64 draws with the image's renderer, built by Nix
         type: choice
@@ -44,7 +49,7 @@ permissions:
 # One run for each pull request and label: the workflow starts for every label a pull request gets,
 # and a run started for another label must not cancel a benchmark that takes hours.
 concurrency:
-  group: profile-images-benchmark-${{ github.ref }}-${{ github.event.label.name || 'manual' }}-${{ inputs.arch || 'amd64' }}
+  group: profile-images-benchmark-${{ github.ref }}-${{ github.event.label.name || 'manual' }}-${{ inputs.arch || 'amd64' }}-${{ inputs.jobs_per_process || '8' }}
   cancel-in-progress: true
 jobs:
   benchmark:
@@ -205,10 +210,12 @@ jobs:
           PROFILE_IMAGES_BENCH_BATCHES: ${{ inputs.batches || (env.ARM_LABEL == 'true' && '1') || '8,1' }}
           # Under a software renderer a batched run needs longer than its default limit (225 s for eight).
           PROFILE_IMAGES_RENDER_TIMEOUT_SECONDS: '900'
+          PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS: ${{ inputs.jobs_per_process || '8' }}
           CPUS: ${{ inputs.cpus || (env.ARM_LABEL == 'true' && '1,2,4') || '' }}
         run: |
           set -o pipefail
           export PROFILE_IMAGES_BENCH_REPORT="$GITHUB_STEP_SUMMARY"
+          echo "Jobs per Bevy process at batch size 1: $PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS" >> "$PROFILE_IMAGES_BENCH_REPORT"
           # shellcheck disable=SC2016 # the inner bash expands them, in the CI shell
           shell() { if [ "$ARCH" = arm64 ]; then nix develop ../..#ci --command bash -c \
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' bash "$@"; else "$@"; fi; }

@@ -104,7 +104,8 @@ are external. Explorer images: pipeline.
   so an Explorer source change recompiles only the Explorer's own crates. While it compiles the renderer,
   a `catalyst` that no APIs entry holds compiles in a second job, on a runner of its own, and reaches the
   image as an artifact of the run. Pull requests build it when its packaging changes. It sets
-  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
+  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`,
+  `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
   the worker must see the tree `serve` reads, and needs a writable `/tmp`. Where one volume holds `/data`, mount
   `serve`'s blob volume there. Where `/data` is a per-pod volume, as in the Kubernetes deployment, mount the shared
@@ -114,8 +115,8 @@ are external. Explorer images: pipeline.
   on another reads. Its entrypoint is `tini`, which runs
   `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
   otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
-  image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
-  `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
+  image's, and Mesa's shader cache defaults to a folder under the home directory, so the worker gives Bevy
+  its engine cache directory as `HOME` and the image sets `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
@@ -153,6 +154,13 @@ are external. Explorer images: pipeline.
   node in that list, without them it would ask itself and draw nothing).
   On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
   a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
+  With that batch size the image reuses one Bevy process across up to eight consecutive jobs.
+  It starts on demand and ends when the queue drains, a render fails, the worker stops or the
+  limit is reached. Each job has its own deadline. The worker still records
+  `profile_images_render_run_seconds` for every run, including startup when it occurs.
+  To disable reuse or run an older renderer, set `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=1`
+  (the binary default, also used for zero). Godot and batch sizes above one always start
+  a process per run.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
   allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
   leases, the renderer's time limit plus a minute.

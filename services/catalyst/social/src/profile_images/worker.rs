@@ -3,7 +3,8 @@
 //!
 //! One loop claims jobs and runs the renderer, one run at a time: a run
 //! starts when a job is due and none is in progress, and ends when its
-//! avatars are drawn, so an idle worker runs no renderer. A run takes a
+//! avatars are drawn. A warm Bevy process can serve consecutive runs and
+//! is dropped before the worker waits for work. A run takes a
 //! reader's job first and alone, then a job that retries alone, then up to
 //! `PROFILE_IMAGES_RENDER_BATCH` of the others, so a reader waits for the run
 //! in progress at most, never behind the backlog.
@@ -340,6 +341,9 @@ impl Worker {
             {
                 tracing::warn!(error = %e, "claiming profile image jobs failed");
             }
+            if runs.is_empty() {
+                self.renderer.idle();
+            }
             self.report(runs.len(), &mut reported).await;
             let wait = paused.map_or(self.settings.poll, |until| {
                 until
@@ -361,7 +365,10 @@ impl Worker {
                             );
                         }
                         Ok(_) => {}
-                        Err(e) => tracing::error!(error = %e, "a profile image run panicked"),
+                        Err(e) => {
+                            self.renderer.idle();
+                            tracing::error!(error = %e, "a profile image run panicked");
+                        }
                     }
                 }
                 message = next_message(&mut listener) => {
@@ -381,6 +388,9 @@ impl Worker {
             // Ends the run and, with it, its renderer: after this nothing of
             // this worker touches the jobs.
             runs.shutdown().await;
+        }
+        self.renderer.idle();
+        if finished.is_err() {
             let jobs = self.give_back_held().await;
             tracing::warn!(
                 jobs,
@@ -509,6 +519,7 @@ impl Worker {
             Ok(seen) => seen,
             Err(e) => {
                 // The database, not an avatar: nothing is counted.
+                self.renderer.idle();
                 let error = format!("reading the deployments failed: {e}");
                 self.give_back(&ids, claim, false, FAULT_DELAY, &error)
                     .await;
@@ -600,6 +611,7 @@ impl Worker {
             }
         }
         if entries.is_empty() {
+            self.renderer.idle();
             return None;
         }
 

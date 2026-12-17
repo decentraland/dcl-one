@@ -118,6 +118,8 @@ pub struct RawSettings {
     /// Under software Vulkan 1 draws a backlog faster (the worker's decision
     /// record has the figures).
     pub render_batch: u64,
+    /// Reuse Bevy for at most this many single-avatar jobs in a row (default 1).
+    pub render_jobs_per_process: u64,
     /// `PROFILE_IMAGES_RENDER_WORKDIR` (empty: `<cache dir>/.render-tmp`).
     pub render_workdir: String,
     /// This node's public content URL (`content.settings.content_public_url`):
@@ -266,6 +268,7 @@ impl RenderSettings {
                     0 => DEFAULT_RENDER_BATCH,
                     n => crate::casts::to_usize(n),
                 },
+                jobs_per_process: raw.render_jobs_per_process.max(1),
                 workdir_root: non_empty(&raw.render_workdir)
                     .unwrap_or_else(|| format!("{cache_dir}/.render-tmp")),
             })

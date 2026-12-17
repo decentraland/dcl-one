@@ -362,6 +362,24 @@ docker run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileg
   --entrypoint /usr/local/bin/dcl_deno_ipc <image> --sandbox-self-test --require
 ```
 
+## Reusing the profile picture renderer
+
+`avatar_render --avatars <payload.json>` draws a payload and exits. For consecutive
+jobs on one content server use `avatar_render --serve`. Send one line per job on stdin
+and wait for the matching line on stdout before sending another.
+
+```json
+{"id":"job-1","path":"/tmp/run-1/avatars.json"}
+```
+
+The ID contains ASCII letters, digits and hyphens. Each line, including its newline,
+must fit in 8192 bytes. Use absolute paths for the payload and output files. Keep
+`baseUrl` the same for the session. A successful job writes `@avatar_render job-1 0`
+on its own line after all files have been written. Ignore log lines. A failure exits
+with the same code as a single run. Closing stdin between jobs exits successfully.
+The [worker image](../../infra/containers/README.md) limits reuse and stops the process
+when the backlog drains.
+
 ## Profile picture parity
 
 `profile-image-parity.py` compares the pictures `avatar_render` writes with the ones production's profile

@@ -62,6 +62,16 @@ event bus and no separate service for social events.
   `profile_images_jobs_oldest_due_seconds`). A run takes a reader's job first and alone,
   then a job that retries alone, then a batch of the others: no capacity is held back for
   readers, so a reader waits for the run in progress at most.
+- **Reuse Bevy only while one worker has consecutive single-avatar jobs.** Starting the
+  device and compiling the same pipelines for each job costs time. The worker image sets
+  `PROFILE_IMAGES_RENDER_BATCH=1` and `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8`. The latter
+  bounds the number of jobs that can retain engine state in one process. It does not bound
+  the memory a single avatar can use. Each job still gets a separate claim, directory,
+  deadline, render-duration observation and retry decision. Bevy resolves wearable pointers
+  again and drops the previous avatar and cameras. The worker discards the process on a
+  failed run, a missing or mismatched reply, timeout, shutdown or an empty queue. The first
+  request after idle still pays the startup cost. Existing binaries and larger batches use
+  the one-shot interface with the default setting of one job per process.
 - **Nothing is drawn twice.** The worker closes a job without a render when the profile was
   replaced and nobody waits for it, when its pictures are stored already, when it carries
   its own snapshot files, when it has no avatar, and when another entity was drawn with the

@@ -282,6 +282,11 @@ def main():
         *names, cached = listing.stdout.split() or ['']
         worker_tmp = (f"{', '.join(names) or 'nothing'}; Mesa's cache folder holds {cached} files"
                       if listing.returncode == 0 else f'not readable ({listing.stderr.strip()[:200]})')
+        def renderer_stopped():
+            running = docker('top', worker, '-eo', 'pid,comm').stdout.splitlines()
+            return not any(row.split()[-1] in ('avatar_render', 'dcl_deno_ipc') for row in running if row.strip())
+
+        wait_until(renderer_stopped, 'the idle worker to release its renderer and sidecar', timeout=30)
         zombies, first = worker_processes()
         assert first == 'tini', f'Process 1 of the worker container is {first}, not the image\'s init'
         assert not zombies, f'{zombies} zombie processes in the worker container (process 1 is {first})'
