@@ -21,11 +21,12 @@ type PanelTabsBarProps = {
   /**
    * By default: `underline`, `compact` (the transparent underline bar), `pill` (rounded filter tabs), `pillIcon`
    * (a row of the design system's pill-icon-text, space/8 apart) or `plain` (the row of `plain` tabs: no bar, rule or
-   * inline padding, the tabs space/8 apart, space/4 on a phone). `section`, `shop` and `subtab` exist for
+   * inline padding, the tabs space/8 apart, space/4 on a phone) or `ruled` (Figma's tabs-container-horizontal: the row
+   * of `plain` tabs on a 1px rule, 46px high, the tabs space/48 apart). `section`, `shop` and `subtab` exist for
    * `appearance="hud"` only: the default appearance draws them as `underline`. The `hud` appearance has no `compact`,
-   * `pillIcon` or `plain`, and draws them as `pill`, as it does without a variant.
+   * `pillIcon`, `plain` or `ruled`, and draws them as `pill`, as it does without a variant.
    */
-  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon' | 'plain' | 'section' | 'shop' | 'subtab'
+  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon' | 'plain' | 'ruled' | 'section' | 'shop' | 'subtab'
   /** For `appearance="hud"`: equal-width tabs across the strip, with centred labels. Ignored otherwise. */
   fill?: boolean
   label: string
@@ -102,13 +103,21 @@ function PanelTabsBar({
     appearance === 'hud'
       ? [
           styles[
-            HUD_VARIANT[!variant || variant === 'compact' || variant === 'pillIcon' || variant === 'plain' ? 'pill' : variant]
+            HUD_VARIANT[
+              !variant || variant === 'compact' || variant === 'pillIcon' || variant === 'plain' || variant === 'ruled'
+                ? 'pill'
+                : variant
+            ]
           ],
           fill && styles.hudFill
         ]
       : [
           styles[
-            variant === 'compact' || variant === 'pill' || variant === 'pillIcon' || variant === 'plain'
+            variant === 'compact' ||
+            variant === 'pill' ||
+            variant === 'pillIcon' ||
+            variant === 'plain' ||
+            variant === 'ruled'
               ? variant
               : 'underline'
           ]

@@ -281,7 +281,11 @@ function stay(event: MouseEvent) {
   if ((event.target as Element).closest('a')) event.preventDefault()
 }
 
-function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'plain' | 'pill' }) {
+function TabsVariantDemo({
+  variant
+}: {
+  variant: 'underline' | 'compact' | 'plain' | 'ruled' | 'pill'
+}) {
   const [selected, setSelected] = useState('wearables')
   return (
     <TabsBar label={`${variant} tabs`} variant={variant}>
@@ -289,7 +293,8 @@ function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'plai
         <Tabs
           key={id}
           label={id[0]!.toUpperCase() + id.slice(1)}
-          variant={variant}
+          variant={variant === 'ruled' ? 'plain' : variant}
+          device={variant === 'ruled' ? 'desktop' : undefined}
           selected={selected === id}
           onClick={() => setSelected(id)}
         />
@@ -609,11 +614,11 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'Underline, compact, plain and pill',
-        note: 'Click or use the arrow keys to select a tab.',
+        title: 'Underline, compact, plain, ruled and pill',
+        note: 'Click or use the arrow keys to select a tab. Ruled is the row of plain tabs on a rule, 48px apart.',
         render: () => (
           <div className={layout.stack}>
-            {(['underline', 'compact', 'plain', 'pill'] as const).map((variant) => (
+            {(['underline', 'compact', 'plain', 'ruled', 'pill'] as const).map((variant) => (
               <TabsVariantDemo key={variant} variant={variant} />
             ))}
           </div>
