@@ -2131,13 +2131,16 @@ fn pending_auth_budget_is_shared_by_enet_and_webtransport() {
             .connect_pending(i, ip.clone(), 0, Transport::Enet)
             .unwrap();
         server
-            .connect_pending(wt_base + i, ip, 0, Transport::Enet)
+            .connect_pending(wt_base + i, ip, 0, Transport::WebTransport)
             .unwrap();
     }
 
-    for peer in [half, wt_base + half] {
+    for (peer, transport) in [
+        (half, Transport::Enet),
+        (wt_base + half, Transport::WebTransport),
+    ] {
         assert_eq!(
-            server.connect_pending(peer, "198.51.100.1".into(), 0, Transport::Enet),
+            server.connect_pending(peer, "198.51.100.1".into(), 0, transport),
             Err(DisconnectReason::PreAuthBudgetExhausted)
         );
     }
@@ -2158,12 +2161,22 @@ fn pending_auth_source_budget_is_shared_with_mapped_ipv4_addresses() {
             .connect_pending(i, "192.0.2.1".into(), 0, Transport::Enet)
             .unwrap();
         server
-            .connect_pending(wt_base + i, "::ffff:192.0.2.1".into(), 0, Transport::Enet)
+            .connect_pending(
+                wt_base + i,
+                "::ffff:192.0.2.1".into(),
+                0,
+                Transport::WebTransport,
+            )
             .unwrap();
     }
 
     assert_eq!(
-        server.connect_pending(wt_base + half, "192.0.2.1".into(), 0, Transport::Enet),
+        server.connect_pending(
+            wt_base + half,
+            "192.0.2.1".into(),
+            0,
+            Transport::WebTransport
+        ),
         Err(DisconnectReason::PreAuthIpLimitExhausted)
     );
     server.remove_peer_state(0);
@@ -2172,7 +2185,7 @@ fn pending_auth_source_budget_is_shared_with_mapped_ipv4_addresses() {
             wt_base + half,
             "::ffff:192.0.2.1".into(),
             0,
-            Transport::Enet,
+            Transport::WebTransport,
         )
         .unwrap();
 }
@@ -2181,17 +2194,24 @@ fn pending_auth_source_budget_is_shared_with_mapped_ipv4_addresses() {
 async fn shared_connection_capacity_is_held_until_transport_disconnect() {
     let mut server = PulseServer::new();
     let wt_base = ENET_CAPACITY_U32;
+    let transport = |peer: u32| {
+        if peer < wt_base {
+            Transport::Enet
+        } else {
+            Transport::WebTransport
+        }
+    };
     for peer in (0..wt_base - 1).chain([wt_base]) {
         // Embedded transports can report no IP. The connection still holds a slot.
         server
-            .connect_pending(peer, String::new(), 0, Transport::Enet)
+            .connect_pending(peer, String::new(), 0, transport(peer))
             .unwrap();
         server.remove_peer_state(peer);
     }
 
     let extra = wt_base + 1;
     assert_eq!(
-        server.connect_pending(extra, String::new(), 0, Transport::Enet),
+        server.connect_pending(extra, String::new(), 0, transport(extra)),
         Err(DisconnectReason::ServerFull)
     );
 
@@ -2206,7 +2226,7 @@ async fn shared_connection_capacity_is_held_until_transport_disconnect() {
     server.on_disconnect(&mut transports, 0).await.unwrap();
     server.on_disconnect(&mut transports, 0).await.unwrap();
     server
-        .connect_pending(extra, String::new(), 0, Transport::Enet)
+        .connect_pending(extra, String::new(), 0, transport(extra))
         .unwrap();
     assert_eq!(
         server.connect_pending(wt_base - 1, String::new(), 0, Transport::Enet),

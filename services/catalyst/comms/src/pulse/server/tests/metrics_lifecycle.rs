@@ -191,6 +191,35 @@ fn open_and_closed_connections_are_counted_per_transport() {
     });
 }
 
+#[tokio::test]
+async fn a_close_counts_under_the_transport_the_connection_opened_on() {
+    let (handle, _guard) = recorder();
+    // An ENet-only transport owns no WebTransport slot, so it would name every peer `enet`.
+    let transports = &mut enet_transports(4).await;
+    let mut server = PulseServer::new();
+    server
+        .connect_pending(1, IP.into(), 0, Transport::WebTransport)
+        .unwrap();
+    server.on_disconnect(transports, 1).await.unwrap();
+    server.flush_metrics(transports);
+
+    let rendered = handle.render();
+    for (series, want) in [
+        (
+            "pulse_connections_opened_total{transport=\"webtransport\"}",
+            1,
+        ),
+        (
+            "pulse_connections_closed_total{transport=\"webtransport\"}",
+            1,
+        ),
+        ("pulse_connections_closed_total{transport=\"enet\"}", 0),
+        ("pulse_connections{transport=\"webtransport\"}", 0),
+    ] {
+        assert_eq!(reading(&rendered, series), want, "{series}");
+    }
+}
+
 /// The value of one rendered series, `series` being the name with its label set.
 pub(super) fn reading(rendered: &str, series: &str) -> u64 {
     let prefix = format!("{series} ");

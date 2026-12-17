@@ -2308,13 +2308,15 @@ impl PulseServer {
         transports: &mut Transports,
         peer: u32,
     ) -> anyhow::Result<()> {
-        self.release_connection(peer, Transport::of(transports, peer));
+        self.release_connection(peer);
         self.pre_auth.release_on_disconnect(peer);
         self.corrupted_limiter.release(peer);
         self.cleanup_peer(transports, peer).await
     }
 
-    fn release_connection(&mut self, peer: u32, transport: Transport) {
+    /// Forgets `peer`'s connection, counting its close under the transport it was opened on.
+    fn release_connection(&mut self, peer: u32) {
+        let transport = self.peer_transport(peer);
         self.disconnects_counted.remove(&peer);
         self.connection_transports.remove(&peer);
         if self.admitted_connections.remove(&peer) {
