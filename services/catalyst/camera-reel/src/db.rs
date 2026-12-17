@@ -136,6 +136,21 @@ fn hashes_of(image_hash: &str, thumbnail_hash: &str) -> Vec<String> {
     hashes
 }
 
+/// A delete and a concurrent upload can name the same bytes through different
+/// rows. Serialize the verdict for each hash across replicas, even when there
+/// is no withheld row to lock. The following statement reads a fresh snapshot.
+async fn lock_verdict(conn: &mut sqlx::PgConnection, hashes: &[String]) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(k) FROM (SELECT DISTINCT \
+         hashtextextended('camera verdict ' || hash, 0) AS k \
+         FROM unnest($1::text[]) AS h(hash) ORDER BY k) AS keys",
+    )
+    .bind(hashes)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Inside the write's transaction, after the row is rejected or gone:
 /// records `hashes` as withheld. A rejection withholds whatever else names
 /// them; a deletion skips those a non-rejected row, a content file or a
@@ -148,6 +163,7 @@ async fn withhold(
     reason: &str,
     now: NaiveDateTime,
 ) -> Result<Vec<String>, sqlx::Error> {
+    lock_verdict(tx, hashes).await?;
     sqlx::query_scalar::<_, String>(
         "INSERT INTO camera_reel.withheld_blobs (hash, image_id, reason, withheld_at) \
          SELECT h.hash, $2, $3, $4 FROM unnest($1::text[]) AS h(hash) \
@@ -175,6 +191,7 @@ async fn release(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     hashes: &[String],
 ) -> Result<Vec<String>, sqlx::Error> {
+    lock_verdict(tx, hashes).await?;
     sqlx::query_scalar::<_, String>(
         "DELETE FROM camera_reel.withheld_blobs WHERE hash = ANY($1) RETURNING hash",
     )
@@ -555,44 +572,48 @@ impl Database {
         Ok(count.map(count_u64))
     }
 
-    /// A new upload may reuse bytes whose last photo was deleted. Only lift
-    /// deletion withholding after both blobs exist; a rejection remains durable.
-    /// Lock this live row so its own concurrent deletion/review cannot invalidate
-    /// the references checked by this transaction.
-    pub(crate) async fn release_deleted_upload(
+    /// Called after both blobs have been stored, while the insert and store
+    /// lock still belong to this transaction. A delete or review of this
+    /// upload cannot see it until publication commits. A different photo's
+    /// rejection of the same bytes must continue to withhold them.
+    pub(crate) async fn finish_upload_on(
         &self,
-        id: Uuid,
+        conn: &mut sqlx::PgConnection,
+        image: &NewImage,
     ) -> Result<BlobVerdict, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT image_hash, thumbnail_hash FROM camera_reel.images \
-             WHERE id=$1 AND review_status <> 'rejected' FOR UPDATE",
+        // Upload still holds the store's shared GC lock. Bound each final
+        // statement on the server even if the client disconnects.
+        sqlx::query(
+            "SELECT set_config('statement_timeout','3s',true) \
+             WHERE current_setting('statement_timeout')::interval = interval '0' \
+                OR current_setting('statement_timeout')::interval > interval '3 seconds'",
         )
-        .bind(id)
-        .fetch_optional(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-        let Some((image_hash, thumbnail_hash)) = row else {
-            return Ok(BlobVerdict {
-                withheld: Vec::new(),
-                released: Vec::new(),
-            });
-        };
-        let hashes = hashes_of(&image_hash, &thumbnail_hash);
+        if !self.publish_ranking_on(conn, image.id).await? {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        let hashes = hashes_of(&image.image_hash, &image.thumbnail_hash);
+        lock_verdict(conn, &hashes).await?;
         let released = sqlx::query_scalar::<_, String>(
             "DELETE FROM camera_reel.withheld_blobs w \
              WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
-               AND EXISTS (SELECT 1 FROM camera_reel.images i \
-                           WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status <> 'rejected') \
                AND NOT EXISTS (SELECT 1 FROM camera_reel.images i \
                                WHERE (i.image_hash=w.hash OR i.thumbnail_hash=w.hash) AND i.review_status = 'rejected') \
              RETURNING w.hash",
-        ).bind(&hashes).fetch_all(&mut *tx).await?;
-        tx.commit().await?;
-
+        ).bind(&hashes).fetch_all(conn).await?;
         Ok(BlobVerdict {
             withheld: Vec::new(),
             released,
         })
+    }
+
+    pub(crate) async fn has_pending_rankings(&self) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)",
+        )
+        .fetch_one(&self.pool)
+        .await
     }
 
     /// Blob I/O finishes before this transaction. The marker, local receipt,
@@ -626,13 +647,22 @@ impl Database {
                 .execute(&mut *tx)
                 .await?;
         }
+        self.publish_ranking_on(&mut tx, id).await?;
+        tx.commit().await
+    }
+
+    async fn publish_ranking_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
         let row: Option<(String, NaiveDateTime, String, bool, Json<Metadata>)> = sqlx::query_as(
             "UPDATE camera_reel.images SET ranking_published=true WHERE id=$1 AND NOT ranking_published RETURNING COALESCE(place_id,''),created_at,user_address,is_public,metadata")
-            .bind(id).fetch_optional(&mut *tx).await?;
+            .bind(id).fetch_optional(&mut *conn).await?;
         if let Some((place, occurred_at, owner, is_public, Json(metadata))) = row {
             if !place.is_empty() {
                 crate::social::communities::ranking::record_photo(
-                    &mut tx,
+                    conn,
                     &id.to_string(),
                     &place,
                     occurred_at,
@@ -646,13 +676,14 @@ impl Database {
                 occurred_at.and_utc().timestamp(),
             );
             let (event, created, address) =
-                crate::events::record(&mut *tx, crate::events::PHOTO_TAKEN, id, &owner, &payload)
+                crate::events::record(&mut *conn, crate::events::PHOTO_TAKEN, id, &owner, &payload)
                     .await?;
             if let Some(receipt) = self.photo_receipt {
-                receipt(&mut tx, id, event, address, created.naive_utc()).await?;
+                receipt(conn, id, event, address, created.naive_utc()).await?;
             }
+            return Ok(true);
         }
-        tx.commit().await
+        Ok(false)
     }
 
     pub async fn pending_rankings(

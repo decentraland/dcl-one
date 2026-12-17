@@ -425,28 +425,24 @@ async fn finalize_upload(
             }
         }
     }
+    let verdict = state
+        .db
+        .finish_upload_on(&mut tx, &new_image)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, image_id=%new_image.id, "failed to finalize image");
+            ApiError::Internal("failed to upload image".to_owned())
+        })?;
     tx.commit().await.map_err(|error| {
         tracing::error!(%error, "failed to store image metadata");
         ApiError::Internal("failed to upload image".to_owned())
     })?;
 
-    {
+    // The projection reads the current verdict after commit. Never wait for
+    // the local gate while holding a connection that its owner may need.
+    if !verdict.released.is_empty() {
         let _verdict = state.blob_verdict.lock().await;
-        let released = state
-            .db
-            .release_deleted_upload(new_image.id)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "failed to restore uploaded image availability");
-                ApiError::Internal("failed to upload image".to_owned())
-            })?;
-        state.apply_verdict(&released).await;
-    }
-
-    // PhotoTaken's counter handler is best-effort upstream. Retain the false
-    // publication marker on failure so the repair pass can retry after restart.
-    if let Err(error) = state.db.publish_ranking(new_image.id).await {
-        tracing::error!(%error, image_id=%new_image.id, "photo ranking publication deferred");
+        state.apply_verdict(&verdict).await;
     }
 
     let response = UploadResponse {
@@ -637,7 +633,17 @@ impl crate::State {
         Ok(progress)
     }
 
-    pub fn spawn_ranking_job(self: &std::sync::Arc<Self>, jobs: &crate::jobs::Jobs) {
+    /// Only older writers could commit a pending upload. Keep recovery available
+    /// for their backlog, including missing blobs, until a clean restart.
+    pub async fn spawn_legacy_ranking_job(self: &std::sync::Arc<Self>, jobs: &crate::jobs::Jobs) {
+        match tokio::time::timeout(RANKING_PASS_BUDGET, self.db.has_pending_rankings()).await {
+            Ok(Ok(false)) => return,
+            Ok(Ok(true)) => tracing::info!("pending camera uploads need ranking repair"),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "camera backlog check failed, retaining repair")
+            }
+            Err(_) => tracing::warn!("camera backlog check timed out, retaining repair"),
+        }
         let state = self.clone();
         jobs.spawn_leased("camera-photo-ranking", move |ctx| {
             let state = state.clone();

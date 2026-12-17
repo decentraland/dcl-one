@@ -8,8 +8,8 @@
 //!   finalises an upload once both blobs are stored (the one that marks
 //!   `ranking_published` and applies the community photo counts through
 //!   `social::communities::ranking::record_photo`), so a refused or failed
-//!   upload records none and a finalisation the repair job completes records
-//!   it then. Public and private photos alike; `timestamp` is the upload's
+//!   upload records none. Repair covers pending legacy uploads. For public and
+//!   private photos alike, `timestamp` is the upload's
 //!   `created_at` in unix seconds.
 //! - `photo-privacy-changed` ([`photo_privacy_changed`]): written in the
 //!   statement that changes a photo's visibility, only when the owner's

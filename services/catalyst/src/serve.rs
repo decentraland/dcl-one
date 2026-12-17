@@ -1128,7 +1128,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .await
         .context("loading camera_reel.withheld_blobs")?;
     camera_reel.watch_withheld(&jobs);
-    camera_reel.spawn_ranking_job(&jobs);
+    camera_reel.spawn_legacy_ranking_job(&jobs).await;
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
     tracing::info!(
