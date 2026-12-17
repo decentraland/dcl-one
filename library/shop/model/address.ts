@@ -32,7 +32,7 @@ const SHAPES = /[\u200c\u200d\ufe00-\ufe0f\u{e0020}-\u{e007f}\u{e0100}-\u{e01ef}
 /** "#b0b1" at the end of a name, with whatever is unseen in it or after it. */
 const ENDING_TAG = new RegExp(String.raw`[#\uff03\ufe5f]U*(?:[0-9a-f]U*){3}[0-9a-f](?:\s|U)*$`.replaceAll("U", UNSEEN.source), "iu");
 /** An address, whole or short: "0x5a5a…b0b1". Not "0xAlice". */
-const ADDRESS_SHAPED = /^0x[0-9a-f]*(?:[\s.\u2025\u2026\u22ef\u00b7*_-]+[0-9a-f]*)*$/i;
+const ADDRESS_SHAPED = /^0x[0-9a-f\s.\u2025\u2026\u22ef\u00b7*_-]*$/i;
 
 const reads = (name: string) => name.replace(UNSEEN, "").trim();
 const isSeen = (name: string) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(reads(name));

@@ -205,7 +205,7 @@ export function BidsSection({ address, bidId = null }: { address: string; bidId?
       ) : (
         <ShopBidList label={tab === "received" ? "Bids received" : "Bids made"} accountLabel={tab === "received" ? "From" : "To"}>
           {rows.map((bid) => (
-            <BidRow key={bid.id} bid={bid} asset={assets.data?.[bidAssetKey(bid)] ?? (assets.isFetching ? undefined : null)} viewer={address} archived={archived.includes(bid.id)} />
+            <BidRow key={bid.id} bid={bid} asset={assets.data?.[bidAssetKey(bid)] ?? (assets.isPending || assets.isPlaceholderData ? undefined : null)} viewer={address} archived={archived.includes(bid.id)} />
           ))}
         </ShopBidList>
       )}

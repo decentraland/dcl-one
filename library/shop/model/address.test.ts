@@ -19,6 +19,7 @@ describe("accountLabel", () => {
     ["a name with spaces and other scripts", " Café del Mar ", "Café del Mar"],
     ["a name with a number of its own", "Studio #1", "Studio #1"],
     ["an ordinary name that starts with 0x", "0xAlice", "0xAlice"],
+    ["an ordinary name that starts with 0x, with dots", "0xAlice...b0b1", "0xAlice...b0b1"],
     ["an emoji of several characters, whole", `Ada ${ASTRONAUT}`, `Ada ${ASTRONAUT}`],
     ["an emoji that asks to be drawn as one", "Ada \u2764\ufe0f", "Ada \u2764\ufe0f"],
     ["a name that brings another account's end", "Ada#1234", "Ada"],
@@ -53,12 +54,18 @@ describe("accountLabel", () => {
     expect(accountLabel(ADDRESS, { name: "\u200b", claimed: true })).toBe(SHORT);
   });
 
-  it("should take a long name made to be slow to read", () => {
-    const name = `${"#1234 ".repeat(2000)}${"\ufe0f".repeat(5000)}x`;
+  // Each ends in what makes a careless pattern try every way to split what comes before.
+  it.each([
+    ["ends", "#1234 ".repeat(2000), SHORT],
+    ["hidden characters", `Ada#1234${"\ufe0f".repeat(5000)}!`, /!#0b0b$/],
+    ["the dots of an address", `0x${"....".repeat(5000)}z`, /z#0b0b$/],
+    ["the dots and digits of an address", `0x${"a.".repeat(5000)}z`, /z#0b0b$/],
+    ["the dots and digits of an address, to its end", `0x${"a.".repeat(5000)}`, SHORT],
+  ])("should not take long to read a name of thousands of %s", (_what, name, label) => {
     const started = performance.now();
-    expect(accountLabel(ADDRESS, { name, claimed: false })).toMatch(/x#0b0b$/);
-    expect(accountLabel(ADDRESS, { name: "#1234 ".repeat(2000), claimed: false })).toBe(SHORT);
+    const said = accountLabel(ADDRESS, { name, claimed: false });
     expect(performance.now() - started).toBeLessThan(1000);
+    expect(said).toMatch(label);
   });
 });
 

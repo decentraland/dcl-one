@@ -15513,7 +15513,7 @@
     },
     {
       "path": "library/shop/model/address.ts",
-      "sha256": "f0b1d6b4201fa75f6253e33607f637733aa316005c6ace5c8a7da922a3cfe9cb"
+      "sha256": "07fcdee7c5517cdd18d53836a2174802f1bccc8bf57f32089d504b7ce1c32977"
     },
     {
       "path": "library/shop/model/chain.ts",
@@ -19837,11 +19837,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBids.module.css",
-      "sha256": "c3d597951f592d165dd01466959b0b9f5086fe3c2e8d60d20183133842de20fb"
+      "sha256": "def145e7234e1b7ceb37b3878bd66b4fcb09d43f1acf5386d346815777ca29ee"
     },
     {
       "path": "library/ui/apps/shop/ShopBids.tsx",
-      "sha256": "46081ec624f61af7e37cf7690555df1e1308f1c61726ce3cd4509f31f78f5d35"
+      "sha256": "aedd8ca3ca6c230faa1dd405dcfa129581adb015d6c8d8ff7fb833c0b82b9edd"
     },
     {
       "path": "library/ui/apps/shop/ShopBrowseLayout.module.css",
