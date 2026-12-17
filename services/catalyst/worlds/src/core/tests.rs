@@ -4995,7 +4995,7 @@ async fn every_route_answers_its_contract() {
     });
     assert_eq!(*other.0.lock().unwrap(), 2);
     assert_eq!(
-        f.state.presence.world_participant_count(world.key()),
+        f.state.presence.livekit_lobby_count(world.key()),
         0,
         "the live presence is the gatekeeper's webhook to feed"
     );

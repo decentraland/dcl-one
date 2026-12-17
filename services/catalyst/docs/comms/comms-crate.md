@@ -26,7 +26,7 @@ separate from the current runtime described here.
 | Module | Runs in | Owns |
 |---|---|---|
 | `pulse` | `catalyst pulse` | avatar sync over ENet UDP (default `:9000`) and WebTransport (`:7743`); islands (`cluster`); the dormant [application relay implementation](../../comms/src/pulse/application_relay/README.md); ban snapshots (`bans`, ETag poll of `GET /bans`); remote flags and per-IP admission (`flags`) |
-| `archipelago` | primary `serve` | `/ws`, authenticated observations, socket registrations and enforcement room assignments |
+| `archipelago` | primary `serve` | `/ws`, socket registrations, heartbeat positions for island placement and enforcement room assignments |
 | `stats` | every `serve` | complete read-only Pulse statistics snapshots, HTTP projections, `CommsCore` and archive views; uncached enrichment through the existing content pool |
 | `population` | every `serve` | the one in-process view of who is online and where, built from the statistics reader's snapshots: indexes by wallet, realm and parcel, realm classification, Fresh, Stale and Unavailable states |
 | `gatekeeper::admission` | `serve` | scene, server-scene, world (`world_mint`) and island tokens; the Pulse room authority (`relay_authority`) |
@@ -71,7 +71,6 @@ The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It m
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`: no caller since places and events count from the population view (see `places.md`); it stays until its removal | none |
 | `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
@@ -228,7 +227,7 @@ Both per-source limits skip upgrades without an attributable address. With
 `WS_MAX_SOCKETS_PER_IP` enabled, the first such upgrade logs a warning and each increments
 `comms_ws_unattributed_upgrades_total` (registered at 0, exported with the other `comms_`
 series on `SERVE_METRICS_BIND`). Positions coalesce for ownership control to
-one per 500 ms. Statistical observations retain every decoded position. A flooding socket
+one per 500 ms. A flooding socket
 closes with 1008. Assignment mailboxes, validation and the physical writer share one
 64-item output budget. Accepted assignments retain arrival order. Exhaustion rejects new
 mailbox assignments, and `kicked` has a separate terminal slot. Full for 10 s closes
@@ -356,11 +355,9 @@ replica 0 only), restarted on every exit, after `schema` has run:
 
 ## Statistics ownership and runtime
 
-Pulse owns a separate legacy statistics population. Authenticated decoded positions enter a
-bounded 1,024-event connector queue before ownership, realm and finite-position filtering.
-A serialized publisher assigns a process UUID and increasing sequence; each socket disconnect
-emits a removal, including duplicate devices and replaced sockets. Publish rejection or timeout
-is counted and logged without retry. These observations cannot authorize room ownership.
+Pulse owns the statistics stream: its native member table (below), the island topology and
+the discovery beacon. `/ws` heartbeats place the socket's wallet on an island and enter no
+statistics; a `/ws`-only client is not online.
 Connector assignments exist only for moderation and participant removal; fenced delivery records
 the issued room under the existing local ownership guard after Pulse and SQL authorization.
 
@@ -383,7 +380,7 @@ The discovery subscription and original frame validation remain for transport co
 they no longer maintain a connector statistics cache.
 
 Recovery deadlines are checked between transfers. One captured checkpoint follows
-its finite queued revision prefix before later changes; ongoing observations cannot
+its finite queued revision prefix before later changes; ongoing changes cannot
 postpone it. The five-second recovery cadence excludes the current transfer, prefix
 drain, encoding and checkpoint send time. Each send has a 15-second deadline;
 encoding is outside it. Overflow or failed publication discards the pending prefix
@@ -395,15 +392,13 @@ own that clustering does not drive, a member pass lists the wallets that hold a 
 session (ENet or WebTransport) from the snapshot and identity boards it already keeps: one
 record per lower-cased wallet, with the realm the session stated (none until it states one),
 its global position, and the parcel Pulse places it on (none when unplaced or outside its
-grid). Scene listeners and the authoritative host are never members, and neither are the
-`/ws` control members or the statistics heartbeat peers. A pass records at most one members
+grid). Scene listeners, the authoritative host and `/ws`-only clients are never
+members. A pass records at most one members
 change: an upsert for a wallet that joined or whose realm or parcel changed since its last
 published record, a remove for a wallet that left. Movement inside a parcel is not a change;
 every snapshot carries all members at their current positions. The stream is published
 whenever a broker URL is set. With clustering off, a feed that serves only the statistics
-stream is built, and assignments, lookups, topology and discovery stay unserved. That feed
-also answers producer grants and takes in heartbeats, so a Pulse with clustering off and a
-broker publishes heartbeat `peers` as well as the members.
+stream is built, and assignments, lookups, topology and discovery stay unserved.
 
 A session whose transport dies without a clean disconnect leaves the board within a bounded
 time, so no member expiry of its own exists. ENet gives up on a silent peer after 5 s
@@ -419,6 +414,13 @@ recoveries) and `pulse_statistics_forced_recoveries_total{reason}` (`backlog` wh
 changes passed 4,096 or 8 MiB, `transfer` when an interrupted, oversized or link-down
 transfer forced a snapshot). The size histograms span 256 B to the 64 MiB transfer cap, so
 `rate(..._sum)` gives bytes per second.
+
+Each reader counts what it cannot use: `comms_statistics_updates_refused_total` counts
+complete updates that do not decode or are not valid (during a mixed deploy, an old
+Pulse's heartbeat changes in the retired `Change::Peer` and `Change::Remove` forms; the gap
+each one leaves lasts until the next checkpoint), and
+`comms_statistics_member_records_dropped_total` counts member records and removals dropped
+from an accepted update. Both warn at most once every 10 s.
 
 Every `serve` holds one population view (`comms::population`), fed by the statistics reader's
 single subscription to this stream; `archipelago.statistics.population()` reaches it. It keeps
@@ -473,9 +475,7 @@ Types, subjects and caps: `comms::protocol::bus`. Record reviewed channel contra
 | Takeover completion | gatekeeper → Pulse | `peer.{wallet}.takeover_completed` | 1–4096 bytes; ID 1–64 bytes | resend identical ID/cutoff until authoritative acknowledgment | `serve` pub, Pulse sub |
 | Islands snapshot | Pulse → every `serve`'s feed | `engine.islands` | 1 MiB, 1 s | next snapshot; the feed decodes and counts it, nothing reads its content | Pulse pub, `serve` sub |
 | Discovery beacon | Pulse → retained connector discovery subscription | `engine.discovery` | 10 s | next beacon; no statistics cache | Pulse pub, `serve` sub |
-| Statistics producer control | connector ↔ Pulse | `archipelago.statistics.producer.v2`, private `_INBOX` replies | ≤64 KiB and broker limit; existing bounded request queue/deadline | lazy incarnation probe, candidate grant, exact confirmation; idempotent registration only | `serve` request/private reply sub, Pulse sub/private reply pub |
-| Statistics observation | connector → Pulse | `archipelago.statistics.observations.v2` | ≤64 KiB and broker limit; queue 1,024; 2 s including registration | Pulse incarnation/generation and increasing cursor; at most once; no event retry | `serve` pub, Pulse sub |
-| Statistics changes and recovery | Pulse → every `serve` | `archipelago.statistics.snapshots.v1` | each frame ≤min(64 KiB, broker limit); transfer ≤64 MiB; changes on observation; recovery requested every 5 s at transfer boundaries | finite queued prefix, then complete checkpoint; retain last complete view on gaps | Pulse pub, `serve` sub |
+| Statistics changes and recovery | Pulse → every `serve` | `archipelago.statistics.snapshots.v1` | each frame ≤min(64 KiB, broker limit); transfer ≤64 MiB; a change per member pass, topology or beacon; recovery requested every 5 s at transfer boundaries | finite queued prefix, then complete checkpoint; retain last complete view on gaps | Pulse pub, `serve` sub |
 | Control position | connector → Pulse | `archipelago.control.position.v1` | 640 B | next heartbeat | `serve` pub, Pulse sub |
 | Room event | webhook → every `serve`, multiplayer controller | `comms.room_events.v1` | 4 KiB; never fails the webhook | duplicates and disorder are harmless (per-sid, leave is final); each replica's 30 s complete LiveKit read; the controller's strict `GET /v1/scene-rooms` reads | `serve` pub and sub, multiplayer controller sub |
 
