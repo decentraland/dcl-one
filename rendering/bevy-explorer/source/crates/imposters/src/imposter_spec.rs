@@ -39,7 +39,8 @@ pub struct BakedScene {
     #[serde(serialize_with = "imposter_serialize")]
     #[serde(deserialize_with = "imposter_deserialize")]
     pub imposters: HashMap<IVec2, ImposterSpec>,
-    pub crc: u32,
+    /// The tile's key (`ScenePointers::crc`).
+    pub crc: u64,
 }
 
 fn imposter_serialize<S>(val: &HashMap<IVec2, ImposterSpec>, s: S) -> Result<S::Ok, S::Error>
@@ -118,14 +119,17 @@ pub(crate) fn floor_path(
     path
 }
 
+/// Where a store keeps a tile's archive. The key names the tile's scenes, so every realm with
+/// those scenes there shares it; the unpacked cache has no key in its names and stays per realm.
 pub(crate) fn zip_path(
-    cache_path: Option<&Path>,
-    id: &str,
+    root: Option<&Path>,
     parcel: IVec2,
     level: usize,
-    crc: Option<u32>,
+    crc: Option<u64>,
 ) -> PathBuf {
-    let mut path = file_root(cache_path, false, id, level);
+    let mut path = root.map(ToOwned::to_owned).unwrap_or_default();
+    path.push("imposters");
+    path.push(format!("{level}"));
     path.push(format!("{},{}.{}.zip", parcel.x, parcel.y, crc.unwrap()));
     path
 }
@@ -152,7 +156,7 @@ pub async fn load_imposter(
     id: String,
     parcel: IVec2,
     level: usize,
-    required_crc: Option<u32>,
+    required_crc: Option<u64>,
     download: bool,
 ) -> Option<BakedScene> {
     if required_crc.is_some_and(|crc| crc == 0) {
@@ -183,19 +187,17 @@ const DEFAULT_IMPOSTER_URL_BASE: &str = "https://bevy-imposters.dclregenesislabs
 static IMPOSTER_URL_BASE: OnceLock<String> = OnceLock::new();
 
 /// Base url of the imposter store to fetch tiles from (`--imposter-source`). The store layout
-/// beneath it (`/imposters/realms/{realm}/{level}/{x},{y}.{crc}.zip`) is fixed, so a custom
+/// beneath it (`/imposters/{level}/{x},{y}.{crc}.zip`) is fixed, so a custom
 /// store serves every realm exactly like the default one does. Startup only.
 pub fn set_source(url: &str) {
     let _ = IMPOSTER_URL_BASE.set(url.trim_end_matches('/').to_owned());
 }
 
-fn remote_zip_url(base: &str, id: &str, parcel: IVec2, level: usize, crc: Option<u32>) -> String {
-    let zip_file = zip_path(None, id, parcel, level, crc)
+fn remote_zip_url(base: &str, parcel: IVec2, level: usize, crc: Option<u64>) -> String {
+    let zip_file = zip_path(None, parcel, level, crc)
         .to_string_lossy()
         .into_owned()
-        .replace("\\", "/")
-        // double url encode
-        .replace("%", "%25");
+        .replace("\\", "/");
     format!("{base}/{zip_file}")
 }
 
@@ -204,14 +206,14 @@ pub async fn load_imposter_remote(
     id: &str,
     parcel: IVec2,
     level: usize,
-    crc: Option<u32>,
+    crc: Option<u64>,
 ) -> Result<(), anyhow::Error> {
     let client = ipfs.client();
     let base = IMPOSTER_URL_BASE
         .get()
         .map(String::as_str)
         .unwrap_or(DEFAULT_IMPOSTER_URL_BASE);
-    let zip_url = remote_zip_url(base, id, parcel, level, crc);
+    let zip_url = remote_zip_url(base, parcel, level, crc);
     debug!("zip_url {zip_url}");
 
     // Bulk imposter-zip download. No total request timeout: platform::fetch below
@@ -287,7 +289,7 @@ pub async fn load_imposter_local(
     id: &str,
     parcel: IVec2,
     level: usize,
-    required_crc: Option<u32>,
+    required_crc: Option<u64>,
 ) -> Option<BakedScene> {
     let path = spec_path(ipfs.cache_path(), id, parcel, level);
     if let Ok(mut file) = platform_fs::File::open(&path).await {
@@ -322,26 +324,24 @@ mod tests {
         assert_eq!(
             remote_zip_url(
                 DEFAULT_IMPOSTER_URL_BASE,
-                "https://realm-provider.decentraland.org/main",
                 IVec2::new(-29, 55),
                 3,
                 Some(12345)
             ),
-            "https://bevy-imposters.dclregenesislabs.xyz/imposters/realms/https%253A%252F%252Frealm-provider.decentraland.org%252Fmain/3/-29,55.12345.zip"
+            "https://bevy-imposters.dclregenesislabs.xyz/imposters/3/-29,55.12345.zip"
         );
     }
 
     #[test]
-    fn custom_base_keeps_the_realm_keyed_path() {
+    fn custom_base_keeps_the_store_layout() {
         assert_eq!(
             remote_zip_url(
                 "https://imposters.example.test",
-                "https://my-realm.example.test",
                 IVec2::new(1, -2),
                 0,
                 Some(7)
             ),
-            "https://imposters.example.test/imposters/realms/https%253A%252F%252Fmy-realm.example.test/0/1,-2.7.zip"
+            "https://imposters.example.test/imposters/0/1,-2.7.zip"
         );
     }
 }

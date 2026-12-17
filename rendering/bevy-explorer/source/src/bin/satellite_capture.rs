@@ -36,8 +36,7 @@ use common::runtime_analytics::AvatarLoadStage;
 use common::{
     sets::{RealmLifecycle, SceneSets, SetupSets},
     structs::{
-        AppConfig, CurrentRealm, PermissionType, PermissionValue, PrimaryCameraRes,
-        SceneDrivenAnimationFeedback, GROUND_RENDERLAYER,
+        AppConfig, CurrentRealm, PrimaryCameraRes, SceneDrivenAnimationFeedback, GROUND_RENDERLAYER,
     },
 };
 use dcl_component::SceneEntityId;
@@ -52,7 +51,10 @@ use scene_runner::{
     FixedCaptureClock, LoadSceneEvent,
 };
 use serde::Deserialize;
-use webgpu_build::{headless::setup_runtime_entities, offline_app::offline_app_with_comms};
+use webgpu_build::{
+    headless::setup_runtime_entities,
+    offline_app::{deny_scene_requests, offline_app_with_comms},
+};
 
 #[derive(Parser)]
 struct Args {
@@ -249,27 +251,7 @@ fn run(args: Args) -> Result<AppExit> {
     config.scene_imposter_bake = common::structs::SceneImposterBake::Off;
     // A snapshot runs ordinary guests. Pin their content and prevent live requests,
     // portables and player movement from changing the camera or the captured scene set.
-    for ty in [
-        PermissionType::MovePlayer,
-        PermissionType::ForceCamera,
-        PermissionType::SetLocomotion,
-        PermissionType::PlayEmote,
-        PermissionType::HideAvatarsNametags,
-        PermissionType::DisableVoice,
-        PermissionType::Teleport,
-        PermissionType::ChangeRealm,
-        PermissionType::SpawnPortable,
-        PermissionType::KillPortables,
-        PermissionType::Web3,
-        PermissionType::CopyToClipboard,
-        PermissionType::Fetch,
-        PermissionType::Websocket,
-        PermissionType::OpenUrl,
-        PermissionType::OpenExplorerUi,
-        PermissionType::SendLocalFilePaths,
-    ] {
-        config.default_permissions.insert(ty, PermissionValue::Deny);
-    }
+    deny_scene_requests(&mut config);
     let mut app = offline_app_with_comms(
         config,
         &job.realm,

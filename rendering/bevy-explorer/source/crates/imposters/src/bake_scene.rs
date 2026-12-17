@@ -22,13 +22,13 @@ use common::{
     sets::SceneSets,
     structs::{AppConfig, CurrentRealm, DebugInfo, PrimaryUser, SceneImposterBake},
 };
-use crc::CRC_32_CKSUM;
 use ipfs::IpfsAssetServer;
 use scene_material::{BoundRegion, SceneBounds, SceneMaterial};
 
 use scene_runner::{
     initialize_scene::{
-        CurrentImposterScene, LiveScenes, PointerResult, ScenePointers, PARCEL_SIZE,
+        scene_imposter_key, CurrentImposterScene, LiveScenes, PointerResult, ScenePointers,
+        PARCEL_SIZE,
     },
     renderer_context::RendererSceneContext,
     update_world::gltf_container::{GltfDefinition, GltfProcessed},
@@ -141,7 +141,7 @@ fn make_scene_oven(
                     unbaked_parcels: vec![BoundRegion::new(*parcel, *parcel, 1)],
                     processed_parcels: Vec::new(),
                     baked_scene: BakedScene {
-                        crc: crc::Crc::<u32>::new(&CRC_32_CKSUM).checksum(hash.as_bytes()),
+                        crc: scene_imposter_key(hash),
                         ..Default::default()
                     },
                 });
@@ -292,7 +292,7 @@ fn make_scene_oven(
             unbaked_parcels,
             processed_parcels: Vec::new(),
             baked_scene: BakedScene {
-                crc: crc::Crc::<u32>::new(&CRC_32_CKSUM).checksum(hash.as_bytes()),
+                crc: scene_imposter_key(hash),
                 ..Default::default()
             },
         });
@@ -355,7 +355,6 @@ fn bake_scene_imposters(
                             |_| {},
                             spec_path(ipfas.ipfs_cache_path(), realm, *parcel, 0),
                             output_path,
-                            realm.clone(),
                             *parcel,
                             0,
                             Some(scene_crc),
@@ -497,7 +496,6 @@ fn bake_scene_imposters(
                         save_asset_callback,
                         path,
                         output_path,
-                        realm.clone(),
                         region.parcel_min(),
                         0,
                         Some(oven.baked_scene.crc),
@@ -548,7 +546,6 @@ fn bake_scene_imposters(
                     save_asset_callback,
                     path,
                     output_path,
-                    realm.clone(),
                     region.parcel_min(),
                     0,
                     Some(oven.baked_scene.crc),
@@ -617,15 +614,14 @@ fn save_and_zip_callback<T>(
     save_asset_callback: impl FnOnce(T) + Send + Sync + 'static,
     path: PathBuf,
     zip: PathBuf,
-    id: String,
     parcel: IVec2,
     level: usize,
-    crc: Option<u32>,
+    crc: Option<u64>,
 ) -> impl FnOnce(T) + Send + Sync + 'static {
     move |arg: T| {
         save_asset_callback(arg);
 
-        let output_path = zip_path(Some(&zip), &id, parcel, level, crc);
+        let output_path = zip_path(Some(&zip), parcel, level, crc);
         let target_file = path.file_name().unwrap().to_string_lossy().into_owned();
 
         // create folder if required
@@ -739,7 +735,6 @@ fn bake_imposter_imposter(
                         level,
                     ),
                     output_path,
-                    current_realm.about_url.clone(),
                     parcel,
                     level,
                     Some(baking.crc),
@@ -868,7 +863,6 @@ fn bake_imposter_imposter(
                     save_asset_callback,
                     path,
                     output_path,
-                    current_realm.about_url.clone(),
                     *parcel,
                     *level,
                     Some(*crc),
@@ -928,7 +922,6 @@ fn bake_imposter_imposter(
                     save_asset_callback,
                     path,
                     output_path,
-                    current_realm.about_url.clone(),
                     *parcel,
                     *level,
                     Some(*crc),
@@ -994,6 +987,8 @@ fn pick_imposter_to_bake(
 
     let mut missing = q
         .iter()
+        // an ingredient is left over from the bake that just ended, and is baked already
+        .filter(|imposter| !imposter.as_ingredient)
         .map(|imposter| {
             let midpoint = (imposter.parcel.as_vec2() + ((1 << imposter.level) as f32) * 0.5)
                 * Vec2::new(1.0, -1.0)
@@ -1057,7 +1052,6 @@ fn pick_imposter_to_bake(
             if let Some(output_path) = plugin.zip_output.clone() {
                 let path = zip_path(
                     Some(&output_path),
-                    &current_realm.about_url,
                     imposter.parcel,
                     imposter.level,
                     scene_pointers.crc(imposter.parcel, imposter.level),
@@ -1078,7 +1072,7 @@ pub struct CurrentImposterImposterDetail {
     parcel: IVec2,
     level: usize,
     complete: bool,
-    crc: u32,
+    crc: u64,
 }
 
 fn check_bake_state(

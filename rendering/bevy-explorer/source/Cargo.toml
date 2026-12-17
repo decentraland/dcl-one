@@ -36,6 +36,11 @@ name = "satellite_capture"
 path = "src/bin/satellite_capture.rs"
 required-features = ["satellite_capture"]
 
+[[bin]]
+name = "impost"
+path = "src/bin/impost.rs"
+required-features = ["impost"]
+
 # to build wasm lib:
 # - copy ./assets to deploy/web/assets
 # - copy ./crates/dcl_js/src/modules to deploy/web/modules
@@ -74,6 +79,8 @@ headless = ["bevy/configurable_error_handler", "remote"]
 # service client, no HUD.
 avatar_render = ["ffmpeg", "inspect", "social"]
 satellite_capture = []
+# The imposter baker.
+impost = []
 # POC: render the react-web HUD via CEF offscreen rendering into an in-engine texture (desktop).
 # The CEF framework loads bundle-relative (Contents/Frameworks) with a dev fallback at
 # ~/.local/share/cef; the render-process helper builds as the sibling binary `decentra-bevy-cef`
@@ -398,7 +405,6 @@ deno_webidl = "0.260"
 rusqlite = { version = "0.32", features = ["unlock_notify", "bundled"] }
 # Not on crates.io. The rev is the commit that ../patches/boimp/source.toml names.
 boimp = { git = "https://github.com/decentraland/dcl-one", rev = "bb5f22c848ccbb10d87c02dacaf586f447da9586" }
-crc = "3"
 num-traits = "0.2"
 async-compat = "0.2"
 async-fs = "2.0"
@@ -528,7 +534,6 @@ web-time = { workspace = true }
 pico-args = "0.5.0"
 zip = { workspace = true }
 anyhow = { workspace = true }
-crc = { workspace = true }
 urlencoding = { workspace = true }
 image = { workspace = true }
 rand = { workspace = true }

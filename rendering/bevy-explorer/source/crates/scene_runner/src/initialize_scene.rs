@@ -44,6 +44,7 @@ use ipfs::{
     EntityDefinition, IpfsAssetServer, RealmInitialLocation, SceneIpfsLocation,
 };
 use scene_material::{BoundRegion, SceneBounds, FIXED_SCENE_HEIGHT};
+use sha2::{Digest, Sha256};
 use system_bridge::{LiveSceneInfo, SystemApi, SystemBridge};
 
 use super::{update_world::CrdtExtractors, LoadSceneEvent, PrimaryUser, SceneSets, SceneUpdates};
@@ -1040,6 +1041,31 @@ impl PortableScenes {
 
 pub use common::partition::PARCEL_SIZE;
 
+/// The key of a scene's own (level 0) imposters, from its entity hash. Never 0, which means
+/// "no scene".
+pub fn scene_imposter_key(hash: &str) -> u64 {
+    truncated_digest(Sha256::digest(hash.as_bytes()).into())
+}
+
+/// The key of an imposter tile, from its four children's in order; 0 only when all of them are.
+/// The hash must not be linear (a crc, an xor of rotations): the same scene repeats across
+/// children and levels, and its contributions could then cancel.
+fn mip_imposter_key(children: [u64; 4]) -> u64 {
+    if children == [0; 4] {
+        return 0;
+    }
+    let mut hasher = Sha256::new();
+    for child in children {
+        hasher.update(child.to_le_bytes());
+    }
+    truncated_digest(hasher.finalize().into())
+}
+
+fn truncated_digest(digest: [u8; 32]) -> u64 {
+    let [a, b, c, d, e, f, g, h, ..] = digest;
+    u64::from_le_bytes([a, b, c, d, e, f, g, h]).max(1)
+}
+
 #[derive(Resource, Debug)]
 pub struct ScenePointers {
     pointers: HashMap<IVec2, PointerResult>,
@@ -1049,7 +1075,7 @@ pub struct ScenePointers {
     // empty for reads/crc, while still letting the bake generate mips from
     // the in-range parcels. None = no clipping (normal client behaviour).
     bake_clip: Option<(IVec2, IVec2)>,
-    crcs: Vec<Vec<Option<u32>>>,
+    crcs: Vec<Vec<Option<u64>>>,
     terrain: TerrainTargets,
     // Whether the realm has a landscape ([`Self::find_landscape`]), kept once known: the scene
     // definition it is read from is dropped when the scene unloads. None until then, and again
@@ -1107,7 +1133,7 @@ fn landscape_occupancy(
 
 impl ScenePointers {
     pub fn is_full(&self) -> bool {
-        if self.realm_bounds.0.cmpgt(self.realm_bounds.1).any() {
+        if self.all_scenes_known || self.realm_bounds.0.cmpgt(self.realm_bounds.1).any() {
             return true;
         }
 
@@ -1377,7 +1403,10 @@ impl ScenePointers {
         self.realm_bounds.1
     }
 
-    pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u32> {
+    /// The key of the imposter tile at `parcel` and `level`: [`scene_imposter_key`] of its scene
+    /// at level 0, [`mip_imposter_key`] of its four children above. 0 where the tile has no
+    /// scenes, None until its pointers have resolved.
+    pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u64> {
         let parcel: IVec2 = *parcel.borrow();
 
         // println!("crc {parcel} {level}");
@@ -1411,9 +1440,7 @@ impl ScenePointers {
 
         if level == 0 {
             let crc = match self.get(parcel) {
-                Some(PointerResult::Exists { hash, .. }) => {
-                    crc::Crc::<u32>::new(&crc::CRC_32_CKSUM).checksum(hash.as_bytes())
-                }
+                Some(PointerResult::Exists { hash, .. }) => scene_imposter_key(hash),
                 Some(PointerResult::Nothing) => 0,
                 None => return None,
             };
@@ -1423,18 +1450,19 @@ impl ScenePointers {
             return Some(crc);
         }
 
-        let mut calc = 0;
+        let mut children = [0; 4];
         // println!("checking sub levels");
-        for (ix, offset) in [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE]
-            .into_iter()
-            .enumerate()
+        for (child, offset) in
+            children
+                .iter_mut()
+                .zip([IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE])
         {
-            let sub_crc = self.crc(
+            *child = self.crc(
                 (level_parcel << level as u32) + (offset << (level - 1) as u32),
                 level - 1,
             )?;
-            calc ^= sub_crc.rotate_right(ix as u32);
         }
+        let calc = mip_imposter_key(children);
         // println!("success {level}");
         self.crcs[level][index] = Some(calc);
         Some(calc)

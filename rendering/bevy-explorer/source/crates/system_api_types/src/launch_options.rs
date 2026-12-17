@@ -149,8 +149,8 @@ pub struct ClientOptions {
     #[arg(long, value_name = "bytes", help_heading = SETTINGS)]
     pub gpu_bytes_per_frame: Option<usize>,
 
-    /// Base url of the imposter store; absent = the default store. The realm-keyed path under
-    /// it is the same as the default store's
+    /// Base url of the imposter store; absent = the default store. The path under it is the
+    /// same as the default store's
     #[arg(long, value_name = "url", help_heading = SERVICES)]
     pub imposter_source: Option<String>,
 
