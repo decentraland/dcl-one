@@ -8,6 +8,7 @@ import {
   identify,
   isBotUserAgent,
   page,
+  reportedPageUrl,
   segmentApiUrl,
   segmentTrackUrl,
   track,
@@ -883,5 +884,25 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
       client.identify("0x1");
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("reportedPageUrl", () => {
+  it("keeps only the origin of a path that doesn't decode", () => {
+    for (const raw of [
+      "https://example.org/auth/requests/example-id/%",
+      "https://example.org/c%61st/s/example-key/%",
+      "https://example.org/c%61st/s/example-key/%ZZ?utm_source=x#t=1",
+      "https://example.org/%61uth/pair/session-example/%",
+    ]) {
+      expect(reportedPageUrl(raw)).toBe("https://example.org");
+    }
+  });
+
+  it("still reads a path that decodes", () => {
+    expect(reportedPageUrl("https://example.org/a%75th/login?redirectTo=%2Fcast%2Fs%2Fexample-key")).toBe(
+      "https://example.org/auth/login",
+    );
+    expect(reportedPageUrl("https://example.org/authors?utm_source=x")).toBe("https://example.org/authors?utm_source=x");
   });
 });

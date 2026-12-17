@@ -67,13 +67,17 @@ describe("normalizeReport on the sign-in pages", () => {
       expect(reported).toBe(expected);
       expect(reported).not.toContain(castKey);
     }
-    // Routes decode the path: an encoded sign-in path is the sign-in page, and a path that doesn't decode keeps no query.
+    // Routes decode the path: an encoded sign-in path is the sign-in page, and a path that doesn't decode keeps only the origin.
     const encoded = {
       [`https://example.org/a%75th/login?redirectTo=${encodeURIComponent(`/cast/s/${castKey}`)}`]: "https://example.org/auth/login",
       "https://example.org/%61uth/mobile?u=user-example&s=session-example": "https://example.org/auth/mobile",
       "https://example.org/auth/requests/3f2b8c1e%2D9d4a?state=x": "https://example.org/auth/requests/:id",
       "https://example.org/%61uth/pair/session-example#key=x": "https://example.org/auth/pair/:session",
-      [`https://example.org/a%7_th/login?redirectTo=${encodeURIComponent(`/cast/s/${castKey}`)}`]: "https://example.org/a%7_th/login",
+      [`https://example.org/a%7_th/login?redirectTo=${encodeURIComponent(`/cast/s/${castKey}`)}`]: "https://example.org",
+      "https://example.org/auth/requests/example-id/%": "https://example.org",
+      [`https://example.org/c%61st/s/${castKey}/%`]: "https://example.org",
+      [`https://example.org/c%61st/s/${castKey}/%ZZ?utm_source=x#t=1`]: "https://example.org",
+      "https://example.org/%61uth/pair/session-example/%": "https://example.org",
       [`https://example.org/c%61st/s/${castKey}?utm_source=x`]: "https://example.org/cast/s/:key?utm_source=x",
     };
     for (const [url, expected] of Object.entries(encoded)) {

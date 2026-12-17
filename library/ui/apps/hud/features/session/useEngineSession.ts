@@ -3306,9 +3306,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (welcomeRef.current != null) setWelcome((w) => w ?? welcomeRef.current)
             break
           }
-          // the old sign-in site's event, with its properties; the engine adds the wallet as it does to
-          // every event. The email stays out: it is personal data.
-          if (welcomeRef.current?.terms) {
+          // the old sign-in site's event, sent as it was once a new account's setup (its name and the
+          // terms box) is saved; an existing account's terms are answered for it, with no screen. The
+          // engine adds the wallet as it does to every event. The email stays out: it is personal data.
+          if (welcomeRef.current?.newProfile) {
             track('Terms of service success', {
               is_guest: lastLoginType.current === 'guest',
               ...(welcomeName.current != null && { name: welcomeName.current })

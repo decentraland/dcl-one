@@ -369,12 +369,12 @@ export function reportedPageUrl(raw: string): string {
   const pathname = url?.pathname ?? raw.split(/[?#]/, 1)[0] ?? "";
   const origin = originOf(raw);
   // Routes match the path as decoded (`/a%75th/login` is the sign-in page), so it is judged decoded too. A path that
-  // doesn't decode keeps neither its query nor its fragment: what it names can't be told.
+  // doesn't decode keeps only the origin: what it names (a request id, a Cast key) can't be told.
   let decoded: string;
   try {
     decoded = decodeURIComponent(pathname);
   } catch {
-    return `${origin}${withoutSensitivePath(pathname)}`;
+    return origin;
   }
   if (/^\/auth(\/|$)/i.test(decoded)) return `${origin}${authPagePath(decoded)}`;
   if (decoded === pathname || !url) return withoutSensitiveParams(raw);

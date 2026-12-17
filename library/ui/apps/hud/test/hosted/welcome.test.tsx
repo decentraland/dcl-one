@@ -138,17 +138,34 @@ describe('welcome page', () => {
   it('stays on the page with the error when the save fails', async () => {
     const h = renderSession(undefined, manual())
     await signIn(h)
-    h.driver.emit({ kind: 'welcome', terms: false, newProfile: true })
+    h.driver.emit({ kind: 'welcome', terms: true, newProfile: true })
     await waitFor(() => expect(h.session().phase).toBe('welcome'))
 
     act(() => h.session().welcome.accept('NewName'))
     const from = pending().length
+    const successes = () => pending().slice(from).filter((e) => e.event === 'Terms of service success')
     h.driver.emit({ kind: 'welcomeAccepted', ok: false, error: 'failed to deploy to server.' })
     await waitFor(() => expect(h.session().welcome.error).toBe('failed to deploy to server.'))
     expect(h.session().welcome.saving).toBe(false)
     expect(h.session().phase).toBe('welcome')
-    // the terms were not asked, and nothing was saved: no terms event
-    expect(pending().slice(from).filter((e) => e.event === 'Terms of service success')).toEqual([])
+    // nothing was saved: no terms event; the retry that saves sends one
+    expect(successes()).toEqual([])
+    act(() => h.session().welcome.accept('OtherName'))
+    h.driver.emit({ kind: 'welcomeAccepted', ok: true })
+    await waitFor(() => expect(successes()).toHaveLength(1))
+    expect(successes()[0].properties).toEqual({ is_guest: true, name: 'OtherName', session_id: sessionId() })
+  })
+
+  it('a new account on a device whose terms are saved still reports its setup', async () => {
+    const h = renderSession(undefined, manual())
+    await signIn(h)
+    h.driver.emit({ kind: 'welcome', terms: false, newProfile: true })
+    await waitFor(() => expect(h.session().phase).toBe('welcome'))
+    act(() => h.session().welcome.accept('NewName'))
+    const from = pending().length
+    h.driver.emit({ kind: 'welcomeAccepted', ok: true })
+    await waitFor(() => expect(h.session().phase).toBe('entering'))
+    expect(pending().slice(from).filter((e) => e.event === 'Terms of service success').map((e) => e.properties.name)).toEqual(['NewName'])
   })
 
   it('shows the lobby once there is nothing to accept', async () => {
@@ -168,9 +185,12 @@ describe('welcome page', () => {
       await waitFor(() => expect(h.driver.last('acceptWelcome')).toEqual({ kind: 'acceptWelcome', name: undefined }))
       expect(h.session().welcome.newProfile).toBe(false)
       expect(h.driver.sentOf('getProfile')).toHaveLength(0)
+      const from = pending().length
       h.driver.emit({ kind: 'welcomeAccepted', ok: true })
       await waitFor(() => expect(h.session().phase).toBe('entering'))
       expect(h.driver.last('teleport')).toMatchObject({ realm: 'foo.dcl.eth', x: 3, y: 4 })
+      // no setup screen showed: no terms event
+      expect(pending().slice(from).filter((e) => e.event === 'Terms of service success')).toEqual([])
     })
   })
 
