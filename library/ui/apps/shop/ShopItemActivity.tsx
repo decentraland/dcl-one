@@ -18,7 +18,7 @@ import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { pdpText } from '../../../shop/detail/lib/copy'
 import { t } from '../../../shop/discovery/intl'
-import { accountLabel, shortAddress } from '../../../shop/model/address'
+import { accountName, shortAddress } from '../../../shop/model/address'
 import type { ManaWei } from '../../../shop/model/money'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
 import { ShopManaMark } from './ShopManaMark'
@@ -117,7 +117,7 @@ export function ShopActivityFooter({
 }
 
 /**
- * Figma user-cell, how a table shows an account: the 24px profile picture and what it is called (`accountLabel`) as a link
+ * Figma user-cell, how a table shows an account: the 24px profile picture and what it is called (`accountName`) as a link
  * to it. Without a picture it draws the name's initial, or the blockie of an account with no name. `label` stands in the
  * name's place ("You").
  */
@@ -136,7 +136,7 @@ export function ShopUserCell({
   Link: ComponentType<ShopCardLinkProps>
   testId?: string
 }) {
-  const name = accountLabel(address, profile)
+  const { name, tag } = accountName(address, profile)
   return (
     <Link className={styles.user} href={href} title={address} data-testid={testId}>
       <ProfilePic
@@ -147,7 +147,10 @@ export function ShopUserCell({
         fallback={name === shortAddress(address) ? 'blockie' : 'initial'}
         seed={address}
       />
-      <span className={styles.userName}>{label ?? name}</span>
+      <span className={styles.userText}>
+        <span className={styles.userName}>{label ?? name}</span>
+        {tag && !label ? <span className={styles.userTag}>{tag}</span> : null}
+      </span>
     </Link>
   )
 }

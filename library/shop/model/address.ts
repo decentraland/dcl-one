@@ -23,14 +23,22 @@ export function shortAddress(address: string): string {
   return address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
 }
 
+type NamedProfile = { name?: string | null; claimed?: boolean | null } | null | undefined;
+
 /**
  * What an account is called: the name of its profile, or its short address without one. Only a claimed NAME is unique, so any
- * other carries the end of its address ("Ada#b0b1"). Characters that draw nothing are left out of a name, and one made
- * only of them, or written as an address, counts as none.
+ * other comes with the end of its address as its `tag` ("#b0b1"), which a narrow place must not cut. Characters that draw
+ * nothing are left out of a name, and one made only of them, or written as an address, counts as none.
  */
-export function accountLabel(address: string, profile: { name?: string | null; claimed?: boolean | null } | null | undefined): string {
+export function accountName(address: string, profile: NamedProfile): { name: string; tag: string } {
   const name = (profile?.name ?? "").replace(/[\p{Cf}\p{Cc}]/gu, "").trim();
-  if (profile?.claimed && name) return name;
+  if (profile?.claimed && name) return { name, tag: "" };
   const own = name.replace(/#[0-9a-f]{4}$/i, "").trim();
-  return !own || /^0x/i.test(own) ? shortAddress(address) : `${own}#${address.slice(-4)}`;
+  return !own || /^0x/i.test(own) ? { name: shortAddress(address), tag: "" } : { name: own, tag: `#${address.slice(-4)}` };
+}
+
+/** `accountName` in one text: "Ada", "Ada#b0b1" or "0x5a5a…b0b1". */
+export function accountLabel(address: string, profile: NamedProfile): string {
+  const { name, tag } = accountName(address, profile);
+  return name + tag;
 }

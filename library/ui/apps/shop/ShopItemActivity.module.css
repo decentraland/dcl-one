@@ -102,20 +102,31 @@
   align-items: center;
   gap: var(--dcl-space-8);
   min-width: 0;
+  max-width: 100%;
   color: var(--dcl-system-blue-light-1);
   text-decoration: none;
 }
 
-.userName {
-  overflow: hidden;
+.userText {
+  display: inline-flex;
+  min-width: 0;
   font-size: var(--dcl-font-size-body-md-strong);
   font-weight: 600;
   line-height: 1.5;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.user:hover .userName {
+.userName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* What tells an unclaimed name from another account's: a long name is cut before it. */
+.userTag {
+  flex: none;
+}
+
+.user:hover .userText {
   text-decoration: underline;
 }
 
