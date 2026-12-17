@@ -28,6 +28,16 @@ export function groundActions(shared: Shared) {
   const fitFirst = async () => {
     if (shared.state.layoutChanged && shared.field) await shared.actions.sync();
   };
+  /** Shapes the field (and paints it, when the recipe does) as `recipe` makes it. */
+  const applyRecipe = (recipe: GenerateRecipe) => {
+    if (!shared.field) return;
+    const made = generate(shared.field, recipe);
+    setHeights(shared.field, made.heights);
+    if (made.paint) {
+      shared.field.paint.set(made.paint);
+      clampPaint(shared.field, shared.settings.layers.length);
+    }
+  };
   return {
     async create(replaceGround: boolean, preset?: Preset) {
       const layout = await ctx.scene.layout();
@@ -222,21 +232,19 @@ export function groundActions(shared: Shared) {
       shared.drawCursor();
     },
     async previewGenerate(recipe: GenerateRecipe) {
-      if (!shared.generateBackup) await fitFirst();
+      // A preview saves nothing, so Cancel leaves the scene as it was: a terrain the scene's
+      // parcels outgrew is spread over them when the preview is applied.
       if (!shared.field) return;
       shared.generateBackup ??= {
         heights: shared.field.heights.slice(),
         paint: shared.field.paint.slice(),
+        recipe,
       };
+      shared.generateBackup.recipe = recipe;
       shared.field.heights.set(shared.generateBackup.heights);
       shared.field.paint.set(shared.generateBackup.paint);
       shared.touchAll();
-      const made = generate(shared.field, recipe);
-      setHeights(shared.field, made.heights);
-      if (made.paint) {
-        shared.field.paint.set(made.paint);
-        clampPaint(shared.field, shared.settings.layers.length);
-      }
+      applyRecipe(recipe);
       shared.hideForGenerate(true);
       shared.setState({
         generating: true,
@@ -249,7 +257,16 @@ export function groundActions(shared: Shared) {
     },
     async applyGenerate() {
       if (!shared.field || !shared.generateBackup) return;
+      const { recipe, heights, paint } = shared.generateBackup;
       shared.generateBackup = null;
+      if (shared.state.layoutChanged) {
+        shared.field.heights.set(heights);
+        shared.field.paint.set(paint);
+        shared.touchAll();
+        await shared.actions.sync();
+        if (!shared.field) return;
+        applyRecipe(recipe);
+      }
       const parcels = shared.field.layout.parcels.filter(p => shared.chunks.has(parcelKey(p)));
       const saved = await shared.saveParcels(parcels);
       if (shared.modelPreview()) shared.modelDirty.clear();

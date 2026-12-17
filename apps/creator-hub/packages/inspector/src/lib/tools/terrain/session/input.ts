@@ -18,6 +18,18 @@ import type { Shared } from './shared';
 /** The terrain session's pointer and keyboard input. */
 export function installInput(shared: Shared): void {
   const { ctx } = shared;
+  const NO_TERRAIN_HINT =
+    'This parcel has no terrain yet. Fit to the parcels to spread the terrain over it.';
+
+  /** Whether `point` is over a parcel the scene gained since the terrain was made. */
+  const bareParcelAt = (point: { x: number; z: number }) => {
+    if (!shared.field || !shared.state.layoutChanged) return false;
+    const parcel = {
+      x: Math.floor(point.x / PARCEL_SIZE) + shared.field.layout.base.x,
+      y: Math.floor(point.z / PARCEL_SIZE) + shared.field.layout.base.y,
+    };
+    return !shared.chunks.has(parcelKey(parcel));
+  };
 
   const onPointer = (event: ToolPointerEvent) => {
     if (!shared.field || shared.state.status !== 'ready') return;
@@ -48,6 +60,16 @@ export function installInput(shared: Shared): void {
     }
     shared.drawCursor();
     if (event.phase === 'move') shared.warmWater();
+    // A stroke dragged onto such a parcel changes nothing there.
+    if (
+      event.phase === 'move' &&
+      shared.stroking &&
+      shared.hit &&
+      bareParcelAt(shared.hit) &&
+      shared.state.hint !== NO_TERRAIN_HINT
+    ) {
+      shared.setState({ hint: NO_TERRAIN_HINT });
+    }
     if (shared.state.mode === 'generate' || shared.state.generating) return;
     if (event.phase === 'down' && event.button === 0) {
       if (shared.state.hint) shared.setState({ hint: null });
@@ -69,17 +91,9 @@ export function installInput(shared: Shared): void {
         return;
       }
       // A scene grown since the terrain was made has parcels with no ground to edit yet.
-      if (point && shared.field && shared.state.layoutChanged) {
-        const parcel = {
-          x: Math.floor(point.x / PARCEL_SIZE) + shared.field.layout.base.x,
-          y: Math.floor(point.z / PARCEL_SIZE) + shared.field.layout.base.y,
-        };
-        if (!shared.chunks.has(parcelKey(parcel))) {
-          shared.setState({
-            hint: 'This parcel has no terrain yet. Fit to the parcels to spread the terrain over it.',
-          });
-          return;
-        }
+      if (point && bareParcelAt(point)) {
+        shared.setState({ hint: NO_TERRAIN_HINT });
+        return;
       }
       const locks = shared.state.brush.lockPaint;
       const grass = shared.state.mode === 'scatter' && shared.state.brush.scatterMode === 'grass';

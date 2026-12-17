@@ -2,35 +2,32 @@
 //! shows the model `src`, so an editor tool drawing a live mesh over the entity can take it
 //! away at the moment the saved model is there, not after a guessed delay. A model is shown
 //! once its file has loaded and been processed; until then the entity keeps the model it had.
-//! Fails when the model cannot load, or when it is not shown within the timeout (10 s unless
-//! given, 30 s at most). At most `MAX_WAITS` are pending at once. It needs a caller that waits for the answer: typed into the console, nothing
-//! comes back.
+//! Fails when the model cannot load, when the scene unloads, or when it is not shown within the
+//! timeout (`crate::waits`: 10 s unless given, 30 s at most, `MAX_WAITS` pending at once).
 
 use bevy::prelude::*;
-use bevy_console::{ConsoleCommand, ConsoleResponder};
-use console::DoAddConsoleCommand;
+use bevy_console::ConsoleCommand;
+use console::{DoAddConsoleCommand, PendingConsoleResponses};
 use dcl_component::SceneEntityId;
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_world::gltf_container::{GltfAssetFailed, GltfDefinition, GltfProcessed},
 };
 
-use crate::{active_scene::SceneResolver, read_commands::parse_entity_id};
-
-const DEFAULT_TIMEOUT_MS: u64 = 10_000;
-const MAX_TIMEOUT_MS: u64 = 30_000;
-/// Waits pending at once.
-const MAX_WAITS: usize = 64;
+use crate::{active_scene::SceneResolver, read_commands::parse_entity_id, waits::Waits};
 
 pub struct ModelReadyPlugin;
 
 impl Plugin for ModelReadyPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ModelWaits>();
+        app.init_resource::<Waits<ModelWait>>();
         app.add_preview_console_command::<ModelReadyCommand, _>(model_ready_cmd);
         // after every schedule that loads, processes or replaces a model, with their commands
         // applied
-        app.add_systems(Last, answer_model_waits);
+        app.add_systems(
+            Last,
+            answer_model_waits.run_if(|waits: Res<Waits<ModelWait>>| !waits.is_empty()),
+        );
     }
 }
 
@@ -50,54 +47,34 @@ struct ModelWait {
     scene: Entity,
     entity: SceneEntityId,
     src: String,
-    deadline: f64,
-    responder: ConsoleResponder,
 }
-
-#[derive(Resource, Default)]
-struct ModelWaits(Vec<ModelWait>);
 
 fn model_ready_cmd(
     mut input: ConsoleCommand<ModelReadyCommand>,
     resolver: SceneResolver,
     time: Res<Time<Real>>,
-    mut waits: ResMut<ModelWaits>,
+    mut waits: ResMut<Waits<ModelWait>>,
+    mut pending: ResMut<PendingConsoleResponses>,
 ) {
     while let Some(Ok(cmd)) = input.take() {
-        let entity = match parse_entity_id(&cmd.entity) {
-            Ok(e) => e,
-            Err(e) => {
-                input.reply_failed(e);
-                continue;
-            }
-        };
-        let scene = match resolver.resolve_entity() {
-            Ok(scene) => scene,
-            Err(e) => {
-                input.reply_failed(e);
-                continue;
-            }
-        };
-        if waits.0.len() >= MAX_WAITS {
-            input.reply_failed(format!("{MAX_WAITS} waits already"));
-            continue;
+        let pushed = parse_entity_id(&cmd.entity)
+            .and_then(|entity| Ok((entity, resolver.resolve_entity()?)))
+            .and_then(|(entity, scene)| {
+                waits.push(
+                    ModelWait {
+                        scene,
+                        entity,
+                        src: cmd.src,
+                    },
+                    cmd.timeout_ms,
+                    time.elapsed_secs_f64(),
+                    &mut pending,
+                    input.take_responder(),
+                )
+            });
+        if let Err(e) = pushed {
+            input.reply_failed(e);
         }
-        let Some(responder) = input.take_responder() else {
-            input.reply_failed("/model_ready needs a caller that waits for its answer");
-            continue;
-        };
-        let timeout = cmd
-            .timeout_ms
-            .unwrap_or(DEFAULT_TIMEOUT_MS)
-            .min(MAX_TIMEOUT_MS) as f64
-            / 1000.0;
-        waits.0.push(ModelWait {
-            scene,
-            entity,
-            src: cmd.src,
-            deadline: time.elapsed_secs_f64() + timeout,
-            responder,
-        });
     }
 }
 
@@ -124,7 +101,7 @@ fn verdict(
 }
 
 fn answer_model_waits(
-    mut waits: ResMut<ModelWaits>,
+    mut waits: ResMut<Waits<ModelWait>>,
     time: Res<Time<Real>>,
     scenes: Query<&RendererSceneContext>,
     containers: Query<(
@@ -133,37 +110,25 @@ fn answer_model_waits(
         Has<GltfAssetFailed>,
     )>,
 ) {
-    if waits.0.is_empty() {
-        return;
-    }
-    let now = time.elapsed_secs_f64();
-    waits.0.retain(|wait| {
-        let container = scenes
-            .get(wait.scene)
-            .ok()
-            .and_then(|context| context.bevy_entity(wait.entity))
-            .and_then(|entity| containers.get(entity).ok());
-        let answer = match container {
-            Some((definition, processed, failed)) => verdict(
+    waits.answer(
+        time.elapsed_secs_f64(),
+        |wait| {
+            let Ok(context) = scenes.get(wait.scene) else {
+                return Some(Err(format!("the scene of {} unloaded", wait.src)));
+            };
+            let (definition, processed, failed) = context
+                .bevy_entity(wait.entity)
+                .and_then(|entity| containers.get(entity).ok())?;
+            verdict(
                 &wait.src,
                 Some(definition.src()),
                 definition.is_changed(),
                 processed,
                 failed,
-            ),
-            None => None,
-        };
-        let answer = answer.or_else(|| {
-            (now >= wait.deadline).then(|| Err(format!("{} not shown in time", wait.src)))
-        });
-        match answer {
-            Some(result) => {
-                (wait.responder)(result);
-                false
-            }
-            None => true,
-        }
-    });
+            )
+        },
+        |wait| format!("{} not shown in time", wait.src),
+    );
 }
 
 #[cfg(test)]

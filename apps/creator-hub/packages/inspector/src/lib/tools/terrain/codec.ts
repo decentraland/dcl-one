@@ -771,11 +771,17 @@ function decodeGrass(raw: unknown, layers: PaintLayer[]): GrassSettings {
     height: finite(g.height, DEFAULT_GRASS.height, 0.1, 2),
     budget: Math.round(finite(g.budget, DEFAULT_GRASS.budget, 0, MAX_GRASS_BUDGET)),
     color: rgb(g.color) ?? DEFAULT_GRASS.color,
-    // Terrains saved before the choice existed match the ground too.
-    matchGround: g.matchGround !== false,
+    // A terrain saved before the choice existed matches the ground unless its creator picked a
+    // grass colour of their own, which it keeps.
+    matchGround:
+      typeof g.matchGround === 'boolean' ? g.matchGround : isDefaultGrassColor(rgb(g.color)),
     ...decodeLayerColors(g.layerColors, layers),
     avoidWater: g.avoidWater !== false,
   };
+}
+
+function isDefaultGrassColor(color: [number, number, number] | undefined): boolean {
+  return !color || color.every((c, i) => Math.abs(c - DEFAULT_GRASS.color[i]) < 1e-3);
 }
 
 function decodeLayerColors(

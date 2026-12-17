@@ -2,14 +2,18 @@
 //! editor tool works (a scatter brush's trees, a level editor's repeated props), each at its own
 //! transform.
 //!
-//! A set loads its model once and keeps one template of it for its scene: each drawn mesh
-//! primitive with its node's transform inside the model, with the mesh and the material the
-//! scene's own copies of the model draw with (`gltf_container`'s rules: which primitives are
-//! colliders or triggers, the shared meshes, the scene materials clipped to the scene's
-//! parcels). A primitive of a skinned node is left out: a copy has no skeleton to pose it.
-//! Every copy is a plain Bevy entity under the set's root, under the scene's root, holding its
-//! own transform; once the template is there, its children draw the template's parts, so Bevy
-//! batches the copies into instanced draws. Like `/editor_mesh`, a copy is not a scene entity:
+//! A set loads its model once, spawns it hidden under its root and reads its template from the
+//! spawned entities: each drawn mesh primitive with its place inside the model, with the mesh
+//! and the material the scene's own copies of the model draw with (`gltf_container`'s rules:
+//! which primitives are colliders or triggers, the shared meshes, the material bevy gave the
+//! entity, a mirrored node's or glTF's default one included, as a scene material clipped to the
+//! scene's parcels, and the half turn of the model's root). A primitive of a skinned node is left
+//! out: a copy has no skeleton to pose it. The template stays on the set's root, and a set of
+//! the same model in the same scene takes it from there. Every copy is a plain Bevy entity under
+//! the set's root, under the scene's root, holding its own transform; once the template is
+//! there, its children draw the template's parts, so Bevy batches the copies into instanced
+//! draws. A template's meshes and materials are the scene's: they stay in its lookup, shared
+//! with its models, until the scene unloads. Like `/editor_mesh`, a copy is not a scene entity:
 //! the scene's CRDT store never holds it, so it is never saved, it carries no collider, and
 //! `Pickable::IGNORE` keeps it out of pointer picking.
 //!
@@ -23,12 +27,13 @@
 //! - `state <id>` answers `loading`, `ready <copies>` or `failed <reason>`.
 //! - `wait <id> [timeout_ms]` answers `ready <copies>` or `failed <reason>` once the set has
 //!   settled, at once if it has. It fails when the set goes, or is still loading after the
-//!   timeout (10 s unless given, 30 s at most). At most `MAX_WAITS` are pending at once. It
-//!   needs a caller that waits for the answer: typed into the console, nothing comes back.
+//!   timeout (`crate::waits`: 10 s unless given, 30 s at most, `MAX_WAITS` pending at once).
 //!
 //! The sets draw at most `MAX_DRAWN` entities between them, a copy and each of its parts
-//! counted (a set still loading counts its copies alone). A put or patch past that is refused
-//! and leaves the set as it was; a set whose template takes it past that fails.
+//! counted (a set not ready counts its copies alone). A put or patch past that is refused
+//! before it loads anything and leaves the set as it was; a set whose template takes it past
+//! that fails. A put to a failed set starts it again, and a set whose model failed to load
+//! starts again once the model is loading again (repaired, as `gltf_container` retries it).
 //!
 //! `put` payload (version 1): u8 version 1, u8 op 1, u16 model path bytes, u32 copies, the
 //! path's UTF-8 bytes padded to 4, then each copy. A put replaces the set's copies; with the same
@@ -44,14 +49,16 @@ use std::sync::Arc;
 
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState, RenderAssetTransferPriority},
-    gltf::{Gltf, GltfLoaderSettings, GltfMesh, GltfNode},
+    gltf::{Gltf, GltfLoaderSettings},
     picking::Pickable,
     platform::collections::{HashMap, HashSet},
     prelude::*,
+    render::mesh::skinning::SkinnedMesh,
+    scene::{InstanceId, SceneSpawner},
 };
-use bevy_console::{ConsoleCommand, ConsoleResponder};
+use bevy_console::{ConsoleCommand, ConsoleSet};
 use common::structs::AppConfig;
-use console::DoAddConsoleCommand;
+use console::{DoAddConsoleCommand, PendingConsoleResponses};
 use ipfs::IpfsAssetServer;
 use scene_material::{
     gltf_scene_material, insert_gltf_scene_material, SceneBound, SceneBounds, SceneMaterial,
@@ -59,17 +66,17 @@ use scene_material::{
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_world::gltf_container::{
-        scene_gltf_loader_settings, scene_gltf_material, ColliderMarks, SceneResourceLookup,
-        SharedMeshes,
+        scene_gltf_loader_settings, scene_gltf_material, turned_model_root, ColliderMarks,
+        SceneResourceLookup, SharedMeshes,
     },
 };
 
 use crate::{
     active_scene::SceneResolver,
     editor_wire::{
-        decode_payload, despawn, forget_despawned, id_needed, valid_id, IndexedRoot, Reader,
-        RootIndex,
+        decode_payload, forget_despawned, id_needed, valid_id, IndexedRoot, Reader, RootIndex,
     },
+    waits::Waits,
 };
 
 /// What `version` answers: 2 has `wait`.
@@ -82,10 +89,6 @@ const MAX_SETS: usize = 256;
 const MAX_PATH_BYTES: usize = 512;
 /// Entities the sets draw with between them: each copy, and each of its parts.
 const MAX_DRAWN: usize = 262_144;
-/// `wait`s pending at once.
-const MAX_WAITS: usize = 64;
-const DEFAULT_WAIT_MS: u64 = 10_000;
-const MAX_WAIT_MS: u64 = 30_000;
 
 const OP_PUT: u8 = 1;
 const OP_PATCH: u8 = 2;
@@ -95,11 +98,19 @@ pub(crate) struct EditorInstancesPlugin;
 impl Plugin for EditorInstancesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RootIndex<InstanceSet>>();
-        app.init_resource::<Templates>();
-        app.init_resource::<SetWaits>();
+        app.init_resource::<Waits<String>>();
         app.add_preview_console_command::<EditorInstancesCommand, _>(editor_instances_cmd);
-        app.add_systems(Update, (realize_sets, answer_set_waits).chain());
+        app.add_systems(
+            Update,
+            (
+                realize_sets.run_if(|sets: Query<(), With<InstanceSet>>| !sets.is_empty()),
+                answer_set_waits.run_if(|waits: Res<Waits<String>>| !waits.is_empty()),
+            )
+                .chain()
+                .after(ConsoleSet::Commands),
+        );
         app.add_observer(forget_despawned::<InstanceSet>);
+        app.add_observer(release_probe);
     }
 }
 
@@ -187,20 +198,31 @@ fn decode_patch(bytes: &[u8]) -> Result<InstancesPatch, String> {
 enum SetState {
     Loading,
     Ready,
-    Failed(String),
+    /// Why; `true` when the model did not load, so a repaired model starts the set again.
+    Failed(String, bool),
 }
 
-/// A set, on its root entity.
+/// One drawn mesh primitive of a model, ready to draw in every copy.
+struct Part {
+    mesh: Handle<Mesh>,
+    material: Handle<SceneMaterial>,
+    /// Where the primitive sits in the model, under the copy.
+    transform: Transform,
+}
+
+type Template = Arc<Vec<Part>>;
+
+/// A set, on its root entity, which is a child of its scene's root.
 #[derive(Component)]
 struct InstanceSet {
     id: String,
-    scene: Entity,
-    scene_hash: String,
     path: String,
     gltf: Handle<Gltf>,
     state: SetState,
-    /// The parts each copy draws: none until the set is ready.
-    parts: usize,
+    /// The model's parts: once the model is read, or from a set of the same model.
+    template: Option<Template>,
+    /// The model spawned hidden under the set while its parts are read.
+    probe: Option<(Entity, InstanceId)>,
     /// Each copy's entity, by its key. The entity holds the copy's transform.
     copies: HashMap<u32, Entity>,
 }
@@ -212,13 +234,17 @@ impl IndexedRoot for InstanceSet {
 }
 
 impl InstanceSet {
-    /// The entities the set draws with.
-    fn drawn(&self) -> usize {
-        self.copies.len() * (1 + self.parts)
+    /// The parts each copy draws: none until the set is ready.
+    fn parts(&self) -> usize {
+        match (&self.state, &self.template) {
+            (SetState::Ready, Some(template)) => template.len(),
+            _ => 0,
+        }
     }
 
-    fn template_key(&self) -> (Entity, AssetId<Gltf>) {
-        (self.scene, self.gltf.id())
+    /// The entities the set draws with.
+    fn drawn(&self) -> usize {
+        self.copies.len() * (1 + self.parts())
     }
 
     /// Answers `state` and `wait`: `None` while loading.
@@ -226,31 +252,10 @@ impl InstanceSet {
         match &self.state {
             SetState::Loading => None,
             SetState::Ready => Some(format!("ready {}", self.copies.len())),
-            SetState::Failed(e) => Some(format!("failed {e}")),
+            SetState::Failed(e, _) => Some(format!("failed {e}")),
         }
     }
 }
-
-/// One drawn mesh primitive of a model, ready to draw in every copy.
-struct Part {
-    mesh: Handle<Mesh>,
-    material: Handle<SceneMaterial>,
-    /// Where the primitive's node sits in the model, under the copy.
-    transform: Transform,
-}
-
-/// Models' parts by scene and model, shared by every set of the scene that draws the model.
-#[derive(Resource, Default)]
-struct Templates(HashMap<(Entity, AssetId<Gltf>), Arc<Vec<Part>>>);
-
-struct SetWait {
-    id: String,
-    deadline: f64,
-    responder: ConsoleResponder,
-}
-
-#[derive(Resource, Default)]
-struct SetWaits(Vec<SetWait>);
 
 fn spawn_parts(
     commands: &mut Commands,
@@ -275,7 +280,6 @@ fn place(
     commands: &mut Commands,
     root: Entity,
     set: &mut InstanceSet,
-    template: Option<&[Part]>,
     materials: &Assets<SceneMaterial>,
     copy: &InstanceCopy,
 ) {
@@ -293,17 +297,15 @@ fn place(
             ChildOf(root),
         ))
         .id();
-    if set.state == SetState::Ready {
-        if let Some(parts) = template {
-            spawn_parts(commands, entity, parts, materials);
-        }
+    if let (SetState::Ready, Some(parts)) = (&set.state, &set.template) {
+        spawn_parts(commands, entity, parts, materials);
     }
     set.copies.insert(copy.key, entity);
 }
 
 fn take_away(commands: &mut Commands, set: &mut InstanceSet, key: u32) {
     if let Some(entity) = set.copies.remove(&key) {
-        despawn(commands, entity);
+        commands.entity(entity).try_despawn();
     }
 }
 
@@ -312,7 +314,6 @@ fn put_copies(
     commands: &mut Commands,
     root: Entity,
     set: &mut InstanceSet,
-    template: Option<&[Part]>,
     materials: &Assets<SceneMaterial>,
     copies: &[InstanceCopy],
 ) {
@@ -327,66 +328,83 @@ fn put_copies(
         take_away(commands, set, key);
     }
     for copy in copies {
-        place(commands, root, set, template, materials, copy);
+        place(commands, root, set, materials, copy);
     }
 }
 
-/// A loading set whose template is there gets its parts drawn in every copy, unless that takes
-/// the sets past `MAX_DRAWN` (`others` being what the other sets draw).
+/// A loading set takes its template and draws its parts in every copy, unless that takes the
+/// sets past `MAX_DRAWN` (`others` being what the other sets draw).
 fn finish_loading(
     commands: &mut Commands,
     set: &mut InstanceSet,
-    parts: &[Part],
+    template: Template,
     materials: &Assets<SceneMaterial>,
     others: usize,
 ) {
     if set.state != SetState::Loading {
         return;
     }
-    let drawn = set.copies.len() * (1 + parts.len());
+    let drawn = set.copies.len() * (1 + template.len());
+    set.template = Some(template.clone());
     if others + drawn > MAX_DRAWN {
-        set.state = SetState::Failed(format!(
-            "{drawn} entities with the {others} drawn is over {MAX_DRAWN}"
-        ));
+        set.state = SetState::Failed(
+            format!("{drawn} entities with the {others} drawn is over {MAX_DRAWN}"),
+            false,
+        );
         return;
     }
     for &copy in set.copies.values() {
-        spawn_parts(commands, copy, parts, materials);
+        spawn_parts(commands, copy, &template, materials);
     }
-    set.parts = parts.len();
     set.state = SetState::Ready;
 }
 
 /// The sets a command run reaches: those in the world, and those it spawned, whose components
-/// are added once its commands apply.
+/// are added once its commands apply. Each with its scene.
 struct Sets<'a, 'w, 's> {
     index: &'a mut RootIndex<InstanceSet>,
-    world: Query<'w, 's, &'static mut InstanceSet>,
-    spawned: HashMap<Entity, InstanceSet>,
+    world: Query<'w, 's, (&'static mut InstanceSet, &'static ChildOf)>,
+    spawned: HashMap<Entity, (InstanceSet, Entity)>,
 }
 
 impl Sets<'_, '_, '_> {
-    fn get(&self, root: Entity) -> Option<&InstanceSet> {
-        self.spawned
-            .get(&root)
-            .or_else(|| self.world.get(root).ok())
+    fn get(&self, root: Entity) -> Option<(&InstanceSet, Entity)> {
+        match self.spawned.get(&root) {
+            Some((set, scene)) => Some((set, *scene)),
+            None => self
+                .world
+                .get(root)
+                .ok()
+                .map(|(set, child_of)| (set, child_of.parent())),
+        }
     }
 
     fn get_mut(&mut self, root: Entity) -> Option<&mut InstanceSet> {
         if self.spawned.contains_key(&root) {
-            return self.spawned.get_mut(&root);
+            return self.spawned.get_mut(&root).map(|(set, _)| set);
         }
-        self.world.get_mut(root).ok().map(Mut::into_inner)
+        self.world
+            .get_mut(root)
+            .ok()
+            .map(|(set, _)| set.into_inner())
+    }
+
+    fn all(&self) -> impl Iterator<Item = (&InstanceSet, Entity)> {
+        self.index.roots.values().filter_map(|root| self.get(*root))
+    }
+
+    /// The template a set of the scene holds for the model at `path`.
+    fn template_of(&self, scene: Entity, path: &str) -> Option<Template> {
+        self.all()
+            .find(|(set, of)| *of == scene && set.path == path && set.template.is_some())
+            .and_then(|(set, _)| set.template.clone())
     }
 
     /// What the sets other than `id` draw.
     fn drawn_by_others(&self, id: &str) -> usize {
-        self.index
-            .roots
-            .iter()
-            .filter(|(other, _)| other.as_str() != id)
-            .filter_map(|(_, root)| self.get(*root))
-            .map(InstanceSet::drawn)
+        self.all()
+            .filter(|(set, _)| set.id != id)
+            .map(|(set, _)| set.drawn())
             .sum()
     }
 
@@ -403,7 +421,7 @@ impl Sets<'_, '_, '_> {
     fn remove(&mut self, commands: &mut Commands, id: &str) {
         if let Some(root) = self.index.roots.remove(id) {
             self.spawned.remove(&root);
-            despawn(commands, root);
+            commands.entity(root).try_despawn();
         }
     }
 }
@@ -413,10 +431,10 @@ fn editor_instances_cmd(
     mut input: ConsoleCommand<EditorInstancesCommand>,
     resolver: SceneResolver,
     mut index: ResMut<RootIndex<InstanceSet>>,
-    world_sets: Query<&'static mut InstanceSet>,
-    templates: Res<Templates>,
+    world_sets: Query<(&'static mut InstanceSet, &'static ChildOf)>,
     materials: Res<Assets<SceneMaterial>>,
-    mut waits: ResMut<SetWaits>,
+    mut waits: ResMut<Waits<String>>,
+    mut pending: ResMut<PendingConsoleResponses>,
     time: Res<Time<Real>>,
     mut commands: Commands,
     ipfas: IpfsAssetServer,
@@ -446,35 +464,32 @@ fn editor_instances_cmd(
                         }
                         "state" => match root.and_then(|root| sets.get(root)) {
                             None => Err(format!("no set {id}")),
-                            Some(set) => Ok(set.settled().unwrap_or_else(|| "loading".to_owned())),
+                            Some((set, _)) => {
+                                Ok(set.settled().unwrap_or_else(|| "loading".to_owned()))
+                            }
                         },
                         "wait" => {
-                            let timeout_ms = match cmd.payload.as_deref().map(str::parse::<u64>) {
-                                None => Ok(DEFAULT_WAIT_MS),
-                                Some(Ok(ms)) => Ok(ms.min(MAX_WAIT_MS)),
-                                Some(Err(_)) => Err("the timeout is milliseconds".to_owned()),
-                            };
+                            let timeout_ms = cmd
+                                .payload
+                                .as_deref()
+                                .map(str::parse::<u64>)
+                                .transpose()
+                                .map_err(|_| "the timeout is milliseconds".to_owned());
                             match (timeout_ms, root.and_then(|root| sets.get(root))) {
                                 (Err(e), _) => Err(e),
                                 (_, None) => Err(format!("no set {id}")),
-                                (_, Some(set)) if set.settled().is_some() => {
-                                    Ok(set.settled().unwrap_or_default())
-                                }
-                                _ if waits.0.len() >= MAX_WAITS => {
-                                    Err(format!("{MAX_WAITS} waits already"))
-                                }
-                                (Ok(ms), Some(_)) => match input.take_responder() {
-                                    None => Err(
-                                        "wait needs a caller that waits for its answer".to_owned()
-                                    ),
-                                    Some(responder) => {
-                                        waits.0.push(SetWait {
-                                            id: id.to_owned(),
-                                            deadline: time.elapsed_secs_f64() + ms as f64 / 1000.0,
-                                            responder,
-                                        });
-                                        continue;
-                                    }
+                                (Ok(timeout_ms), Some((set, _))) => match set.settled() {
+                                    Some(settled) => Ok(settled),
+                                    None => match waits.push(
+                                        id.to_owned(),
+                                        timeout_ms,
+                                        time.elapsed_secs_f64(),
+                                        &mut pending,
+                                        input.take_responder(),
+                                    ) {
+                                        Ok(()) => continue,
+                                        Err(e) => Err(e),
+                                    },
                                 },
                             }
                         }
@@ -482,22 +497,29 @@ fn editor_instances_cmd(
                             .and_then(|bytes| decode_put(&bytes))
                             .and_then(|put| {
                                 let (scene, context) = resolver.resolve()?;
-                                // the parts of the set the id holds, when it draws the same model
-                                let same = root
-                                    .and_then(|root| sets.get(root))
-                                    .filter(|set| {
-                                        set.path == put.path && *set.scene_hash == *context.hash
-                                    })
-                                    .map(|set| set.parts);
-                                let root = match (root, same) {
-                                    (Some(root), Some(parts)) => {
+                                // the set the id holds, when it draws the same model and has not
+                                // failed: a failed one starts again
+                                let same = root.and_then(|root| sets.get(root)).is_some_and(
+                                    |(set, of)| {
+                                        set.path == put.path
+                                            && of == scene
+                                            && !matches!(set.state, SetState::Failed(..))
+                                    },
+                                );
+                                let root = match root.filter(|_| same) {
+                                    Some(root) => {
+                                        let parts = sets.get(root).map_or(0, |(set, _)| set.parts());
                                         sets.within_budget(id, put.copies.len() * (1 + parts))?;
                                         root
                                     }
-                                    _ => {
+                                    None => {
                                         if root.is_none() && sets.index.roots.len() >= MAX_SETS {
                                             return Err(format!("{MAX_SETS} instance sets already"));
                                         }
+                                        // a model this scene's sets drew before is ready at once
+                                        let template = sets.template_of(scene, &put.path);
+                                        let parts = template.as_ref().map_or(0, |parts| parts.len());
+                                        sets.within_budget(id, put.copies.len() * (1 + parts))?;
                                         let gltf = ipfas
                                             .load_content_file_with_settings::<Gltf, GltfLoaderSettings>(
                                                 &put.path,
@@ -508,9 +530,6 @@ fn editor_instances_cmd(
                                                 ),
                                             )
                                             .map_err(|e| format!("no model {}: {e}", put.path))?;
-                                        let template = templates.0.get(&(scene, gltf.id()));
-                                        let parts = template.map_or(0, |parts| parts.len());
-                                        sets.within_budget(id, put.copies.len() * (1 + parts))?;
                                         sets.remove(&mut commands, id);
                                         let root = commands
                                             .spawn((
@@ -521,45 +540,39 @@ fn editor_instances_cmd(
                                                 ChildOf(scene),
                                             ))
                                             .id();
-                                        // a model this scene's sets drew before is ready at once
-                                        let (state, parts) = match template {
-                                            Some(parts) => (SetState::Ready, parts.len()),
-                                            None => (SetState::Loading, 0),
+                                        let state = match template {
+                                            Some(_) => SetState::Ready,
+                                            None => SetState::Loading,
                                         };
                                         sets.spawned.insert(
                                             root,
-                                            InstanceSet {
-                                                id: id.to_owned(),
+                                            (
+                                                InstanceSet {
+                                                    id: id.to_owned(),
+                                                    path: put.path.clone(),
+                                                    gltf,
+                                                    state,
+                                                    template,
+                                                    probe: None,
+                                                    copies: HashMap::new(),
+                                                },
                                                 scene,
-                                                scene_hash: context.hash.to_string(),
-                                                path: put.path.clone(),
-                                                gltf,
-                                                state,
-                                                parts,
-                                                copies: HashMap::new(),
-                                            },
+                                            ),
                                         );
                                         sets.index.roots.insert(id.to_owned(), root);
                                         root
                                     }
                                 };
                                 let set = sets.get_mut(root).ok_or("the set went")?;
-                                let template = templates.0.get(&set.template_key()).cloned();
-                                put_copies(
-                                    &mut commands,
-                                    root,
-                                    set,
-                                    template.as_deref().map(Vec::as_slice),
-                                    &materials,
-                                    &put.copies,
-                                );
+                                put_copies(&mut commands, root, set, &materials, &put.copies);
                                 Ok(format!("put {id} {}", set.copies.len()))
                             }),
                         _ => decode_payload(cmd.payload.as_deref())
                             .and_then(|bytes| decode_patch(&bytes))
                             .and_then(|patch| {
                                 let root = root.ok_or_else(|| format!("no set {id}"))?;
-                                let set = sets.get(root).ok_or_else(|| format!("no set {id}"))?;
+                                let (set, _) =
+                                    sets.get(root).ok_or_else(|| format!("no set {id}"))?;
                                 let dropped: HashSet<u32> = patch.drop.iter().copied().collect();
                                 let kept = set
                                     .copies
@@ -577,21 +590,13 @@ fn editor_instances_cmd(
                                 if kept + added > MAX_COPIES {
                                     return Err(format!("over {MAX_COPIES} copies"));
                                 }
-                                sets.within_budget(id, (kept + added) * (1 + set.parts))?;
+                                sets.within_budget(id, (kept + added) * (1 + set.parts()))?;
                                 let set = sets.get_mut(root).ok_or("the set went")?;
-                                let template = templates.0.get(&set.template_key()).cloned();
                                 for key in patch.drop {
                                     take_away(&mut commands, set, key);
                                 }
                                 for copy in &patch.set {
-                                    place(
-                                        &mut commands,
-                                        root,
-                                        set,
-                                        template.as_deref().map(Vec::as_slice),
-                                        &materials,
-                                        copy,
-                                    );
+                                    place(&mut commands, root, set, &materials, copy);
                                 }
                                 Ok(format!("patched {id} {}", set.copies.len()))
                             }),
@@ -608,32 +613,45 @@ fn editor_instances_cmd(
             Err(e) => input.reply_failed(e),
         }
     }
-    for (root, set) in sets.spawned {
+    for (root, (set, _)) in sets.spawned {
         if let Ok(mut e) = commands.get_entity(root) {
             e.insert(set);
         }
     }
 }
 
-/// The scene roots of a model: its default scene's nodes, else every node no other node holds.
-fn root_nodes(gltf: &Gltf) -> Vec<Handle<GltfNode>> {
-    if let Some(source) = &gltf.source {
-        if let Some(scene) = source.default_scene().or_else(|| source.scenes().next()) {
-            return scene
-                .nodes()
-                .filter_map(|node| gltf.nodes.get(node.index()).cloned())
-                .collect();
-        }
+/// A set that goes while its model is being read lets the spawner forget the model's instance.
+fn release_probe(
+    trigger: Trigger<OnRemove, InstanceSet>,
+    sets: Query<&InstanceSet>,
+    mut spawner: ResMut<SceneSpawner>,
+) {
+    if let Some((_, instance)) = sets.get(trigger.target()).ok().and_then(|set| set.probe) {
+        spawner.unregister_instance(instance);
     }
-    gltf.nodes.clone()
 }
 
+/// A spawned model's node, as reading its parts sees it.
+type ModelNode = (
+    &'static Transform,
+    Option<&'static ChildOf>,
+    Option<&'static Name>,
+);
+
+/// A spawned model's mesh entity.
+type ModelMesh = (
+    &'static Mesh3d,
+    Option<&'static MeshMaterial3d<StandardMaterial>>,
+    Has<SkinnedMesh>,
+);
+
 /// What a template is made from and into.
-struct TemplateInputs<'a> {
-    nodes: &'a Assets<GltfNode>,
-    gltf_meshes: &'a Assets<GltfMesh>,
+struct TemplateInputs<'a, 'w, 's> {
+    nodes: &'a Query<'w, 's, ModelNode>,
+    model_meshes: &'a Query<'w, 's, ModelMesh>,
     meshes: &'a mut Assets<Mesh>,
     base_materials: &'a Assets<StandardMaterial>,
+    images: &'a Assets<Image>,
     materials: &'a mut Assets<SceneMaterial>,
     shared_meshes: &'a mut SharedMeshes,
     asset_server: &'a AssetServer,
@@ -642,126 +660,191 @@ struct TemplateInputs<'a> {
     oob: f32,
 }
 
-/// A model's parts in a scene: each primitive a scene draws, with the scene's mesh and
-/// material for it, at its node's place in the model. The model's root nodes turn half a turn,
-/// as a `GltfContainer` turns them. `None` while a material is not loaded and may still load
-/// (`settled_with_failure` says the model's loading ended with a failure, and a material that
-/// is not there then draws as the default one).
+/// Where `entity` sits under `holder`, the entity the model spawned under: its nodes'
+/// transforms, the model's root nodes turned as `gltf_container` turns them.
+fn place_in_model(nodes: &Query<ModelNode>, holder: Entity, entity: Entity) -> Option<Transform> {
+    let mut at = Transform::IDENTITY;
+    let mut node = entity;
+    // a model's nodes form a tree; this bounds the walk if one does not
+    for _ in 0..1024 {
+        let (transform, child_of, _) = nodes.get(node).ok()?;
+        let parent = child_of?.parent();
+        let transform = if parent == holder {
+            turned_model_root(transform)
+        } else {
+            *transform
+        };
+        at = transform.mul_transform(at);
+        if parent == holder {
+            return Some(at);
+        }
+        node = parent;
+    }
+    None
+}
+
+/// A model's parts in a scene, read from its spawned `entities` under `holder`: each mesh a
+/// scene draws, with the scene's mesh, and the material bevy gave the entity as the scene's
+/// material, at its place in the model. `None` while a material is not loaded and may still
+/// load (`settled_with_failure` says the model's loading ended with a failure, and a material
+/// that is not there then draws as the default one).
 fn build_template(
-    gltf: &Gltf,
+    holder: Entity,
+    entities: impl Iterator<Item = Entity>,
     inputs: TemplateInputs,
     settled_with_failure: bool,
 ) -> Option<Vec<Part>> {
     let mut parts = Vec::new();
     let mut fallback: Option<Handle<SceneMaterial>> = None;
-    let turn = Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::PI));
-    let mut stack: Vec<(Handle<GltfNode>, Transform)> = root_nodes(gltf)
-        .into_iter()
-        .map(|node| (node, turn))
-        .collect();
-    // a node can be reached more than once only in a malformed model; this bounds the walk
-    let mut budget = gltf.nodes.len() * 4 + 16;
-    while let Some((handle, parent)) = stack.pop() {
-        if budget == 0 {
-            break;
-        }
-        budget -= 1;
-        let Some(node) = inputs.nodes.get(&handle) else {
+    for entity in entities {
+        let Ok((mesh, material, skinned)) = inputs.model_meshes.get(entity) else {
             continue;
         };
-        let at = parent.mul_transform(node.transform);
-        for child in &node.children {
-            stack.push((child.clone(), at));
-        }
-        if node.skin.is_some() {
+        if skinned {
             continue;
         }
-        let Some(gltf_mesh) = node.mesh.as_ref().and_then(|m| inputs.gltf_meshes.get(m)) else {
+        let Ok((_, child_of, name)) = inputs.nodes.get(entity) else {
             continue;
         };
-        for primitive in &gltf_mesh.primitives {
-            if !ColliderMarks::of(Some(&primitive.name), Some(&node.name)).drawn() {
-                continue;
-            }
-            if inputs
-                .meshes
-                .get(&primitive.mesh)
-                .is_none_or(|mesh| mesh.count_vertices() == 0)
-            {
-                continue;
-            }
-            let Some(mesh) = inputs.shared_meshes.drawn_unskinned(
-                &primitive.mesh,
+        let parent_name = child_of
+            .and_then(|c| inputs.nodes.get(c.parent()).ok())
+            .and_then(|(_, _, name)| name);
+        if !ColliderMarks::of(name.map(Name::as_str), parent_name.map(Name::as_str)).drawn() {
+            continue;
+        }
+        if inputs
+            .meshes
+            .get(&mesh.0)
+            .is_none_or(|mesh| mesh.count_vertices() == 0)
+        {
+            continue;
+        }
+        let Some(transform) = place_in_model(inputs.nodes, holder, entity) else {
+            continue;
+        };
+        let Some(mesh) = inputs.shared_meshes.drawn_unskinned(
+            &mesh.0,
+            inputs.lookup,
+            inputs.meshes,
+            inputs.asset_server,
+        ) else {
+            continue;
+        };
+        let scene_material = material.and_then(|material| {
+            scene_gltf_material(
                 inputs.lookup,
-                inputs.meshes,
-                inputs.asset_server,
-            ) else {
-                continue;
-            };
-            let material = primitive.material.as_ref().and_then(|material| {
-                scene_gltf_material(
-                    inputs.lookup,
-                    inputs.base_materials,
-                    inputs.materials,
-                    material,
-                    inputs.bounds,
-                    inputs.oob,
-                )
-            });
-            let material = match (material, primitive.material.is_some()) {
-                (Some((material, _)), _) => material,
-                (None, true) if !settled_with_failure => return None,
-                _ => fallback
-                    .get_or_insert_with(|| {
-                        inputs.materials.add(gltf_scene_material(
-                            &StandardMaterial::default(),
-                            SceneBound::new(inputs.bounds, inputs.oob),
-                        ))
-                    })
-                    .clone(),
-            };
-            parts.push(Part {
-                mesh,
-                material,
-                transform: at,
-            });
-        }
+                inputs.base_materials,
+                inputs.images,
+                inputs.materials,
+                &material.0,
+                inputs.bounds,
+                inputs.oob,
+            )
+        });
+        let material = match (scene_material, material.is_some()) {
+            (Some((material, _)), _) => material,
+            (None, true) if !settled_with_failure => return None,
+            _ => fallback
+                .get_or_insert_with(|| {
+                    inputs.materials.add(gltf_scene_material(
+                        &StandardMaterial::default(),
+                        SceneBound::new(inputs.bounds, inputs.oob),
+                    ))
+                })
+                .clone(),
+        };
+        parts.push(Part {
+            mesh,
+            material,
+            transform,
+        });
     }
     Some(parts)
 }
 
+/// Spawns `set`'s model hidden under a child of `root`, to read its parts once it is there.
+fn spawn_probe(
+    commands: &mut Commands,
+    spawner: &mut SceneSpawner,
+    root: Entity,
+    set: &mut InstanceSet,
+    gltf: &Gltf,
+) -> Result<(), String> {
+    let scene = gltf
+        .default_scene
+        .clone()
+        .or_else(|| gltf.scenes.first().cloned())
+        .ok_or("the model has no scene")?;
+    let holder = commands
+        .spawn((
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            Pickable::IGNORE,
+            ChildOf(root),
+        ))
+        .id();
+    let instance = spawner.spawn_as_child_hidden(scene, holder);
+    set.probe = Some((holder, instance));
+    Ok(())
+}
+
+fn drop_probe(commands: &mut Commands, spawner: &mut SceneSpawner, set: &mut InstanceSet) {
+    if let Some((holder, instance)) = set.probe.take() {
+        spawner.unregister_instance(instance);
+        commands.entity(holder).try_despawn();
+    }
+}
+
 /// Sets whose model finished loading get their template and their copies' parts; a model that
-/// cannot load leaves its set without them, and `state` says why.
+/// cannot load leaves its set without them, and `state` says why. A set whose model failed and
+/// is loading again starts again.
 #[allow(clippy::too_many_arguments)]
 fn realize_sets(
-    mut sets: Query<&mut InstanceSet>,
-    mut templates: ResMut<Templates>,
+    mut sets: Query<(Entity, &mut InstanceSet, &ChildOf)>,
     mut commands: Commands,
     ipfas: IpfsAssetServer,
+    mut spawner: ResMut<SceneSpawner>,
     mut scenes: Query<(&RendererSceneContext, Option<&mut SceneResourceLookup>)>,
     config: Res<AppConfig>,
     gltfs: Res<Assets<Gltf>>,
-    nodes: Res<Assets<GltfNode>>,
-    gltf_meshes: Res<Assets<GltfMesh>>,
+    nodes: Query<ModelNode>,
+    model_meshes: Query<ModelMesh>,
     mut meshes: ResMut<Assets<Mesh>>,
-    base_materials: Res<Assets<StandardMaterial>>,
+    (base_materials, images): (Res<Assets<StandardMaterial>>, Res<Assets<Image>>),
     mut materials: ResMut<Assets<SceneMaterial>>,
     mut shared_meshes: ResMut<SharedMeshes>,
 ) {
-    let mut drawn: usize = sets.iter().map(|set| set.drawn()).sum();
-    for mut set in sets.iter_mut() {
+    let mut drawn: usize = sets.iter().map(|(_, set, _)| set.drawn()).sum();
+    let mut templates: HashMap<(Entity, String), Template> = sets
+        .iter()
+        .filter_map(|(_, set, child_of)| {
+            let template = set.template.clone()?;
+            Some(((child_of.parent(), set.path.clone()), template))
+        })
+        .collect();
+    for (root, mut set, child_of) in sets.iter_mut() {
+        let scene = child_of.parent();
+        if let SetState::Failed(_, true) = set.state {
+            if matches!(
+                ipfas.load_state(set.gltf.id()),
+                LoadState::Loading | LoadState::Loaded
+            ) {
+                set.state = SetState::Loading;
+            }
+        }
         if set.state != SetState::Loading {
             continue;
         }
-        let key = set.template_key();
-        if !templates.0.contains_key(&key) {
-            let gltf_id = key.1;
+        let key = (scene, set.path.clone());
+        if !templates.contains_key(&key) {
+            let gltf_id = set.gltf.id();
             if let LoadState::Failed(e) = ipfas.load_state(gltf_id) {
                 warn!(
                     "editor instances {}: {} did not load: {e}",
                     set.id, set.path
                 );
-                set.state = SetState::Failed(e.to_string());
+                drop_probe(&mut commands, &mut spawner, &mut set);
+                set.state = SetState::Failed(e.to_string(), true);
                 continue;
             }
             let failed = match ipfas
@@ -775,23 +858,34 @@ fn realize_sets(
             let Some(gltf) = gltfs.get(gltf_id) else {
                 continue;
             };
-            let Ok((context, lookup)) = scenes.get_mut(set.scene) else {
+            let Some((holder, instance)) = set.probe else {
+                if let Err(e) = spawn_probe(&mut commands, &mut spawner, root, &mut set, gltf) {
+                    set.state = SetState::Failed(e, false);
+                }
+                continue;
+            };
+            if !spawner.instance_is_ready(instance) {
+                continue;
+            }
+            let Ok((context, lookup)) = scenes.get_mut(scene) else {
                 continue;
             };
             let Some(mut lookup) = lookup else {
                 // a scene that has drawn no model yet has no lookup; models make the same one
                 commands
-                    .entity(set.scene)
+                    .entity(scene)
                     .try_insert(SceneResourceLookup::default());
                 continue;
             };
             let Some(parts) = build_template(
-                gltf,
+                holder,
+                spawner.iter_instance_entities(instance),
                 TemplateInputs {
                     nodes: &nodes,
-                    gltf_meshes: &gltf_meshes,
+                    model_meshes: &model_meshes,
                     meshes: &mut meshes,
                     base_materials: &base_materials,
+                    images: &images,
                     materials: &mut materials,
                     shared_meshes: &mut shared_meshes,
                     asset_server: ipfas.asset_server(),
@@ -803,48 +897,38 @@ fn realize_sets(
             ) else {
                 continue;
             };
-            templates.0.insert(key, Arc::new(parts));
+            drop_probe(&mut commands, &mut spawner, &mut set);
+            templates.insert(key.clone(), Arc::new(parts));
         }
-        let parts = templates.0[&key].clone();
+        let template = templates[&key].clone();
         let before = set.drawn();
-        finish_loading(&mut commands, &mut set, &parts, &materials, drawn - before);
+        finish_loading(
+            &mut commands,
+            &mut set,
+            template,
+            &materials,
+            drawn - before,
+        );
         drawn = drawn - before + set.drawn();
     }
-    // a template no set draws any more is let go, with its meshes and materials
-    templates
-        .0
-        .retain(|key, _| sets.iter().any(|set| set.template_key() == *key));
 }
 
 fn answer_set_waits(
-    mut waits: ResMut<SetWaits>,
+    mut waits: ResMut<Waits<String>>,
     time: Res<Time<Real>>,
     index: Res<RootIndex<InstanceSet>>,
     sets: Query<&InstanceSet>,
 ) {
-    if waits.0.is_empty() {
-        return;
-    }
-    let now = time.elapsed_secs_f64();
-    waits.0.retain(|wait| {
-        let set = index.roots.get(&wait.id).map(|&root| sets.get(root).ok());
-        let answer = match set {
-            None => Some(Err(format!("no set {}", wait.id))),
+    waits.answer(
+        time.elapsed_secs_f64(),
+        |id| match index.roots.get(id).map(|&root| sets.get(root).ok()) {
+            None => Some(Err(format!("no set {id}"))),
             // spawned this frame, not in the world yet
             Some(None) => None,
             Some(Some(set)) => set.settled().map(Ok),
-        };
-        let answer = answer.or_else(|| {
-            (now >= wait.deadline).then(|| Err(format!("{} not ready in time", wait.id)))
-        });
-        match answer {
-            Some(result) => {
-                (wait.responder)(result);
-                false
-            }
-            None => true,
-        }
-    });
+        },
+        |id| format!("{id} not ready in time"),
+    );
 }
 
 #[cfg(test)]
@@ -926,27 +1010,28 @@ mod tests {
         assert!(decode_put(&nan).is_err(), "too many copies");
     }
 
-    fn set(state: SetState) -> InstanceSet {
+    fn set(state: SetState, template: Option<Template>) -> InstanceSet {
         InstanceSet {
             id: "a".into(),
-            scene: Entity::PLACEHOLDER,
-            scene_hash: String::new(),
             path: "a.glb".into(),
             gltf: Handle::default(),
             state,
-            parts: 0,
+            template,
+            probe: None,
             copies: HashMap::new(),
         }
     }
 
-    fn two_parts() -> Vec<Part> {
-        (0..2)
-            .map(|_| Part {
-                mesh: Handle::default(),
-                material: Handle::default(),
-                transform: Transform::IDENTITY,
-            })
-            .collect()
+    fn two_parts() -> Template {
+        Arc::new(
+            (0..2)
+                .map(|_| Part {
+                    mesh: Handle::default(),
+                    material: Handle::default(),
+                    transform: Transform::IDENTITY,
+                })
+                .collect(),
+        )
     }
 
     fn copies(keys: &[u32]) -> Vec<InstanceCopy> {
@@ -979,24 +1064,19 @@ mod tests {
             .run_system_once(
                 move |mut commands: Commands, materials: Res<Assets<SceneMaterial>>| {
                     let root = commands.spawn_empty().id();
-                    let template = template_held.then_some(parts.as_slice());
-                    let mut set = set(if template_held {
-                        SetState::Ready
+                    let mut set = if template_held {
+                        set(SetState::Ready, Some(parts.clone()))
                     } else {
-                        SetState::Loading
-                    });
-                    if template_held {
-                        set.parts = parts.len();
-                    }
+                        set(SetState::Loading, None)
+                    };
                     put_copies(
                         &mut commands,
                         root,
                         &mut set,
-                        template,
                         &materials,
                         &copies(&[1, 2, 3]),
                     );
-                    finish_loading(&mut commands, &mut set, &parts, &materials, 0);
+                    finish_loading(&mut commands, &mut set, parts.clone(), &materials, 0);
                     set
                 },
             )
@@ -1028,25 +1108,10 @@ mod tests {
             .run_system_once(
                 move |mut commands: Commands, materials: Res<Assets<SceneMaterial>>| {
                     let root = commands.spawn_empty().id();
-                    let mut set = set(SetState::Ready);
-                    set.parts = 2;
-                    put_copies(
-                        &mut commands,
-                        root,
-                        &mut set,
-                        Some(&parts),
-                        &materials,
-                        &copies(&[1, 2]),
-                    );
+                    let mut set = set(SetState::Ready, Some(parts.clone()));
+                    put_copies(&mut commands, root, &mut set, &materials, &copies(&[1, 2]));
                     let first = set.copies[&2];
-                    put_copies(
-                        &mut commands,
-                        root,
-                        &mut set,
-                        Some(&parts),
-                        &materials,
-                        &copies(&[2, 3]),
-                    );
+                    put_copies(&mut commands, root, &mut set, &materials, &copies(&[2, 3]));
                     assert_eq!(
                         set.copies[&2], first,
                         "a kept copy is moved, not spawned again"
@@ -1068,21 +1133,43 @@ mod tests {
             .run_system_once(
                 move |mut commands: Commands, materials: Res<Assets<SceneMaterial>>| {
                     let root = commands.spawn_empty().id();
-                    let mut set = set(SetState::Loading);
-                    put_copies(
+                    let mut set = set(SetState::Loading, None);
+                    put_copies(&mut commands, root, &mut set, &materials, &copies(&[1, 2]));
+                    finish_loading(
                         &mut commands,
-                        root,
                         &mut set,
-                        None,
+                        parts.clone(),
                         &materials,
-                        &copies(&[1, 2]),
+                        MAX_DRAWN - 3,
                     );
-                    finish_loading(&mut commands, &mut set, &parts, &materials, MAX_DRAWN - 3);
                     set
                 },
             )
             .unwrap();
-        assert!(matches!(set.state, SetState::Failed(_)));
+        assert!(matches!(set.state, SetState::Failed(_, false)));
+        assert_eq!(set.drawn(), 2, "a failed set draws its copies alone");
+        assert!(set.template.is_some(), "a later put of the model takes it");
         assert_eq!(drawn_parts(&mut app), 0);
+    }
+
+    #[test]
+    fn a_part_sits_under_its_nodes_with_the_root_turned() {
+        let mut app = App::new();
+        let world = app.world_mut();
+        let holder = world.spawn(Transform::IDENTITY).id();
+        let node = world
+            .spawn((Transform::from_xyz(1.0, 0.0, 0.0), ChildOf(holder)))
+            .id();
+        let mesh = world
+            .spawn((Transform::from_xyz(0.0, 2.0, 0.0), ChildOf(node)))
+            .id();
+        let at = world
+            .run_system_once(move |nodes: Query<ModelNode>| place_in_model(&nodes, holder, mesh))
+            .unwrap()
+            .unwrap();
+        let expected = turned_model_root(&Transform::from_xyz(1.0, 0.0, 0.0))
+            .mul_transform(Transform::from_xyz(0.0, 2.0, 0.0));
+        assert!(at.translation.abs_diff_eq(expected.translation, 1e-6));
+        assert!(at.translation.abs_diff_eq(Vec3::new(-1.0, 2.0, 0.0), 1e-6));
     }
 }

@@ -506,6 +506,59 @@ describe('the terrain session with model previews', () => {
       session.dispose();
     });
 
+    it('should say why a stroke dragged onto a parcel without terrain does nothing there', async () => {
+      const first = await start();
+      await first.dispose();
+      createEditorComponents(engine).Scene.createOrReplace(engine.RootEntity, {
+        layout: {
+          base: { x: 0, y: 0 },
+          parcels: [
+            { x: 0, y: 0 },
+            { x: 1, y: 0 },
+          ],
+        },
+      } as any);
+      const session = await reopen();
+      pointer('move', 8, 8);
+      pointer('down', 8, 8);
+      expect(session.getState().hint).toBeNull();
+      pointer('move', 24, 8);
+      expect(session.getState().hint).toMatch(/no terrain yet/);
+      pointer('up', 24, 8);
+      session.dispose();
+    });
+
+    it('should leave the terrain of a removed parcel alone when a preview is cancelled', async () => {
+      const two = {
+        layout: {
+          base: { x: 0, y: 0 },
+          parcels: [
+            { x: 0, y: 0 },
+            { x: 1, y: 0 },
+          ],
+        },
+      } as any;
+      createEditorComponents(engine).Scene.createOrReplace(engine.RootEntity, two);
+      const first = await start();
+      await first.dispose();
+      expect(srcsMatching(/chunks\/1_0\./)).toHaveLength(1);
+      createEditorComponents(engine).Scene.createOrReplace(engine.RootEntity, {
+        layout: { base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] },
+      } as any);
+      const session = await reopen();
+      expect(session.getState().layoutChanged).toBe(true);
+      const commits = dataLayer.importAsset.mock.calls.length;
+
+      await session.perform({
+        type: 'previewGenerate',
+        recipe: { kind: 'preset', preset: 'island', seed: 1 },
+      });
+      await session.perform({ type: 'cancelGenerate' });
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
+      expect(srcsMatching(/chunks\/1_0\./)).toHaveLength(1);
+      session.dispose();
+    });
+
     it('should preview without saving, then save once on Apply or nothing on Cancel', async () => {
       const session = await start();
       const commits = dataLayer.importAsset.mock.calls.length;

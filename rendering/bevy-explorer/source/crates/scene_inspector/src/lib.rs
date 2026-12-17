@@ -19,6 +19,7 @@ mod profile;
 mod read_commands;
 mod screen_position;
 pub mod snapshot;
+mod waits;
 mod write_commands;
 
 pub use active_scene::{ActiveInspectionScene, SceneResolver};

@@ -46,29 +46,42 @@ impl<'a> Reader<'a> {
         Self(DclReader::new(bytes))
     }
 
-    pub(crate) fn take(&mut self, n: usize) -> Result<&[u8], String> {
+    /// The error of a read of `n` bytes past the payload's end.
+    fn short(&self, n: usize) -> String {
+        format!(
+            "payload ends at byte {} of {}",
+            self.0.pos() + self.0.len(),
+            self.0.pos().saturating_add(n)
+        )
+    }
+
+    /// Fails, reading nothing, when fewer than `n` bytes are left: `DclReader` would read
+    /// what is left.
+    fn need(&self, n: usize) -> Result<(), String> {
         if n > self.0.len() {
-            return Err(format!(
-                "payload ends at byte {} of {}",
-                self.0.pos() + self.0.len(),
-                self.0.pos().saturating_add(n)
-            ));
+            return Err(self.short(n));
         }
+        Ok(())
+    }
+
+    pub(crate) fn take(&mut self, n: usize) -> Result<&[u8], String> {
+        self.need(n)?;
         Ok(self.0.take_slice(n))
     }
 
     pub(crate) fn u8(&mut self) -> Result<u8, String> {
-        Ok(self.take(1)?[0])
+        self.need(1)?;
+        self.0.read_u8().map_err(|_| self.short(1))
     }
 
     pub(crate) fn u16(&mut self) -> Result<u16, String> {
-        let b = self.take(2)?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
+        self.need(2)?;
+        self.0.read_u16().map_err(|_| self.short(2))
     }
 
     pub(crate) fn u32(&mut self) -> Result<u32, String> {
-        let b = self.take(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        self.need(4)?;
+        self.0.read_u32().map_err(|_| self.short(4))
     }
 
     pub(crate) fn u32s(&mut self, n: usize) -> Result<Vec<u32>, String> {
@@ -167,12 +180,6 @@ pub(crate) fn forget_despawned<T: IndexedRoot>(
     };
     if index.roots.get(state.id()) == Some(&root) {
         index.roots.remove(state.id());
-    }
-}
-
-pub(crate) fn despawn(commands: &mut Commands, entity: Entity) {
-    if let Ok(mut e) = commands.get_entity(entity) {
-        e.despawn();
     }
 }
 

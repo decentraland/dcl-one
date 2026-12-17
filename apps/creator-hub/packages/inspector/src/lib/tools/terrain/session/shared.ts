@@ -121,8 +121,8 @@ export interface Shared {
   random: () => number;
   /** Files of the terrain folder on disk or written by this session (a commit needn't repeat them). */
   knownFiles: Set<string>;
-  /** Heights and paint before a Generate preview, to restore on cancel. */
-  generateBackup: { heights: Float32Array; paint: Uint8Array } | null;
+  /** The ground before a Generate preview, and the recipe previewed. */
+  generateBackup: { heights: Float32Array; paint: Uint8Array; recipe: GenerateRecipe } | null;
   hideForGenerate: (hide: boolean) => void;
   /** The pointer's modifier keys as last seen, so holding one mid-stroke takes effect. */
   modifiers: { shift: boolean; ctrl: boolean; alt: boolean };

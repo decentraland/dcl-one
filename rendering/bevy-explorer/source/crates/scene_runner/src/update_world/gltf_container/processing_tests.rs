@@ -26,6 +26,7 @@ fn app() -> App {
         .init_asset::<AnimationGraph>()
         .init_asset::<AnimationClip>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_resource::<AppConfig>()
         .init_resource::<GltfNameCache>()
         .init_resource::<SharedMeshes>()
@@ -1264,7 +1265,6 @@ fn written_app() -> App {
 
     let mut app = app();
     app.init_asset::<EntityDefinition>()
-        .init_asset::<Image>()
         .init_resource::<ScenePointers>()
         .init_resource::<LiveScenes>()
         .init_resource::<PortableScenes>()
@@ -1677,4 +1677,55 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
     write_masks(&mut app, root, container, None, Some(512));
 
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
+}
+
+#[test]
+fn a_scene_material_leaves_out_a_base_colour_texture_it_cannot_filter() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+
+    let image = |format| {
+        Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0; 16][..format_bytes(format)],
+            format,
+            RenderAssetUsages::default(),
+        )
+    };
+    fn format_bytes(format: TextureFormat) -> usize {
+        format.block_copy_size(None).unwrap() as usize
+    }
+    let mut images = Assets::<Image>::default();
+    let mut base_materials = Assets::<StandardMaterial>::default();
+    let mut materials = Assets::<SceneMaterial>::default();
+    let mut lookup = SceneResourceLookup::default();
+    let bounds = SceneBounds::default();
+    let mut texture_of = |format| {
+        let texture = images.add(image(format));
+        let material = base_materials.add(StandardMaterial {
+            base_color_texture: Some(texture),
+            ..Default::default()
+        });
+        let (made, _) = scene_gltf_material(
+            &mut lookup,
+            &base_materials,
+            &images,
+            &mut materials,
+            &material,
+            &bounds,
+            0.0,
+        )
+        .unwrap();
+        materials
+            .get(&made)
+            .unwrap()
+            .base
+            .base_color_texture
+            .clone()
+    };
+    assert!(texture_of(TextureFormat::Rgba8UnormSrgb).is_some());
+    assert!(texture_of(TextureFormat::R32Float).is_none());
 }

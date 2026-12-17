@@ -262,8 +262,9 @@ export interface ForwardEditBridge {
   setGltfOverride(entity: Entity, src: string | null): void;
   /** Hide entities for an editor tool, on top of the editor's own visibility rules. */
   setToolHidden(entities: Entity[], hidden: boolean): void;
-  /** Load an entity's model again from its file: takes it off and sets it again. */
-  reloadModel(entity: Entity): void;
+  /** Load an entity's model `src` again from its file: takes it off and sets it again. Nothing
+   * when the entity has another model by then. */
+  reloadModel(entity: Entity, src: string): void;
 }
 
 export function createForwardEditBridge(options: ForwardEditBridgeOptions): ForwardEditBridge {
@@ -1080,6 +1081,13 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
   /** The last GltfContainer set sent per entity, so a late reload re-sends only what is current. */
   const sentGltf = new Map<Entity, string[]>();
+  const sentSrc = (setArgs: string[]): string | undefined => {
+    try {
+      return (JSON.parse(setArgs[2]) as { src?: string }).src;
+    } catch {
+      return undefined;
+    }
+  };
   /** How often each entity's model was removed, so a set or a late reload begun before a
    * removal does not put the model back (an undo removes the model right after its set). */
   const gltfRemovals = new Map<Entity, number>();
@@ -1395,9 +1403,9 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         forwardEditorVisibility(entity);
       }
     },
-    reloadModel: entity => {
+    reloadModel: (entity, src) => {
       const setArgs = sentGltf.get(entity);
-      if (setArgs) resetGltf(entity, setArgs);
+      if (setArgs && sentSrc(setArgs) === src) resetGltf(entity, setArgs);
     },
   };
 }

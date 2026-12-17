@@ -122,7 +122,7 @@ describe('createBevyToolSurface', () => {
         return Promise.reject(new Error('assets/a.glb not shown in time'));
       });
       await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('failed');
-      expect(reloadModel).toHaveBeenCalledWith(512);
+      expect(reloadModel).toHaveBeenCalledWith(512, 'assets/a.glb');
       expect(waits).toEqual(['5000', '10000']);
     });
 

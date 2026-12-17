@@ -2450,6 +2450,24 @@ describe('createForwardEditBridge', () => {
       await settle();
       expect(sent).toEqual([]);
     });
+
+    it('should load a late model again only while the entity still has it', async () => {
+      const GltfContainer = components.GltfContainer(ctx.engine);
+      const entity = ctx.engine.addEntity();
+      GltfContainer.create(entity, { src: 'b.glb' });
+      await ctx.engine.update(1);
+      await settle();
+      const removals = () =>
+        sent.filter(s => s.cmd === 'delete_component' && s.args[0] === String(entity)).length;
+
+      bridge.reloadModel(entity, 'a.glb');
+      await settle();
+      expect(removals()).toBe(0);
+
+      bridge.reloadModel(entity, 'b.glb');
+      await settle();
+      expect(removals()).toBe(1);
+    });
   });
 
   describe('when an editor tool hides entities (setToolHidden)', () => {

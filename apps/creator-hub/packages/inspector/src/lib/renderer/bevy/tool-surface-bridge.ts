@@ -63,7 +63,7 @@ export interface BevyToolSurfaceOptions {
   forward: () => {
     setGltfOverride(entity: Entity, src: string | null): void;
     setToolHidden(entities: Entity[], hidden: boolean): void;
-    reloadModel?(entity: Entity): void;
+    reloadModel?(entity: Entity, src: string): void;
   } | null;
   /** Modifier keys (the agent cannot read them); for Shift and Ctrl, only until the engine's
    * own pointer or key events say. */
@@ -533,7 +533,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       if (first !== 'late') return first;
       const forward = options.forward();
       if (!forward?.reloadModel) return 'failed';
-      forward.reloadModel(entity);
+      forward.reloadModel(entity, src);
       const second = await wait(MODEL_SHOWN_TIMEOUT_MS);
       return second === 'late' ? 'failed' : second;
     },

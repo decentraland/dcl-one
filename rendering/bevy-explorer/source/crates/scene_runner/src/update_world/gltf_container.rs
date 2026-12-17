@@ -482,12 +482,10 @@ fn update_gltf(
         Option<&SceneEntityDefinitionHandle>,
         Option<&StandInContent>,
     )>,
-    (scene_defs, gltfs, images, ipfas, mut base_mats): (
+    (scene_defs, gltfs, ipfas): (
         Res<Assets<EntityDefinition>>,
         Res<Assets<Gltf>>,
-        Res<Assets<Image>>,
         IpfsAssetServer,
-        ResMut<Assets<StandardMaterial>>,
     ),
     mut scene_spawner: ResMut<SceneSpawner>,
     mut contexts: Query<(Entity, &mut RendererSceneContext, Has<SceneResourceLookup>)>,
@@ -679,30 +677,6 @@ fn update_gltf(
             continue;
         };
         let gltf_scene_handle = gltf.default_scene.as_ref();
-
-        // validate texture types
-        for h_mat in gltf.materials.iter() {
-            let Some(mat) = base_mats.get_mut(h_mat) else {
-                continue;
-            };
-
-            if let Some(h_base) = mat.base_color_texture.as_ref() {
-                if let Some(LoadState::Loading) = ipfas.asset_server().get_load_state(h_base) {
-                    continue;
-                }
-
-                if let Some(texture) = images.get(h_base) {
-                    if texture.texture_descriptor.format.sample_type(None, None)
-                        != Some(bevy::render::render_resource::TextureSampleType::Float {
-                            filterable: true,
-                        })
-                    {
-                        warn!("invalid format for base color texture, disabling");
-                        mat.base_color_texture = None;
-                    }
-                }
-            }
-        }
 
         match gltf_scene_handle {
             Some(gltf_scene_handle) => {
@@ -1225,6 +1199,7 @@ type GltfNode = (
 pub(crate) struct NodeProcessing<'w, 's> {
     nodes: Query<'w, 's, GltfNode>,
     base_mats: Res<'w, Assets<StandardMaterial>>,
+    images: Res<'w, Assets<Image>>,
     bound_mats: ResMut<'w, Assets<SceneMaterial>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     shared_meshes: ResMut<'w, SharedMeshes>,
@@ -1277,11 +1252,13 @@ impl<'a> ColliderMarks<'a> {
 }
 
 /// The scene material a glTF material draws with in a scene: the one made for the scene
-/// before, else a copy clipped to `bounds`, kept in `lookup`. The flag is whether this call
-/// made it. `None` while the glTF material is not loaded.
+/// before, else a copy clipped to `bounds`, kept in `lookup`. A base colour texture the
+/// material cannot filter is left out of the copy. The flag is whether this call made it.
+/// `None` while the glTF material is not loaded.
 pub fn scene_gltf_material(
     lookup: &mut SceneResourceLookup,
     base_materials: &Assets<StandardMaterial>,
+    images: &Assets<Image>,
     materials: &mut Assets<SceneMaterial>,
     material: &Handle<StandardMaterial>,
     bounds: &SceneBounds,
@@ -1291,9 +1268,39 @@ pub fn scene_gltf_material(
         return Some((made.clone(), false));
     }
     let base = base_materials.get(material)?;
-    let made = materials.add(gltf_scene_material(base, SceneBound::new(bounds, oob)));
+    let bound = SceneBound::new(bounds, oob);
+    let unfilterable = base
+        .base_color_texture
+        .as_ref()
+        .and_then(|texture| images.get(texture))
+        .is_some_and(|texture| {
+            texture.texture_descriptor.format.sample_type(None, None)
+                != Some(bevy::render::render_resource::TextureSampleType::Float {
+                    filterable: true,
+                })
+        });
+    let made = if unfilterable {
+        warn!("invalid format for base color texture, disabling");
+        materials.add(gltf_scene_material(
+            &StandardMaterial {
+                base_color_texture: None,
+                ..base.clone()
+            },
+            bound,
+        ))
+    } else {
+        materials.add(gltf_scene_material(base, bound))
+    };
     lookup.materials.insert(material.clone(), made.clone());
     Some((made, true))
+}
+
+/// A model's root node under its container: turned half a turn about y, as every copy of a
+/// model is drawn (bevy's right-handed space).
+pub fn turned_model_root(transform: &Transform) -> Transform {
+    let mut rotated = *transform;
+    rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(PI));
+    rotated
 }
 
 impl NodeProcessing<'_, '_> {
@@ -1322,6 +1329,7 @@ impl NodeProcessing<'_, '_> {
         let NodeProcessing {
             nodes: gltf_spawned_entities,
             base_mats,
+            images,
             bound_mats,
             meshes,
             shared_meshes,
@@ -1424,9 +1432,9 @@ impl NodeProcessing<'_, '_> {
 
             // children of root nodes -> rotate
             if parent.parent() == bevy_scene_entity {
-                let mut rotated = *transform;
-                rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
-                commands.entity(spawned_ent).try_insert(rotated);
+                commands
+                    .entity(spawned_ent)
+                    .try_insert(turned_model_root(transform));
             }
 
             // retarget animations to our manually added root player
@@ -1517,6 +1525,7 @@ impl NodeProcessing<'_, '_> {
                 let Some((h_scene_material, made)) = scene_gltf_material(
                     resource_lookup,
                     base_mats,
+                    images,
                     bound_mats,
                     &h_material.0,
                     scene_bounds,

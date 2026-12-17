@@ -34,9 +34,10 @@
 //! repeating. A part's colour is its material's, as a glTF material's base colour factor: a
 //! baked model and the live mesh drawn before it then look the same.
 //!
-//! The meshes held at once keep at most `MAX_STORED_VERTICES` vertices between them, counting
-//! each part's own: a part keeps only the vertices its triangles use. A put past that is
-//! refused, and the mesh the id held before stays.
+//! The meshes held at once keep at most `MAX_STORED_VERTICES` vertices and
+//! `MAX_STORED_INDICES` indices between them, counting each part's own: a part keeps only the
+//! vertices its triangles use. A put past either is refused, and the mesh the id held before
+//! stays.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -58,8 +59,7 @@ use scene_runner::update_world::material::texture_image_settings;
 use crate::{
     active_scene::SceneResolver,
     editor_wire::{
-        decode_payload, despawn, forget_despawned, id_needed, valid_id, IndexedRoot, Reader,
-        RootIndex,
+        decode_payload, forget_despawned, id_needed, valid_id, IndexedRoot, Reader, RootIndex,
     },
 };
 
@@ -70,6 +70,8 @@ const MAX_PARTS: u8 = 16;
 const MAX_MESHES: usize = 512;
 /// Vertices the held meshes keep between them, each part's counted.
 const MAX_STORED_VERTICES: u64 = 2_097_152;
+/// Indices the held meshes keep between them: three a triangle.
+const MAX_STORED_INDICES: u64 = 3 * MAX_STORED_VERTICES;
 
 const OP_PUT: u8 = 1;
 const HAS_NORMALS: u8 = 1;
@@ -101,11 +103,55 @@ struct EditorMeshCommand {
     payload: Option<String>,
 }
 
-/// The root of an editor mesh: its id and the vertices its parts keep.
+/// What a mesh's parts keep between them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Stored {
+    vertices: u64,
+    indices: u64,
+}
+
+impl std::ops::Add for Stored {
+    type Output = Stored;
+
+    fn add(self, other: Stored) -> Stored {
+        Stored {
+            vertices: self.vertices + other.vertices,
+            indices: self.indices + other.indices,
+        }
+    }
+}
+
+impl std::iter::Sum for Stored {
+    fn sum<I: Iterator<Item = Stored>>(iter: I) -> Stored {
+        iter.fold(Stored::default(), |a, b| a + b)
+    }
+}
+
+impl Stored {
+    /// Refuses `self` beside `others` past the budget.
+    fn within_budget(self, others: Stored) -> Result<(), String> {
+        let all = self + others;
+        if all.vertices > MAX_STORED_VERTICES {
+            return Err(format!(
+                "{} vertices with the {} held is over {MAX_STORED_VERTICES}",
+                self.vertices, others.vertices
+            ));
+        }
+        if all.indices > MAX_STORED_INDICES {
+            return Err(format!(
+                "{} indices with the {} held is over {MAX_STORED_INDICES}",
+                self.indices, others.indices
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The root of an editor mesh: its id and what its parts keep.
 #[derive(Component)]
 struct EditorMeshRoot {
     id: String,
-    stored_vertices: u64,
+    stored: Stored,
 }
 
 impl IndexedRoot for EditorMeshRoot {
@@ -231,11 +277,14 @@ fn used_vertices(part: &MeshPart, vertices: u32) -> (Vec<usize>, Vec<u32>) {
     (used, indices)
 }
 
-/// The vertices a put's parts keep between them.
-fn stored_vertices(put: &MeshPut) -> u64 {
+/// What a put's parts keep between them.
+fn stored(put: &MeshPut) -> Stored {
     put.parts
         .iter()
-        .map(|part| used_vertices(part, put.vertices).0.len() as u64)
+        .map(|part| Stored {
+            vertices: used_vertices(part, put.vertices).0.len() as u64,
+            indices: part.indices.len() as u64,
+        })
         .sum()
 }
 
@@ -297,14 +346,14 @@ fn editor_mesh_cmd(
     mut materials: ResMut<Assets<SceneMaterial>>,
     ipfas: IpfsAssetServer,
 ) {
-    // the vertices of the roots spawned by this run, whose components are not in the world yet
-    let mut spawned: HashMap<Entity, u64> = HashMap::new();
+    // what the roots spawned by this run keep, whose components are not in the world yet
+    let mut spawned: HashMap<Entity, Stored> = HashMap::new();
     while let Some(Ok(cmd)) = input.take() {
         let reply = match cmd.op.as_str() {
             "version" => Ok(format!("editor_mesh {EDITOR_MESH_VERSION}")),
             "clear" => {
                 for (_, root) in index.roots.drain() {
-                    despawn(&mut commands, root);
+                    commands.entity(root).try_despawn();
                 }
                 Ok("cleared".to_owned())
             }
@@ -312,7 +361,7 @@ fn editor_mesh_cmd(
                 Some(id) if valid_id(id) => match op {
                     "remove" => {
                         if let Some(root) = index.roots.remove(id) {
-                            despawn(&mut commands, root);
+                            commands.entity(root).try_despawn();
                         }
                         Ok(format!("removed {id}"))
                     }
@@ -322,22 +371,17 @@ fn editor_mesh_cmd(
                             if !index.roots.contains_key(id) && index.roots.len() >= MAX_MESHES {
                                 return Err(format!("{MAX_MESHES} editor meshes already"));
                             }
-                            let stored = stored_vertices(&put);
-                            let others: u64 = index
+                            let stored = stored(&put);
+                            let others: Stored = index
                                 .roots
                                 .iter()
                                 .filter(|(other, _)| other.as_str() != id)
                                 .map(|(_, root)| match roots.get(*root) {
-                                    Ok(held) => held.stored_vertices,
-                                    Err(_) => spawned.get(root).copied().unwrap_or(0),
+                                    Ok(held) => held.stored,
+                                    Err(_) => spawned.get(root).copied().unwrap_or_default(),
                                 })
                                 .sum();
-                            if others + stored > MAX_STORED_VERTICES {
-                                return Err(format!(
-                                    "{stored} vertices with the {others} held is over \
-                                     {MAX_STORED_VERTICES}"
-                                ));
-                            }
+                            stored.within_budget(others)?;
                             let (scene, context) = resolver.resolve()?;
                             let root = spawn_mesh(
                                 &mut commands,
@@ -348,13 +392,13 @@ fn editor_mesh_cmd(
                                 scene,
                                 EditorMeshRoot {
                                     id: id.to_owned(),
-                                    stored_vertices: stored,
+                                    stored,
                                 },
                                 &put,
                             );
                             spawned.insert(root, stored);
                             if let Some(old) = index.roots.insert(id.to_owned(), root) {
-                                despawn(&mut commands, old);
+                                commands.entity(old).try_despawn();
                             }
                             Ok(format!("put {id}"))
                         }),
@@ -553,7 +597,13 @@ mod tests {
     #[test]
     fn a_part_keeps_only_the_vertices_it_uses() {
         let put = decode_put(&put_bytes(6, &[4, 2, 5], "")).unwrap();
-        assert_eq!(stored_vertices(&put), 3);
+        assert_eq!(
+            stored(&put),
+            Stored {
+                vertices: 3,
+                indices: 3
+            }
+        );
         let mesh = part_mesh(&put, &put.parts[0]);
         assert_eq!(mesh.count_vertices(), 3);
         let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -567,5 +617,24 @@ mod tests {
             panic!("indices")
         };
         assert_eq!(indices, &vec![0, 2, 1]);
+    }
+
+    #[test]
+    fn the_budget_counts_indices_too() {
+        let held = Stored {
+            vertices: 3,
+            indices: MAX_STORED_INDICES - 2,
+        };
+        let put = Stored {
+            vertices: 3,
+            indices: 3,
+        };
+        assert!(put.within_budget(held).is_err());
+        assert!(put.within_budget(Stored::default()).is_ok());
+        let many_vertices = Stored {
+            vertices: MAX_STORED_VERTICES + 1,
+            indices: 0,
+        };
+        assert!(many_vertices.within_budget(Stored::default()).is_err());
     }
 }

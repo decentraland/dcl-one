@@ -745,6 +745,18 @@ describe('placing scatter around water', () => {
     expect(read({})).toBe('dry');
     expect(read({ water: 'shore' })).toBe('shore');
   });
+
+  it('keeps a custom grass colour on a terrain saved before ground matching', () => {
+    const read = (grass: object) =>
+      decodeSettings(new TextEncoder().encode(JSON.stringify({ ...settings(), grass }))).grass
+        .matchGround;
+    const old = { layers: ['grass'], height: 0.45, budget: 1000 };
+    expect(read({ ...old, color: [0.32, 0.5, 0.16] })).toBe(true);
+    expect(read(old)).toBe(true);
+    expect(read({ ...old, color: [0.6, 0.2, 0.1] })).toBe(false);
+    expect(read({ ...old, color: [0.6, 0.2, 0.1], matchGround: true })).toBe(true);
+    expect(read({ ...old, matchGround: false })).toBe(false);
+  });
 });
 
 describe('avoiding water', () => {
