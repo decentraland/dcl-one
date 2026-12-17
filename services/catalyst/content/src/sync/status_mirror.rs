@@ -99,8 +99,10 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<Option<Published>> {
 #[derive(Default)]
 pub(crate) struct Follower {
     pool: std::sync::OnceLock<PgPool>,
-    refresh: tokio::sync::Mutex<()>,
+    refresh: Arc<tokio::sync::Mutex<()>>,
     role: parking_lot::Mutex<Role>,
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -143,19 +145,42 @@ impl SyncStatus {
         self.follower.pool.get_or_init(|| pool);
     }
 
-    /// Refresh before reading a follower's state. Concurrent requests share
-    /// one bounded lookup. The leader never waits for a database read.
-    pub async fn refresh(&self) {
+    /// Wait for the first observation after startup or a lease change.
+    /// Once warm, one reader refreshes in the background while all callers
+    /// keep using the last observation and its original heartbeat.
+    pub async fn refresh(self: &Arc<Self>) {
         let Some(pool) = self.follower.pool.get() else {
             return;
         };
-        if self.follower.needs_refresh().is_none() {
-            return;
-        }
-        let _guard = self.follower.refresh.lock().await;
         let Some(generation) = self.follower.needs_refresh() else {
             return;
         };
+        if self.follower.role.lock().expires.is_some() {
+            let Ok(guard) = self.follower.refresh.clone().try_lock_owned() else {
+                return;
+            };
+            if self.follower.needs_refresh() != Some(generation) {
+                return;
+            }
+            let state = self.clone();
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                let _guard = guard;
+                state.load_snapshot(&pool, generation).await;
+            });
+            return;
+        }
+        let _guard = self.follower.refresh.lock().await;
+        if let Some(current) = self.follower.needs_refresh() {
+            self.load_snapshot(pool, current).await;
+        }
+    }
+
+    async fn load_snapshot(&self, pool: &PgPool, generation: u64) {
+        #[cfg(test)]
+        self.follower
+            .reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let result = tokio::time::timeout(Duration::from_millis(500), read(pool)).await;
         let mut role = self.follower.role.lock();
         // A lease can be acquired and lost again during one SELECT.
@@ -233,7 +258,7 @@ mod tests {
             ready_types: vec!["profile".into()],
         });
         let before = chrono::Utc::now().timestamp_millis();
-        let follower = SyncStatus::default();
+        let follower = Arc::new(SyncStatus::default());
         follower.attach_fleet(pool.clone());
         sqlx::query(
             "INSERT INTO content.system_properties (key, value) VALUES ($1, '1700000000000')
@@ -255,7 +280,7 @@ mod tests {
         let published = read(&pool).await.unwrap().unwrap();
         assert_eq!(published.holder.as_deref(), Some("test-host:1"));
 
-        let authority = SyncStatus::default();
+        let authority = Arc::new(SyncStatus::default());
         authority.set_authority(true);
         authority.set_state(SyncState::Failed);
         authority.attach_fleet(pool.clone());
@@ -278,7 +303,7 @@ mod tests {
         successor.set_state(SyncState::Bootstrapping);
         publish(&pool, &successor, "successor:1").await.unwrap();
 
-        let former = SyncStatus::default();
+        let former = Arc::new(SyncStatus::default());
         former.attach_fleet(pool.clone());
         former.set_authority(true);
         former.set_state(SyncState::Syncing);
@@ -300,10 +325,17 @@ mod tests {
         let leader = SyncStatus::default();
         leader.set_state(SyncState::Syncing);
         publish(&pool, &leader, "leader").await.unwrap();
-        let replica = SyncStatus::default();
+        let replica = Arc::new(SyncStatus::default());
         replica.attach_fleet(pool.clone());
         assert_eq!(replica.state(), SyncState::Bootstrapping);
         tokio::join!(replica.refresh(), replica.refresh());
+        assert_eq!(
+            replica
+                .follower
+                .reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
         assert!(replica.takes_deploys());
         sqlx::query("DELETE FROM content.system_properties WHERE key = $1")
             .bind(STATE_KEY)
@@ -312,8 +344,9 @@ mod tests {
             .unwrap();
         replica.refresh().await;
         assert!(replica.takes_deploys());
-        replica.follower.role.lock().expires = None;
+        replica.follower.role.lock().expires = Some(tokio::time::Instant::now());
         replica.refresh().await;
+        drop(replica.follower.refresh.lock().await);
         assert_eq!(replica.state(), SyncState::Bootstrapping);
         assert_eq!(replica.heartbeat_ms(), None);
         assert!(!replica.takes_deploys());
@@ -324,7 +357,7 @@ mod tests {
         let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
             return;
         };
-        let replica = SyncStatus::default();
+        let replica = Arc::new(SyncStatus::default());
         replica.attach_fleet(pool.clone());
         let connection = pool.acquire().await.unwrap();
         let refresh = replica.refresh();
@@ -345,15 +378,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn warm_readers_skip_a_blocked_refresh_and_timeout_keeps_the_old_heartbeat() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let replica = Arc::new(SyncStatus::default());
+        replica.attach_fleet(pool.clone());
+        publish(&pool, &SyncStatus::default(), "leader")
+            .await
+            .unwrap();
+        replica.refresh().await;
+        let beat = replica.heartbeat_ms().unwrap();
+        let _held = pool.acquire().await.unwrap();
+        replica.follower.role.lock().expires = Some(tokio::time::Instant::now());
+        tokio::time::timeout(Duration::from_millis(100), async {
+            replica.refresh().await;
+            replica.refresh().await;
+        })
+        .await
+        .unwrap();
+        assert!(replica.follower.refresh.try_lock().is_err());
+        drop(replica.follower.refresh.lock().await);
+        assert_eq!(replica.heartbeat_ms(), Some(beat));
+        assert!(replica.follower.needs_refresh().is_none());
+    }
+
+    #[tokio::test]
     async fn a_database_error_does_not_forge_a_heartbeat() {
         let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
             return;
         };
-        let replica = SyncStatus::default();
+        let replica = Arc::new(SyncStatus::default());
         replica.attach_fleet(pool.clone());
         replica.set_heartbeat_ms(42);
         pool.close().await;
         replica.refresh().await;
+        assert_eq!(replica.heartbeat_ms(), Some(42));
+        assert!(replica.follower.needs_refresh().is_none());
+    }
+    #[tokio::test]
+    async fn a_cold_timeout_does_not_forge_a_heartbeat_or_retry_for_each_waiter() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let replica = Arc::new(SyncStatus::default());
+        replica.attach_fleet(pool.clone());
+        replica.set_heartbeat_ms(42);
+        let held = pool.acquire().await.unwrap();
+        // Hold the only connection so the second reader queues behind the
+        // first until the bounded read times out.
+        tokio::join!(replica.refresh(), replica.refresh());
+        drop(held);
+        assert_eq!(
+            replica
+                .follower
+                .reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
         assert_eq!(replica.heartbeat_ms(), Some(42));
         assert!(replica.follower.needs_refresh().is_none());
     }

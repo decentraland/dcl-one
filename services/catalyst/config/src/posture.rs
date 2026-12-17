@@ -332,11 +332,7 @@ const ROWS: &[Row] = &[
         "EVENTS_UPSTREAM_URL",
         "https://events.decentraland.org",
     ),
-    upstream(
-        "mirrors",
-        "EVENTS_POSTER_UPSTREAM_URL",
-        "https://events-assets-099ac00.decentraland.org",
-    ),
+    same("mirrors", "EVENTS_POSTER_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "WORLDS_CONTENT_MIRROR_SOURCE",

@@ -146,7 +146,18 @@ mod metrics_tests {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let bind = reserved.local_addr().unwrap();
         drop(reserved);
-        super::install_metrics(&bind.to_string(), Default::default()).unwrap();
+        let replica = std::sync::Arc::new(crate::content::SyncStatus::default());
+        let published = crate::db::scratch::isolated_pool(1).await;
+        if let Some(pool) = &published {
+            let leader = crate::content::SyncStatus::default();
+            leader.set_state(crate::content::SyncState::Syncing);
+            crate::content::sync::status_mirror::publish(pool, &leader, "leader")
+                .await
+                .unwrap();
+            replica.attach_fleet(pool.clone());
+        }
+        super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
+        assert!(!replica.is_ready());
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(2))
             .build()
@@ -158,6 +169,10 @@ mod metrics_tests {
             .unwrap();
         assert!(response.status().is_success());
         let rendered = response.text().await.unwrap();
+        if published.is_some() {
+            assert!(replica.is_ready());
+            assert!(rendered.contains("dcl_content_server_sync_state 1"));
+        }
         for sample in ["comms_nats_connected 0", "comms_cluster_work_running 0"] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
         }

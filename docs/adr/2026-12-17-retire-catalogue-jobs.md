@@ -18,8 +18,7 @@ Review incomplete imports before draining old workers. Finish or reconcile
 them before relying on their listings.
 
 Historical posters can still load on request from `EVENTS_POSTER_UPSTREAM_URL`.
-Clear that URL to disable the fallback, including on mirror deployments
-that previously disabled the events job explicitly.
+The default is empty in every posture. Only an explicit URL enables this fallback.
 
 ## Read the sync leader's status on demand
 
@@ -29,7 +28,9 @@ holder, frontier and heartbeat together when a consumer needs them. Health,
 metrics, API reads, deploy checks and background consumers use the same
 five-second cache. An idle replica makes no status queries.
 
-One caller refreshes the cache while concurrent readers wait. A change of
+The first request waits for a bounded lookup. Once cached, a reader starts
+one background refresh after expiry and concurrent callers use the last
+observation without waiting. A change of
 authority invalidates the cache and discards any earlier query in flight.
 A missing or invalid state returns the replica to bootstrapping. A query
 error or a 500 ms timeout retains the last observation for another five
