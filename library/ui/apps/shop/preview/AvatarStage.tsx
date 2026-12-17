@@ -1,8 +1,8 @@
 // An avatar dressed in a set of items, in the preview iframe: the fitting room and the outfit pages, as
 // decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview on every device
 // with WebGL; Unity only once Bevy failed, with the `unity-wearable-preview` flag on and a full device. A renderer that
-// fails to start or stays silent is not asked for again for the rest of the stage's life; one that errors after its
-// frame has drawn is not asked again for those options only. Bevy whose engine started (`started`) and then could not
+// fails to start, stays silent or dies (`fatal`) is not asked for again for the rest of the stage's life; one that
+// errors after its frame has drawn is not asked again for those options only. Bevy whose engine started (`started`) and then could not
 // draw the first options it was sent (an error not marked `fatal`) is not failed: those options get the stage's
 // unavailable state, and the next ones are drawn with Bevy again. Where neither can draw the stage shows its still image.
 // Covered until the preview has drawn what it was last sent. A stage that asks for `babylonOnly` (the names hero) draws
@@ -114,12 +114,14 @@ export function AvatarStage({
           // A fresh iframe has drawn nothing yet, even for the same items (a renderer booting again).
           onReplaced={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: false } : v))}
           // `contentError`: Bevy's engine started and could not draw these options' content, so this visit shows the
-          // unavailable state and Bevy stays. `drawn`: the iframe that errored had answered before, so it booted and the
-          // error is about its scene. Neither: Bevy failed to start.
+          // unavailable state and Bevy stays. `fatal` after a draw: the renderer died, so Bevy has failed for the stage.
+          // `drawn`: the iframe that errored had answered before, so it booted and the error is about its scene. Neither:
+          // Bevy failed to start.
           onError={(_message, detail) => {
             if (drawing === 'babylon') answer({ failed: true })
             else if (drawing === 'bevy') {
               if (detail?.contentError) answer({ failed: true })
+              else if (detail?.fatal) setBevyFailed(true)
               else if (detail?.drawn) setErroredOptions(optionsKey)
               else setBevyFailed(true)
             } else setUnityFailed(true)

@@ -698,14 +698,14 @@ describe("the Bevy avatar preview", () => {
       expect(posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update")).toEqual([]);
     });
 
-    test("a fatal error after a load is reported as before", () => {
+    test("a fatal error after a load is reported as one after a draw, marked fatal", () => {
       const { onError, change } = mount({ urns: [HOODIE], bevy: true });
       fromBevy({ type: "ready" });
       fromBevy({ type: "started" });
       fromBevy({ type: "load", payload: { renderer: "bevy" } });
       change({ urns: [HAT], bevy: true });
       fromBevy({ type: "error", payload: { message: "panicked", fatal: true } });
-      expect(onError.mock.calls).toEqual([["panicked", { drawn: true }]]);
+      expect(onError.mock.calls).toEqual([["panicked", { drawn: true, fatal: true }]]);
     });
 
     test("a stale one from the iframe a remount retired does not count for the new iframe", () => {

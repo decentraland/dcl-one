@@ -518,6 +518,18 @@ describe("Bevy's engine started (`started`), then an error before the first draw
     mountsBevy();
   });
 
+  test("a fatal error after a load is a dead renderer: the stage leaves Bevy for good", () => {
+    const { change } = stage();
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "started" });
+    bevyDraws();
+    change({ ...OUTFIT, urns: [HAT] });
+    fromBevy({ type: "error", payload: { message: "panicked", fatal: true } });
+    mountsUnity();
+    change({ ...OUTFIT, urns: [HOODIE, HAT] });
+    mountsUnity();
+  });
+
   test("the names hero's Babylon is not Bevy: `started` changes nothing, and an error after it drew is that visit's alone", () => {
     const view = render(
       <AvatarStage options={OUTFIT} hiddenUntilDrawn babylonOnly unavailable={<span data-testid="unavailable" />} />
