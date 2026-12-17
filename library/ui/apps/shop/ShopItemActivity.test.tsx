@@ -12,6 +12,7 @@ import {
   ShopItemActivity,
   ShopActivityRentals,
   ShopLatestSales,
+  ShopUserCell,
   type ShopActivityListingRow
 } from './ShopItemActivity'
 
@@ -447,6 +448,19 @@ describe('ShopActivityRentals', () => {
     const row = screen.getByTestId('rental-row')
     expect(within(row).queryByRole('link', { name: 'Bob' })).toBeNull()
     expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toContain('—')
+  })
+})
+
+describe('ShopUserCell', () => {
+  it('should link to the account by its name, its address without one, or the label it is given', () => {
+    const cell = { href: `/account/${SELLER}`, Link: routing.Link, address: SELLER }
+    const { rerender } = render(<ShopUserCell {...cell} profile={{ name: 'Ada' }} />)
+    expect(screen.getByRole('link', { name: 'Ada' })).toHaveAttribute('href', `/account/${SELLER}`)
+    rerender(<ShopUserCell {...cell} profile={null} />)
+    expect(screen.getByRole('link')).toHaveTextContent(/0x.*…/)
+    expect(screen.getByRole('link')).toHaveAttribute('title', SELLER)
+    rerender(<ShopUserCell {...cell} profile={{ name: 'Ada' }} label="You" />)
+    expect(screen.getByRole('link', { name: 'You' })).toBeInTheDocument()
   })
 })
 

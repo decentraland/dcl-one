@@ -1414,7 +1414,10 @@ describe("Accept a bid", () => {
     const bidder = `0x${"5a".repeat(20)}`;
     profilesNamed(name ? { [bidder]: name } : {});
     const { row } = await offersWith({ bidder });
-    await waitFor(() => expect(within(row).getByTestId("shop-token-bid").querySelector("bdi")).toHaveTextContent(shown));
+    // The table's own cell: the face and the name, as a link to their page.
+    const from = within(row).getByTestId("shop-token-bid");
+    await waitFor(() => expect(from.lastElementChild?.textContent).toBe(shown));
+    expect(from).toHaveAttribute("href", `/shop/accounts/${bidder}`);
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     const address = within(confirm).getByTestId("shop-accept-bidder");

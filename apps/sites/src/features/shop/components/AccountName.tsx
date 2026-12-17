@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 
+import { ShopUserCell } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { shortAddress } from "@shop/model/address";
+import { accountHref, ActivityLink } from "../detail/components/ItemActivity";
 
 /**
  * An account by the name of its profile, or by its short address without one. The whole address is its title. A name is kept
@@ -14,6 +16,12 @@ export function AccountName({ address }: { address: string }) {
       {profile?.name.trim() || shortAddress(address)}
     </bdi>
   );
+}
+
+/** An account in a table: its picture and its name, as a link to its page. `you`: it is the visitor's own. */
+export function AccountCell({ address, you = false, testId }: { address: string; you?: boolean; testId?: string }) {
+  const { profile } = useCreatorProfile(address);
+  return <ShopUserCell address={address} profile={profile} label={you ? "You" : undefined} href={accountHref(address)} Link={ActivityLink} testId={testId} />;
 }
 
 /** How long the pointer rests on a map before the owner under it is looked up: crossing it asks for nobody. */

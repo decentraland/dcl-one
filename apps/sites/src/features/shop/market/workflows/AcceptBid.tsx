@@ -17,7 +17,7 @@ import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
-import { AccountName } from "../../components/AccountName";
+import { AccountCell, AccountName } from "../../components/AccountName";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -233,11 +233,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
     {
       id: "from",
       header: "From",
-      cell: (bid) => (
-        <Link className="shop-bids__from" to={shopPath("account", { address: bid.bidder })} title={bid.bidder} data-testid="shop-token-bid">
-          {isMine(bid) ? "You" : <AccountName address={bid.bidder} />}
-        </Link>
-      ),
+      cell: (bid) => <AccountCell address={bid.bidder} you={isMine(bid)} testId="shop-token-bid" />,
       rowHeader: true,
     },
     // A phone keeps who offers and how much.

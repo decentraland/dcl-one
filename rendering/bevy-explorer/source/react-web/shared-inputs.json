@@ -20025,7 +20025,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "9f7d96ee6c6c91e26c814c05fc8bff9b01ad034d1bf9f76909af8cdfc3baf5ba"
+      "sha256": "0335ff8e31a2d5234b49ba97856f02d20612489b7fe37c1afb562331b57c3095"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
@@ -20433,7 +20433,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "3768a68dac298bdfd173f779f3a9b37ebcbf41dfe9438a832e77e373612fcff6"
+      "sha256": "45edb4e3bb6ae747f8df44c319e3f1a14ef849fc33fe7f0e7b90a604f9309c27"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",

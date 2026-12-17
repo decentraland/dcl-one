@@ -164,6 +164,7 @@ export {
   ShopItemActivity,
   ShopLatestSales,
   ShopActivityRentals,
+  ShopUserCell,
   type ShopRentalRow,
   type ShopActivityTab,
   type ShopListingSort,

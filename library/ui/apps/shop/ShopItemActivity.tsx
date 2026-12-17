@@ -115,12 +115,28 @@ export function ShopActivityFooter({
   )
 }
 
-/** Figma user-cell: the 24px profile picture and the name as a link to the account. */
-function UserCell({ address, profiles, Link, accountHref }: Routing & { address: string }) {
-  const profile = profiles[address.toLowerCase()]
+/**
+ * Figma user-cell, how a table shows an account: the 24px profile picture and the name as a link to it. Without a name it
+ * shows the short address, and without a picture the blockie. `label` stands in the name's place ("You").
+ */
+export function ShopUserCell({
+  address,
+  profile,
+  label,
+  href,
+  Link,
+  testId
+}: {
+  address: string
+  profile: ShopActivityProfile | null | undefined
+  label?: string
+  href: string
+  Link: ComponentType<ShopCardLinkProps>
+  testId?: string
+}) {
   const name = profile?.name || shortAddress(address)
   return (
-    <Link className={styles.user} href={accountHref(address)} title={address}>
+    <Link className={styles.user} href={href} title={address} data-testid={testId}>
       <ProfilePic
         size={24}
         name={name}
@@ -129,8 +145,19 @@ function UserCell({ address, profiles, Link, accountHref }: Routing & { address:
         fallback={profile?.name ? 'initial' : 'blockie'}
         seed={address}
       />
-      <span className={styles.userName}>{name}</span>
+      <span className={styles.userName}>{label ?? name}</span>
     </Link>
+  )
+}
+
+function UserCell({ address, profiles, Link, accountHref }: Routing & { address: string }) {
+  return (
+    <ShopUserCell
+      address={address}
+      profile={profiles[address.toLowerCase()]}
+      href={accountHref(address)}
+      Link={Link}
+    />
   )
 }
 
