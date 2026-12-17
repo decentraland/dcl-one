@@ -5060,18 +5060,20 @@ Each producer queues durable work or publishes a range and signals its topic.
 One [notification dispatcher](docs/adr/2026-12-15-notification-wakes.md)
 per eligible server handles all the sources and channels below. These are
 handler and lease names. Only `notification-dispatch` appears in the job
-registry for up to 28 handlers. Per-handler metrics keep the original
+registry for up to 29 handlers. Per-handler metrics keep the original
 names. The dispatcher checks each handler's lease, eligibility and deadline
 independently. Timers cover missed signals, older producers and future
 deadlines. An API-only replica does not start a dispatcher.
 
-Five handlers run on deadlines alone. Credits writers schedule
+Six handlers run on deadlines alone. Credits writers schedule
 `credits-reminders` and `credits-daily-summary` every five minutes. Social
 writers register `badges-presence-sweep` even when occupancy checks are
 disabled, so expiry and pruning continue. The badge processor registers
 `badges-recount` every five minutes when enabled. An enabled broadcast
-horizon adds `notification-broadcast-retention` hourly. These handlers
-use independent leases and retries. They need no wake subscription.
+horizon adds `notification-broadcast-retention` hourly. Camera registers
+`camera-photo-ranking` to recover incomplete photo events from older writers
+every minute, including on a clean start. These handlers use independent
+leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
 |---|---|---|
@@ -5360,16 +5362,19 @@ statement after storage has a three-second timeout or the connection's shorter
 limit. Failure rolls back all SQL changes, including the owner's image slot.
 Unreferenced bytes are subject to normal store collection. Camera upload, review
 and deletion take transaction advisory locks in sorted key order on up to two
-distinct blob hashes. A concurrent delete checks for other references in a fresh
+distinct blob hashes. An upload obtains these locks before locking community
+rows. Transient database aborts return HTTP 503 with `Retry-After`.
+A concurrent delete checks for other references in a fresh
 statement after any wait. A moderator restoring one photo cannot release a
 hash still named by a rejected photo. Drain older upload, delete and moderation
 writers before routing uploads to replicas using these locks.
 
-At startup a three-second probe of `images_ranking_pending_idx` checks for
-committed rows with `NOT ranking_published`. A transaction-local SQL timeout
-also bounds the probe on the server if the caller stops waiting. On a pending row, probe error or
-timeout, `camera-photo-ranking` retains its fleet lease and two UUID cursors.
-Each query fetches 100 pending keys before age
+The notification dispatcher runs `camera-photo-ranking` with its own
+fleet lease and two UUID cursors. Every minute it checks for committed
+rows with `NOT ranking_published` using `images_ranking_pending_idx`.
+This includes rows an older writer committed after startup. During a rollout
+the original repair loop and this handler compete for the same lease.
+Each query fetches up to 100 pending keys before age
 classification. Recent and cold sweeps alternate while due, with a frozen
 ten-minute age boundary per sweep. A pass visits at most 32 pages under one
 three-second budget, including storage and SQL. Cold retries wait an hour after

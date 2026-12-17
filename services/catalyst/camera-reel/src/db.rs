@@ -136,7 +136,7 @@ fn hashes_of(image_hash: &str, thumbnail_hash: &str) -> Vec<String> {
     hashes
 }
 
-/// Bound publication and the startup check on the server, including when
+/// Bound publication on the server, including when
 /// a caller times out and its query continues on the pooled connection.
 async fn cap_ranking_statement_timeout(conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
     sqlx::query(
@@ -153,6 +153,8 @@ async fn cap_ranking_statement_timeout(conn: &mut sqlx::PgConnection) -> sqlx::R
 /// rows. Serialize the verdict for each hash across replicas, even when there
 /// is no withheld row to lock. The following statement reads a fresh snapshot.
 async fn lock_verdict(conn: &mut sqlx::PgConnection, hashes: &[String]) -> sqlx::Result<()> {
+    // DISTINCT and ORDER BY produce the ordered set of keys before the
+    // outer query evaluates the volatile lock function, one key at a time.
     sqlx::query(
         "SELECT pg_advisory_xact_lock(k) FROM (SELECT DISTINCT \
          hashtextextended('camera verdict ' || hash, 0) AS k \
@@ -601,11 +603,12 @@ impl Database {
         // Upload still holds the store's shared GC lock. Bound each final
         // statement on the server even if the client disconnects.
         cap_ranking_statement_timeout(conn).await?;
+        let hashes = hashes_of(&image.image_hash, &image.thumbnail_hash);
+        // Wait for concurrent moderation before taking community row locks.
+        lock_verdict(conn, &hashes).await?;
         if !self.publish_ranking_on(conn, image.id).await? {
             return Err(sqlx::Error::RowNotFound);
         }
-        let hashes = hashes_of(&image.image_hash, &image.thumbnail_hash);
-        lock_verdict(conn, &hashes).await?;
         let released = sqlx::query_scalar::<_, String>(
             "DELETE FROM camera_reel.withheld_blobs w \
              WHERE w.hash = ANY($1) AND w.reason = 'deleted' \
@@ -617,18 +620,6 @@ impl Database {
             withheld: Vec::new(),
             released,
         })
-    }
-
-    pub(crate) async fn has_pending_rankings(&self) -> sqlx::Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        cap_ranking_statement_timeout(&mut tx).await?;
-        let pending = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(pending)
     }
 
     /// Blob I/O finishes before this transaction. The marker, local receipt,
