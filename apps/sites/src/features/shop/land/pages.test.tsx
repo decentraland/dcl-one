@@ -723,6 +723,11 @@ describe("/shop/lands", () => {
     renderLands(session, "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByRole("region", { name: "LAND results" });
     expect(walletNote() !== null).toBe(told);
+    cleanup();
+    // Renting still takes a wallet, so whoever looks at rentals is told, and only that.
+    renderLands(session, "/shop/lands?isMap=false&onlyOnRent=true", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByRole("region", { name: "LAND results" });
+    expect(walletNote()).toHaveTextContent(`${told ? "Buying or renting" : "Renting"} LAND needs a web3 wallet`);
   });
 
   it.each([

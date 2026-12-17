@@ -37,8 +37,13 @@ export function useTxWatch(id: string | null, look: () => Promise<TxLook>, onEnd
     let before: TxLook = "waiting";
     const next = () => {
       timer = setTimeout(async () => {
+        // Nobody sees the screen: nothing is read, and it isn't drawn again.
+        if (document.hidden) {
+          before = "waiting";
+          return next();
+        }
         // Called inside a promise, so that a look that throws at once fails as any other.
-        const found = document.hidden ? "waiting" : await Promise.resolve().then(() => now.current.look()).catch((): TxLook => "waiting");
+        const found = await Promise.resolve().then(() => now.current.look()).catch((): TxLook => "waiting");
         if (!open) return;
         const ended = found !== "waiting" && (found !== "dropped" || before === "dropped");
         before = found;

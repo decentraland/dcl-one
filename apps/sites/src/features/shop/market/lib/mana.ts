@@ -152,7 +152,8 @@ async function decideApproval(
           await stillOn(opts.provider, owner, ms);
           return null;
         }
-        throw new TxPendingError(earlier.hash, "The MANA approval", earlier.clears, earlier.allows);
+        // On Polygon an approval takes the place of another amount, so what is allowed doesn't tell whether this one is in.
+        throw new TxPendingError(earlier.hash, "The MANA approval", earlier.clears, isPolygon(opts.chainId) ? null : earlier.allows);
       }
     }
     // Ended: it no longer holds a second approval back.

@@ -1213,6 +1213,14 @@ describe("a MANA approval still confirming", () => {
     expect(relayed).toHaveLength(2);
   });
 
+  it("says nothing of what an earlier one allows: here another approval may have set what is allowed", async () => {
+    pending.add(approvalHash(1));
+    await expect(approve()).rejects.toMatchObject({ name: "TxPendingError", txHash: approvalHash(1) });
+    // Set from somewhere else meanwhile: more than the first asks for, and less than the second.
+    allowance = manaFromWhole(4);
+    await expect(approve(fakeWallet(), manaFromWhole(5))).rejects.toMatchObject({ name: "TxPendingError", txHash: approvalHash(1), allows: null });
+  });
+
   it("an allowance that covers a smaller buy lets it pass, and keeps the larger approval's hash", async () => {
     allowance = manaFromWhole(1);
     pending.add(approvalHash(1));

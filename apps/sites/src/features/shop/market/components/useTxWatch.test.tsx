@@ -54,13 +54,17 @@ describe("useTxWatch", () => {
     expect(onEnd).toHaveBeenCalledExactlyOnceWith("confirmed");
   });
 
-  it("renders its screen again after each look that ends nothing: what it can tell may have changed", async () => {
+  it("renders its screen again after each look that ends nothing, as what it can tell may have changed, and not while nobody sees it", async () => {
     let renders = 0;
     renderHook(() => {
       renders++;
       useTxWatch(HASH, async () => "waiting", () => {}, 1_000);
     });
     const first = renders;
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+    expect(renders).toBe(first);
+    hidden.mockRestore();
     await act(async () => void (await vi.advanceTimersByTimeAsync(1_200)));
     await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
     expect(renders).toBe(first + 2);
