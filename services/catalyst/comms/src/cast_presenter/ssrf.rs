@@ -210,7 +210,7 @@ pub struct Downloaded {
 }
 
 /// One pinned hop: a client that dials only `addresses` for `url`'s host.
-fn pinned_client(
+pub(super) fn pinned_client(
     url: &url::Url,
     addresses: &[IpAddr],
     guard: &Guard,

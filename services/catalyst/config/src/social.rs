@@ -26,6 +26,25 @@ fn cast_presenter_public_url(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').into())
 }
 
+fn drive_video_origin(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" | "*" => Ok("*".into()),
+        value => {
+            let origin = cast_presenter_public_url(value)?;
+            if origin
+                == url::Url::parse(value)
+                    .map_err(|e| e.to_string())?
+                    .origin()
+                    .ascii_serialization()
+            {
+                Ok(origin)
+            } else {
+                Err("expected an origin without a path".into())
+            }
+        }
+    }
+}
+
 // @well-known-components/env-config-provider getNumber uses parseFloat,
 // including numeric prefixes and Infinity, and rejects NaN.
 fn source_number(raw: &str) -> Result<f64, String> {
@@ -498,6 +517,19 @@ pub struct SocialConfig {
     /// unset answers 503 on `/cast-presenter-service/presentations`.
     #[arg(long, env = "CAST_BOT_BIN")]
     pub cast_bot_bin: Option<std::path::PathBuf>,
+
+    /// Comma-separated public Google Drive file IDs accessible outside active Cast playback.
+    #[arg(
+        long,
+        env = "DRIVE_VIDEO_ALLOWED_FILE_IDS",
+        default_value = "",
+        hide_env_values = true
+    )]
+    pub drive_video_allowed_file_ids: String,
+
+    /// Browser origin for Drive playback. Unset uses the presenter's credential-free wildcard.
+    #[arg(long, env = "DRIVE_VIDEO_CORS_ORIGIN", value_parser = drive_video_origin)]
+    pub drive_video_cors_origin: Option<String>,
 
     /// Cast presentations running at once on this node; 0 is unlimited.
     #[arg(long, env = "MAX_CONCURRENT_PRESENTATIONS", default_value_t = 10)]
@@ -1146,6 +1178,25 @@ mod tests {
     use crate::config::Config;
 
     const BASE: [(&str, &str); 1] = [("DATABASE_URL", "postgres:///catalyst")];
+
+    #[test]
+    fn drive_cors_uses_a_single_origin_or_wildcard() {
+        for (value, origin) in [
+            ("", "*"),
+            ("*", "*"),
+            ("https://Cast.example.org:443/", "https://cast.example.org"),
+            ("http://localhost:5173", "http://localhost:5173"),
+        ] {
+            assert_eq!(super::drive_video_origin(value).as_deref(), Ok(origin));
+        }
+        for value in [
+            "https://cast.example.org/path",
+            "http://example.org",
+            "https://user@example.org",
+        ] {
+            assert!(super::drive_video_origin(value).is_err());
+        }
+    }
 
     #[test]
     fn the_cast_presenter_public_url_is_secure_and_plain() {
