@@ -1,11 +1,11 @@
 //! A component's message as a bundle's own SDK has it, from the shape the rewrite read off
-//! that SDK's codec in the bundle (`scene_rewrite/src/codecs.rs`), in place of the engine's own descriptor.
+//! that SDK's codec in the bundle (`scene_rewrite/src/codecs.rs`).
 //!
 //! The core writes a value with a descriptor, reading each field off the object by its name,
-//! and makes an object from bytes with one. With the engine's descriptor, a field the protocol
-//! has renamed, renumbered, retyped, added or removed since the bundle's SDK was built is
-//! written and read otherwise than that SDK's codec does. With the SDK's own shape it is
-//! written as the SDK writes it: the same bytes the bundle sends without the core.
+//! and makes an object from bytes with one. Only a shape says which number a name is in the
+//! bundle's SDK: with it a value is written as the SDK writes it, the same bytes the bundle
+//! sends without the core. A component the core is given no shape of is not the core's to
+//! write (`ecs::Sent::of`).
 //!
 //! A shape is its messages, `|` between, the component's first; a message is its fields in
 //! the order the codec writes them, `,` between; a field is `number:property:how:type`, where

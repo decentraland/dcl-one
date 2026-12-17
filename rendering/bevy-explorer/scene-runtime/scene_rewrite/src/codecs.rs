@@ -809,7 +809,7 @@ pub fn shapes(bundle: &Script) -> Shapes<'_> {
 /// `{ COMPONENT_ID: 1, serialize() { ... }, ..., jsonSchema: { ..., protocolBuffer: "PBThing" } }`.
 /// Each with its message's name, where that is written out, and where the definition is, from
 /// its start to that name. (A composite's data names messages too, and defines none.)
-fn defined(text: &str) -> impl Iterator<Item = (Option<&str>, u32, u32)> {
+pub(crate) fn defined(text: &str) -> impl Iterator<Item = (Option<&str>, u32, u32)> {
     const SAYS: &str = "protocolBuffer";
     text.match_indices(SAYS).filter_map(|(at, _)| {
         let rest = text[at + SAYS.len()..].trim_start_matches(['"', '\'']);

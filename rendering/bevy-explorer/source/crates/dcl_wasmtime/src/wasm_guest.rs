@@ -2247,9 +2247,7 @@ mod tests {
     #[test]
     #[ignore = "needs the guest and js-scene-local-sdk built: see scene-runtime/README.md"]
     fn the_native_core_sends_what_the_sdk_sends() {
-        let bundle =
-            std::fs::read_to_string(format!("{GUESTS}/scenes/js-scene-local-sdk/bin/index.js"))
-                .expect("build js-scene-local-sdk first");
+        let bundle = built_in_tree("js-scene-local-sdk");
         let files = [("scene.json", b"{\"bench\":{\"entities\":20}}".to_vec())];
         compare_with_v8(&bundle, || Engine::with_files(&files), 30, false);
     }
@@ -2452,10 +2450,10 @@ mod tests {
     /// build of `ui-compare`. Prints what the case logs, and the time of a tick over the second
     /// half of the run.
     fn time_a_case(engine: Engine, ticks: usize) -> Played {
-        let bundle = std::env::var("DCL_TIMING_BUNDLE")
-            .unwrap_or(format!("{GUESTS}/scenes/ui-compare/bin/index.js"));
-        let bundle =
-            std::fs::read_to_string(bundle).expect("build scene-runtime/scenes/ui-compare first");
+        let bundle = match std::env::var("DCL_TIMING_BUNDLE") {
+            Ok(bundle) => std::fs::read_to_string(bundle).expect("DCL_TIMING_BUNDLE"),
+            Err(_) => built_in_tree("ui-compare"),
+        };
         let scene_js = SceneJsFile(std::sync::Arc::new(bundle));
         let played = if std::env::var("DCL_LOOK_IN").as_deref() == Ok("v8") {
             play_against(engine, run_in_v8(scene_js), ticks)
@@ -3400,6 +3398,28 @@ mod tests {
                 (func (export "dcl_on_update") (param f64) (result i32) (i32.const 0)))"#
         ));
         assert!(error.contains("not taken"), "{error}");
+    }
+
+    /// A scene of `scene-runtime/scenes` built against the SDK in this repository, as a host runs
+    /// it: rewritten, which gives it the shapes its components are in and nothing else
+    /// (`for_the_interpreter`). Without them the core writes none of its components.
+    fn built_in_tree(scene: &'static str) -> String {
+        static BUILT: std::sync::Mutex<Vec<(&str, String)>> = std::sync::Mutex::new(Vec::new());
+        let mut built = BUILT.lock().unwrap();
+        if let Some((_, text)) = built.iter().find(|(name, _)| *name == scene) {
+            return text.clone();
+        }
+        let text = std::fs::read_to_string(format!("{GUESTS}/scenes/{scene}/bin/index.js"))
+            .unwrap_or_else(|_| panic!("build scene-runtime/scenes/{scene} first"));
+        let rewrite = rewriter().expect("the scene runtime, with its rewrite");
+        let rewritten = on_a_scene_thread(move || {
+            rewritten_by(rewrite, &text, MAX_REWRITE_MEMORY_BYTES, MAX_REWRITE_TIME)
+                .map(|rewritten| rewritten.text)
+                .map_err(|why| why.to_string())
+        })
+        .unwrap_or_else(|why| panic!("{scene} is not rewritten: {why}"));
+        built.push((scene, rewritten.clone()));
+        rewritten
     }
 
     // Wasm runs on the calling thread's stack: a scene thread's, as there.

@@ -584,28 +584,21 @@ fn carried_known(tables: &str) -> Result<Vec<carried::Known>, String> {
     Ok(all)
 }
 
-/// What is put at the start of a bundle for the core to write each component the bundle's own
-/// SDK defines in the shape that SDK has it in (`codecs.rs`): the core `~system/EngineApi`
-/// offers, wrapped so that the protobuf message it is given for such a component is that
-/// message's shape, or nothing for one of `left`, found in the bundle or not, which leaves the
-/// component to the bundle's own codec. Any other component (the transform, those the library
-/// itself defines) is given as it is. Where nothing offers a core, it does nothing.
-fn shaped(shapes: &BTreeMap<&str, &str>, left: &[&str]) -> String {
-    let unfound = left.iter().filter(|name| !shapes.contains_key(*name));
+/// What is put at the start of a bundle for the core to write each of `shapes`, a component
+/// and the shape it is written in: the core `~system/EngineApi` offers, wrapped so that the
+/// protobuf message it is given for such a component is that message's shape. Any other is
+/// given as it is, which the core does not write (`js-guest/src/ecs.rs`): its encoder in the
+/// bundle does. Where nothing offers a core, it does nothing.
+fn shaped<'s>(shapes: impl IntoIterator<Item = (&'s str, &'s str)>) -> String {
     let shapes = shapes
-        .iter()
-        .map(|(name, shape)| (*name, Some(shape)))
-        .chain(unfound.map(|name| (*name, None)))
-        .map(|(name, shape)| match shape {
-            Some(shape) if !left.contains(&name) => format!("\"{name}\":\"{name}:{shape}\""),
-            _ => format!("\"{name}\":null"),
-        })
+        .into_iter()
+        .map(|(name, shape)| format!("\"{name}\":\"{name}:{shape}\""))
         .collect::<Vec<_>>()
         .join(",");
     format!(
         "(function(m,s){{var c=m&&m.ecs,t=c&&c.store;if(!t)return;var h=Object.prototype.hasOwnProperty;\
 m.ecs=Object.assign({{}},c,{{store:Object.assign({{}},t,{{take:function(){{\
-var a=Array.prototype.slice.call(arguments),n=a[1];if(typeof n===\"string\"&&h.call(s,n))a[1]=s[n]===null?void 0:s[n];\
+var a=Array.prototype.slice.call(arguments),n=a[1];if(typeof n===\"string\"&&h.call(s,n))a[1]=s[n];\
 return t.take.apply(t,a)}}}})}})}})({HOST},{{{shapes}}});"
     )
 }
@@ -939,7 +932,7 @@ pub(crate) fn rewritten(
     if is.is_none() && asks && offers_the_core(text) {
         let (first, said) = match alike(shapes) {
             Ok(shapes) => (
-                shaped(&shapes, &[]),
+                shaped(shapes.iter().map(|(name, shape)| (*name, *shape))),
                 format!(
                     "components the core writes in the bundle's shapes: {}",
                     shapes.len()
@@ -1060,7 +1053,21 @@ pub(crate) fn rewritten(
 
     // what is put in the bundle, last first, so that no place moves before it is written to
     let at = STRICT.len() as u32;
-    let mut puts = vec![(start, end, body.clone()), (at, at, shaped(&shapes, left))];
+    // The library's own components the bundle has not got (those its renderer of the user
+    // interface needs, say), as this repository's SDK writes them: in the engine's shapes,
+    // which the build holds that SDK to (`support.rs`). None the bundle names at all, which may
+    // be one of its own that was not read.
+    let library = codecs::defined(library_text).filter_map(|(name, ..)| name);
+    let library = library
+        .filter(|name| !shapes.contains_key(name) && !left.contains(name) && !text.contains(name))
+        .filter_map(|name| Some((name, support::engine_shape(name)?)))
+        .collect::<BTreeMap<_, _>>();
+    let written = shapes
+        .iter()
+        .filter(|(name, _)| !left.contains(name))
+        .map(|(name, shape)| (*name, *shape))
+        .chain(library.iter().map(|(name, shape)| (*name, shape.as_str())));
+    let mut puts = vec![(start, end, body.clone()), (at, at, shaped(written))];
     puts.extend(tween.clone());
     puts.extend(pointer.iter().cloned());
     puts.extend(ui.iter().flatten().cloned());
@@ -1143,21 +1150,29 @@ pub(crate) fn rewritten(
 mod tests {
     use super::*;
 
-    // the components left to the bundle are left whether or not their codecs were found
+    // what the core is not given a shape of, it does not write
     #[test]
-    fn what_is_left_to_the_bundle_is_left_found_or_not() {
-        let shapes = BTreeMap::from([
-            ("PBUiText", "1:value:default:string"),
-            ("PBThing", "1:x:default:float"),
-        ]);
-        let said = shaped(&shapes, &WRITTEN_BY_THE_BUNDLE);
-        for name in WRITTEN_BY_THE_BUNDLE {
-            assert!(said.contains(&format!("\"{name}\":null")), "{name}: {said}");
-        }
+    fn the_core_is_given_the_shapes_it_writes_in_and_no_others() {
+        let said = shaped([("PBThing", "1:x:default:float")]);
         assert!(
-            said.contains(r#""PBThing":"PBThing:1:x:default:float""#),
+            said.contains(r#"{"PBThing":"PBThing:1:x:default:float"}"#),
             "{said}"
         );
+        assert!(
+            said.contains("if(typeof n===\"string\"&&h.call(s,n))a[1]=s[n];"),
+            "{said}"
+        );
+    }
+
+    // the engine's shape of a component has no number it has retired
+    #[test]
+    fn the_engine_shape_of_a_component_has_nothing_retired() {
+        let shape = support::engine_shape("PBAnimator").unwrap();
+        assert!(
+            !shape.contains("retired") && shape.contains(":states:"),
+            "{shape}"
+        );
+        assert_eq!(support::engine_shape("PBNothing"), None);
     }
 
     // the hosts name the places of a profile by the source map of such a bundle

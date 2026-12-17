@@ -152,7 +152,10 @@ The core writes and reads a component in the shape the bundle's own SDK has it, 
 bytes the bundle would. The rewrite reads that shape off the encoder the bundle defines the
 component with (`scene_rewrite/src/codecs.rs`) and gives it to the core
 (`js-guest/src/shape.rs`): nothing is learnt of an SDK for it. A bundle of the SDK in this
-repository keeps its engine and is given its shapes only.
+repository keeps its engine and is given its shapes only. The core writes no component it has
+no shape of: the bundle's own encoder does, and the engine reads its bytes by number. The
+components the library defines that the bundle has not got, such as those its renderer of the
+user interface needs, are in the engine's shapes, which the build holds that SDK to.
 
 The rewrite holds each shape to what the engine reads, which it has from the protocol the engine
 is built of (`scene_rewrite/build.rs`, `src/support.rs`). Where its SDK has a component or a

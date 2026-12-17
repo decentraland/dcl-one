@@ -144,6 +144,27 @@ fn mismatch(component: &str, scene: &str, engine: &str, strict: bool) -> Option<
     None
 }
 
+/// The engine's shape of a component, for the core to write it in: without the numbers the
+/// protocol has retired, which have nothing to write.
+pub fn engine_shape(component: &str) -> Option<String> {
+    let engine = ENGINE.lines().filter_map(|line| line.split_once('\t'));
+    let (_, shape) = engine.into_iter().find(|(name, _)| *name == component)?;
+    let fields = |message: &str| {
+        let written = message.split(grammar::FIELDS).filter(|field| {
+            grammar::Field::of(field).is_some_and(|field| field.how != How::Retired)
+        });
+        written
+            .collect::<Vec<_>>()
+            .join(&grammar::FIELDS.to_string())
+    };
+    let messages = shape.split(grammar::MESSAGES).map(fields);
+    Some(
+        messages
+            .collect::<Vec<_>>()
+            .join(&grammar::MESSAGES.to_string()),
+    )
+}
+
 /// Whether the engine knows each component, and all of it, in the shape a bundle has it: if not,
 /// which it does not and why. `strict` is without the fields a scene is let go without.
 pub fn supported(shapes: &BTreeMap<&str, Vec<String>>, strict: bool) -> Result<(), String> {

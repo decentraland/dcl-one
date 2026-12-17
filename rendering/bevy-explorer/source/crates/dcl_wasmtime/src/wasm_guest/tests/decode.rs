@@ -19,8 +19,7 @@ use super::*;
 use dcl_component::{SceneComponentId, SceneEntityId};
 
 fn bundle() -> String {
-    std::fs::read_to_string(format!("{GUESTS}/scenes/ui-compare/bin/index.js"))
-        .expect("build scene-runtime/scenes/ui-compare first")
+    built_in_tree("ui-compare")
 }
 
 /// Who is to make the object for a value's bytes when the core deals with the message: the
