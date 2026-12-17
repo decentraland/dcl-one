@@ -106,6 +106,9 @@ export function fakeChain(opts: {
   pending?: Set<string>;
   /** Receipts whose read never answers (a stalled RPC). */
   stalled?: Set<string>;
+  /** The nonce of each transaction the node knows, by hash, and how many its sender has mined as of a block (the newest is 100). */
+  nonces?: Map<string, number>;
+  mined?: (block: number) => number;
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
 }): () => void {
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
@@ -126,6 +129,13 @@ export function fakeChain(opts: {
       if (opts.pending?.has(hash)) return null;
       return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash };
     }
+    if (method === "eth_getTransactionByHash" && opts.nonces) {
+      const [hash] = params as [string];
+      const nonce = opts.nonces.get(hash);
+      return nonce === undefined ? null : { hash, from: "0x00000000000000000000000000000000000000aa", nonce: `0x${nonce.toString(16)}` };
+    }
+    if (method === "eth_blockNumber") return "0x64";
+    if (method === "eth_getTransactionCount" && opts.mined) return `0x${opts.mined(Number((params as [string, string])[1])).toString(16)}`;
     throw new Error(`unsupported ${method}`);
   });
 }

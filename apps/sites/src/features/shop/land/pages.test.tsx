@@ -12,7 +12,7 @@ const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
 const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../market/components/useTxWatch", async (original) => ({ ...(await original<object>()), lookAtReceipt: vi.fn(async () => "waiting") }));
-vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAtApproval: vi.fn(async () => "waiting"), lookAtClearing: vi.fn(async () => "waiting") }));
+vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAt: vi.fn(async () => "waiting"), lookAtApproval: vi.fn(async () => "waiting"), lookAtClearing: vi.fn(async () => "waiting") }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 // The card dialog itself is tested in its own file; here only what the notice opens it with matters.
 vi.mock("../mana/BuyManaModal", () => ({
@@ -29,8 +29,8 @@ import LandsPage from "./LandsPage";
 import ManageAsset from "./ManageAsset";
 import RentalTxModal from "./RentalTxModal";
 import RentPage from "./RentPage";
-import { lookAtReceipt } from "../market/components/useTxWatch";
-import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
+import { lookAtReceipt, type TxEnd } from "../market/components/useTxWatch";
+import { lookAt, lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { rentalsAbi } from "./rentals";
 import { fakeWallet, rentableReads, stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
@@ -1263,12 +1263,13 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
       return wallet;
     };
-    const looks = (look: "confirmed" | "reverted") => {
+    const looks = (look: TxEnd) => {
       let looked = 0;
-      const answer = async () => (looked++ === 0 ? "waiting" : look) as "waiting" | "confirmed" | "reverted";
+      const answer = async () => (looked++ === 0 ? "waiting" : look);
       vi.mocked(lookAtReceipt).mockImplementation(answer);
       vi.mocked(lookAtApproval).mockImplementation(answer);
       vi.mocked(lookAtClearing).mockImplementation(answer);
+      vi.mocked(lookAt).mockImplementation(answer);
     };
 
     it("a rental that confirms is a LAND rented", async () => {
@@ -1301,6 +1302,23 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
       expect(lookAtClearing).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals);
       expect(lookAtApproval).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a rental", 100n * MANA, "Your rental was cancelled or replaced in your wallet. Nothing was rented."],
+      ["an approval", 0n, "Your MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one."],
+    ])("%s cancelled in the wallet ends, says that nothing was rented and can be tried again", async (_what, allowance, says) => {
+      looks("dropped");
+      await confirm(allowance, 0);
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await enabledButton("Rent")).toBeInTheDocument();
+    });
+
+    it("says to reload if it was cancelled, when nobody told its nonce", async () => {
+      vi.mocked(lookAt).mockResolvedValue("waiting");
+      await confirm(100n * MANA, 0);
+      expect(await screen.findByText(/it goes on either way\. If you cancelled it in your wallet, reload the page to try again\.$/)).toBeInTheDocument();
     });
 
     it("a rental that reverts says so", async () => {

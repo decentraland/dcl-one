@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
@@ -20,6 +20,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { lookAtReceipt } from "../../market/components/useTxWatch";
 import { lookAtApproval, lookAtClearing, lookAtSale } from "../../market/purchase/lookAtPurchase";
 import LandTradeBuy from "./LandTradeBuy";
+import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
 import { ReviewEndedError } from "@shop/model/review";
 
 // The wallet's side of the trade is not under test here: it settles at once with one transaction.
@@ -59,6 +60,9 @@ const untouched = {
   otherParcel: ["owned-token", contract, "78", buyer],
   otherToken: ["owned-token", `0x${"6".repeat(40)}`, "9", buyer],
 };
+/** The wallet's node knows what it sent, unless a test says otherwise. */
+const known = (hash: string) => learnNonce(async () => ({ hash, from: BOOK.buyer, nonce: "0x7" }), hash);
+
 /** The page's hook for a sale still confirming. */
 let onPending = vi.fn();
 
@@ -104,7 +108,10 @@ const saleStillConfirming = async (opts: { onSubmitted?: (hash: string) => void 
 };
 
 describe("LandTradeBuy", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    resetSentForTests();
+    await known(SALE);
+    await known(`0x${"a".repeat(64)}`);
     vi.mocked(buyTradeWithMana).mockClear();
     for (const look of [lookAtSale, lookAtApproval, lookAtClearing, lookAtReceipt]) vi.mocked(look).mockReset().mockResolvedValue("waiting");
   });
@@ -125,6 +132,15 @@ describe("LandTradeBuy", () => {
       expect(vi.mocked(lookAtSale).mock.calls[0]!.slice(1)).toEqual([SALE, LAND, expect.stringMatching(new RegExp(BOOK.buyer, "i"))]);
       // It was sent once: checking asks nothing of the wallet.
       expect(buyTradeWithMana).toHaveBeenCalledOnce();
+    });
+
+    it("a token that isn't LAND is looked up by what its trade sells", async () => {
+      const sold = { assetType: TRADE_ASSET.ERC721, contractAddress: BOOK.collection, tokenId: "42", extra: "" } as const;
+      vi.mocked(lookAtSale).mockResolvedValue("confirmed");
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      await buy(undefined, { ...trade, sent: [sold] });
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(lookAtSale).toHaveBeenCalledWith(137, SALE, sold, expect.stringMatching(new RegExp(BOOK.buyer, "i")));
     });
 
     it("a sale that reverts says that nothing was bought", async () => {
@@ -158,6 +174,28 @@ describe("LandTradeBuy", () => {
       expect(screen.getByTestId("order-buy")).toBeEnabled();
       expect(look).toHaveBeenCalledWith(137, APPROVAL, expect.stringMatching(new RegExp(BOOK.buyer, "i")), marketplace, ...(amount === undefined ? [] : [amount]));
       expect(clears ? lookAtApproval : lookAtClearing).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a sale", true, SALE_DROPPED],
+      ["an approval", false, APPROVAL_DROPPED],
+    ])("%s cancelled in the wallet ends, says that nothing was bought and can be tried again", async (_what, sale, says) => {
+      vi.mocked(lookAtSale).mockResolvedValue("dropped");
+      for (const look of [lookAtApproval, lookAtReceipt]) vi.mocked(look).mockResolvedValue("dropped");
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(sale ? saleStillConfirming : approvalStillConfirming);
+      await buy(LAND);
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      expect(screen.queryByTestId("order-complete")).toBeNull();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+      expect(await screen.findByTestId("order-buy")).toBeEnabled();
+      expect(buyTradeWithMana).toHaveBeenCalledOnce();
+    });
+
+    it("one whose nonce nobody told says to reload if it was cancelled", async () => {
+      resetSentForTests();
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      await buy(LAND);
+      expect(await within(await screen.findByTestId("order-pending")).findByText(SALE_STILL_PENDING + RELOAD_IF_CANCELLED)).toBeInTheDocument();
     });
 
     it("an approval that reverts says so, and that nothing was bought", async () => {

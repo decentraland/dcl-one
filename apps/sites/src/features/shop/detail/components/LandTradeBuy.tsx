@@ -35,7 +35,7 @@ import {
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_STILL_PENDING, purchaseFailure, SALE_STILL_PENDING, TxRevertedError, type PurchaseFailure } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, purchaseFailure, SALE_DROPPED, stillPending, TxRevertedError, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -176,14 +176,19 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     confirming && buyer ? `${confirming.kind}:${confirming.txHash}:${buyer}` : null,
     () => {
       const { txHash } = confirming!;
-      if (confirming!.kind === "pending") return land ? lookAtSale(chainId, txHash, land, buyer!) : lookAtReceipt(chainId, txHash);
+      if (confirming!.kind === "pending") {
+        const sold = land ?? current?.sent.find((asset) => asset.assetType === TRADE_ASSET.ERC721);
+        return sold ? lookAtSale(chainId, txHash, sold, buyer!) : lookAtReceipt(chainId, txHash);
+      }
       const spender = current && marketplaceForTrade({ contract: current.contract, chainId })?.address;
       if (!spender || price === null) return lookAtReceipt(chainId, txHash);
       return confirming!.clears ? lookAtClearing(chainId, txHash, buyer!, spender) : lookAtApproval(chainId, txHash, buyer!, spender, price);
     },
     (end) => {
       const { txHash } = confirming!;
-      if (end === "reverted") setPhase(purchaseFailure(new TxRevertedError(txHash), confirming!.kind === "pending" ? txHash : null));
+      const sale = confirming!.kind === "pending";
+      if (end === "dropped") setPhase({ kind: "error", message: sale ? SALE_DROPPED : APPROVAL_DROPPED });
+      else if (end === "reverted") setPhase(purchaseFailure(new TxRevertedError(txHash), sale ? txHash : null));
       else if (confirming!.kind === "pending") bought(txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed.
       else setPhase({ kind: "review", note: confirming!.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
@@ -195,10 +200,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const status =
     phase.kind === "working"
       ? STEP_TEXT[phase.step]
-      : phase.kind === "pending"
-        ? SALE_STILL_PENDING
-        : phase.kind === "approval-pending"
-          ? APPROVAL_STILL_PENDING
+      : confirming
+        ? stillPending(confirming)
           : phase.kind === "success"
             ? `Purchase complete. ${name} is on its way to your wallet.`
             : phase.kind === "review" && phase.note
@@ -274,7 +277,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       {phase.kind === "working" ? <ProcessingBody text={STEP_TEXT[phase.step]} /> : null}
 
       {confirming ? (
-        <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending" checking>
+        <PendingBody text={stillPending(confirming)} testId="order-pending" checking>
           <DialogCtas stack={!!txUrl}>
             <DialogButton variant="secondary" onClick={close}>
               Close

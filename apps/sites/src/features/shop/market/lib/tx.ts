@@ -11,7 +11,7 @@ import { encodeFunctionData, type Abi } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
-import { learnNonce } from "@shop/market/lib/sent";
+import { learnNonce, nonceKnown } from "@shop/market/lib/sent";
 import { rpc } from "./rpc";
 
 export class TxRevertedError extends Error {
@@ -126,6 +126,10 @@ export function declined(e: unknown): boolean {
  * so that answer offers none. `clears`: what is still confirming is the clearing before that approval.
  */
 export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean } | { kind: "error"; message: string };
+
+/** What the dialog says while one of those two keeps confirming. */
+export const stillPending = (failure: { kind: "pending" | "approval-pending"; txHash: string }): string =>
+  (failure.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING) + (nonceKnown(failure.txHash) ? "" : RELOAD_IF_CANCELLED);
 
 export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailure {
   if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash, clears: e.clears };

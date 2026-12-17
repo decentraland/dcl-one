@@ -265,7 +265,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       throw new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval");
     });
     const before = await openBuy();
-    expect(await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING)).toBeTruthy();
+    expect(await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING, { exact: false })).toBeTruthy();
 
     close();
     // A read would empty the page until it answers: its Buy is still there at once, and nothing was asked for.

@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
@@ -17,6 +17,7 @@ import { readEstateAsShown, type EstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtApproval, lookAtClearing, lookAtSale } from "../../market/purchase/lookAtPurchase";
 import LegacyOrderBuy from "./LegacyOrderBuy";
+import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
 import { ReviewEndedError } from "@shop/model/review";
 
 // The wallet's side of the order is not under test here: it settles at once with one transaction.
@@ -46,6 +47,9 @@ let invalidations: MockInstance<QueryClient["invalidateQueries"]> | null = null;
 const invalidated = (key: unknown[]) =>
   invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i]));
 const SALE = `0x${"d".repeat(64)}`;
+
+/** The wallet's node knows what it sent, unless a test says otherwise. */
+const known = (hash: string) => learnNonce(async () => ({ hash, from: BOOK.buyer, nonce: "0x7" }), hash);
 
 /** The page's hook for a sale still confirming. */
 let onPending = vi.fn();
@@ -86,7 +90,10 @@ const saleStillConfirming = async (opts: { onSubmitted?: (hash: string) => void 
 };
 
 describe("LegacyOrderBuy", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    resetSentForTests();
+    await known(SALE);
+    await known(`0x${"a".repeat(64)}`);
     vi.mocked(executeLegacyOrder).mockClear();
     for (const look of [lookAtSale, lookAtApproval, lookAtClearing]) vi.mocked(look).mockReset().mockResolvedValue("waiting");
   });
@@ -136,6 +143,28 @@ describe("LegacyOrderBuy", () => {
       expect(screen.getByTestId("order-buy")).toBeEnabled();
       expect(screen.queryByText(APPROVAL_CONFIRMED)).toBeNull();
       expect(lookAtApproval).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a sale", true, SALE_DROPPED],
+      ["an approval", false, APPROVAL_DROPPED],
+    ])("%s cancelled in the wallet ends, says that nothing was bought and can be tried again", async (_what, sale, says) => {
+      vi.mocked(lookAtSale).mockResolvedValue("dropped");
+      for (const look of [lookAtApproval]) vi.mocked(look).mockResolvedValue("dropped");
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(sale ? saleStillConfirming : approvalStillConfirming);
+      await buy();
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      expect(screen.queryByTestId("order-complete")).toBeNull();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+      expect(await screen.findByTestId("order-buy")).toBeEnabled();
+      expect(executeLegacyOrder).toHaveBeenCalledOnce();
+    });
+
+    it("one whose nonce nobody told says to reload if it was cancelled", async () => {
+      resetSentForTests();
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
+      await buy();
+      expect(await within(await screen.findByTestId("order-pending")).findByText(SALE_STILL_PENDING + RELOAD_IF_CANCELLED)).toBeInTheDocument();
     });
 
     it("an approval that reverts says so, and that nothing was bought", async () => {

@@ -19,6 +19,7 @@ import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cance
 import { acceptBid, cancelBid, isBidTrade, OfferClosedError, OfferMismatchError, placeBid } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
+import { resetSentForTests } from "@shop/market/lib/sent";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/mana";
 import { metaTransactionTypedData } from "../lib/metaTx";
 import { APPROVAL_REVERTED, purchaseFailure, TxPendingError, TxRevertedError, type WaitOptions } from "../lib/tx";
@@ -833,7 +834,7 @@ describe("an Ethereum MANA allowance that is set but short", () => {
   const no = Object.assign(new Error("User rejected the request."), { code: 4001 });
 
   /** A wallet over Ethereum's MANA, which reverts an approve that changes one non-zero allowance into another. */
-  function held(start: bigint, opts: { pending?: number[] } = {}) {
+  function held(start: bigint, opts: { pending?: number[]; nonces?: Map<string, number>; mined?: () => number } = {}) {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
     const chain = { allowance: start, approved: [] as bigint[], pending: new Set((opts.pending ?? []).map((n) => `0x${n.toString(16).padStart(64, "0")}`)) };
     const reverted = new Set<string>();
@@ -844,6 +845,8 @@ describe("an Ethereum MANA allowance that is set but short", () => {
       },
       reverted,
       pending: chain.pending,
+      nonces: opts.nonces,
+      mined: opts.mined,
     });
     const provider = {
       ...wallet,
@@ -960,6 +963,21 @@ describe("an Ethereum MANA allowance that is set but short", () => {
     chain.allowance = 0n;
     await ask(provider);
     expect(chain.approved).toEqual([PRICE, PRICE]);
+  });
+
+  it.each([
+    ["an approval", 0n, [PRICE, PRICE]],
+    ["a clearing", manaFromWhole(50), [0n, 0n, PRICE]],
+  ])("asks for %s again once the wallet cancelled it: its nonce is used and the allowance didn't move", async (_what, start, approved) => {
+    resetSentForTests();
+    const first = `0x${"1".padStart(64, "0")}`;
+    let mined = 7;
+    const { provider, chain } = held(start, { pending: [1], nonces: new Map([[first, 7]]), mined: () => mined });
+    await expect(ask(provider)).rejects.toMatchObject({ name: "TxPendingError", txHash: first });
+    await expect(ask(provider)).rejects.toMatchObject({ name: "TxPendingError", txHash: first });
+    mined = 8;
+    await ask(provider);
+    expect(chain.approved).toEqual(approved);
   });
 
   it("tells the new one still confirming by its own hash", async () => {

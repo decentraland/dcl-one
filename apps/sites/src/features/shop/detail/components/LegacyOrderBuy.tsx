@@ -43,7 +43,7 @@ import {
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_STILL_PENDING, purchaseFailure, SALE_STILL_PENDING, TxRevertedError, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, purchaseFailure, SALE_DROPPED, stillPending, TxRevertedError, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
@@ -166,7 +166,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     },
     (end) => {
       const { txHash } = confirming!;
-      if (end === "reverted") setPhase(purchaseFailure(new TxRevertedError(txHash), confirming!.kind === "pending" ? txHash : null));
+      const sale = confirming!.kind === "pending";
+      if (end === "dropped") setPhase({ kind: "error", message: sale ? SALE_DROPPED : APPROVAL_DROPPED });
+      else if (end === "reverted") setPhase(purchaseFailure(new TxRevertedError(txHash), sale ? txHash : null));
       else if (confirming!.kind === "pending") bought(txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed.
       else setPhase({ kind: "review", note: confirming!.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
@@ -178,10 +180,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const status =
     phase.kind === "working"
       ? STEP_TEXT[phase.step]
-      : phase.kind === "pending"
-        ? SALE_STILL_PENDING
-        : phase.kind === "approval-pending"
-          ? APPROVAL_STILL_PENDING
+      : confirming
+        ? stillPending(confirming)
           : phase.kind === "success"
             ? `Purchase complete. ${name} is on its way to your wallet.`
             : phase.kind === "review" && phase.note
@@ -257,7 +257,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       {phase.kind === "working" ? <ProcessingBody text={STEP_TEXT[phase.step]} /> : null}
 
       {confirming ? (
-        <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending" checking>
+        <PendingBody text={stillPending(confirming)} testId="order-pending" checking>
           <DialogCtas stack={!!txUrl}>
             <DialogButton variant="secondary" onClick={close}>
               Close
