@@ -43,6 +43,8 @@ type AllEventsProps = {
   /** The section's id, so the page can scroll to it. */
   id?: string
   days: readonly AllEventsDay[]
+  /** Full page capacity, so a lone day can keep its normal column width. */
+  pageSize?: number
   /** One column per day from tablet up; one list on phones, as source. */
   layout: 'columns' | 'list' | 'responsive'
   canGoBack: boolean
@@ -153,6 +155,7 @@ function DayList({
 /** Every event, day by day, with previous and next days. */
 function AllEvents({
   days,
+  pageSize = days.length,
   layout,
   canGoBack,
   canGoForward = true,
@@ -277,7 +280,12 @@ function AllEvents({
                 <div
                   className={styles.columns}
                   data-direction={direction}
-                  style={{ '--columns': days.length } as CSSProperties}
+                  style={
+                    {
+                      '--columns': days.length,
+                      '--page-size': Math.max(1, pageSize)
+                    } as CSSProperties
+                  }
                 >
                   {days.map((day) => (
                     <DayColumn key={day.key} day={day} />

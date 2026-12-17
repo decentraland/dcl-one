@@ -401,6 +401,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         sectionRef={calendarRef}
         id={ALL_EVENTS_ID}
         days={allDays}
+        pageSize={columns}
         layout={layout}
         canGoBack={offset > bounds.min}
         canGoForward={range ? offset + dayCount - 1 < bounds.max : offset < bounds.max}

@@ -80,6 +80,34 @@ beforeEach(async () => {
 })
 
 describe('All Events date bar in Chrome, where a button loses the focus the moment it is disabled', () => {
+  it('should keep a single remaining day centered at the width of a full-page column', async () => {
+    const widths = () =>
+      browser.evaluate<number[]>(
+        `[...document.querySelectorAll('ul[aria-label^="Events for"]')].map(day => day.offsetWidth)`
+      )
+    const first = await widths()
+    expect(first).toHaveLength(5)
+    await tabTo(NEXT)
+    await press('Enter')
+    await read()
+    await press('Enter')
+    expect((await read()).next).toBe(false)
+    expect(await widths()).toEqual([first[0]])
+    const centerOffset = await browser.evaluate<number>(`(() => {
+      const day = document.querySelector('ul[aria-label^="Events for"]')
+      const bar = document.querySelector('nav')
+      return day.parentElement.offsetLeft + day.offsetWidth / 2 - bar.offsetLeft - bar.offsetWidth / 2
+    })()`)
+    expect(Math.abs(centerOffset)).toBeLessThan(1)
+    const fits = await browser.evaluate<boolean>(`(() => {
+      const day = document.querySelector('ul[aria-label^="Events for"]')
+      return day.querySelector('article').offsetHeight <= day.clientHeight &&
+        day.scrollWidth <= day.clientWidth && day.scrollHeight <= day.clientHeight
+    })()`)
+    expect(fits).toBe(true)
+    expect(browser.session.runtimeErrors).toEqual([])
+  })
+
   describe('when the arrow that gets disabled has the keyboard focus', () => {
     it('should move the focus from Previous to Next when the bar is back on its first days', async () => {
       await tabTo(NEXT)

@@ -21405,11 +21405,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.module.css",
-      "sha256": "0c988bcc934bb77d8cdea7479af6e7226ca5ce041857910dceb72b2695b1a8ea"
+      "sha256": "fb10a098eeef11f32eef1c7cf1eda1f3e276932f5905ab3b90b568e6a99c450b"
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
-      "sha256": "3a07bc5a67f746c0b2600e36a4859046a6b6ed5281e1bd28cc02d04dec8088dc"
+      "sha256": "0d7cb7203f0fb63a874b5b3ba64831d9ca595c246c404df0542edf59fb9d7c87"
     },
     {
       "path": "library/ui/apps/sites/events/Busy.module.css",

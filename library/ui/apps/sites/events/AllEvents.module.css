@@ -121,6 +121,12 @@
   min-width: 0;
 }
 
+/* Match one track of a full page, including the gaps between tracks. */
+.dayColumn:only-child {
+  justify-self: center;
+  width: calc((100% + var(--dcl-space-16)) / var(--page-size) - var(--dcl-space-16));
+}
+
 /* Before hydration the server only knows the user agent. The viewport selects the real list
    or columns until Sites measures the section and renders just the matching presentation. */
 .narrowList {

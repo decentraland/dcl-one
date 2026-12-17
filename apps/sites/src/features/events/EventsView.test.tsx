@@ -1094,6 +1094,14 @@ describe("when /events is linked with a date range", () => {
     expect(button("Navigate to previous dates").disabled).toBe(true);
   });
 
+  it("should size a single day using the measured page capacity", async () => {
+    vi.stubGlobal("innerWidth", 1536);
+    setup("/events?from=2026-11-21&to=2026-11-21");
+    const day = await screen.findByRole("list", { name: /^Events for / });
+    expect(within(day).getByRole("link", { name: "day2" })).toBeTruthy();
+    expect(day.closest<HTMLElement>("[style*='--columns']")?.style.getPropertyValue("--page-size")).toBe("5");
+  });
+
   it("should say so when no event falls in it", async () => {
     setup("/events?from=2026-11-24&to=2026-11-24");
     expect(await screen.findByText("No events this day.")).toBeTruthy();
