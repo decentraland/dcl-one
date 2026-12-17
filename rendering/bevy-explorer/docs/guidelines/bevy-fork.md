@@ -301,7 +301,8 @@ across workers:
   marks it changed and makes every direct child recompute whenever anything in the tree moves; a
   scene root has hundreds of direct children. A just-added global still reads as changed, so its
   children still propagate. The `plugins.rs` tests fail a pass that marks a hierarchy global
-  changed without changing its value.
+  changed without changing its value. The one exception is an entity whose `ZeroScaled` flips,
+  below.
 - `GlobalTransform::from(Transform)` and `mul_transform` sanitise the affine: a zero scale
   component becomes `f32::EPSILON` and non-finite parts fall back to identity. A singular
   affine decomposes to a NaN rotation, which reached colliders as NaN AABBs and crashed parry's
@@ -309,6 +310,33 @@ across workers:
   construction; the local `Transform` keeps its exact values, so scene read-back of what a scene
   wrote comes from locals (`TransformHelperPub::compute_relative_transform`), never from the
   global.
+- `ZeroScaled`, a component that `Transform` requires, records that the entity or an ancestor has
+  a scale of exactly zero on all three axes, which the sanitised global can no longer tell.
+  Transform propagation writes it beside the global, and marks the global changed when it flips,
+  since the children depend on both and a scale of zero and one of `f32::EPSILON` give equal
+  globals. A `ZeroScaled` entity has a global scale of `f32::EPSILON`
+  (`GlobalTransform::mul_transform_with_zero_scale`): the first zero keeps its rotation and
+  translation, with each axis set to that length, and below it an entity's own scale is left
+  out. `TransformHelper` and `TransformHelperPub` follow the same rule through
+  `GlobalTransform::try_from_chain`; code that composes a global to use beside propagated ones
+  does the same. `TransformHelperPub::compute_relative_transform` does not: it reports to scenes
+  the scales they wrote. Otherwise a large scale below a zero or above one multiplies
+  `f32::EPSILON` back up, and colliders, text and meshes below it take that size; and a tiny
+  scale below a zero could underflow the global to NaN. The translation below a zero still
+  applies: the `AvatarAttach` sync places an entity below a zero-scaled parent by a local offset
+  divided by `f32::EPSILON`.
+  The render world's lists of what each view draws (`extract_cameras` for cameras,
+  `create_render_visible_mesh_entities` for lights) leave out a mesh that `ZeroScaleCull`
+  (`bevy_render::mesh`) says is culled: a `ZeroScaled` `Mesh3d` that is neither skinned, since
+  joints place a skinned mesh, nor marked `RenderZeroScaleMesh`. Scenes hide pools of thousands
+  of entities with a zero scale, so such meshes must stay out of the lists. Leaving them out
+  there drops them from every pass and from the cached bins in the same frame, and keeps
+  `ViewVisibility` and mesh extraction as they are; frustum culling can't do it, since a tiny
+  box inside the frustum is visible. Lights below a zero scale still shine. Scene imposter bakes
+  build their own list, without this check, so they still draw such meshes; a filter there must
+  also apply to the count of materials a bake waits for. A mesh that must still draw below a
+  zero scale, as the particle renderer's does, needs `RenderZeroScaleMesh`. Nametags go without
+  it: an avatar scaled to nothing shows no tag.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
   `AnimationTransitions` fades a new clip in linearly over the current pose, also over a

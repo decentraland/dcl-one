@@ -78,15 +78,16 @@ export async function rpc<T = unknown>(chainId: ChainId, method: string, params:
   return body.result as T;
 }
 
-/** A typed `eth_call` against `address` on `chainId` at the latest block. */
+/** A typed `eth_call` against `address` on `chainId`, as of `block` or the latest one. A node that doesn't have `block` fails the read. */
 export async function readContract<const abi extends Abi, name extends ContractFunctionName<abi, "view" | "pure">>(opts: {
   chainId: ChainId;
   address: string;
   abi: abi;
   functionName: name;
   args?: readonly unknown[];
+  block?: bigint;
 }): Promise<unknown> {
   const data = encodeFunctionData({ abi: opts.abi, functionName: opts.functionName, args: opts.args } as never);
-  const raw = await rpc<`0x${string}`>(opts.chainId, "eth_call", [{ to: opts.address, data }, "latest"]);
+  const raw = await rpc<`0x${string}`>(opts.chainId, "eth_call", [{ to: opts.address, data }, opts.block === undefined ? "latest" : `0x${opts.block.toString(16)}`]);
   return decodeFunctionResult({ abi: opts.abi, functionName: opts.functionName, data: raw } as never);
 }

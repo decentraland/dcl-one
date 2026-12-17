@@ -11824,6 +11824,11 @@ mod supervisor {
     /// `groups` that panics, and an `abandon` that panics too.
     #[derive(Default)]
     struct Hooked {
+        /// Interleave successful folds and publications with physical RPCs.
+        fold_trace: Option<Arc<FakeChain>>,
+        // Synchronize publication of the pair before their next scheduled pass.
+        published_pair: Option<Arc<tokio::sync::Barrier>>,
+        pending_repair: Option<Arc<std::sync::atomic::AtomicBool>>,
         inner: Option<Arc<dyn ChainIndex>>,
         fold_gate: Option<Arc<tokio::sync::Semaphore>>,
         entered: Arc<AtomicUsize>,
@@ -11954,7 +11959,14 @@ mod supervisor {
                 self.entered.fetch_add(1, Ordering::SeqCst);
                 gate.acquire().await.unwrap().forget();
             }
-            self.inner().fold(pool, since, upto, owner).await
+            let result = self.inner().fold(pool, since, upto, owner).await?;
+            if let Some(trace) = &self.fold_trace {
+                trace
+                    .calls
+                    .lock()
+                    .push(format!("folded {}", self.indexer()));
+            }
+            Ok(result)
         }
         async fn publish(
             &self,
@@ -11964,7 +11976,33 @@ mod supervisor {
             self.inner().publish(conn, upto).await
         }
         async fn published(&self, pool: &PgPool, upto: i64) {
-            self.inner().published(pool, upto).await
+            self.inner().published(pool, upto).await;
+            if let Some(trace) = &self.fold_trace {
+                trace
+                    .calls
+                    .lock()
+                    .push(format!("published {}", self.indexer()));
+            }
+        }
+        async fn after_publish(
+            &self,
+            _pool: &PgPool,
+            source: &dyn chain_walk::LogSource,
+            _owner: &chain_walk::Owner,
+            _window_blocks: u64,
+            _remaining: usize,
+        ) -> anyhow::Result<usize> {
+            let requests = if let Some(pending) = &self.pending_repair
+                && pending.swap(false, Ordering::SeqCst)
+            {
+                source.header(42).await?.requests
+            } else {
+                0
+            };
+            if let Some(pair) = &self.published_pair {
+                pair.wait().await;
+            }
+            Ok(requests)
         }
         fn abandon(&self) {
             assert!(!self.abandon_panics, "a hooked index's cleanup panicked");
@@ -12023,6 +12061,7 @@ mod supervisor {
             settings: st.settings.market.indexes.clone(),
             projections,
             member_deadline: Duration::from_secs(60),
+            post_fold_wait: Duration::from_millis(1),
             stats: Arc::default(),
             shadow: None,
             portal: test_portal(),
@@ -12100,6 +12139,206 @@ mod supervisor {
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+
+    /// Hold only at admission. Both folds, their owner checks and their
+    /// publication transactions run independently after a real shared walk.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "measures idle post-fold RPC traffic on scratch PostgreSQL"]
+    async fn benchmark_shared_idle_heads() {
+        let db = ScratchDb::create()
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
+        run_idle_heads(db, 50, false).await;
+    }
+
+    #[tokio::test]
+    async fn shared_idle_heads_follow_both_folds_and_keep_repairs_and_failures_independent() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        run_idle_heads(db, 1, true).await;
+    }
+
+    async fn run_idle_heads(db: ScratchDb, passes: usize, check_repair_and_failure: bool) {
+        use tokio::sync::Semaphore;
+
+        let pair = check_repair_and_failure.then(|| Arc::new(tokio::sync::Barrier::new(2)));
+        let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let net = ChainNet::Matic;
+        let chain = FakeChain::new(100, vec![], 1000, 1000);
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let ready = Arc::new(Semaphore::new(0));
+        let admit = Arc::new(Semaphore::new(0));
+        let traced = |name: &str, make: MakeIndex| {
+            let trace = chain.clone();
+            let published_pair = pair.clone();
+            let pending_repair = (name == "mana-transfers-index").then(|| pending.clone());
+            let mut job = projection(
+                name,
+                net,
+                &url,
+                Arc::new(move || {
+                    Arc::new(Hooked {
+                        inner: Some(make()),
+                        fold_trace: Some(trace.clone()),
+                        published_pair: published_pair.clone(),
+                        pending_repair: pending_repair.clone(),
+                        ..Hooked::default()
+                    })
+                }),
+            );
+            let (ready, admit) = (ready.clone(), admit.clone());
+            job.gate = Some(Arc::new(move || {
+                ready.add_permits(1);
+                let admit = admit.clone();
+                Box::pin(async move {
+                    admit.acquire().await.unwrap().forget();
+                    Ok(None)
+                })
+            }));
+            job
+        };
+        let projections = vec![
+            traced("mana-transfers-index", mana(net)),
+            traced(
+                "trade-events-index",
+                Arc::new(move || Arc::new(TradeEventsIndex { net, chain_id: 137 })),
+            ),
+        ];
+        let mut sup = supervisor(&st, net, projections);
+        if check_repair_and_failure {
+            // Give the database time to schedule both owner checks even on busy CI.
+            // The benchmark keeps the production one-millisecond window.
+            sup.post_fold_wait = Duration::from_secs(5);
+        }
+        let stats = sup.stats.clone();
+        let jobs = Jobs::new().with_first_pass_now(true);
+        chain_jobs::spawn(&jobs, sup);
+        let await_admission = || async {
+            tokio::time::timeout(Duration::from_secs(20), ready.acquire_many(2))
+                .await
+                .expect("supervisor stalled")
+                .unwrap()
+                .forget();
+        };
+        // The first two solo passes establish the common checkpoint.
+        await_admission().await;
+        admit.add_permits(2);
+        await_admission().await;
+        let indexes = [chain_walk::INDEXER_MANA, INDEXER_TRADE_EVENTS];
+        let mut previous = HashMap::new();
+        for index in indexes {
+            previous.insert(
+                index,
+                cursor(&db.pool, index, net)
+                    .await
+                    .unwrap()
+                    .folded_at
+                    .unwrap(),
+            );
+        }
+
+        pending.store(check_repair_and_failure, Ordering::SeqCst);
+        let mut post_fold = 0;
+        let mut shared = 0;
+        for _ in 0..passes {
+            chain.calls.lock().clear();
+            let before = stats.walks.load(Ordering::SeqCst);
+            admit.add_permits(2);
+            await_admission().await;
+            let calls = std::mem::take(&mut *chain.calls.lock());
+            let count = |tag: &str| calls.iter().filter(|call| call.as_str() == tag).count();
+            let openings = count("chain id");
+            let grouped = stats.walks.load(Ordering::SeqCst) > before;
+            assert_eq!(openings, if grouped { 1 } else { 2 }, "{calls:?}");
+            shared += usize::from(grouped);
+            assert!(
+                !calls.iter().any(|tag| tag.starts_with("logs")),
+                "{calls:?}"
+            );
+            assert_eq!(count("head"), count("finalized"), "{calls:?}");
+            // Each opening reads one pair, leaving only post-fold traffic.
+            let pairs = count("head").checked_sub(openings).unwrap();
+            assert!((openings..=indexes.len()).contains(&pairs), "{calls:?}");
+            if check_repair_and_failure {
+                assert!(grouped, "{calls:?}");
+                assert_eq!(pairs, 1, "{calls:?}");
+                let repair = calls.iter().position(|tag| tag == "header 42").unwrap();
+                let publication = calls
+                    .iter()
+                    .position(|tag| tag == &format!("published {}", chain_walk::INDEXER_MANA))
+                    .unwrap();
+                assert!(repair > publication, "{calls:?}");
+            }
+            post_fold += 2 * pairs;
+            for index in indexes {
+                let folded = calls
+                    .iter()
+                    .position(|tag| tag == &format!("folded {index}"))
+                    .unwrap();
+                let published = calls
+                    .iter()
+                    .position(|tag| tag == &format!("published {index}"))
+                    .unwrap();
+                let between = &calls[folded + 1..published];
+                for required in ["head", "finalized"] {
+                    assert!(
+                        between.iter().any(|tag| tag == required),
+                        "{index} missing fresh {required}: {calls:?}"
+                    );
+                }
+                let cur = cursor(&db.pool, index, net).await.unwrap();
+                assert_eq!(cur.folded_block, Some(98));
+                let stamp = cur.folded_at.unwrap();
+                assert!(stamp > previous[&index], "{index} did not republish");
+                previous.insert(index, stamp);
+            }
+        }
+        if check_repair_and_failure {
+            // The opening succeeds, then the shared closing head fails.
+            // Both publications must retain their previous timestamps.
+            chain.calls.lock().clear();
+            chain.head_reads_left.store(1, Ordering::SeqCst);
+            pending.store(true, Ordering::SeqCst);
+            admit.add_permits(2);
+            await_admission().await;
+            let calls = std::mem::take(&mut *chain.calls.lock());
+            assert_eq!(
+                calls.iter().filter(|tag| *tag == "head").count(),
+                2,
+                "{calls:?}"
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|tag| tag.starts_with("folded "))
+                    .count(),
+                2,
+                "{calls:?}"
+            );
+            assert!(
+                !calls.iter().any(|tag| tag.starts_with("published ")),
+                "{calls:?}"
+            );
+            assert!(pending.load(Ordering::SeqCst));
+            for index in indexes {
+                assert_eq!(
+                    cursor(&db.pool, index, net).await.unwrap().folded_at,
+                    Some(previous[index])
+                );
+            }
+        }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+        assert!(shared > 0, "no shared walks measured");
+        let baseline = passes * indexes.len() * 2;
+        println!(
+            "idle_passes={passes} shared_passes={shared} post_fold_requests={post_fold} independent_requests={baseline} saved={}",
+            baseline - post_fold
+        );
     }
 
     /// Measure from admission through settlement and dispatch of the next
