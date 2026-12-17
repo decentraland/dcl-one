@@ -156,7 +156,7 @@ def prepare_preview(no_opt, preview_cache, shared_build, env):
 
 
 def web_features(performance_profiler):
-    return ['livekit', 'social', *(['performance-profiler'] if performance_profiler else [])]
+    return ['livekit', 'social', 'media-player', *(['performance-profiler'] if performance_profiler else [])]
 
 
 def web(no_opt=False, engine_cache=None, shared_build=False, performance_profiler=False, preview_cache=None,

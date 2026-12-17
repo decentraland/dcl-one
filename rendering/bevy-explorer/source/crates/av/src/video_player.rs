@@ -19,7 +19,7 @@ use ipfs::IpfsResource;
 use livestream_manager::{
     ReceiverImage, ReceiverVolume, SelectedVideoReceiver, VideoTrackSource, LIVEKIT_CURRENT_STREAM,
 };
-use media::{AVCommand, VideoData, VideoInfo};
+use media_player::{AVCommand, VideoData, VideoInfo};
 use scene_runner::{
     automatic_testing::SnapshotInProgress,
     renderer_context::RendererSceneContext,
@@ -377,7 +377,7 @@ fn play_videos(
 
     for (mut video_player_sinks, mut output) in q.iter_mut() {
         let AVSinks {
-            #[cfg(feature = "ffmpeg")]
+            #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
                 audio: _,
             video: Some(video),
             command_sender: _,
@@ -386,7 +386,7 @@ fn play_videos(
             sent_event: _,
             sent_volume: _,
             sent_state: _,
-            #[cfg(feature = "html")]
+            #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
                 retry: _,
             _phantom,
         } = video_player_sinks.as_mut()
@@ -493,7 +493,7 @@ fn publish_av_player_state<T: AVPlayer>(
 ) {
     for (mut video_player_sinks, source, container, is_engine_video) in q.iter_mut() {
         let AVSinks {
-            #[cfg(feature = "ffmpeg")]
+            #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
                 audio: _,
             video,
             command_sender: _,
@@ -502,7 +502,7 @@ fn publish_av_player_state<T: AVPlayer>(
             sent_event,
             sent_volume: _,
             sent_state,
-            #[cfg(feature = "html")]
+            #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
                 retry: _,
             _phantom,
         } = video_player_sinks.as_mut();
@@ -607,7 +607,7 @@ mod snapshot_tests {
         );
     }
 
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     #[test]
     fn source_replacement_reports_the_scene_root_and_source_category() {
         fn scene(world: &mut World) -> Entity {
@@ -783,7 +783,7 @@ mod snapshot_tests {
         let (_state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
         app.world_mut().spawn((
             AVSinks::<VideoPlayer> {
-                #[cfg(feature = "ffmpeg")]
+                #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
                 audio: None,
                 video: Some(crate::video_stream::VideoSink {
                     source: "fixture.mp4".to_owned(),
@@ -799,7 +799,7 @@ mod snapshot_tests {
                 sent_event: 0.,
                 sent_state: VideoState::VsLoading,
                 sent_volume: None,
-                #[cfg(feature = "html")]
+                #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
                 retry: tokio::sync::watch::channel(Default::default()).1,
                 _phantom: Default::default(),
             },

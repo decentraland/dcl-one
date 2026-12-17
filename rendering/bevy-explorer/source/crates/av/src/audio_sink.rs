@@ -14,7 +14,7 @@ use kira::{
     sound::{streaming::StreamingSoundData, PlaybackState},
     tween::Tween,
 };
-use media::AudioHandle;
+use media_player::AudioHandle;
 use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::{AVPlayer, AVPlayerSinks, AVSinks, AudioStream, VideoPlayer};

@@ -2,16 +2,16 @@ use bevy::prelude::*;
 use common::util::ReportErr;
 use dcl_component::proto_components::sdk::components::VideoState;
 use ipfs::IpfsResource;
-use media::{AVCommand, VideoData};
+use media_player::{AVCommand, VideoData};
 
 use crate::{AVPlayer, AVSinks};
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 use {
     crate::audio_sink::AudioSink,
     common::structs::AudioDecoderError,
     common::sync::MutexExt,
     kira::sound::streaming::StreamingSoundData,
-    media::{ffmpeg_worker, AudioHandle},
+    media_player::{ffmpeg_worker, AudioHandle},
 };
 
 pub struct VideoSink {
@@ -55,7 +55,7 @@ pub fn av_sinks<T: AVPlayer>(
     let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);
     let (state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
 
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     let audio = {
         let (audio_sender, audio_receiver) = tokio::sync::mpsc::channel(10);
         let (handle_sender, handle_receiver) = tokio::sync::oneshot::channel();
@@ -74,12 +74,12 @@ pub fn av_sinks<T: AVPlayer>(
         );
         Some(AudioSink::new(audio_receiver, handle_sender))
     };
-    #[cfg(feature = "html")]
+    #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
     let retry = {
         let url = ipfs
             .content_url(&source, &hash)
             .unwrap_or_else(|| source.clone());
-        media::spawn_av(
+        media_player::spawn_av(
             command_receiver,
             video_sender,
             state_sender,
@@ -95,7 +95,7 @@ pub fn av_sinks<T: AVPlayer>(
     command_sender.send(AVCommand::Repeat(repeat)).report();
 
     AVSinks {
-        #[cfg(feature = "ffmpeg")]
+        #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
         audio,
         video: image
             .filter(|_| T::HAS_VIDEO)
@@ -106,18 +106,18 @@ pub fn av_sinks<T: AVPlayer>(
         sent_event: 0.,
         sent_volume: None,
         sent_state: VideoState::VsNone,
-        #[cfg(feature = "html")]
+        #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
         retry,
         _phantom: Default::default(),
     }
 }
 
 /// Every av thread not yet seen finished, for [`join_av_threads`].
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 static AV_THREADS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
     std::sync::Mutex::new(Vec::new());
 
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 pub struct SendersAndReceivers {
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     disposed: tokio::sync::mpsc::WeakUnboundedSender<AVCommand>,
@@ -127,7 +127,7 @@ pub struct SendersAndReceivers {
     audio_handle: tokio::sync::oneshot::Receiver<AudioHandle>,
 }
 
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 pub fn spawn_av_thread(
     ipfs: IpfsResource,
     senders_and_receivers: SendersAndReceivers,
@@ -143,7 +143,7 @@ pub fn spawn_av_thread(
 /// Waits up to `timeout` for every av thread spawned so far, returning whether all finished.
 /// A thread whose sinks are gone leaves promptly: ffmpeg's open and reads are interrupted
 /// once the command sender is dropped.
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 pub fn join_av_threads(timeout: std::time::Duration) -> bool {
     let mut threads = std::mem::take(&mut *AV_THREADS.lock_ignore_poison());
     let deadline = std::time::Instant::now() + timeout;
@@ -165,7 +165,7 @@ pub fn join_av_threads(timeout: std::time::Duration) -> bool {
     }
 }
 
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 fn av_thread(
     ipfs: IpfsResource,
     senders_and_receivers: SendersAndReceivers,
@@ -205,15 +205,15 @@ fn av_thread(
 
 /// Sinks that never play: an empty source.
 pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> AVSinks<T> {
-    #[cfg(feature = "html")]
+    #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
     let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);
     let (state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
 
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     drop(video_sender);
-    #[cfg(feature = "html")]
-    let retry = media::spawn_av(
+    #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
+    let retry = media_player::spawn_av(
         command_receiver,
         video_sender,
         state_sender,
@@ -221,29 +221,29 @@ pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> 
         T::HAS_VIDEO,
         image.as_ref(),
     );
-    #[cfg(not(feature = "html"))]
+    #[cfg(not(all(feature = "media-player", target_arch = "wasm32")))]
     drop(state_sender);
 
     AVSinks {
-        #[cfg(feature = "ffmpeg")]
+        #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
         audio: None,
         video: image.map(|image| VideoSink::new(source, video_receiver, image)),
-        #[cfg(feature = "ffmpeg")]
+        #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
         command_sender: None,
-        #[cfg(feature = "html")]
+        #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
         command_sender: Some(command_sender),
         rate: None,
         state: state_receiver,
         sent_event: 0.,
         sent_volume: None,
         sent_state: VideoState::VsNone,
-        #[cfg(feature = "html")]
+        #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
         retry,
         _phantom: Default::default(),
     }
 }
 
-#[cfg(all(test, feature = "ffmpeg"))]
+#[cfg(all(test, feature = "media-player", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::VideoPlayer;

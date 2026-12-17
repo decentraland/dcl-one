@@ -30,18 +30,18 @@ pub enum VideoData {
 /// the render worker, which writes it into the target image itself, so only the arrival is
 /// reported.
 pub struct VideoFrame {
-    #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) frame: ffmpeg_next::frame::Video,
 }
 
 impl VideoFrame {
     /// The frame's rgba pixels, if they come through the engine.
     pub fn data(&self) -> Option<&[u8]> {
-        #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             Some(self.frame.data(0))
         }
-        #[cfg(not(all(not(target_arch = "wasm32"), feature = "ffmpeg")))]
+        #[cfg(target_arch = "wasm32")]
         {
             None
         }

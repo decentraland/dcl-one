@@ -5,26 +5,26 @@ pub mod plugin;
 pub mod test;
 
 // util
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 pub mod audio_sink;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 pub mod video_stream;
 
 // audio source (non-streaming audio)
-#[cfg(any(feature = "html", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 mod audio_buffer_changes;
-#[cfg(feature = "html")]
+#[cfg(target_arch = "wasm32")]
 pub mod audio_host_wasm;
 pub mod audio_loader;
 pub mod audio_source;
-#[cfg(not(feature = "html"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod audio_source_native;
-#[cfg(feature = "html")]
+#[cfg(target_arch = "wasm32")]
 pub mod audio_source_wasm;
 mod debug_panel;
 
 // video
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 pub mod video_player;
 
 #[cfg(feature = "av_player_debug")]
@@ -32,20 +32,20 @@ pub mod av_player_debug;
 
 use std::{borrow::Borrow, marker::PhantomData, ops::Deref};
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 use bevy::ecs::component::Mutable;
 use bevy::prelude::*;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 use dcl_component::proto_components::sdk::components::VideoState;
 use dcl_component::proto_components::sdk::components::{PbAudioStream, PbVideoPlayer};
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-use media::AVCommand;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
+use media_player::AVCommand;
+#[cfg(feature = "media-player")]
 use tokio::sync::watch;
 
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 use crate::audio_sink::AudioSink;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 use crate::video_stream::VideoSink;
 
 pub trait AVPlayer: Component {
@@ -78,11 +78,11 @@ pub trait AVPlayerConfig {
     fn r#loop(&self) -> bool;
 }
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 pub trait AVPlayerSinks: Component<Mutability = Mutable> {
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     fn audio_sink(&self) -> Option<&AudioSink>;
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     fn audio_sink_mut(&mut self) -> Option<&mut AudioSink>;
     fn video_sink(&self) -> Option<&VideoSink>;
     fn video_sink_mut(&mut self) -> Option<&mut VideoSink>;
@@ -90,10 +90,10 @@ pub trait AVPlayerSinks: Component<Mutability = Mutable> {
 
 /// The av backend's ends of a player; the sinks share one command channel. Audio is mixed in
 /// kira on native and by the page element on the web, which has no audio sink.
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 #[derive(Component)]
 pub struct AVSinks<T: AVPlayer> {
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     pub audio: Option<AudioSink>,
     pub video: Option<VideoSink>,
     pub command_sender: Option<tokio::sync::mpsc::UnboundedSender<AVCommand>>,
@@ -105,12 +105,12 @@ pub struct AVSinks<T: AVPlayer> {
     pub sent_volume: Option<f32>,
     pub sent_state: VideoState,
     /// The web source's reopen state.
-    #[cfg(feature = "html")]
-    pub retry: watch::Receiver<media::MediaRetryStatus>,
+    #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
+    pub retry: watch::Receiver<media_player::MediaRetryStatus>,
     pub _phantom: PhantomData<T>,
 }
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 impl<T: AVPlayer> AVSinks<T> {
     fn send_command(
         &self,
@@ -126,14 +126,14 @@ impl<T: AVPlayer> AVSinks<T> {
     }
 }
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 impl<T: AVPlayer> AVPlayerSinks for AVSinks<T> {
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     fn audio_sink(&self) -> Option<&AudioSink> {
         self.audio.as_ref()
     }
 
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     fn audio_sink_mut(&mut self) -> Option<&mut AudioSink> {
         self.audio.as_mut()
     }

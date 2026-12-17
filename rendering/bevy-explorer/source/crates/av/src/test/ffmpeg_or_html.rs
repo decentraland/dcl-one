@@ -81,7 +81,7 @@ fn test_components<T: AVPlayer>(
 fn record_commands<T: AVPlayer>(
     app: &mut App,
     entity: Entity,
-) -> tokio::sync::mpsc::UnboundedReceiver<media::AVCommand> {
+) -> tokio::sync::mpsc::UnboundedReceiver<media_player::AVCommand> {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     app.world_mut()
         .get_mut::<AVSinks<T>>(entity)
@@ -90,10 +90,12 @@ fn record_commands<T: AVPlayer>(
     receiver
 }
 
-fn assert_disposed_once(mut commands: tokio::sync::mpsc::UnboundedReceiver<media::AVCommand>) {
+fn assert_disposed_once(
+    mut commands: tokio::sync::mpsc::UnboundedReceiver<media_player::AVCommand>,
+) {
     assert!(matches!(
         commands.try_recv().unwrap(),
-        media::AVCommand::Dispose
+        media_player::AVCommand::Dispose
     ));
     assert!(matches!(
         commands.try_recv(),
@@ -322,7 +324,7 @@ fn livekit_audio_stream_is_not_a_livestream_receiver() {
         false,
         true,
     );
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
     {
         use dcl_component::proto_components::sdk::components::VideoState;
         let mut state = app
@@ -1229,7 +1231,7 @@ fn selected_cast_source_switches_back_to_automatic_and_clears() {
     assert!(is_black(&app, &video_texture_output(&app, screen)));
 }
 
-#[cfg(all(feature = "ffmpeg", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 pub(super) fn test_stalled_source_shutdown() {
     use std::{
         io::Read,

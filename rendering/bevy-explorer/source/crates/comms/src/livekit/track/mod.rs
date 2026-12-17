@@ -11,7 +11,7 @@ use dcl_component::proto_components::sdk::components::VideoState;
 #[cfg(not(target_arch = "wasm32"))]
 use livekit::webrtc::prelude::I420Buffer;
 #[cfg(target_arch = "wasm32")]
-use media::{AVCommand, VideoData};
+use media_player::{AVCommand, VideoData};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;

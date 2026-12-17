@@ -425,3 +425,30 @@ pub async fn client_logins_write(json: String) -> Result<String, String> {
         .as_string()
         .ok_or_else(|| "invalid login queue receipt".into())
 }
+
+/// Registers `on_gesture` on `document` in the capture phase for user gestures (`pointerdown`,
+/// `keydown`, `touchend`), so handlers that call `stopPropagation()` do not hide them. The
+/// listener lives for the page's lifetime. Call on the page thread.
+pub fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
+    use wasm_bindgen::{closure::Closure, JsCast};
+
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_capture(true);
+    options.set_passive(true);
+    let callback = Closure::<dyn FnMut()>::new(on_gesture);
+    for event in ["pointerdown", "keydown", "touchend"] {
+        if let Err(error) = document
+            .add_event_listener_with_callback_and_add_event_listener_options(
+                event,
+                callback.as_ref().unchecked_ref(),
+                &options,
+            )
+        {
+            warn!("page gesture listener for `{event}` not added: {error:?}");
+        }
+    }
+    callback.forget();
+}

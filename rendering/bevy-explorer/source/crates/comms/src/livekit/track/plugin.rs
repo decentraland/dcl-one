@@ -13,7 +13,7 @@ use livestream_manager::{
     TransmissionImageResized, TransmitterKind, VideoTrackSource,
 };
 #[cfg(target_arch = "wasm32")]
-use media::VideoData;
+use media_player::VideoData;
 #[cfg(not(target_arch = "wasm32"))]
 use {
     bevy::ecs::world::OnDespawn,
@@ -759,7 +759,7 @@ fn start_video_outputs(
         let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);
         let (state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
         let media_id =
-            media::adopt_video(command_receiver, video_sender, state_sender, &output.image);
+            media_player::adopt_video(command_receiver, video_sender, state_sender, &output.image);
         info!(
             "cast-switch: attaching video track {} ({entity}) to media {media_id}",
             track.sid()

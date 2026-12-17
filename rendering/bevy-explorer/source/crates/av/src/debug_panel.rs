@@ -4,14 +4,14 @@ use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use scene_runner::{renderer_context::RendererSceneContext, ContainingScene, SceneEntity};
 use serde_json::json;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 use serde_json::Value;
 
 pub(super) struct MediaDebugPanelPlugin;
 
 impl Plugin for MediaDebugPanelPlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(feature = "html")]
+        #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
         app.add_console_command::<MediaRetryDelay, _>(media_retry_delay);
         app.add_console_command::<MediaState, _>(media_state)
             .add_debug_section(DebugSection {
@@ -34,7 +34,7 @@ impl Plugin for MediaDebugPanelPlugin {
 }
 
 /// Set the wait before a failed web media source's first reopen; later waits double from it.
-#[cfg(feature = "html")]
+#[cfg(all(feature = "media-player", target_arch = "wasm32"))]
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/media_retry_delay")]
 struct MediaRetryDelay {
@@ -42,16 +42,16 @@ struct MediaRetryDelay {
     milliseconds: Option<u64>,
 }
 
-#[cfg(feature = "html")]
+#[cfg(all(feature = "media-player", target_arch = "wasm32"))]
 fn media_retry_delay(mut cmd: ConsoleCommand<MediaRetryDelay>) {
     let Some(Ok(MediaRetryDelay { milliseconds })) = cmd.take() else {
         return;
     };
     if let Some(milliseconds) = milliseconds {
-        media::set_first_reopen_delay(std::time::Duration::from_millis(milliseconds));
+        media_player::set_first_reopen_delay(std::time::Duration::from_millis(milliseconds));
     }
     cmd.reply_ok(
-        json!({"firstDelayMs": media::first_reopen_delay().as_millis() as u64, "maxReopens": media::MAX_REOPENS})
+        json!({"firstDelayMs": media_player::first_reopen_delay().as_millis() as u64, "maxReopens": media_player::MAX_REOPENS})
             .to_string(),
     );
 }
@@ -82,9 +82,9 @@ fn media_state(
     player: Query<Entity, With<PrimaryUser>>,
     containing: ContainingScene,
     receivers: Query<&livestream_manager::ReceiverImage>,
-    #[cfg(any(feature = "ffmpeg", feature = "html"))] images: Res<Assets<Image>>,
-    #[cfg(any(feature = "ffmpeg", feature = "html"))] video_sinks: Query<&AVSinks<VideoPlayer>>,
-    #[cfg(any(feature = "ffmpeg", feature = "html"))] audio_sinks: Query<&AVSinks<AudioStream>>,
+    #[cfg(feature = "media-player")] images: Res<Assets<Image>>,
+    #[cfg(feature = "media-player")] video_sinks: Query<&AVSinks<VideoPlayer>>,
+    #[cfg(feature = "media-player")] audio_sinks: Query<&AVSinks<AudioStream>>,
 ) {
     let Some(Ok(_)) = cmd.take() else { return };
     let mut rows = Vec::new();
@@ -111,11 +111,11 @@ fn media_state(
         let kind = if engine { "engine video" } else { "video" };
         let mut item = row(kind, entity, here, scheduled, &player.config());
         item["source"] = json!(source_label(player.url()));
-        #[cfg(any(feature = "ffmpeg", feature = "html"))]
+        #[cfg(feature = "media-player")]
         add_sink(&mut item, video_sinks.get(_ent).ok(), &images);
         if let Ok(receiver) = receivers.get(_ent) {
             item["lastPlaybackState"] = json!(receiver.state.borrow().as_str_name());
-            #[cfg(any(feature = "ffmpeg", feature = "html"))]
+            #[cfg(feature = "media-player")]
             {
                 item["textureSize"] = json!(images
                     .get(&receiver.image)
@@ -131,13 +131,13 @@ fn media_state(
         }
         let mut item = row("audio", entity, here, scheduled, &player.config());
         item["source"] = json!(source_label(player.url()));
-        #[cfg(any(feature = "ffmpeg", feature = "html"))]
+        #[cfg(feature = "media-player")]
         add_sink(&mut item, audio_sinks.get(_ent).ok(), &images);
         rows.push(item);
     }
-    let backend = if cfg!(feature = "html") {
+    let backend = if cfg!(all(feature = "media-player", target_arch = "wasm32")) {
         "HTML media"
-    } else if cfg!(feature = "ffmpeg") {
+    } else if cfg!(all(feature = "media-player", not(target_arch = "wasm32"))) {
         "FFmpeg"
     } else {
         "No playback backend"
@@ -169,7 +169,7 @@ fn source_label(source: &str) -> String {
     }
 }
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &Assets<Image>) {
     let sink = sinks.and_then(|s| s.video.as_ref());
     row["hasSink"] = json!(sinks.is_some());
@@ -186,7 +186,7 @@ fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &A
         .filter(|s| s.current_time >= 0.0)
         .map(|s| s.current_time));
     row["durationSeconds"] = json!(sink.and_then(|s| s.length));
-    #[cfg(feature = "html")]
+    #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
     {
         let retry = sinks.map(|s| *s.retry.borrow());
         row["retryAttempt"] = json!(retry.map(|r| r.attempt));
@@ -199,7 +199,7 @@ fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &A
     }
 }
 
-#[cfg(all(test, feature = "ffmpeg"))]
+#[cfg(all(test, feature = "media-player", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
