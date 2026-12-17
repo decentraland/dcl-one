@@ -790,6 +790,12 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_TRIAL_RELAY_ALL_WALLETS", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_relay_all_wallets: bool,
 
+    /// Under CREDITS_TRIAL_MODE, every wallet gets new credit authorizations, not only
+    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. The rest of the trial
+    /// stays (no card rail, the revoker, the capped relay). Ignored outside a trial.
+    #[arg(long, env = "CREDITS_TRIAL_ALL_BUYERS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_trial_all_buyers: bool,
+
     /// The App Store app's bundle id; unset, the App Store purchase routes answer 503.
     #[arg(long, env = "APPLE_BUNDLE_ID")]
     pub apple_bundle_id: Option<String>,
@@ -1045,6 +1051,10 @@ mod tests {
         assert!(
             !c.shop.credits_trial_relay_all_wallets,
             "a trial relays for its buyers alone unless told otherwise"
+        );
+        assert!(
+            !c.shop.credits_trial_all_buyers,
+            "a trial authorizes its buyers alone unless told otherwise"
         );
         assert!(c.economy.mana_usd_aggregator_address.is_none());
         assert_eq!(
