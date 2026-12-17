@@ -20461,7 +20461,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "2c80aee5061da09436f5017822d4ba6d85b58fa90aaa7b9a38f3f88e06a03fc6"
+      "sha256": "38622876763ef30f89b7572b80f654823763db86a43f4fc2822d62be101ea89b"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -74860,6 +74860,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/assets/modal/illustration-error-cross.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/assets/modal/illustration-success.png",
       "kind": "test:runtime"
     },
     {

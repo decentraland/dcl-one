@@ -1,0 +1,56 @@
+/* The steps of a transfer the purchase modal has no screen for: the address to send to, and the success, which is laid out
+   as "Offer sent!". */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+}
+
+/* The whole address, in as many lines as it takes: it is what there is to check. */
+.to {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+  padding: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-40);
+}
+
+.label {
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+
+.address {
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md-strong);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-24);
+}
+
+.illustration {
+  display: block;
+}
+
+.doneText {
+  margin: 0;
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+  text-align: center;
+}
+
+.doneText b {
+  color: var(--dcl-text-primary);
+  font-weight: 600;
+}
