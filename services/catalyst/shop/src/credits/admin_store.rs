@@ -565,6 +565,9 @@ impl Credits {
         fence: Option<&Fence>,
     ) -> Result<WalletDecisionResult, ApiError> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
         let key_hash = key.map(|k| Sha256::digest(k.as_bytes()).to_vec());
         if let Some(hash) = &key_hash {
             let digest = decision.digest();

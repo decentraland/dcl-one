@@ -6554,8 +6554,21 @@ async fn wallet_decision_waits_for_an_inflight_key_then_replays_or_takes_over() 
     let Some(db) = OwnDatabase::create("flag_inflight").await else {
         return;
     };
+    let options = (*db.pool.connect_options()).clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.options([("default_transaction_isolation", "repeatable read")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "repeatable read"
+    );
     let app = app(test_state(
-        db.another_pool(2).await,
+        pool,
         StateCfg {
             admin_token: Some("test-admin"),
             ..StateCfg::default()
