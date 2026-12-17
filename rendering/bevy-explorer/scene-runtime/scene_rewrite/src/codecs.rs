@@ -524,18 +524,29 @@ fn shape_of(codecs: &[Vec<Field>]) -> Result<String, String> {
                 Kind::Scalar(method) => grammar::Kind::Scalar(method),
                 Kind::Message(at) => grammar::Kind::Message(*at),
             };
-            if field.how == How::Repeated && kind.packs() {
-                return Err(format!(
-                    "field {} is a list of numbers, not packed",
-                    field.number
-                ));
+            // a list is packed when it is of numbers, and only then, as the guest has it
+            match (field.how, kind.packs()) {
+                (How::Repeated, true) => {
+                    return Err(format!(
+                        "field {} is a list of numbers, not packed",
+                        field.number
+                    ))
+                }
+                (How::Packed, false) => {
+                    return Err(format!(
+                        "field {} is a list of text or messages, packed",
+                        field.number
+                    ))
+                }
+                _ => {}
             }
+            // a member of a oneof is after its name, and nothing else is after anything
             let property = match &field.path[..] {
-                [member] => grammar::Property {
+                [member] if field.how != How::Oneof => grammar::Property {
                     union: None,
                     member,
                 },
-                [union, member] => grammar::Property {
+                [union, member] if field.how == How::Oneof => grammar::Property {
                     union: Some(union),
                     member,
                 },
@@ -977,6 +988,14 @@ mod tests {
             (
                 "message.a.b.c !== 0 && writer.uint32(13).float(message.a.b.c);",
                 "is not a property of the message or a member of its oneof",
+            ),
+            (
+                "message.a.b !== 0 && writer.uint32(13).float(message.a.b);",
+                "is not a property of the message or a member of its oneof",
+            ),
+            (
+                "writer.uint32(10).fork(); for (let v of message.a) writer.string(v); writer.ldelim();",
+                "field 1 is a list of text or messages, packed",
             ),
         ] {
             let said = shape(writes).unwrap_err();

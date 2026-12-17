@@ -1429,7 +1429,10 @@ mod unsupported_scene_tests {
         ] {
             assert_eq!(as_told(title), "\"Some where\"", "{title:?}");
         }
-        assert_eq!(as_told("\u{202E}\n\u{2066}"), "\"\"");
+        assert_eq!(
+            as_told("\u{202E}\n\u{2066}"),
+            format!("\"{}\"", initialize_scene::UNTITLED)
+        );
         let long = "x".repeat(100);
         assert_eq!(as_told(&long), format!("\"{}…\"", "x".repeat(40)));
     }
@@ -2211,6 +2214,12 @@ fn as_told(title: &str) -> String {
     use common::text::{capped, unbroken};
     let title = title.chars().map(unbroken).collect::<String>();
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // one with nothing to show is named as one with no title
+    let title = if title.is_empty() {
+        initialize_scene::UNTITLED.to_owned()
+    } else {
+        title
+    };
     format!("\"{}\"", capped(&title, TOLD_TITLE, |c| c))
 }
 
