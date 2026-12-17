@@ -552,6 +552,34 @@ describe("ensureAllowance with a set but short allowance", () => {
     });
   });
 
+  it("sends one approval for two decisions at once: the second waits for the first, then reads its own allowance", async () => {
+    let allowed = 0n;
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowed }], writes: [erc20Abi] });
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      const answer = await request(args);
+      if (args.method === "eth_sendTransaction") allowed = 14n;
+      return answer;
+    };
+    const pays = () => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2) });
+    const [first, second] = await Promise.all([pays(), pays()]);
+    expect(first).toBe(`0x${"1".padStart(64, "0")}`);
+    expect(second).toBeNull();
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("gives up unsent behind a decision that doesn't end, and sends nothing for it", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [erc20Abi] });
+    let answer = (_: unknown) => {};
+    const request = wallet.request.bind(wallet);
+    wallet.request = (args) => (args.method === "eth_sendTransaction" ? new Promise((resolve) => (answer = resolve)) : request(args));
+    const pays = (queueTimeoutMs?: number) => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2), queueTimeoutMs });
+    const held = pays();
+    await expect(pays(20)).rejects.toMatchObject({ name: "ApprovalBusyError" });
+    answer(`0x${"1".padStart(64, "0")}`);
+    await held.catch(() => {});
+  });
+
   it("tells a new one still confirming by its own hash, and not as a cleared allowance", async () => {
     const { wallet, done } = ask(CHAIN.ETHEREUM);
     const request = wallet.request.bind(wallet);

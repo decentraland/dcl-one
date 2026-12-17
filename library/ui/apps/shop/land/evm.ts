@@ -200,8 +200,41 @@ export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "app
  */
 const unconfirmedApprovals = new Map<string, { hash: string; clears: boolean; allows: bigint }>();
 
+/** One approval decision at a time per key: what the next decision on that key waits for. */
+const approvalQueue = new Map<string, Promise<unknown>>();
+
+/** How long a decision waits for an earlier one on the same key, which may hold a wallet prompt or a confirmation. */
+const QUEUE_WAIT_MS = 60_000;
+
 export function resetUnconfirmedAllowancesForTests(): void {
   unconfirmedApprovals.clear();
+  approvalQueue.clear();
+}
+
+/** An earlier approval decision for the same account and spender hasn't ended. Nothing was asked of the wallet. */
+export class ApprovalBusyError extends Error {
+  override name = "ApprovalBusyError";
+  constructor() {
+    super("Another MANA approval for this account is still in progress. Try again after it finishes. This attempt sent nothing.");
+  }
+}
+
+/**
+ * Runs `decide` once every decision already queued on `key` has ended, queued at once so that two never interleave: both
+ * would read the same allowance and send an approval each, and on Ethereum the second reverts. One that waits longer than
+ * `waitMs` ends with ApprovalBusyError, unsent; the decisions after it still wait for the earlier ones.
+ */
+function serialized<T>(key: string, decide: () => Promise<T>, waitMs: number): Promise<T> {
+  const prior = approvalQueue.get(key) ?? Promise.resolve();
+  const mine = bounded(prior, waitMs).then(decide, () => {
+    throw new ApprovalBusyError();
+  });
+  const tail = Promise.all([prior, mine.catch(() => {})]);
+  approvalQueue.set(key, tail);
+  void tail.then(() => {
+    if (approvalQueue.get(key) === tail) approvalQueue.delete(key);
+  });
+  return mine;
 }
 
 /** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
@@ -217,7 +250,7 @@ export async function hasEnded(provider: Eip1193Provider, hash: string): Promise
  * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
  * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`. While one it sent
  * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing. The allowance says that it ended
- * too (`tookEffect`).
+ * too (`tookEffect`). Decisions for one chain, token, owner and spender run one after another (`serialized`).
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -232,11 +265,17 @@ export async function ensureAllowance(
     wait?: Parameters<typeof waitForReceipt>[2];
     /** The confirmation the approval is for: read right before the wallet is asked. */
     review: ReviewToken;
+    /** How long to wait behind an earlier decision on the same key; tests shorten it. */
+    queueTimeoutMs?: number;
   },
 ): Promise<string | null> {
+  const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
+  return serialized(key, () => decideAllowance(provider, opts, key), opts.queueTimeoutMs ?? QUEUE_WAIT_MS);
+}
+
+async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string): Promise<string | null> {
   const reader = opts.reader ?? walletReader(provider, opts.chainId);
   opts.onStage?.("checking");
-  const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
   const earlier = unconfirmedApprovals.get(key);
   const ended = !earlier || (await hasEnded(provider, earlier.hash));
   const settled = async (hash: string, allows: bigint) => {
