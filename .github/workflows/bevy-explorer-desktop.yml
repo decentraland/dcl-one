@@ -54,7 +54,7 @@ jobs:
       # of any ref but main or a tag tags its events `dev`. `''` is falsy in an expression, so the
       # truthy `'1'` has to be the selected branch.
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
-      # The Sentry project in-client bug reports go to; unset, the HUD offers the help page instead.
+      # The Sentry project in-client bug reports go to; unset, they are refused unless the run names one (`--sentry_dsn`).
       BEVY_SENTRY_DSN: ${{ vars.BEVY_SENTRY_DSN }}
       BEVY_ANALYTICS_DEV: ${{ (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/')) && '1' || '' }}
     runs-on: ${{ matrix.os }}

@@ -91,10 +91,10 @@ of the compiled engine's cache key, so that build recompiles the WASM. Eligible 
 events carry `deployment=dcl_dev` and retain `environment=dev`.
 
 Bug reports: the HUD's Report Bug entries open a form whose report the engine sends to Sentry User
-Feedback (`SystemApi::SendBugReport`), with the session's details and the newest megabyte of its log while the player leaves
-the box ticked (`crates/analytics/src/bug_report.rs`). The project is `BEVY_SENTRY_DSN`, a repository
-variable compiled in and part of the same cache key; a build without it has the form offer the help
-page instead.
+Feedback (`SystemApi::SendBugReport`), with the session's details and the newest lines of its log once the terms are
+accepted and while the player leaves the box ticked (`crates/analytics/src/bug_report.rs`). The project is
+`BEVY_SENTRY_DSN`, a repository variable compiled in and part of the same cache key; the desktop build takes another for
+one run from `--sentry_dsn <dsn>`. Without either, sending is refused and the form offers the help page.
 
 ## Actions and outputs
 

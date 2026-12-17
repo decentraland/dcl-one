@@ -14,34 +14,53 @@ HUD. The engine, not the HUD, sends the report:
    `BugReportResult`, both Rust types in `system_api_types` generated into the
    HUD's bindings, so the form and the engine share one definition. The answer
    tells a sent report (with Sentry's event id) from a refused one, which
-   sending again cannot fix (an engine without the method answers this too), and a
-   failed one, which it can. The HUD treats no answer within 75 seconds as failed.
+   sending again cannot fix (no destination, a report the engine cannot read, an
+   engine without the method), and a failed one, which it can.
 2. The engine builds a Sentry envelope with one `feedback` item and posts it to
-   the project that `BEVY_SENTRY_DSN` names. The player's words, the optional
-   email, the version, the environment and the entry always go. The session's
-   details (the wallet as the Sentry user, realm, position, session id, feature
-   flags, changed settings) and the newest megabyte of its log, as an
-   `explorer.log` attachment, go only while the form's "Attach session details
-   and logs" box is ticked (`includeSessionDetails`), as it is by default. A send
-   may take 20 seconds plus the envelope at 32 KiB/s, so a megabyte of log goes
-   out on a slow link. While a send is in flight, and for 10 seconds after it
-   ends with the envelope possibly delivered (Sentry answered, whatever it said,
-   or stopped answering), the engine sends no other; a send that never reached
-   Sentry does not hold the next one.
-3. Every log event at INFO and above is also recorded, raw, in an in-memory
-   tail (`crates/analytics/src/log_tail.rs`), on the desktop and on the web
-   alike. Only when a report takes the tail, in the send's task, are its events
-   written as the benchmark log's lines (`perf_output::layer::RecordedEvent`),
-   with the credentials the engine's strings are known to carry redacted and
-   the player's home directory written as `~`, since its path names their OS
-   account, so logging pays for no scrub or formatting. The web build has no log file, and
-   the desktop log file is shared with other writers, so the tail is the one
-   source for both. A build with no destination keeps no tail.
+   the run's Sentry project. The player's words, the optional email, the version,
+   the environment, the renderer and the entry always go. The session's details
+   (the wallet as the Sentry user, whether it is a guest's, realm, position,
+   session id, feature flags and their overrides, changed settings) and the log,
+   as an `explorer.log` attachment, go only under the consent rule below. The
+   details are the ones the crash snapshot keeps
+   (`crates/analytics/src/session_details.rs`).
+3. The log is the client's log ring (`console::log_ring`), which `/scene_logs`
+   reads too: its newest 1000 warnings and errors and newest 1000 info lines,
+   each at most 4 KiB, cut to the newest megabyte. Credentials are redacted and
+   the home directory is written as `~`, since its path names the player's OS
+   account. The web build has no log file, so the ring is the one source for both
+   platforms.
+4. The engine owns the report's limits (`system_api_types::bug_report_limits`)
+   and exports them to the HUD. A send may take 20 seconds plus the envelope at
+   32 KiB/s, at most 60 seconds; the HUD waits 10 seconds longer and then takes
+   the report as failed. While a send is under way, and for 10 seconds after it
+   ends with the envelope possibly delivered, the engine sends no other. Only a
+   send that never connected counts as undelivered; the browser does not tell the
+   two apart, so on the web every broken send may have arrived.
 
-`BEVY_SENTRY_DSN` is compiled in like the Segment write key and is part of the
-web engine's cache key. A build without it refuses every report, and the form
-offers the help page instead. The DSN must be `https`; the engine sends its key
-in the `X-Sentry-Auth` header, never in the URL.
+### Consent
+
+Nothing the Explorer collects goes to Sentry before the terms are accepted:
+session details, logs and automatic reports alike. Words the player types and
+sends are their own act and may go before that. The engine enforces this, and the
+form does not offer the details box until the terms are accepted. After that the
+box is ticked by default, and a player who wants none of it sent unticks it.
+
+### Destination
+
+`crates/analytics/src/sentry_dsn.rs` is the only reader of `BEVY_SENTRY_DSN`,
+which is compiled in like the Segment write key and is part of the web engine's
+cache key. Every Sentry report of the Explorer takes its project from there. On
+the desktop, `--sentry_dsn` names another project for the run; an invalid one
+turns reports off rather than falling back to the build's. The web has no such
+option, because a link could then send a player's session to a project of the
+link's author. The DSN must be `https`; the engine sends its key in the
+`X-Sentry-Auth` header, never in the URL. A run without a DSN refuses every
+report, and the form keeps the text and offers the help page.
+
+The report has its own small transport, one HTTP request. The `sentry` crate's
+transport does not build for the web, and the browser SDK runs in the page, while
+a report leaves from the engine on both platforms.
 
 ## Reasons
 
@@ -57,17 +76,15 @@ in the `X-Sentry-Auth` header, never in the URL.
 
 ## Consequences
 
-- A report is the player's own act, so it is sent before the terms are
-  accepted too, unlike analytics and crash reports.
 - The session's details are attached by default because they are what make a
-  report actionable. The box's label and hint say what ticking it sends, and a
-  player who wants none of it sent unticks it. The log can name other players'
-  addresses seen in the session; it is not redacted further, since addresses
-  are also how scenes, contracts and rooms appear in it.
-- The tail costs at most 1 MiB of recorded events, and each INFO+ event the
-  recording of its fields and one lock. On the web nothing waits for the lock,
-  because the browser's page thread may not block: an event from a thread that
-  cannot take it at once is dropped, and the tail notes the count where they
-  were; a report made while it is taken carries a note instead of the log.
-- The engine ignores fields of a report it does not know, so a newer HUD's
-  report still reaches an older engine.
+  report actionable. The log can name other players' addresses seen in the
+  session; it is not redacted further, since addresses are also how scenes,
+  contracts and rooms appear in it.
+- A run that never accepts the terms (a guest the welcome page is not shown to, a
+  scene preview) can send words only.
+- Reading the log costs nothing until a report is sent: the ring is kept for
+  `/scene_logs` already.
+- The form can be closed while a report is being sent; the outcome then comes as a
+  toast, which brings the text back when the send failed.
+- The engine ignores fields of a report it does not know, so a newer HUD's report
+  still reaches an older engine. One it cannot read at all is refused.

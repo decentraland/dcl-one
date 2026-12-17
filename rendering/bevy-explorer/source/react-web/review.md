@@ -123,8 +123,7 @@ Connection Error needs its 2 minutes). Their contract is tier-1, in `library/ui/
 Not yet baselined: the bug report form (`features/bugReport/BugReportDialog.tsx`, opened by Report Bug in the
 System panel, the lobby's profile menu, the loading screen and the debug panel's Session section). `?mock=1` answers
 every report as sent; `mockbugreport=failed` or `=refused` answers with that outcome. Its contract is tier-1:
-`library/ui/apps/hud/test/hosted/bugReport.test.tsx`, `library/ui/apps/hud/test/hosted/engineSessionBugReport.test.tsx`,
-`library/explorer-core/lib/bugReport.test.ts`.
+`library/ui/apps/hud/test/hosted/bugReport.test.tsx`, `library/ui/apps/hud/test/hosted/engineSessionBugReport.test.tsx`.
 
 Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.tsx`, opened over the
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
@@ -1308,21 +1307,23 @@ section) open one form (`features/bugReport/BugReportDialog.tsx`); the engine se
 [ADR](../../../../docs/adr/2026-12-03-explorer-bug-reports-to-sentry.md)). The report and the engine's answer are generated
 types (`BugReport`, `BugReportResult`). Expectations:
 
-- **Send** needs a description and an empty or valid email; while it waits the button reads "Sending…" and a status
-  line says so.
-- **Session details and logs** are attached unless the player unticks the box: the wallet, realm, position, flags,
-  changed settings and the newest megabyte of the log (INFO and above, credentials redacted, the home directory as `~`). Without them only the
-  words, the email, the version and the entry go.
-- **Outcomes:** sent → "Report sent"; refused (no `BEVY_SENTRY_DSN` in the build, an engine without the method, a
-  report the engine cannot take) → the help page only; failed (no answer within 75 s, Sentry unreachable or answering
-  with an error, another report in flight or within 10 s of Sentry's answer to one) → Try again or the help page. The help page opens through the engine on the native host.
-- **Closing** with typed text that is not sent (the form, the failed screen) asks first (Cancel, ×, Escape); a
-  backdrop click does nothing then. While a report is being sent nothing closes the form. "Help page" closes without
-  asking. The other result screens close freely.
-- The engine's debug panel section "Bug reports" shows the destination, the log held and the session's sent and
-  failed counts.
+- **Send** needs a description and an empty or valid email (the browser's own check; the engine only bounds its length
+  and refuses control and text direction characters); while it waits the button reads "Sending…" and a status line says so.
+- **Session details and logs** are offered only once the terms are accepted, and then attached unless the player unticks the
+  box: the wallet, guest or not, session ID, realm, position, flags, changed settings and the newest lines of the client's log
+  (INFO and above, at most 1 MiB, credentials redacted, the home directory as `~`). Without them only the words, the email,
+  the version, the build type and the entry go.
+- **Outcomes**, each announced in the form's one status line: sent → "Report sent"; refused (no Sentry DSN in the run, an
+  engine without the method, a report the engine cannot take) → the help page, or Back to the text; failed (no answer in
+  time, Sentry unreachable or answering with an error, another report under way or within 10 s of one that may have arrived)
+  → "Report not confirmed", Try again or the help page. The help page opens through the engine on the native host, and emits
+  `open_support` (pre-auth before sign-in).
+- **Closing** with typed text that is not sent (the form, the failed and refused screens) asks first (Cancel, ×, Escape); a
+  backdrop click does nothing then. While a report is being sent the form closes without asking, and the outcome comes as a
+  toast; a failed one's "Open it" brings the text back. "Help page" closes without asking.
+- The engine's debug panel section "Bug reports" shows the destination and the session's sent and failed counts.
 - Tests: `library/ui/apps/hud/test/hosted/bugReport.test.tsx` (the form, the popup and the debug panel and loading
   entries), `library/ui/apps/hud/test/hosted/engineSessionBugReport.test.tsx` (the session's request, its reply routing
-  and the 75 s fallback), `library/ui/apps/hud/test/hosted/lobby.test.tsx` (the lobby entry), `library/explorer-core/lib/bugReport.test.ts`,
+  and the fallback when the engine does not answer), `library/ui/apps/hud/test/hosted/lobby.test.tsx` (the lobby entry),
   `react-web/src/test/bridgeBugReport.test.ts` (the bridge scene's answers), and the engine's `cargo test -p analytics`
-  (`bug_report`, `log_tail`).
+  (`bug_report`, `sentry_dsn`, `home_directory`).
