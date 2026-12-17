@@ -7,7 +7,7 @@ import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui"
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { lookAtReceipt, useTxWatch } from "../../market/components/useTxWatch";
-import { lookAtApproval, lookAtSale } from "../../market/purchase/lookAtPurchase";
+import { lookAtApproval, lookAtClearing, lookAtSale } from "../../market/purchase/lookAtPurchase";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -35,7 +35,7 @@ import {
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
-import { APPROVAL_CONFIRMED, APPROVAL_STILL_PENDING, purchaseFailure, SALE_STILL_PENDING, TxRevertedError, type PurchaseFailure } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_STILL_PENDING, purchaseFailure, SALE_STILL_PENDING, TxRevertedError, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -66,8 +66,8 @@ type LandTradeBuyProps = {
   watchMs?: number;
 };
 
-/** `approved`: a MANA approval that was still confirming did, so Buy has one step less. */
-type Phase = { kind: "review"; approved?: true } | { kind: "working"; step: OrderPhase } | { kind: "success"; txHash: string } | PurchaseFailure;
+/** `note`: what was still confirming before the purchase did, so Buy has one step less. */
+type Phase = { kind: "review"; note?: string } | { kind: "working"; step: OrderPhase } | { kind: "success"; txHash: string } | PurchaseFailure;
 
 const STEP_TEXT: Record<OrderPhase, string> = {
   clearing: CLEARING_FIRST,
@@ -175,16 +175,18 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   useTxWatch(
     confirming && buyer ? `${confirming.kind}:${confirming.txHash}:${buyer}` : null,
     () => {
-      const { kind, txHash } = confirming!;
+      const { txHash } = confirming!;
+      if (confirming!.kind === "pending") return land ? lookAtSale(chainId, txHash, land, buyer!) : lookAtReceipt(chainId, txHash);
       const spender = current && marketplaceForTrade({ contract: current.contract, chainId })?.address;
-      return kind === "pending" ? (land ? lookAtSale(chainId, txHash, land, buyer!) : lookAtReceipt(chainId, txHash)) : spender && price !== null ? lookAtApproval(chainId, txHash, buyer!, spender, price) : lookAtReceipt(chainId, txHash);
+      if (!spender || price === null) return lookAtReceipt(chainId, txHash);
+      return confirming!.clears ? lookAtClearing(chainId, txHash, buyer!, spender) : lookAtApproval(chainId, txHash, buyer!, spender, price);
     },
     (end) => {
-      const { kind, txHash } = confirming!;
-      if (end === "reverted") setPhase(purchaseFailure(new TxRevertedError(txHash), kind === "pending" ? txHash : null));
-      else if (kind === "pending") bought(txHash);
+      const { txHash } = confirming!;
+      if (end === "reverted") setPhase(purchaseFailure(new TxRevertedError(txHash), confirming!.kind === "pending" ? txHash : null));
+      else if (confirming!.kind === "pending") bought(txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed.
-      else setPhase({ kind: "review", approved: true });
+      else setPhase({ kind: "review", note: confirming!.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
     },
     watchMs,
   );
@@ -199,8 +201,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           ? APPROVAL_STILL_PENDING
           : phase.kind === "success"
             ? `Purchase complete. ${name} is on its way to your wallet.`
-            : phase.kind === "review" && phase.approved
-              ? APPROVAL_CONFIRMED
+            : phase.kind === "review" && phase.note
+              ? phase.note
               : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
@@ -236,7 +238,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
               />
             </DialogWarning>
           ) : null}
-          {phase.approved ? <DialogNote>{APPROVAL_CONFIRMED}</DialogNote> : null}
+          {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
           <DialogNote>
             Paid with MANA from your wallet on <b>{network}</b>. Your wallet also pays the network fee.

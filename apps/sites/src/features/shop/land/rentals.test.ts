@@ -470,6 +470,51 @@ describe("ensureAllowance with a set but short allowance", () => {
     expect(wallet.sent).toHaveLength(2);
   });
 
+  describe("one the wallet sent again under another hash, so the first never has a receipt", () => {
+    /** An allowance the test sets, and a wallet whose transactions never get a receipt. */
+    const resent = (start: bigint) => {
+      const chain = { allowance: start };
+      const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => chain.allowance }], writes: [erc20Abi], autoMine: false });
+      const pays = (required: bigint) => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required, review: reviewAttempt(), wait: pollCountedWait(2) });
+      return { chain, wallet, pays };
+    };
+    const FIRST = `0x${"1".padStart(64, "0")}`;
+
+    it("is done once the allowance covers the rent: nothing more is asked", async () => {
+      const { chain, wallet, pays } = resent(0n);
+      await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST, clears: false });
+      chain.allowance = 14n;
+      expect(await pays(14n)).toBeNull();
+      expect(approved(wallet)).toEqual([14n]);
+    });
+
+    it("is done, when it was a clearing, once nothing is allowed: the new approval is asked for", async () => {
+      const { chain, wallet, pays } = resent(3n);
+      await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST, clears: true });
+      chain.allowance = 0n;
+      await expect(pays(14n)).rejects.toMatchObject({ txHash: `0x${"2".padStart(64, "0")}`, clears: false });
+      expect(approved(wallet)).toEqual([0n, 14n]);
+    });
+
+    it("holds nothing back after that clearing, also when the wallet declines the approval that follows it", async () => {
+      const { chain, wallet, pays } = resent(3n);
+      await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST, clears: true });
+      chain.allowance = 0n;
+      wallet.failNext("eth_sendTransaction", Object.assign(new Error("no"), { code: 4001 }));
+      await expect(pays(14n)).rejects.toMatchObject({ code: 4001 });
+      // Allowed from elsewhere since.
+      chain.allowance = 14n;
+      expect(await pays(14n)).toBeNull();
+    });
+
+    it("still holds a smaller rent back while a clearing may mine: the allowance it would count on is going away", async () => {
+      const { wallet, pays } = resent(3n);
+      await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST });
+      await expect(pays(2n)).rejects.toMatchObject({ name: "TxPendingError", txHash: FIRST, clears: true });
+      expect(approved(wallet)).toEqual([0n]);
+    });
+  });
+
   it("tells a new one still confirming by its own hash, and not as a cleared allowance", async () => {
     const { wallet, done } = ask(CHAIN.ETHEREUM);
     const request = wallet.request.bind(wallet);

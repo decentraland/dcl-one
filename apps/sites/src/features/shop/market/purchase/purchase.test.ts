@@ -932,9 +932,9 @@ describe("an Ethereum MANA allowance that is set but short", () => {
   it("counts on no allowance while its clearing may still land, not even a purchase it covers", async () => {
     const { provider, chain } = held(manaFromWhole(50), { pending: [1] });
     const clearing = `0x${"1".padStart(64, "0")}`;
-    await expect(ask(provider)).rejects.toMatchObject({ name: "TxPendingError", txHash: clearing });
+    await expect(ask(provider)).rejects.toMatchObject({ name: "TxPendingError", txHash: clearing, clears: true });
     // 50 is still allowed as far as the chain says, and the clearing would mine before this sale.
-    await expect(ask(provider, manaFromWhole(10))).rejects.toMatchObject({ name: "TxPendingError", txHash: clearing });
+    await expect(ask(provider, manaFromWhole(10))).rejects.toMatchObject({ name: "TxPendingError", txHash: clearing, clears: true });
     chain.pending.delete(clearing);
     chain.allowance = 0n;
     await ask(provider, manaFromWhole(10));
@@ -1238,7 +1238,8 @@ describe("how a MANA buy that threw ended", () => {
   const APPROVAL = `0x${"a".repeat(64)}`;
 
   it("a wait that ran out before the sale went out is the approval's, and carries its hash", () => {
-    expect(purchaseFailure(new TxPendingError(APPROVAL, "The MANA approval"), null)).toEqual({ kind: "approval-pending", txHash: APPROVAL });
+    expect(purchaseFailure(new TxPendingError(APPROVAL, "The MANA approval"), null)).toEqual({ kind: "approval-pending", txHash: APPROVAL, clears: false });
+    expect(purchaseFailure(new TxPendingError(APPROVAL, "The MANA approval", true), null)).toEqual({ kind: "approval-pending", txHash: APPROVAL, clears: true });
     expect(purchaseFailure(new TxPendingError(SALE, "The purchase"), SALE)).toEqual({ kind: "pending", txHash: SALE });
   });
 

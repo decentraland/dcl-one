@@ -4,7 +4,7 @@ import { CHAIN } from "@shop/model/chain";
 import { ERC20_ABI, ERC721_ABI, manaToken } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
 import { fakeChain } from "../testing";
-import { lookAtApproval, lookAtSale } from "./lookAtPurchase";
+import { lookAtApproval, lookAtClearing, lookAtSale } from "./lookAtPurchase";
 
 const HASH = `0x${"a".repeat(64)}`;
 const TOKEN = { contractAddress: BOOK.land, tokenId: "42" };
@@ -40,6 +40,19 @@ describe("lookAtSale", () => {
   ] as const)("is %s", async (_what, receipt, state, look) => {
     chain(receipt, state);
     expect(await lookAtSale(CHAIN.ETHEREUM, HASH, TOKEN, BOOK.buyer)).toBe(look);
+  });
+});
+
+describe("lookAtClearing", () => {
+  it.each([
+    ["confirmed when it mined", "mined", { allowed: 3n }, "confirmed"],
+    ["confirmed when nothing is allowed, though that hash never mined", "none", { allowed: 0n }, "confirmed"],
+    ["waiting with no receipt and something still allowed", "none", { allowed: 3n }, "waiting"],
+    ["reverted when it reverted", "reverted", { allowed: 3n }, "reverted"],
+    ["as its receipt says when the allowance can't be read", "none", { down: true }, "waiting"],
+  ] as const)("is %s", async (_what, receipt, state, look) => {
+    chain(receipt, state);
+    expect(await lookAtClearing(CHAIN.ETHEREUM, HASH, BOOK.buyer, SPENDER)).toBe(look);
   });
 });
 

@@ -12,7 +12,7 @@ const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
 const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../market/components/useTxWatch", async (original) => ({ ...(await original<object>()), lookAtReceipt: vi.fn(async () => "waiting") }));
-vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAtApproval: vi.fn(async () => "waiting") }));
+vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAtApproval: vi.fn(async () => "waiting"), lookAtClearing: vi.fn(async () => "waiting") }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 // The card dialog itself is tested in its own file; here only what the notice opens it with matters.
 vi.mock("../mana/BuyManaModal", () => ({
@@ -30,7 +30,7 @@ import ManageAsset from "./ManageAsset";
 import RentalTxModal from "./RentalTxModal";
 import RentPage from "./RentPage";
 import { lookAtReceipt } from "../market/components/useTxWatch";
-import { lookAtApproval } from "../market/purchase/lookAtPurchase";
+import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { rentalsAbi } from "./rentals";
 import { fakeWallet, rentableReads, stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
@@ -1268,6 +1268,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       const answer = async () => (looked++ === 0 ? "waiting" : look) as "waiting" | "confirmed" | "reverted";
       vi.mocked(lookAtReceipt).mockImplementation(answer);
       vi.mocked(lookAtApproval).mockImplementation(answer);
+      vi.mocked(lookAtClearing).mockImplementation(answer);
     };
 
     it("a rental that confirms is a LAND rented", async () => {
@@ -1289,6 +1290,17 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
       // By what it allows too, as the wallet may have sent it again under another hash.
       expect(lookAtApproval).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals, 14n * MANA);
+    });
+
+    it("a clearing that confirms goes back to the rental too, and says that the approval is still to come", async () => {
+      looks("confirmed");
+      vi.mocked(lookAtApproval).mockClear();
+      const wallet = await confirm(3n, 0);
+      expect(await screen.findByText(/^Your earlier MANA authorization was cleared\. Press Rent/)).toBeInTheDocument();
+      expect(await enabledButton("Rent")).toBeInTheDocument();
+      expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
+      expect(lookAtClearing).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals);
+      expect(lookAtApproval).not.toHaveBeenCalled();
     });
 
     it("a rental that reverts says so", async () => {

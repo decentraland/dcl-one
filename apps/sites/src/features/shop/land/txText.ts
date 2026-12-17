@@ -11,14 +11,14 @@ import { RentalIndexLagError, RentalInputError, RentalUnavailableError } from ".
 
 export type TxOutcome =
   | { kind: "declined"; text: string }
-  | { kind: "pending"; text: string; txHash: string }
+  | { kind: "pending"; text: string; txHash: string; clears: boolean }
   | { kind: "indexing"; text: string }
   | { kind: "failed"; text: string; retry: boolean };
 
 export function txOutcome(e: unknown): TxOutcome {
   if (isUserRejection(e)) return { kind: "declined", text: "You declined the request in your wallet. Nothing was sent." };
   if (e instanceof TxPendingError) {
-    return { kind: "pending", text: "The transaction was sent and is still confirming. It may take a few minutes; check it on the block explorer before trying again.", txHash: e.txHash };
+    return { kind: "pending", text: "The transaction was sent and is still confirming. It may take a few minutes; check it on the block explorer before trying again.", txHash: e.txHash, clears: e.clears };
   }
   if (e instanceof RentalIndexLagError) return { kind: "indexing", text: e.message };
   if (isWrongNetworkError(e)) {

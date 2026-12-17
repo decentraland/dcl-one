@@ -26,3 +26,12 @@ export async function lookAtApproval(chainId: ChainId, hash: string, buyer: stri
   ]);
   return allowed >= amount ? "confirmed" : receipt;
 }
+
+/** How the clearing of an earlier MANA allowance went, by its hash or by its result: the spender may take nothing. */
+export async function lookAtClearing(chainId: ChainId, hash: string, buyer: string, spender: string): Promise<TxLook> {
+  const [receipt, allowed] = await Promise.all([
+    lookAtReceipt(chainId, hash).catch((): TxLook => "waiting"),
+    bounded(readManaAllowance(chainId, buyer, spender), READ_TIMEOUT_MS).catch(() => null),
+  ]);
+  return allowed === 0n ? "confirmed" : receipt;
+}

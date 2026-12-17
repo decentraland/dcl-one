@@ -151,7 +151,7 @@ async function decideApproval(
         await stillOn(opts.provider, owner, ms);
         return null;
       }
-      if (!cleared) throw new TxPendingError(earlier.hash, "The MANA approval");
+      if (!cleared) throw new TxPendingError(earlier.hash, "The MANA approval", earlier.clears);
     }
     // Ended: it no longer holds a second approval back.
     if (unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
@@ -209,7 +209,8 @@ async function settled(opts: { chainId: ChainId; wait?: WaitOptions }, key: stri
     return confirmed;
   } catch (e) {
     // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
-    if (!isTxPending(e) && unconfirmedApprovals.get(key) === record) unconfirmedApprovals.delete(key);
+    if (isTxPending(e)) throw new TxPendingError(record.hash, "The MANA approval", record.clears);
+    if (unconfirmedApprovals.get(key) === record) unconfirmedApprovals.delete(key);
     throw e;
   }
 }

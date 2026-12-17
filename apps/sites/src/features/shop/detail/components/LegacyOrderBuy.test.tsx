@@ -9,13 +9,13 @@ import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
-import { APPROVAL_CONFIRMED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { readEstateAsShown, type EstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
-import { lookAtApproval, lookAtSale } from "../../market/purchase/lookAtPurchase";
+import { lookAtApproval, lookAtClearing, lookAtSale } from "../../market/purchase/lookAtPurchase";
 import LegacyOrderBuy from "./LegacyOrderBuy";
 import { ReviewEndedError } from "@shop/model/review";
 
@@ -25,7 +25,7 @@ vi.mock("../../market/purchase/executeOrder", () => ({
 }));
 
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
-vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtSale: vi.fn(), lookAtApproval: vi.fn() }));
+vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtSale: vi.fn(), lookAtApproval: vi.fn(), lookAtClearing: vi.fn() }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
@@ -88,7 +88,7 @@ const saleStillConfirming = async (opts: { onSubmitted?: (hash: string) => void 
 describe("LegacyOrderBuy", () => {
   beforeEach(() => {
     vi.mocked(executeLegacyOrder).mockClear();
-    for (const look of [lookAtSale, lookAtApproval]) vi.mocked(look).mockReset().mockResolvedValue("waiting");
+    for (const look of [lookAtSale, lookAtApproval, lookAtClearing]) vi.mocked(look).mockReset().mockResolvedValue("waiting");
   });
 
   describe("while it is still confirming, keeps checking and moves on by itself", () => {
@@ -126,6 +126,16 @@ describe("LegacyOrderBuy", () => {
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    });
+
+    it("a clearing that confirms goes back to the review, and says that the approval is still to come", async () => {
+      vi.mocked(lookAtClearing).mockResolvedValue("confirmed");
+      vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", true));
+      await buy();
+      expect((await screen.findAllByText(ALLOWANCE_CLEARED)).length).toBeGreaterThan(0);
+      expect(screen.getByTestId("order-buy")).toBeEnabled();
+      expect(screen.queryByText(APPROVAL_CONFIRMED)).toBeNull();
+      expect(lookAtApproval).not.toHaveBeenCalled();
     });
 
     it("an approval that reverts says so, and that nothing was bought", async () => {

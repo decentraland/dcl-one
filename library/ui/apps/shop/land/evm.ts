@@ -91,10 +91,16 @@ export class TxRevertedError extends Error {
   }
 }
 
-/** The transaction was handed to the network but has not confirmed within the wait: it may still land. */
+/**
+ * The transaction was handed to the network but has not confirmed within the wait: it may still land. `clears`: it is the
+ * clearing of an earlier allowance, so the new one is still to be approved.
+ */
 export class TxPendingError extends Error {
   override name = "TxPendingError";
-  constructor(readonly txHash: string) {
+  constructor(
+    readonly txHash: string,
+    readonly clears = false,
+  ) {
     super("The transaction is still pending.");
   }
 }
@@ -179,7 +185,7 @@ export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "app
  * The approval each owner sent for each spender whose end this page hasn't seen. While it may still mine, another one isn't
  * asked for: behind it, it would change one allowance into another and revert on Ethereum. It lives in this page's memory.
  */
-const unconfirmedApprovals = new Map<string, string>();
+const unconfirmedApprovals = new Map<string, { hash: string; clears: boolean }>();
 
 export function resetUnconfirmedAllowancesForTests(): void {
   unconfirmedApprovals.clear();
@@ -195,7 +201,8 @@ async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolea
  * Makes sure `spender` may pull `required` of `token` from `owner`: skips a sufficient allowance, else
  * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
  * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`. While one it sent
- * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing.
+ * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing. The allowance says that it ended
+ * too, as the wallet may have sent it again under another hash: it covers `required`, or a clearing left it at zero.
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -216,34 +223,35 @@ export async function ensureAllowance(
   opts.onStage?.("checking");
   const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
   const earlier = unconfirmedApprovals.get(key);
-  if (earlier) {
-    if (!(await hasEnded(provider, earlier))) throw new TxPendingError(earlier);
-    unconfirmedApprovals.delete(key);
-  }
-  const settled = async (hash: string) => {
-    unconfirmedApprovals.set(key, hash);
+  const ended = !earlier || (await hasEnded(provider, earlier.hash));
+  const settled = async (hash: string, clears: boolean) => {
+    unconfirmedApprovals.set(key, { hash, clears });
     try {
       await waitForReceipt(provider, hash, opts.wait);
     } catch (e) {
-      if (!(e instanceof TxPendingError)) unconfirmedApprovals.delete(key);
+      if (e instanceof TxPendingError) throw new TxPendingError(hash, clears);
+      unconfirmedApprovals.delete(key);
       throw e;
     }
     unconfirmedApprovals.delete(key);
   };
   const allowance = await readContract<bigint>(reader, opts.token, erc20Abi, "allowance", [opts.owner, opts.spender]);
+  // What an unfinished clearing is about to take away covers nothing.
+  if (earlier && !ended && !(earlier.clears ? allowance === 0n : allowance >= opts.required)) throw new TxPendingError(earlier.hash, earlier.clears);
+  if (ended || earlier?.clears) unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
   const approve = (amount: bigint) =>
     sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review });
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     opts.onStage?.("clearing");
-    await settled(await approve(0n));
+    await settled(await approve(0n), true);
   }
   try {
     opts.onStage?.("awaiting-approval");
     const hash = await approve(opts.required);
     opts.onStage?.("approving");
-    await settled(hash);
+    await settled(hash, false);
     return hash;
   } catch (e) {
     // One still confirming says so with its own hash.
