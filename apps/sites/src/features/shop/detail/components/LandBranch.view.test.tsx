@@ -598,8 +598,8 @@ describe("the LAND page", () => {
     expect(within(sales).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
     fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
     const rentals = await screen.findByTestId("land-rentals");
-    expect((await within(rentals).findAllByRole("link", { name: "Ada" })).length).toBeGreaterThan(0);
-    expect(within(rentals).getAllByRole("link", { name: "Bo" }).length).toBeGreaterThan(0);
+    expect((await within(rentals).findAllByRole("link", { name: "Ada" }))[0]).toHaveAttribute("href", `/shop/accounts/${ada}`);
+    expect(within(rentals).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
   });
 
   describe("the latest sales", () => {

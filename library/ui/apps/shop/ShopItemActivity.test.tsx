@@ -381,6 +381,22 @@ describe('ShopLatestSales', () => {
     expect(second).toHaveTextContent('2 MANA on Polygon')
   })
 
+  it("should draw a dash for a price it can't read, and count by the page's own size", () => {
+    render(
+      <ShopLatestSales
+        rows={[{ ...sale, mana: null }]}
+        total={5}
+        failed={null}
+        pageSize={2}
+        {...paging}
+        page={1}
+        {...routing}
+      />
+    )
+    expect(screen.getByTestId('sale-row')).toHaveTextContent('—')
+    expect(screen.getByText('Showing 3-4 of 5')).toBeInTheDocument()
+  })
+
   it('should draw what it is given in place of the table while there is nothing to list', () => {
     render(<ShopLatestSales rows={[]} total={0} failed={null} empty={<p>No sales yet</p>} {...paging} {...routing} />)
     expect(screen.getByRole('region', { name: 'Latest Sales' })).toHaveTextContent('No sales yet')

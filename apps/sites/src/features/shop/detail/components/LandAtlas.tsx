@@ -9,7 +9,7 @@ import { useNavigate } from "react-router";
 import { ParcelAtlasImage } from "@dcl/one-ui";
 import { GRID_PARCELS } from "@shop/land/atlas";
 import { serviceHref } from "@web-core/catalyst/client";
-import { shortAddress } from "@shop/model/address";
+import { HoveredAccountName } from "../../components/AccountName";
 import { tileHref } from "../../land/LandMap";
 import { Mana } from "../../land/format";
 import { coordsId, selectionCenter, type Coord, type LandTile, type Tiles } from "@shop/land/tiles";
@@ -167,7 +167,9 @@ export default function LandAtlas({ tiles, selection, estateId = null, withPopup
           {hovered.owner ? (
             <div className="shop-landmap__popuprow">
               <span>Owner</span>
-              <span>{shortAddress(hovered.owner)}</span>
+              <span>
+                <HoveredAccountName address={hovered.owner} />
+              </span>
             </div>
           ) : null}
           {hovered.price !== null ? (

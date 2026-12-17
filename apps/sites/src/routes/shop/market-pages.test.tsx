@@ -3,6 +3,7 @@ import "@/features/shop/test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
@@ -77,6 +78,21 @@ const nfts = (rows = OWNED_WEARABLES): FakeRoute => ({
     return { body: { data, total: data.length } };
   },
 });
+/** The profiles read answers with these names, for one test. */
+function profilesNamed(names: Record<string, string>) {
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (!String(url).includes("/profiles")) return before(url, init);
+    const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+    return new Response(JSON.stringify(ids.filter((id) => names[id]).map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: names[id], hasClaimedName: true, avatar: {} }] }))));
+  }) as typeof fetch;
+  onTestFinished(() => {
+    globalThis.fetch = before;
+    localStorage.clear();
+    invalidateShopQueries();
+  });
+}
+
 /** Send offer, which says the amount once there is one. */
 const SEND = /^(Send offer|Offer [\d.,]+ MANA)$/;
 /** One token as the API reads it: an owner's own lookup finds it only for that owner. */
@@ -336,8 +352,10 @@ describe("My items", () => {
 
   it("bids: received ones can be reviewed or archived locally; made ones cancelled", async () => {
     const wallet = fakeWallet();
-    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address }));
-    const received = RECEIVED_BIDS.map((b) => ({ ...b, seller: wallet.address }));
+    const [bidder, seller] = [`0x${"6b".repeat(20)}`, `0x${"7c".repeat(20)}`];
+    profilesNamed({ [bidder]: "Ada", [seller]: "Bo" });
+    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address, seller }));
+    const received = RECEIVED_BIDS.map((b) => ({ ...b, seller: wallet.address, bidder }));
     mountShop({
       path: "/shop/my-items?section=bids",
       who: "web3",
@@ -350,10 +368,12 @@ describe("My items", () => {
     const rows = await screen.findAllByTestId("shop-bid-row");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]!).getByText("8")).toBeInTheDocument();
+    await waitFor(() => expect(rows[0]).toHaveTextContent("From Ada ·"));
     fireEvent.click(within(rows[0]!).getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(screen.getAllByTestId("shop-bid-row")).toHaveLength(1));
     fireEvent.click(screen.getByRole("tab", { name: "Made" }));
     expect(await screen.findByRole("button", { name: "Cancel bid" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("shop-bid-row")).toHaveTextContent("To Bo ·"));
   });
 });
 
@@ -1383,6 +1403,16 @@ describe("Accept a bid", () => {
     expect(await within(confirm).findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
     await waitFor(() => expect(reads()).toBe(before + 1));
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+  });
+
+  it("names who offers, and says their address too when the token is about to go to them", async () => {
+    const bidder = `0x${"5a".repeat(20)}`;
+    profilesNamed({ [bidder]: "Ada" });
+    const { row } = await offersWith({ bidder });
+    expect(await within(row).findByRole("rowheader", { name: "Ada" })).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    await waitFor(() => expect(confirm).toHaveTextContent("Neon Jacket goes to Ada (0x5a5a…5a5a) and you receive the MANA."));
   });
 
   it("says nothing of an approval for a legacy offer, which needs none", async () => {

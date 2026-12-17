@@ -17,7 +17,9 @@ import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
+import { AccountName } from "../../components/AccountName";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
@@ -53,6 +55,16 @@ function ApprovalNotice({ bid }: { bid: Bid }) {
   );
 }
 
+/** Who gets the token: the name of their profile and, as anyone can pick one, their address too. */
+function Buyer({ address }: { address: string }) {
+  const name = useCreatorProfile(address).profile?.name.trim();
+  return (
+    <span title={address}>
+      {name ? `${name} (${shortAddr(address)})` : shortAddr(address)}
+    </span>
+  );
+}
+
 function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid: Bid; onDone: () => void; onBack: () => void }) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
@@ -75,7 +87,7 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
               You are about to accept a bid on <b>{token.name}</b> for <ManaAmount wei={price} network={network} />.
             </p>
             <p className="shop-ta-confirm__hint">
-              {token.name} goes to {shortAddr(bid.bidder)} and you receive the MANA. This cannot be undone.
+              {token.name} goes to <Buyer address={bid.bidder} /> and you receive the MANA. This cannot be undone.
             </p>
             {token.isOnSale ? <p className="shop-ta-confirm__hint">Your open listing for this item stops working once it is sold.</p> : null}
             {token.openRentalId ? <p className="shop-ta-confirm__hint">This LAND has an open rental listing; accepting ends it.</p> : null}
@@ -227,7 +239,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
       header: "From",
       cell: (bid) => (
         <Link className="shop-bids__from" to={shopPath("account", { address: bid.bidder })} title={bid.bidder} data-testid="shop-token-bid">
-          {isMine(bid) ? "You" : shortAddr(bid.bidder)}
+          {isMine(bid) ? "You" : <AccountName address={bid.bidder} />}
         </Link>
       ),
       rowHeader: true,

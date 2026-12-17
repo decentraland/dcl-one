@@ -57,7 +57,8 @@ export type ShopSaleRow = {
   buyer: string
   type: string
   when: string
-  mana: ManaWei
+  /** Null for a price that can't be read, drawn as a dash. */
+  mana: ManaWei | null
   network: ShopActivityNetwork
 }
 
@@ -748,8 +749,10 @@ export function ShopLatestSales({
   onPage,
   failed,
   empty,
+  pageSize,
   ...routing
-}: Routing & Paging & { rows: ShopSaleRow[]; failed: { onRetry(): void } | null; empty?: ReactNode }) {
+}: Routing &
+  Paging & { rows: ShopSaleRow[]; failed: { onRetry(): void } | null; empty?: ReactNode; pageSize?: number }) {
   const titleId = useId()
   return (
     <section
@@ -781,6 +784,7 @@ export function ShopLatestSales({
             page={page}
             total={total}
             onPage={onPage}
+            pageSize={pageSize}
             label={t('history.latestSales')}
             previousLabel={t('overview.previous')}
             nextLabel={t('overview.next')}
@@ -809,10 +813,11 @@ export function ShopActivityRentals({
   total,
   onPage,
   pageSize,
+  testId,
   ...routing
-}: Routing & Paging & { rows: ShopRentalRow[]; pageSize?: number }) {
+}: Routing & Paging & { rows: ShopRentalRow[]; pageSize?: number; testId?: string }) {
   return (
-    <div className={styles.rentals} data-testid="land-rentals">
+    <div className={styles.rentals} data-testid={testId}>
       <HistoryTable
         name={{ 'aria-label': t('history.latestRentals') }}
         columns={[
