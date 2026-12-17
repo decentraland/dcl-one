@@ -8,7 +8,7 @@ Every serving replica checked the deployment cache epoch once a second and separ
 
 Register both readers with the existing five-second shared cache probe. A successful administrative flush signals peers after commit. The epoch only advances, and request cache hits keep using local memory. A missed signal falls back to the probe and the response memo still expires after five seconds.
 
-The fleet lease holder still downloads remote lists. After storing successful responses it signals other replicas, including when another source fails. Readers compare source names and fetch times, reload after a signal or failed probe and periodically recheck the full rows for direct edits. Missing sources retain their last good values. Operator rules remain independent.
+The fleet lease holder still downloads remote lists. It signals peers after committing changed lists. Statement triggers track changes to source membership and IDs, including direct SQL edits. Updating a fetch timestamp alone leaves the revision unchanged. Readers check the durable revision before loading the full list. Apply the additive schema objects before updating the readers. Missing sources retain their last good values. Operator rules remain independent.
 
 ## Reduction and rollout
 
