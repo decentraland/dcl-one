@@ -228,6 +228,19 @@
                   "$ref": "#/components/schemas/ApiOk_EventListData"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -2685,6 +2698,19 @@
                   "$ref": "#/components/schemas/ApiOk_EventListData"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -2745,6 +2771,19 @@
                   "$ref": "#/components/schemas/ApiOk_V1EventRecord"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -2786,7 +2825,7 @@
           "profiles"
         ],
         "operationId": "get_profile_face",
-        "description": "302 to `avatar.snapshots.face256 || face` of the profile this node holds, else `https://decentraland.org/images/male.png` (also for a non-address); `Cache-Control: max-age=86400` (decentraland-gatsby Profile/routes.js).",
+        "description": "Redirects (302, `Cache-Control: max-age=86400`) to a same-origin snapshot or `/profile-images/event-avatars/{entity}/face.png`. If no picture is available, the image route returns a bundled PNG with `Cache-Control: no-store`. Missing profiles, missing avatars and invalid addresses redirect to `/profile-images/event-avatars/default.png`.",
         "parameters": [
           {
             "name": "user",
@@ -2840,7 +2879,7 @@
           "profiles"
         ],
         "operationId": "get_profile_body",
-        "description": "302 to `avatar.snapshots.body` of the profile this node holds, else `https://decentraland.org/images/male.png` (also for a non-address); `Cache-Control: max-age=86400` (decentraland-gatsby Profile/routes.js).",
+        "description": "Redirects (302, `Cache-Control: max-age=86400`) to a same-origin snapshot or `/profile-images/event-avatars/{entity}/body.png`. If no picture is available, the image route returns a bundled PNG with `Cache-Control: no-store`. Missing profiles, missing avatars and invalid addresses redirect to `/profile-images/event-avatars/default.png`.",
         "parameters": [
           {
             "name": "user",
@@ -4350,11 +4389,14 @@
             ]
           },
           "connected_addresses": {
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
               "type": "string"
             },
-            "description": "Present on every item when `with_connected_users` is set; an empty array when the room is unknown."
+            "description": "Present on every item when `with_connected_users` is set: the wallets at the event, an empty array for a place known to be empty, null while the population is unavailable."
           },
           "coordinates": {
             "type": "array",
@@ -4496,7 +4538,7 @@
               "string",
               "null"
             ],
-            "description": "Only on the `/v1` routes; the `/api` routes answer the old events service's record without it."
+            "description": "Original world place identifier retained by the import for rollback. Later edits leave it unchanged. New events return null."
           },
           "recurrent": {
             "type": "boolean"

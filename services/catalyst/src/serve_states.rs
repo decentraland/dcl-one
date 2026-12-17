@@ -4,7 +4,9 @@ use crate::social::{
     self, badges, communities, media, messaging, notifications, profile_images, rpc as social_rpc,
 };
 use crate::{
-    comms, config::Config, content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
+    comms,
+    config::{Config, FleetRequirement},
+    content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
 };
 use anyhow::Context;
 use std::{sync::Arc, time::Duration};
@@ -48,14 +50,29 @@ pub(super) async fn ops_states(
         },
         sources.eip1654.clone(),
     ));
+    let writer = credits.settings.writes_enabled;
+    config.node.check_fleet_requirement(
+        FleetRequirement::CreditsRevocation,
+        writer && credits.revoker.is_some(),
+    )?;
+    config
+        .node
+        .check_usage_mode(credits.settings.usage.is_configured(), writer)?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::CreditsAlerts,
+        writer && credits.settings.alerts_slack_webhook.is_some(),
+    )?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::ShopActivity,
+        writer && config.shop.shop_slack_mode == "live" && credits.settings.activity.is_some(),
+    )?;
     // Before the jobs, so the first settlement is reported too.
     if let Some(analytics) = sources.analytics {
         credits.attach_revenue_events(Arc::new(super::adapters::CreditsRevenueEvents::new(
             analytics,
         )));
     }
-    credits.spawn_jobs(jobs);
-    shop::credits::goals::spawn_job(&credits, jobs);
+    credits.spawn_jobs(jobs).await;
 
     let rpc = ops::rpc::State::new(
         ops::rpc::Settings::parse(
@@ -489,7 +506,7 @@ pub(super) async fn comms_states(
     presence: Arc<comms::presence::Presence>,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     content_denylist: Arc<content::Denylist>,
-    logins: Arc<dyn comms::interfaces::LoginRecorder>,
+    logins: Option<Arc<dyn comms::interfaces::LoginRecorder>>,
     primary: bool,
     jobs: &Arc<jobs::Jobs>,
 ) -> anyhow::Result<CommsStage> {
@@ -511,7 +528,10 @@ pub(super) async fn comms_states(
         commit_hash: config.node.commit_hash.clone(),
     });
 
-    let social_directory = Arc::new(social::comms_directory::Directory::new(pool.clone()));
+    let social_directory = Arc::new(
+        social::comms_directory::Directory::new(pool.clone())
+            .with_notifications_cdn_url(config.stored_notification_icon_base().into()),
+    );
     let gatekeeper = comms::gatekeeper::CommsState::new(
         pool.clone(),
         http_client.clone(),
@@ -519,7 +539,12 @@ pub(super) async fn comms_states(
         Some(market.index.clone()),
         eip1654,
         policy.clone() as Arc<dyn AccessPolicy>,
-        Arc::new(worlds::rooms::SceneResolver::new(pool.clone())),
+        Arc::new(
+            worlds::rooms::SceneResolver::new(pool.clone()).with_avatar_realm_settings(
+                &worlds::node_realm_name(config),
+                config.worlds_content.worlds_realm_name_strip_ens,
+            ),
+        ),
         presence,
         social_directory,
     )
@@ -555,15 +580,39 @@ pub(super) async fn comms_states(
     let gatekeeper = Arc::new(gatekeeper);
     gatekeeper.spawn_presence_recovery(jobs);
 
-    let archipelago =
-        archipelago::build_state(archipelago_settings, gatekeeper.clone(), logins, jobs)
-            .await
-            .context("wiring archipelago")?;
+    let archipelago = archipelago::build_state_for_role(
+        archipelago_settings,
+        gatekeeper.clone(),
+        logins,
+        primary,
+        jobs,
+    )
+    .await
+    .context("wiring archipelago")?;
+    // The one population view of this `serve` (`archipelago.statistics.population()`) classifies
+    // Pulse realms against this node's Genesis realm.
+    archipelago
+        .statistics
+        .population()
+        .set_genesis_realm(&worlds::node_realm_name(config));
+    // The public World routes and the Worlds status read the same view.
+    gatekeeper
+        .presence
+        .attach_population(archipelago.statistics.population());
     // Social reads the union of Pulse islands and World presence from events and recovery.
     gatekeeper
         .presence
         .attach_topology(archipelago.feed.topology.clone());
-    if primary {
+    if primary && config.node.connector_role_leased {
+        // No term is open until this process takes the role's lease.
+        archipelago.restart.close_term();
+        gatekeeper.start_island_feed_leased(
+            jobs,
+            archipelago.clone(),
+            archipelago::CONNECTOR_ROLE_JOB,
+            archipelago.clone(),
+        );
+    } else if primary {
         gatekeeper.start_island_feed(jobs, archipelago.clone());
     }
     archipelago::spawn_jobs(&archipelago, jobs);
@@ -654,11 +703,6 @@ pub(super) fn social_states(
         .validate_provider_bootstrap()
         .map_err(anyhow::Error::msg)?;
     let non_empty = Config::non_empty;
-    let public_url = config
-        .node
-        .public_url
-        .clone()
-        .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
     let content_public_url = content.settings.content_public_url.clone();
     let profile_images_settings = profile_images::Settings::parse(
         crate::settings::profile_images_raw(config, content_public_url.clone()),
@@ -689,9 +733,6 @@ pub(super) fn social_states(
             ),
             features: communities::features::Settings {
                 base_url: config.social.social_feature_flags_url.clone(),
-                audience: config.social.social_service_base_url.clone(),
-                interval: Duration::from_millis(config.social.social_feature_flags_refresh_ms),
-                timeout: Duration::from_millis(config.social.social_feature_flags_timeout_ms),
                 overrides: [
                     (
                         communities::features::AI_COMPLIANCE,
@@ -717,13 +758,7 @@ pub(super) fn social_states(
             restricted_names: communities::Settings::restricted_names_from(
                 &config.social.restricted_names,
             ),
-            cdn_url: config
-                .social
-                .communities_cdn_url
-                .clone()
-                .unwrap_or(public_url.clone())
-                .trim_end_matches('/')
-                .to_string(),
+            cdn_url: config.community_thumbnail_base_url(),
             faces: faces.clone(),
             places_ownership_check: config.social.communities_places_ownership_check,
             mirror_interval: Duration::from_secs(
@@ -744,7 +779,7 @@ pub(super) fn social_states(
         pool.clone(),
         notifications::Settings {
             admin_token: non_empty(&config.social.catalyrst_notifications_admin_token),
-            events_base_url: config.explore.events_site_url.clone(),
+            events_base_url: config.events_site_url(),
             events_asset_base_url: explore.settings.events_asset_base_url.clone(),
             events_public_base: explore.settings.configured_public_base.clone(),
             signing_key: non_empty(&config.social.signing_key),
@@ -759,6 +794,8 @@ pub(super) fn social_states(
                     .as_deref()
                     .is_some_and(|endpoint| !endpoint.trim().is_empty()),
             email: notifications::EmailConfig {
+                notifications_cdn_url: config.notifications_cdn_url(),
+                shop_email_assets_url: config.shop_email_assets_url(),
                 sendgrid_api_key: non_empty(&config.social.sendgrid_api_key),
                 api_url: config.social.sendgrid_api_url.clone(),
                 disposable_list_url: config.social.disposable_email_domains_url.clone(),
@@ -1027,7 +1064,7 @@ mod social_configuration_tests {
         settings.events_base_url = config.explore.events_base_url.clone();
         settings.configured_public_base = config.node.public_url.clone();
         settings.events_asset_base_url = "https://node.example.org/events".into();
-        settings.jump_in_site_url = config.explore.jump_in_site_url.clone();
+        settings.jump_in_site_url = config.jump_in_site_url();
         let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
         social_states(
             config,

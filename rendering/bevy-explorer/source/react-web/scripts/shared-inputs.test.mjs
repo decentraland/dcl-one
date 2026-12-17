@@ -6,7 +6,29 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, beforeEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it as nodeIt } from 'node:test'
+
+const shardSpec = process.env.SHARED_INPUTS_SHARD
+let shardPart = 0
+let shardTotal = 1
+if (shardSpec) {
+  const match = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(shardSpec)
+  if (!match) throw Error('Invalid SHARED_INPUTS_SHARD: ' + shardSpec)
+  shardPart = Number(match[1]) - 1
+  shardTotal = Number(match[2])
+  if (shardPart >= shardTotal) throw Error('Invalid SHARED_INPUTS_SHARD: ' + shardSpec)
+}
+let testIndex = 0
+const it =
+  shardTotal === 1
+    ? nodeIt
+    : Object.assign(
+        (name, ...rest) => {
+          const index = testIndex++
+          if (index % shardTotal === shardPart) return nodeIt(name, ...rest)
+        },
+        { only: nodeIt.only, skip: nodeIt.skip, todo: nodeIt.todo }
+      )
 import {
   BINDINGS,
   composedSpecifiers,
@@ -1174,4 +1196,18 @@ describe('the actual compiler and Vite shared-source contract', () => {
     put('library/shop/missing.ts', 'export const missing=1;')
     await assert.rejects(generateSharedInputs({ root }), /Untracked shared/)
   })
+})
+
+it('keeps shared input bytes stable with core.autocrlf enabled', () => {
+  const { controls, files } = JSON.parse(readFileSync(path.join(repository, MANIFEST), 'utf8'))
+  const paths = [...controls, ...files].map((entry) => entry.path)
+  const attrs = execFileSync('git', ['-C', repository, 'check-attr', '-z', '--stdin', 'text', 'eol'], {
+    input: paths.join('\0') + '\0',
+    encoding: 'utf8',
+    maxBuffer: 4 * 1024 * 1024
+  }).split('\0')
+  for (const [index, file] of paths.entries()) {
+    const [, , text, , , eol] = attrs.slice(index * 6, index * 6 + 6)
+    assert.ok(text === 'unset' || eol === 'lf', file)
+  }
 })

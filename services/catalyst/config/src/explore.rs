@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::Args;
 
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ExploreConfig {
     // explore: the places, world-catalogue and events mirrors (the old
     // catalyrst-places / catalyrst-events names).
@@ -75,24 +75,14 @@ pub struct ExploreConfig {
     )]
     pub events_base_url: String,
 
-    /// Public Sites origin for event notification page links.
-    #[arg(
-        long,
-        env = "EVENTS_SITE_URL",
-        default_value = "https://decentraland.org"
-    )]
-    pub events_site_url: String,
+    /// Sites base for event notification pages. Island and journey use their public gateway when unset.
+    #[arg(long, env = "EVENTS_SITE_URL")]
+    pub events_site_url: Option<String>,
 
-    /// The jump-in site the event notifications link to
-    /// (`JUMP_IN_SITE_URL/events?id=&position=&realm=`, the old service's
-    /// `Notifications/index.ts:18,30-39`); also the prefix the Slack
-    /// submission notice recognises as a generated event link.
-    #[arg(
-        long,
-        env = "JUMP_IN_SITE_URL",
-        default_value = "https://decentraland.org/jump"
-    )]
-    pub jump_in_site_url: String,
+    /// Travel link base for event notifications and authored events.
+    /// Island and journey derive it from their public gateway when unset.
+    #[arg(long, env = "JUMP_IN_SITE_URL")]
+    pub jump_in_site_url: Option<String>,
 
     /// Bearer for `GET /api/events/moderation` and the admin-only event
     /// filters; unset refuses them.
@@ -156,7 +146,7 @@ pub struct ExploreConfig {
     /// the `places-derive` job (a new place, an updated place, places
     /// overwritten by a deployment, a scene whose metadata cannot be read,
     /// repeated failed passes). Unset, the default, queues and posts none;
-    /// set, it also runs the `moderation-hook` delivery job without
+    /// set, it also runs the `moderation-hook` delivery handler without
     /// OPS_WRITES_ENABLED. Also accepts PLACES_INGESTION_WEBHOOK_FILE.
     #[arg(long, env = "PLACES_INGESTION_WEBHOOK", hide_env_values = true)]
     pub places_ingestion_webhook: Option<String>,
@@ -193,6 +183,19 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_CACHE_MAX_BYTES", default_value_t = 21_474_836_480)]
     pub ab_cdn_cache_max_bytes: u64,
 
+    /// The satellite map tiles' own file cache budget, in `<AB_CDN_CACHE_DIR>/satellite-maps`
+    /// (`explore::api::satellite_maps`): apart from the bundles' budget, so tiles never evict bundles.
+    #[arg(
+        long,
+        env = "SATELLITE_MAPS_CACHE_MAX_BYTES",
+        default_value_t = 2_147_483_648
+    )]
+    pub satellite_maps_cache_max_bytes: u64,
+
+    /// Directory of immutable Bevy JPEG sections and their atomically published manifest.
+    #[arg(long, env = "SATELLITE_MAPS_PUBLISHED_DIR", value_parser = absolute_dir)]
+    pub satellite_maps_published_dir: Option<PathBuf>,
+
     /// The durable asset-bundle publications (`<producer-key>`: bundle
     /// files; manifests are rows of `ops.asset_bundle_manifests`, and a
     /// `manifest/…` file here is not read) every replica shares; an existing
@@ -222,8 +225,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_store_on_request: bool,
 
-    /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
-    /// an empty one runs no mirror of it.
+    /// Base URL of the banned-name policy. Empty disables its mirror.
     #[arg(long, env = "EXPLORER_LISTS_SOURCE_URL", default_value = "")]
     pub explorer_lists_source_url: String,
 
@@ -511,6 +513,11 @@ pub struct AbCdnConfig {
     /// are `AB_CDN_CACHE_DIR` / `AB_CDN_CACHE_MAX_BYTES` under explore/api above).
     #[arg(long, env = "AB_CDN_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_enabled: bool,
+
+    /// The satellite map's KTX2 tiles and their manifest, which `/satellite-maps` serves as JPEG (off with the
+    /// asset-bundle CDN); empty serves none. The mirror posture names Decentraland's (`NODE_POSTURE`).
+    #[arg(long, env = "SATELLITE_MAPS_UPSTREAM_URL", default_value = "")]
+    pub satellite_maps_upstream_url: String,
 
     /// What the LAND/Estate metadata `image` points at; unset, `<PUBLIC_URL>/api/v1`.
     #[arg(long, env = "MAP_IMAGE_BASE_URL")]

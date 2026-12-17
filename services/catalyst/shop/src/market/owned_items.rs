@@ -264,6 +264,32 @@ pub fn not_ready(message: &str) -> Response {
     unavailable(Source::NftIndex, message)
 }
 
+/// Why `net`'s nft index refuses a read, on the reader's snapshot `conn`:
+/// withdrawn for an owed backfill, or the general causes.
+pub(super) async fn unpublished(
+    conn: &mut PgConnection,
+    net: ChainNet,
+    cursor: Option<&Cursor>,
+) -> Result<(Source, String), sqlx::Error> {
+    let withdrawn = cursor.is_some_and(|c| c.folded_block.is_none() && c.quarantined_at.is_none());
+    if withdrawn && super::nft_index::backfill_owed_on(conn, net).await? {
+        return Ok((
+            Source::NftIndexBackfill,
+            format!(
+                "the {} nft index is not published: a late collection's backfill is owed (it publishes when the backfill folds)",
+                net.db_name()
+            ),
+        ));
+    }
+    Ok((
+        Source::NftIndex,
+        format!(
+            "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
+            net.db_name()
+        ),
+    ))
+}
+
 /// The networks an inventory of `category` reads: emotes exist on Polygon only.
 pub fn category_networks(category: &str) -> &'static [ChainNet] {
     if category == "emote" {
@@ -311,14 +337,12 @@ pub async fn check(
 ) -> Result<(), ReadError> {
     for &net in nets {
         let cursor = chain_walk::cursor(&mut *conn, INDEXER_NFT, net).await?;
-        if !cursor.is_some_and(|c| rule.holds_on(catalogue, &c, now)) {
-            return Err(ReadError::NotReady(
-                Source::NftIndex,
-                format!(
-                    "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
-                    net.db_name()
-                ),
-            ));
+        if !cursor
+            .as_ref()
+            .is_some_and(|c| rule.holds_on(catalogue, c, now))
+        {
+            let (source, why) = unpublished(conn, net, cursor.as_ref()).await?;
+            return Err(ReadError::NotReady(source, why));
         }
         if let Naming::Items(node) = items {
             let row = sqlx::query(sqlx::AssertSqlSafe(ITEMS_STATE_SQL.as_str()))

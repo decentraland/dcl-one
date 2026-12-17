@@ -618,6 +618,7 @@ def runtime_env(config, refuse_exposed_relayer=True):
         'CONTENT_FORWARD_UPSTREAM_URL': '', 'WORLDS_FORWARD_UPSTREAM_URL': '',
         'STORAGE_ROOT_FOLDER': str(STATE / 'content'),
         'AB_CDN_CACHE_DIR': str(STATE / 'ab-cdn'), 'AB_CDN_CACHE_MAX_BYTES': '536870912',
+        'SATELLITE_MAPS_CACHE_MAX_BYTES': '268435456',
         'PROFILE_IMAGES_CACHE_DIR': str(STATE / 'profile-images'),
         'PROFILE_IMAGES_CACHE_MAX_BYTES': '134217728',
         'BVIMPOSTERS_STORE_ROOT': str(STATE / 'imposters'),
@@ -688,6 +689,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'EVENTS_FEATURE_FLAGS_URL': 'https://feature-flags.decentraland.org',
             'EXPLORER_REGISTRY_SOURCE_URL': 'https://asset-bundle-registry.decentraland.org',
             'ABGEN_UPSTREAM_AB_CDN': 'https://ab-cdn.decentraland.org',
+            # The satellite map's KTX2 tiles, served as JPEG at /satellite-maps (the web Shop's LAND map).
+            'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/SatelliteMaps',
             # Temporary: imposter tiles read through from the community CDN until the node bakes
             # its own (decentraland/dcl-one#1711).
             'BVIMPOSTERS_UPSTREAM_URL': 'https://bevy-imposters.dclregenesislabs.xyz',
@@ -1085,7 +1088,9 @@ def postgres(config):
                            '-p', str(config['port'] + 3), '-k', '',
                            '-c', 'max_connections=400', '-c', 'shared_buffers=64MB',
                            # Concurrent test binaries apply the schema at once; an apply holds thousands of locks.
-                           '-c', 'max_locks_per_transaction=256', *durability], env)
+                           '-c', 'max_locks_per_transaction=256',
+                           # The schema runner's holders report is tested against a prepared transaction.
+                           '-c', 'max_prepared_transactions=2', *durability], env)
 
 
 def ensure_collation(config, database='catalyst'):

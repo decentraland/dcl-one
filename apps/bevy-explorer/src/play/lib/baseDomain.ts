@@ -68,6 +68,7 @@ const GATEWAY_PREFIXES: Readonly<Record<string, string>> = {
   // the site itself: Reels' share page
   '': '',
   api: '/api',
+  'satellite-maps': '/satellite-maps',
   'pulse-server': '',
   'marketplace-api': '/marketplace-api',
   events: '/events',
@@ -134,6 +135,17 @@ function configuredPulseServer(): string | null {
   const host = normaliseServiceUrl(service('pulseServer'), raw)
   if (raw != null && host == null) console.warn('[play] PUBLIC_PULSE_SERVER is not host[:port], ignored:', raw)
   return host
+}
+
+// abgen's CDN behind the gateway: a deployment whose converter publishes under its own base (a
+// sub-path of the bucket) names that base; unset, it is Decentraland's, as NOT_THROUGH_GATEWAY says.
+const ABGEN_CDN = BASE_DOMAIN === ONE_GATEWAY_HOST ? configuredAbgenCdn() : null
+
+function configuredAbgenCdn(): string | null {
+  const raw = window.__DCL_PUBLIC__?.abgenCdn || null
+  const url = normaliseServiceUrl(service('abgenCdn'), raw)
+  if (raw != null && url == null) console.warn('[play] PUBLIC_ABGEN_CDN is not an http(s) base url, ignored:', raw)
+  return url
 }
 
 declare global {
@@ -216,6 +228,7 @@ export function derivedServiceUrl(name: string): string {
   const s = service(name)
   const routed = GATEWAY == null ? null : gatewayServiceUrl(GATEWAY, s)
   if (routed != null) return routed
+  if (s.name === 'abgenCdn' && ABGEN_CDN != null) return ABGEN_CDN
   if (BASE_DOMAIN === ONE_GATEWAY_HOST && !NOT_THROUGH_GATEWAY.has(s.sub)) {
     const prefix = GATEWAY_PREFIXES[s.sub]
     if (prefix == null) throw new Error(`serviceUrl: '${name}' (${s.sub}) has no gateway prefix`)
@@ -232,6 +245,9 @@ export function derivedServiceUrl(name: string): string {
   return s.value === 'authority' ? host : `${s.scheme}://${host}${s.path}`
 }
 window.__serviceUrl = serviceUrl
+
+// The classic deployments publish their detail tiles on ABGen. Gateways and explicit satellite endpoints serve JPEGs.
+export const classicSatelliteMap = GATEWAY == null && SERVICE_OVERRIDES.satelliteMaps == null && TRUSTED_BASE_DOMAINS.includes(BASE_DOMAIN)
 
 /**
  * The value this host passes for an engine launch option when the entry url does not name it, or

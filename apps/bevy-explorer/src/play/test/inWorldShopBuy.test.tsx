@@ -25,7 +25,10 @@ vi.mock('@explorer-core/lib/shell', () => ({
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import shopStyles from '@dcl/one-ui/apps/shop/InWorldShop.module.css'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
+import { ManaPill } from '@dcl/one-ui/apps/shop/ui'
+import type { ManaWei } from '@shop/model/money'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { openItemPurchase, type SceneShell } from '@dcl/one-ui/apps/shop/scenePurchase'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { fakeProfileState } from '@hud/test/harness'
 import { PopupHost, resetPopups } from '@hud/design'
@@ -222,6 +225,39 @@ describe('buying in the in-world Shop', () => {
     }
   })
 
+  it('shows an in-app buyer the MANA a credits price comes to only while the header reads MANA it holds', async () => {
+    manaWei = '5000000000000000000000'
+    // A managed wallet the shell shows MANA while it holds some (`manaWhenHeld`), its header MANA as given.
+    const answer = (held: string | null) =>
+      shell.request.mockImplementation(async (method: string, params?: { mana?: boolean }) => {
+        if (method === 'shop.capabilities') return { v: 1, buyer: BUYER, wallet: 'managed', credits: true, marketplace: false, codedErrors: true, manaWhenHeld: true }
+        if (method === 'shop.balance') return params?.mana === true ? { v: 1, ...(held != null ? { mana: held } : {}) } : { v: 1, credits: balance }
+        if (method === 'shop.status') return []
+        throw new Error(`unexpected ${method}`)
+      })
+    const panelFor = async (held: string | null) => {
+      serveCatalogue()
+      answer(held)
+      renderShop()
+      await userEvent.click(await screen.findByRole('button', { name: 'Golden Armor' }, { timeout: 5000 }))
+      return screen.findByRole('complementary', { name: 'Golden Armor' })
+    }
+    try {
+      const holds = await panelFor('40000000000000000000')
+      await waitFor(() => expect(holds.textContent).toContain('≈ 5,000 MANA'))
+      cleanup()
+      // Holding none, or none read: Credits only, as before.
+      for (const held of ['0', null]) {
+        const plain = await panelFor(held)
+        await waitFor(() => expect(plain.textContent).toMatch(/500/))
+        expect(plain.textContent).not.toContain('MANA')
+        cleanup()
+      }
+    } finally {
+      manaWei = null
+    }
+  })
+
   it('shows the item panel’s stock as the listings read it again after a purchase', async () => {
     serveCatalogue()
     answerShell()
@@ -281,6 +317,17 @@ describe('buying in the in-world Shop', () => {
     const lands = await screen.findByRole('status', { name: 'Ethereum MANA balance: 1,234.56' })
     expect(lands.querySelector('[data-network]')?.getAttribute('data-network')).toBe('ethereum')
     expect(screen.queryByRole('status', { name: /^MANA balance/ })).toBeNull()
+  })
+
+  it('draws a long MANA balance short over the lobby, with the whole of it on hover and for a reader', () => {
+    const mana = (cents: bigint): ManaWei => (cents * 10n ** 16n) as ManaWei
+    const view = render(<ManaPill mana={mana(12_345_667n)} short />)
+    const pill = screen.getByRole('status', { name: 'MANA balance: 123,456.67' })
+    expect(pill).toHaveTextContent(/^123.45K$/)
+    expect(pill).toHaveAttribute('title', '123,456.67 MANA')
+    view.rerender(<ManaPill mana={mana(12_345_667n)} />)
+    expect(pill).toHaveTextContent(/^123,456.67$/)
+    expect(pill).not.toHaveAttribute('title')
   })
 
   it('keeps the Polygon MANA beside the NAMEs and the Lands while no Ethereum MANA is read (a self-custody wallet whose Ethereum read failed)', async () => {
@@ -410,6 +457,18 @@ describe('buying in the in-world Shop', () => {
     expect(props.onNavigate).not.toHaveBeenCalledWith('backpack')
     emit({ state: 'succeeded', txHash: '0xabc', next: 'backpack' })
     expect(props.onNavigate).toHaveBeenCalledWith('backpack')
+  })
+
+  it("leaves the Go to backpack of a purchase a HUD surface opened (the passport's BUY) to that surface", async () => {
+    serveCatalogue()
+    answerShell()
+    const props = renderShop()
+    await screen.findByRole('status', { name: 'Credits balance: 700' })
+    const onBackpack = vi.fn()
+    const own: SceneShell = { request: (async () => ({ v: 1, operation: 'op-hud', buyer: BUYER, state: 'reviewing', items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }] })) as unknown as SceneShell['request'], listen: () => () => {} }
+    expect(await openItemPurchase({ contract: CONTRACT, itemId: '1' }, 'pointer', onBackpack, undefined, own)).toBe('opened')
+    emit({ operation: 'op-hud', state: 'succeeded', txHash: '0xabc', next: 'backpack' })
+    expect(props.onNavigate).not.toHaveBeenCalledWith('backpack')
   })
 
   it('asks the shell for its operations when it mounts, so a reloaded app follows them', async () => {

@@ -439,6 +439,7 @@ pub struct Cache {
     pages: TtlMap<CatalogPageKey, Page>,
     picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
     picks_revision: std::sync::atomic::AtomicI64,
+    next_pick_probe: tokio::sync::Mutex<tokio::time::Instant>,
 }
 
 const CACHE_ENTRIES: usize = 256;
@@ -455,6 +456,7 @@ impl Cache {
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks_revision: std::sync::atomic::AtomicI64::new(0),
+            next_pick_probe: tokio::sync::Mutex::new(tokio::time::Instant::now()),
         }
     }
 
@@ -489,44 +491,65 @@ impl Cache {
         super::readers::shared_response_holding(&self.pages, key, held, fetch).await
     }
 
+    // All anonymous pages share one probe window. Only the probe holds
+    // the gate. A cancelled leader leaves the check due for its successor.
+    async fn check_pick_revision(&self, probe: impl Future<Output = sqlx::Result<i64>>) {
+        let mut next = self.next_pick_probe.lock().await;
+        let now = tokio::time::Instant::now();
+        if now < *next {
+            return;
+        }
+        match tokio::time::timeout(Duration::from_millis(2500), probe).await {
+            Ok(Ok(revision)) => self
+                .picks_revision
+                .store(revision, std::sync::atomic::Ordering::Release),
+            Ok(Err(error)) => tracing::warn!(%error, "catalogue pick revision unavailable"),
+            Err(_) => tracing::warn!("catalogue pick revision timed out"),
+        }
+        *next = now + Duration::from_secs(5);
+    }
+
     async fn picks_or_fetch<F, Fut>(
         &self,
         ids: Vec<String>,
+        probe: impl Future<Output = sqlx::Result<i64>>,
         fetch: F,
     ) -> Result<Arc<Vec<PickStats>>, ApiError>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Arc<Vec<PickStats>>, ApiError>>,
     {
-        if !self.enabled {
+        if !self.enabled || ids.is_empty() {
             return fetch().await;
         }
-        if let Some((revision, hit)) = self.picks.get_fresh(&ids)
-            && revision
-                == self
-                    .picks_revision
-                    .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Ok(hit);
-        }
-        let refreshed = tokio::time::timeout(
-            Duration::from_secs(5),
-            self.picks.get_or_fetch_shared_if(
-                ids.clone(),
-                |(revision, _)| {
-                    *revision
-                        == self
-                            .picks_revision
-                            .load(std::sync::atomic::Ordering::Acquire)
-                },
-                || async {
-                    let revision = self
+        let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+            self.check_pick_revision(probe).await;
+            if let Some(hit) = self.picks.get_fresh(&ids)
+                && hit.0
+                    == self
                         .picks_revision
-                        .load(std::sync::atomic::Ordering::Acquire);
-                    fetch().await.map(|value| (revision, value))
-                },
-            ),
-        )
+                        .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Ok(hit);
+            }
+            self.picks
+                .get_or_fetch_shared_if(
+                    ids.clone(),
+                    |(revision, _)| {
+                        *revision
+                            == self
+                                .picks_revision
+                                .load(std::sync::atomic::Ordering::Acquire)
+                    },
+                    || async {
+                        let revision = self
+                            .picks_revision
+                            .load(std::sync::atomic::Ordering::Acquire);
+                        fetch().await.map(|value| (revision, value))
+                    },
+                )
+                .await
+        })
         .await
         .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")))
         .map(|(_, value)| value);
@@ -539,35 +562,6 @@ impl Cache {
                 .ok_or(error),
         }
     }
-
-    async fn reload_picks(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
-        let revision: i64 = tokio::time::timeout(
-            Duration::from_secs(5),
-            sqlx::query_scalar(
-                "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
-            )
-            .fetch_one(pool),
-        )
-        .await??;
-        self.picks_revision
-            .store(revision, std::sync::atomic::Ordering::Release);
-        Ok(())
-    }
-}
-
-pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
-    let state = state.clone();
-    jobs.spawn_periodic(
-        "catalogue-picks-reload",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
-        move |_ctx| {
-            let state = state.clone();
-            async move { state.catalog_cache.reload_picks(&state.pool).await }
-        },
-    );
 }
 
 pub struct Builder {
@@ -931,9 +925,9 @@ pub fn unified_trades_cte(now_p: &str, since_p: &str) -> String {
     unified_trades_cte_of(now_p, since_p, None)
 }
 
-/// [`unified_trades_cte`]; with `contracts_p` (a bound `text[]`), only the
-/// trades that sell from those contracts, as a semi-join that stays hashed
-/// whatever the array's length.
+/// [`unified_trades_cte`]; with `contracts_p` (a `text[]` parameter or
+/// expression), only the trades that sell from those contracts, as a
+/// semi-join that stays hashed whatever the array's length.
 pub fn unified_trades_cte_of(now_p: &str, since_p: &str, contracts_p: Option<&str>) -> String {
     unified_trades_cte_for_listing(now_p, since_p, contracts_p, None, None)
 }
@@ -1366,8 +1360,9 @@ pub(super) fn unified_trades_cte_for_offer_keys(
     )
 }
 
-/// What `unified_trades` sells from: the contracts of a bound `text[]`, and
-/// the item keys of [`ItemKeysSql`]; each, when given, a restriction.
+/// What `unified_trades` sells from: the contracts of a `text[]` parameter
+/// or expression, and the item keys of [`ItemKeysSql`]; each, when given, a
+/// restriction.
 #[derive(Clone, Copy, Default)]
 struct TradeScope<'a> {
     contracts: Option<&'a str>,
@@ -1831,6 +1826,29 @@ fn listing_contracts(f: &CatalogFilters) -> Vec<String> {
         .collect()
 }
 
+/// The contracts that bound the order aggregation, as a `text[]` expression:
+/// [`listing_contracts`] bound as given, else, for a filter that names item
+/// URNs, the contracts of the items holding those URNs in any of their
+/// spellings ([`expand_urn_network_forms`]): an uncorrelated subquery on the
+/// `urn` key, evaluated once where it appears (once per trade leg and per
+/// legacy network branch). `None` leaves the aggregation unbounded. Every
+/// row the page can return is an item of one of these contracts, and an
+/// item's aggregated orders all sell from its own contract, so the bound
+/// changes no row the page returns.
+fn bind_listing_contracts(b: &mut Builder, f: &CatalogFilters) -> Option<String> {
+    let contracts = listing_contracts(f);
+    if !contracts.is_empty() {
+        return Some(b.bind_strings(&contracts));
+    }
+    if f.urns.is_empty() {
+        return None;
+    }
+    let urns = b.bind_strings(&expand_urn_network_forms(&f.urns));
+    Some(format!(
+        "ARRAY(SELECT DISTINCT i.contract_address::text FROM shop.items i WHERE i.urn = ANY({urns}::text[]))"
+    ))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LegacyRows {
     Book,
@@ -1849,8 +1867,11 @@ fn build_legacy_orders_cte(
     page_first: bool,
     rows: LegacyRows,
 ) {
-    let contracts = listing_contracts(f);
-    let contracts = (!page_first && !contracts.is_empty()).then(|| b.bind_strings(&contracts));
+    let contracts = if page_first {
+        None
+    } else {
+        bind_listing_contracts(b, f)
+    };
     let min = f.min_price.as_ref().map(|v| b.bind_string(v.clone()));
     let max = f.max_price.as_ref().map(|v| b.bind_string(v.clone()));
     // Ranking by resale inputs probes the whole Polygon book. Read the
@@ -2057,15 +2078,9 @@ fn build_projected_orders_cte(
         ProjectedRows::All => {
             let nets: Vec<String> = books.nets.iter().map(|n| n.db_name().to_owned()).collect();
             let nets = b.bind_strings(&nets);
-            let contracts = listing_contracts(f);
-            let contracts = if contracts.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " AND q.contract = ANY({}::text[])",
-                    b.bind_strings(&contracts)
-                )
-            };
+            let contracts = bind_listing_contracts(b, f)
+                .map(|contracts| format!(" AND q.contract = ANY({contracts}::text[])"))
+                .unwrap_or_default();
             format!("{select} WHERE q.network = ANY({nets}::text[]){contracts} AND {live}")
         }
         ProjectedRows::Candidates => books
@@ -2947,8 +2962,7 @@ fn build_catalog_page_query(
     if is_v2 {
         let now_p = b.bind_time(now);
         let since_p = b.bind_opt_time(since);
-        let contracts = listing_contracts(f);
-        let contracts_p = (!contracts.is_empty()).then(|| b.bind_strings(&contracts));
+        let contracts_p = bind_listing_contracts(&mut b, f);
         b.push(&unified_trades_cte_of(
             &now_p,
             &since_p,
@@ -3383,7 +3397,11 @@ async fn catalog_scope(
                     .is_none_or(|network| network.db_name() == net.db_name())
         })
         .collect();
-    if !f.contract_addresses.is_empty() || !f.ids.is_empty() || f.item_id.is_some() {
+    if !f.contract_addresses.is_empty()
+        || !f.ids.is_empty()
+        || f.item_id.is_some()
+        || !f.urns.is_empty()
+    {
         let mut b = Builder::new();
         b.push("SELECT DISTINCT items.network");
         catalog_item_joins(&mut b, false);
@@ -3728,9 +3746,11 @@ async fn catalog_inner(
         },
         None => match state
             .catalog_cache
-            .picks_or_fetch(ids.clone(), || async {
-                picks_stats(&state.pool, &ids, None).await.map(Arc::new)
-            })
+            .picks_or_fetch(
+                ids.clone(),
+                super::lists::picks_revision(&state.pool),
+                || async { picks_stats(&state.pool, &ids, None).await.map(Arc::new) },
+            )
             .await
         {
             Ok(s) => s.as_ref().clone(),
@@ -3779,9 +3799,169 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A page that names items by URN bounds both order aggregates, the
+    /// off-chain trades and the legacy book (or its projected rows), to the
+    /// contracts of the URNs' items. A contract filter, when given too, is
+    /// the bound instead.
+    #[test]
+    fn a_page_by_urn_bounds_its_order_aggregates_to_the_urns_contracts() {
+        let build = |is_v2: bool, projected: bool, query: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let f = parse_catalog_filters(&pairs).unwrap();
+            let mut scope = CatalogScope::new(Catalogue::Mainnet, vec![ChainNet::Matic]);
+            scope.reads_book = true;
+            scope.projected = projected;
+            scope.v3_mints = scope.nets.clone();
+            scope.v3_resales = scope.nets.clone();
+            let now = chrono::Utc::now().naive_utc();
+            build_catalog_page_query(&f, is_v2, now, None, false, Some(&scope), None).0
+        };
+        let page = |query: &[(&str, &str)]| build(true, false, query);
+        let contract = "0x0000000000000000000000000000000000000001";
+        let urn = format!("urn:decentraland:matic:collections-v2:{contract}:0");
+        let of_urns =
+            "ARRAY(SELECT DISTINCT i.contract_address::text FROM shop.items i WHERE i.urn = ANY(";
+        let sql = page(&[
+            ("urn", urn.as_str()),
+            ("network", "MATIC"),
+            ("isOnSale", "true"),
+            ("first", "1"),
+        ]);
+        let book = sql.split("legacy_orders AS (").nth(1).unwrap();
+        assert!(
+            book.contains(&format!("o.contract_address = ANY({of_urns}")),
+            "{sql}"
+        );
+        // Every trade leg the same page by ID bounds, and only those.
+        let id = format!("{contract}-0");
+        let by_id = page(&[("id", id.as_str()), ("isOnSale", "true"), ("first", "1")]);
+        let legs = by_id.matches("IN (SELECT unnest($").count();
+        assert!(legs > 0, "{by_id}");
+        assert_eq!(
+            sql.matches(&format!("IN (SELECT unnest({of_urns}")).count(),
+            legs,
+            "{sql}"
+        );
+        assert_eq!(sql.matches("IN (SELECT unnest(").count(), legs, "{sql}");
+        let sql = build(false, true, &[("urn", urn.as_str()), ("isOnSale", "true")]);
+        assert!(
+            sql.contains(&format!("q.contract = ANY({of_urns}")),
+            "projected rows: {sql}"
+        );
+        let sql = page(&[
+            ("urn", urn.as_str()),
+            ("contractAddress", contract),
+            ("isOnSale", "true"),
+        ]);
+        assert!(!sql.contains(of_urns), "{sql}");
+        assert!(sql.contains("o.contract_address = ANY($"), "{sql}");
+        let sql = page(&[("network", "MATIC"), ("isOnSale", "true")]);
+        assert!(!sql.contains("o.contract_address = ANY("), "{sql}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pick_probe_is_shared_across_pages_and_idle_time_does_no_work() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let probes = std::sync::atomic::AtomicUsize::new(0);
+        let read = |key: usize| {
+            cache.picks_or_fetch(
+                vec![key.to_string()],
+                async {
+                    probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                    Ok(7)
+                },
+                || async { Ok(Arc::new(Vec::new())) },
+            )
+        };
+        let pages = futures::future::try_join_all((0..32).map(read))
+            .await
+            .unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 1);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let hits = futures::future::try_join_all((0..32).map(read))
+            .await
+            .unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(pages.iter().zip(hits).all(|(a, b)| Arc::ptr_eq(a, &b)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pick_probe_failure_keeps_the_last_generation_and_retries_next_window() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let ids = vec!["fixture".into()];
+        let old = cache
+            .picks_or_fetch(ids.clone(), async { Ok(7) }, || async {
+                Ok(Arc::new(Vec::new()))
+            })
+            .await
+            .unwrap();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let fallback = cache
+            .picks_or_fetch(ids.clone(), std::future::pending(), || async {
+                panic!("probe timeout must retain the last generation")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &fallback));
+        let hit = cache
+            .picks_or_fetch(ids.clone(), async { panic!("retry too soon") }, || async {
+                panic!("hot hit")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &hit));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let new = cache
+            .picks_or_fetch(ids, async { Ok(8) }, || async { Ok(Arc::new(Vec::new())) })
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&old, &new));
+    }
+
     #[tokio::test]
+    async fn pick_remote_commit_reaches_the_next_due_read_and_uncached_reads_immediately() {
+        let Some(db) = super::super::tests::support::OwnDb::create("pick_demand").await else {
+            return;
+        };
+        let cache = Cache::new(Duration::from_secs(300));
+        let off = Cache::new(Duration::ZERO);
+        let ids = vec!["fixture".to_owned()];
+        let fetch = || async { picks_stats(&db.pool, &ids, None).await.map(Arc::new) };
+        let cached = || {
+            cache.picks_or_fetch(
+                ids.clone(),
+                super::super::lists::picks_revision(&db.pool),
+                fetch,
+            )
+        };
+        let direct = || off.picks_or_fetch(ids.clone(), async { panic!("cache disabled") }, fetch);
+        assert_eq!(cached().await.unwrap()[0].count, 0);
+        assert_eq!(direct().await.unwrap()[0].count, 0);
+        sqlx::query(
+            "INSERT INTO shop.picks (item_id, user_address, list_id) VALUES ($1, $2, $3::uuid)",
+        )
+        .bind(&ids[0])
+        .bind("0x0000000000000000000000000000000000000001")
+        .bind(super::super::lists::DEFAULT_LIST_ID)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(direct().await.unwrap()[0].count, 1);
+        *cache.next_pick_probe.lock().await = tokio::time::Instant::now();
+        assert_eq!(cached().await.unwrap()[0].count, 1);
+        db.drop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn pick_revision_does_not_accept_an_old_inflight_fill_and_keeps_outage_fallback() {
         let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        cache.check_pick_revision(async { Ok(0) }).await;
+        tokio::time::advance(Duration::from_secs(4)).await;
         let ids = vec!["urn:fixture".to_owned()];
         let old = Arc::new(Vec::new());
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -3792,7 +3972,7 @@ mod tests {
             let old = old.clone();
             tokio::spawn(async move {
                 cache
-                    .picks_or_fetch(ids, || async {
+                    .picks_or_fetch(ids, async { Ok(0) }, || async {
                         started_tx.send(()).unwrap();
                         release_rx.await.unwrap();
                         Ok(old)
@@ -3802,13 +3982,12 @@ mod tests {
             })
         };
         started_rx.await.unwrap();
-        cache
-            .picks_revision
-            .store(1, std::sync::atomic::Ordering::Release);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        cache.check_pick_revision(async { Ok(1) }).await;
         release_tx.send(()).unwrap();
         filling.await.unwrap();
         let fallback = cache
-            .picks_or_fetch(ids.clone(), || async {
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async {
                 Err(ApiError::bad_request("database unavailable"))
             })
             .await
@@ -3816,12 +3995,12 @@ mod tests {
         assert!(Arc::ptr_eq(&old, &fallback));
         let new = Arc::new(Vec::new());
         let current = cache
-            .picks_or_fetch(ids.clone(), || async { Ok(new.clone()) })
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async { Ok(new.clone()) })
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&new, &current));
         let hit = cache
-            .picks_or_fetch(ids, || async {
+            .picks_or_fetch(ids, async { Ok(0) }, || async {
                 panic!("hot display hit must not query SQL")
             })
             .await
@@ -3834,7 +4013,7 @@ mod tests {
         let cache = Cache::new(Duration::from_secs(300));
         let ids = vec!["urn:fixture".to_owned()];
         cache
-            .picks_or_fetch(ids.clone(), || async {
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async {
                 cache.invalidate();
                 Ok(Arc::new(Vec::new()))
             })
@@ -3851,7 +4030,7 @@ mod tests {
             let cache = cache.clone();
             tokio::spawn(async move {
                 cache
-                    .picks_or_fetch(vec!["slow".into()], || async {
+                    .picks_or_fetch(vec!["slow".into()], async { Ok(0) }, || async {
                         started_tx.send(()).unwrap();
                         std::future::pending().await
                     })
@@ -3861,7 +4040,9 @@ mod tests {
         started_rx.await.unwrap();
         tokio::time::timeout(
             Duration::from_millis(100),
-            cache.picks_or_fetch(vec!["cold".into()], || async { Ok(Arc::new(Vec::new())) }),
+            cache.picks_or_fetch(vec!["cold".into()], async { Ok(0) }, || async {
+                Ok(Arc::new(Vec::new()))
+            }),
         )
         .await
         .expect("unrelated keys fill concurrently")
@@ -3869,7 +4050,9 @@ mod tests {
         slow.abort();
         let _ = slow.await;
         cache
-            .picks_or_fetch(vec!["slow".into()], || async { Ok(Arc::new(Vec::new())) })
+            .picks_or_fetch(vec!["slow".into()], async { Ok(0) }, || async {
+                Ok(Arc::new(Vec::new()))
+            })
             .await
             .expect("cancelled leader releases its key");
     }

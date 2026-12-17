@@ -58,8 +58,10 @@ pub fn make_code() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct EmailConfig {
+    pub notifications_cdn_url: String,
+    pub shop_email_assets_url: String,
     pub sendgrid_api_key: Option<String>,
     /// `SENDGRID_API_URL`; empty means no SendGrid.
     pub api_url: String,
@@ -85,6 +87,12 @@ pub struct EmailConfig {
     pub environment: String,
     /// `turnstile-verification` and `credits-blacklisted-domains`.
     pub dapps_flags: DappsFlags,
+}
+
+impl std::fmt::Debug for EmailConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailConfig").finish_non_exhaustive()
+    }
 }
 
 impl EmailConfig {
@@ -130,7 +138,7 @@ impl EmailSource {
 pub use crate::shared::notifications::SendFailure;
 
 /// Where a notification email's signed unsubscribe links point.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Unsubscribe {
     signing_key: String,
     base_url: String,
@@ -536,8 +544,8 @@ impl EmailSender {
         let Some(unsubscribe) = &self.unsubscribe else {
             return Err(SendFailure::NoSigningKey);
         };
-        let Some(rendered) =
-            templates::render(kind, address, metadata).map_err(SendFailure::Permanent)?
+        let Some(rendered) = templates::render(kind, address, metadata, &self.cfg)
+            .map_err(SendFailure::Permanent)?
         else {
             return Ok(None);
         };
@@ -798,6 +806,18 @@ pub fn refusal_fields(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn email_debug_omits_credentials() {
+        let config = EmailConfig {
+            sendgrid_api_key: Some("mail-canary".into()),
+            turnstile_secret_key: Some("challenge-canary".into()),
+            ..Default::default()
+        };
+        for output in [format!("{config:?}"), format!("{config:#?}")] {
+            assert!(!output.contains("canary"));
+        }
+    }
 
     /// A refusal names only the request fields SendGrid blames: never the
     /// message or the body, which can echo the recipient.
@@ -1173,6 +1193,60 @@ mod tests {
             Err(SendFailure::NotConfigured)
         );
         assert!(!sender().notifications_configured());
+    }
+
+    #[test]
+    fn notification_artwork_comes_from_configuration_at_render_time() {
+        let sender = EmailSender::new(
+            EmailConfig {
+                shop_email_assets_url: "https://images.example.org/email".into(),
+                notifications_cdn_url: "https://images.example.org/icons".into(),
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        )
+        .with_unsubscribe(Some("test-key"), "https://node.example.org");
+        let render = |kind, metadata: &Json| {
+            sender
+                .notification_data("test@example.org", "0xa", kind, metadata)
+                .unwrap()
+                .unwrap()
+        };
+        let grant = render(
+            "credits_on_demand_granted",
+            &json!({"denomination":"USD","creditsGranted":150,"shopEmailAssets":"https://ignored.example.org"}),
+        );
+        let html = grant["content"].as_str().unwrap();
+        assert_eq!(
+            html.matches("https://images.example.org/email/hero-credits.png")
+                .count(),
+            3
+        );
+        assert!(html.contains("https://images.example.org/email/credit-glyph.png"));
+        assert!(!html.contains("decentraland.org"));
+        let seasonal = render("credits_on_demand_granted", &json!({"creditsGranted":10}));
+        assert_eq!(
+            seasonal["bannerUrl"],
+            "https://images.example.org/email/seasonal-banner.png"
+        );
+        assert!(
+            seasonal["content"]
+                .as_str()
+                .unwrap()
+                .contains("https://images.example.org/email/seasonal-icon.png")
+        );
+        let pending = json!({"image":"https://assets-cdn.decentraland.org/streaming/streaming-notification.png"});
+        let event = render("events_started", &pending);
+        assert!(
+            event["content"]
+                .as_str()
+                .unwrap()
+                .contains("https://images.example.org/icons/streaming/streaming-notification.png")
+        );
+        assert_eq!(
+            pending["image"],
+            "https://assets-cdn.decentraland.org/streaming/streaming-notification.png"
+        );
     }
 
     #[test]

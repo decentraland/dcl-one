@@ -92,11 +92,19 @@ across workers:
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
   aren't ready; `ForwardDecalMaterial<B>` is generic over the base; a material extension's
   `alpha_mode` receives the base as input.
+- **Throwaway** (Bevy 0.17, upstream #19667). The render world prepares the two prepass
+  view bind groups once per frame. Their layouts
+  depend only on the render device. Each material still specializes its own prepass pipelines.
 - Pipeline cache: `PipelineCompilationMode::async_with_handler` with a
   `PipelineCompilationHandler` that is notified as pipelines compile.
 - **Skinning, where skins use storage buffers**: the joint matrix buffer holds one world matrix
   per joint entity, shared by every skin that names the joint and written once a frame when
-  the joint moves; slot 0 is the identity. A second buffer, `SkinUniforms::skin_joints_buffer`,
+  the joint moves. Slot 0 is the identity. The renderer marks 4 KiB blocks on slot assignment
+  and joint movement. Storage-buffer skinning reads one joint input buffer, so each changed
+  block is written once; uniform-buffer skinning keeps its existing alternating-buffer path.
+  Adjacent blocks share a write. After seven writes the remaining changes share one range,
+  bounding the number of writes per upload. Growing the buffers initializes the active buffer
+  in full. A second buffer, `SkinUniforms::skin_joints_buffer`,
   holds each skin's inverse bindposes with the joint's slot in the bottom row's first
   component; a skin's entries are uploaded when the skin is added. A joint with no transform
   when its skin is added renders at the identity until it has one. Once a frame, before any
@@ -151,6 +159,11 @@ across workers:
 
 ## glTF and images
 
+- `GltfLoaderSettings::source` selects `GltfSourceMode::None` (default), `Document` or
+  `Full`. Scenes and wearables keep the document for names and emissive strengths.
+  The first load sets the policy for that path. Only `Full` keeps the GLB binary
+  chunk and copies it when a buffer references it. Other modes move the chunk
+  into the temporary buffers.
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
@@ -184,12 +197,12 @@ across workers:
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
 - The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
-  `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
+  `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
   dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
-  bevy_transform --lib --features
+  bevy_transform -p bevy_text --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
@@ -315,6 +328,11 @@ across workers:
 
 ## UI
 
+- Each font face, physical size and smoothing combination starts with a 256 × 256
+  glyph atlas instead of 512 × 512. A sparse page saves 768 KiB of CPU image
+  data and the same amount of nominal texture storage. Additional pages start at
+  512 × 512. Each page is sized once at creation to fit at least its first glyph
+  plus padding.
 - `BorderColor { left, top, right, bottom }` with `BorderColor::all` (upstream #18682).
 - `CameraCursorPosition` on a camera gives UI picking a per-camera cursor, for render-to-texture
   UI; cursor positions are in physical coordinates.
@@ -326,6 +344,11 @@ across workers:
 
 ## Visibility and small changes
 
+- **Throwaway** (upstream [#21599](https://github.com/bevyengine/bevy/pull/21599), `8e05017d59`).
+  Drop this backport when upgrading to Bevy 0.17.3 or later.
+  Removing `NotShadowCaster` invalidates specialization only for entities that still hold
+  `MeshMaterial3d<M>`. Otherwise a despawn can reinsert a specialization tick after
+  cleanup, leaving it in the map indefinitely.
 - `ComputedCameraValues` fields, `RenderMaterialInstance` fields public; `Projection` is
   `PartialEq`.
 - Web screenshots blit through the sRGB swapchain view (upstream #22090).
@@ -339,10 +362,18 @@ across workers:
   to `Changed<Aabb>` runs for it every frame: leave marked meshes out of one that does work
   (`update_bias` in `scene_runner` does). Generate the boxes while the mesh still has its
   vertices: `Mesh::attribute` panics on a mesh kept for the render world alone.
+- **Throwaway**: a `VisibilityRange` keeps its index in the GPU table of ranges for the life of
+  the app (upstream #24381). A mesh's instance data holds that index and is written again only
+  when the mesh changes, so stock 0.16, which numbers the ranges again whenever one is added or
+  removed, leaves the other meshes fading over another mesh's distances. The landscape's trees
+  and impostors carry a range per size, and come and go as the camera walks.
 - A web window with `fit_canvas_to_parent` takes its canvas's size when it is created
   (`bevy_winit` `create_windows`): winit's first resize arrives before the window is registered
   and is dropped, and an app-side resize would be written back as a fixed CSS size, so the canvas
   would stop following the page.
+- `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
+  makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
+  that hold `ViewVisibility` again each time.
 - Fixes with no API surface: unicode asset paths, skin buffer growth, missing cascades panic,
   bad vertices for a frame on second mesh load, sparse index warning, `embedded_asset!` paths
   from a Windows build host (`file!()` backslashes on a non-Windows target such as wasm).

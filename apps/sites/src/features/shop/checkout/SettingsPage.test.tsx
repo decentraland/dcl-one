@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { marketplaceOn } from "../market/testing-flags";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
-import { createDemo, DemoShell, type DemoScenario } from "./demo";
+import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "./demo";
 import SettingsPage from "./SettingsPage";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 
 function renderSettings(s: Partial<DemoScenario> = {}) {
   const demo = createDemo({
@@ -30,11 +31,37 @@ const rowOf = (name: RegExp, chain: string) =>
 
 describe("the settings page (authorizations)", () => {
   beforeEach(() => marketplaceOn());
+  afterEach(() => vi.unstubAllGlobals());
 
   it("signed out: draws the Marketplace's Get Started sign-in page", () => {
     renderSettings({ session: "signedOut" });
     expect(screen.getByTestId("settings-signed-out")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Get Started" })).toBeTruthy();
+  });
+
+  it("never says the wallet now shown was copied when the copy was of the one before", async () => {
+    const writes: { value: string; done: () => void }[] = [];
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: (value: string) => new Promise<void>((done) => writes.push({ value, done })) } }));
+    const demo = createDemo({ session: "web3" });
+    const page = (signer: string) => (
+      <DemoShell demo={{ ...demo, host: { ...demo.host, identity: demoIdentity(signer) } }} path="/shop/settings">
+        <SettingsPage />
+      </DemoShell>
+    );
+    const { rerender } = render(page(BOOK.buyer));
+    fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+    rerender(page(BOOK.creator));
+    expect(screen.getByTitle(BOOK.creator)).toBeInTheDocument();
+    await act(async () => writes[0]!.done());
+    expect(writes[0]!.value.toLowerCase()).toBe(BOOK.buyer.toLowerCase());
+    expect(screen.getByRole("button", { name: "Copy address" })).toBeInTheDocument();
+    expect(screen.queryByText("Address copied")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+    await act(async () => writes[1]!.done());
+    expect(writes[1]!.value.toLowerCase()).toBe(BOOK.creator.toLowerCase());
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(screen.getByText("Address copied")).toBeInTheDocument();
   });
 
   it("shows the address row and upstream's authorization groups", async () => {
@@ -112,6 +139,19 @@ describe("the settings page (authorizations)", () => {
     await act(async () => fireEvent.click(within(row).getByRole("switch")));
     await waitFor(() => expect(screen.getAllByTestId("authorization").some((r) => /CreditsManager contract/.test(r.textContent ?? ""))).toBe(false));
     expect(demo.relay.posts.map(relayedApproval)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: manager, amount: 0n }]);
+  });
+
+  it("a web2 account holding Polygon MANA is offered no bidding or renting grants: those are a web3 wallet's", async () => {
+    const demo = createDemo({ session: "web2", handlers: { nfts: () => ({ data: [{ nft: { contractAddress: BOOK.collection, chainId: 137 } }] }) } });
+    render(
+      <DemoShell demo={demo} path="/shop/settings">
+        <ShopManaHeldContext.Provider value={true}>
+          <SettingsPage />
+        </ShopManaHeldContext.Provider>
+      </DemoShell>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId("authorization").length).toBeGreaterThan(0));
+    for (const g of ["For bidding", "For renting"]) expect(screen.queryByRole("group", { name: g })).toBeNull();
   });
 
   it("a managed wallet sees them read-only", async () => {

@@ -119,7 +119,9 @@ describe("the Shop overview", () => {
 
   it("empty: new drops are on the way", async () => {
     overview("empty");
-    expect(await screen.findByTestId("overview-empty")).toHaveTextContent("New drops are on the way");
+    const empty = await screen.findByTestId("overview-empty");
+    expect(empty).toHaveTextContent("New drops are on the way");
+    expect(within(empty).getByRole("link", { name: "Browse Collectibles" })).toHaveAttribute("href", "/shop/items");
     expect(screen.queryByTestId("trending-rail")).toBeNull();
   });
 
@@ -135,7 +137,7 @@ describe("the Shop overview", () => {
   it("an index outage is explained, not shown as an empty shop", async () => {
     overview("outage");
     const notice = await screen.findByTestId("index-notice");
-    expect(notice).toHaveTextContent("New Creations is unavailable right now: the items mirror has no complete pass yet");
+    expect(notice).toHaveTextContent("New Creations is temporarily unavailable.");
     expect(screen.queryByTestId("overview-empty")).toBeNull();
   });
 

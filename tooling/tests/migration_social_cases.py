@@ -255,6 +255,39 @@ class SocialMigrationCases:
         self.sql(src, f"""INSERT INTO communities VALUES ('{self.SOCIAL_COMMUNITY}', 'c', '', '{owner}',
             false, true, false, false, '2026-01-01', '2026-01-01');""")
 
+    def test_scoped_membership_refresh_reconciles_only_the_selected_community(self):
+        from tooling.tests import migration_harness as harness
+
+        src, tgt = self.social_ea_dbs()
+        selected = self.SOCIAL_COMMUNITY
+        other = '00000000-0000-4000-8000-0000000000a1'
+        owner, member = self.wallet('a'), self.wallet('b')
+        self.social_ea_community(src, owner)
+        self.sql(src, f"""
+            INSERT INTO communities VALUES ('{other}', 'other', '', '{owner}',
+                false, true, false, false, '2026-01-01', '2026-01-01');
+            INSERT INTO community_members (community_id, member_address, role, joined_at) VALUES
+                ('{selected}', '{member}', 'member', '2026-01-02'),
+                ('{other}', '{member}', 'member', '2026-01-02');
+        """)
+        self.social_ea_run('communities', 'community_members')
+        checkpoint = self.sql(tgt, """SELECT to_jsonb(c) FROM dcl_migration.checkpoint c
+            WHERE source = 'social-service-ea' AND step = 'community_members';""")
+        self.sql(src, f"DELETE FROM community_members WHERE member_address = '{member}';")
+        scope = self.tmp / 'community-scope.json'
+        scope.write_text(json.dumps([selected]))
+        code, report = self.migrate('run', 'social-service-ea', '--restart', '--step', 'community_members',
+                                    '--community-ids', str(scope), sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 0, report)
+        for relation in ('social.community_members', 'dcl_migration.social_community_member_loaded'):
+            self.assertEqual(self.sql(tgt, f"SELECT community_id FROM {relation} "
+                                           f"WHERE member_address = '{member}';").strip(), other)
+        self.assertEqual(self.sql(tgt, """SELECT to_jsonb(c) FROM dcl_migration.checkpoint c
+            WHERE source = 'social-service-ea' AND step = 'community_members';"""), checkpoint)
+        self.assertEqual(self.sql(tgt, """SELECT count(*) FROM dcl_migration.checkpoint
+            WHERE source = 'social-service-ea' AND step LIKE 'community_members@%' AND completed_at IS NOT NULL;""")
+                         .strip(), '1')
+
     def test_when_a_legacy_ranking_timestamp_blocked_an_edit_it_should_replay_after_repair(self):
         src, tgt = self.social_ea_dbs()
         owner = self.wallet('a')

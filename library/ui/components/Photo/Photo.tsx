@@ -11,6 +11,13 @@ export type PhotoProps = {
   privateLabel?: string
   className?: string
   style?: CSSProperties
+  /**
+   * `hud` is the Explorer HUD's tile, Figma's photo-entry: the photo fills its frame, and pointer hover, keyboard
+   * focus or an open menu draw a 3px Cerise outline over its edge and show the options trigger on a darker square.
+   */
+  appearance?: 'default' | 'hud'
+  /** Keep the outline that hover gives, for a photo picked in a selection. */
+  selected?: boolean
   /** Viewer activation stays with the host. */
   onOpen?: () => void
   /** Disable viewer activation until the image has loaded. */
@@ -34,6 +41,8 @@ function PhotoContent({
   privateLabel,
   className,
   style,
+  appearance = 'default',
+  selected,
   onOpen,
   waitForImage,
   menu
@@ -42,6 +51,7 @@ function PhotoContent({
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const accessibleName = privateLabel ? `${label}, ${privateLabel}` : label
   const ready = status === 'ready'
+  const hud = appearance === 'hud'
 
   useEffect(() => {
     const image = imageRef.current
@@ -51,7 +61,7 @@ function PhotoContent({
 
   const image = (
     <>
-      {status === 'loading' && <Skeleton className={styles.skeleton} />}
+      {status === 'loading' && <Skeleton tone={hud ? 'band' : 'brand'} className={styles.skeleton} />}
       {status === 'error' ? (
         <span className={styles.fallback} aria-hidden="true">
           <GeneralImage size={40} />
@@ -73,10 +83,11 @@ function PhotoContent({
 
   return (
     <div
-      className={[styles.root, ready && styles.ready, menu?.expanded && styles.menuOpen, className]
+      className={[styles.root, ready && styles.ready, menu?.expanded && styles.menuOpen, selected && styles.selected, className]
         .filter(Boolean)
         .join(' ')}
       style={style}
+      data-appearance={hud ? 'hud' : undefined}
       aria-busy={status === 'loading'}
     >
       <div className={styles.media}>

@@ -41,6 +41,7 @@ import type {
   PermissionRequestEvent,
   PhotoModeState,
   PlatformBanNotice,
+  AutoGraphicsNotice,
   PortableInfo,
   ProfileChangedEvent,
   ProximityEvent,
@@ -61,9 +62,10 @@ import type {
 export type { FriendData, FriendStatusData, FriendRequestData }
 export type BlockingStatus = BlockingStatusData
 
-// Per-player AvatarModifierArea flags and Pulse absence. For example, hideProfile disables
-// opening the player's passport. A room-only peer appears with pulseAbsent even when both hide
-// flags are false. An entry is present when at least one flag is set.
+// Per-player AvatarModifierArea flags, moderation and Pulse absence. For example, hideProfile
+// disables opening the player's passport, and moderated marks a player blocked either way or
+// banned from the scene. A room-only peer appears with pulseAbsent even when both hide flags are
+// false. An entry is present when at least one flag is set.
 export type { AvatarModifierState }
 
 export type SocialApi = {
@@ -134,7 +136,8 @@ export type KernelFetchRequest = {
   init: { headers?: Record<string, string>; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: string | Uint8Array }
   meta: string
 }
-export type KernelFetchResponse = { ok: boolean; status: number; statusText?: string; body: string }
+/** `headers` is the response's `Headers` on the native engine, or a plain object once serialized; older engines send none. */
+export type KernelFetchResponse = { ok: boolean; status: number; statusText?: string; body: string; headers?: unknown }
 
 // A scene's pending permission request (`type: 'request'`; `ty` is the serde enum name, e.g.
 // 'ChangeRealm'; `scene` is the scene HASH — resolve its title via liveSceneInfo()), or
@@ -166,7 +169,6 @@ export type BevyApiInterface = {
   getSelfPreview?: () => Promise<SelfPreviewOptions>
   /** null takes the lobby stage down. */
   setLobbyStage?: (stage: LobbyStage | null) => Promise<void>
-  quit?: () => void
   /** Whether the local user may enter a world (`name.dcl.eth`), by the realm change's own check. */
   getWorldAccess?: (world: string) => Promise<WorldAccessVerdict>
   /** Pin the home scene the engine boots into and the HUD's home actions go to. */
@@ -182,9 +184,10 @@ export type BevyApiInterface = {
   /** The settings list now, then again whenever a value or choice changes (a microphone plugged in
    *  or out). Optional: absent on runtimes whose SystemApi predates it. */
   getSettingsStream?: () => Promise<AsyncIterable<Setting[]>>
-  /** Full binding table: [Action, InputIdentifier[]] pairs, e.g. [{System:'Map'}, ['KeyM','Tab']].
+  /** Full binding table: [Action, InputIdentifier[]] pairs, e.g. [{System:'Map'}, ['KeyM','Tab']],
+   *  and the engine's default table in the same shape.
    *  Shapes pinned to crates/common/src/inputs.rs (see protocol.ts wire types). */
-  getInputBindings: () => Promise<{ bindings: Array<[ActionWire, string[]]> }>
+  getInputBindings: () => Promise<{ bindings: Array<[ActionWire, string[]]>; defaults: Array<[ActionWire, string[]]> }>
   /** Whole-table replace; persists engine-side. */
   setInputBindings: (data: { bindings: Array<[ActionWire, string[]]> }) => Promise<void>
   /** Resolves with the next physical input pressed (press-a-key capture). No cancel: a stale
@@ -264,6 +267,9 @@ export type BevyApiInterface = {
   /** The signed-in wallet's platform ban: now, then again on every change. Optional: absent on
    *  runtimes whose SystemApi predates it. */
   getPlatformBanStream?: () => Promise<AsyncIterable<PlatformBanNotice>>
+  /** What Auto Graphics lowered, when it starts lowering graphics and when it stops. Optional: absent on
+   *  runtimes whose SystemApi predates it. */
+  getAutoGraphicsStream?: () => Promise<AsyncIterable<AutoGraphicsNotice>>
   /** Checks the platform ban now; resolves with what is known once that check ends. Optional:
    *  absent on runtimes whose SystemApi predates it. */
   checkPlatformBan?: () => Promise<PlatformBanNotice>

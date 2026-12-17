@@ -523,4 +523,23 @@ describe('when the bar is named without a caller label', () => {
       'backpack'
     )
   })
+
+  describe('when it has no sections', () => {
+    it('should draw the title and controls with no empty sections group', () => {
+      render(
+        <TitleBar variant="events" title="Hangouts" controls={{ date: <button type="button">Today</button>, create: <button type="button">Create hangout</button> }} />
+      )
+      expect(screen.getByRole('heading', { name: 'Hangouts' })).toBeInTheDocument()
+      expect(screen.queryByRole('group', { name: 'Hangouts sections' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Today' })).toBeInTheDocument()
+    })
+  })
+
+  describe('when a host leaves a control empty', () => {
+    it('should draw no slot for it', () => {
+      const { container } = render(<TitleBar variant="events" title="Hangouts" controls={{ date: <button type="button">Today</button>, create: null }} />)
+      expect(container.querySelector('[data-control="create"]')).toBeNull()
+      expect(container.querySelector('[data-control="date"]')).not.toBeNull()
+    })
+  })
 })

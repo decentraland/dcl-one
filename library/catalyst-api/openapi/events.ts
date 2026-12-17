@@ -447,7 +447,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 302 to `avatar.snapshots.face256 || face` of the profile this node holds, else `https://decentraland.org/images/male.png` (also for a non-address); `Cache-Control: max-age=86400` (decentraland-gatsby Profile/routes.js). */
+        /** @description Redirects (302, `Cache-Control: max-age=86400`) to a same-origin snapshot or `/profile-images/event-avatars/{entity}/face.png`. If no picture is available, the image route returns a bundled PNG with `Cache-Control: no-store`. Missing profiles, missing avatars and invalid addresses redirect to `/profile-images/event-avatars/default.png`. */
         get: operations["get_profile_face"];
         put?: never;
         post?: never;
@@ -464,7 +464,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 302 to `avatar.snapshots.body` of the profile this node holds, else `https://decentraland.org/images/male.png` (also for a non-address); `Cache-Control: max-age=86400` (decentraland-gatsby Profile/routes.js). */
+        /** @description Redirects (302, `Cache-Control: max-age=86400`) to a same-origin snapshot or `/profile-images/event-avatars/{entity}/body.png`. If no picture is available, the image route returns a bundled PNG with `Cache-Control: no-store`. Missing profiles, missing avatars and invalid addresses redirect to `/profile-images/event-avatars/default.png`. */
         get: operations["get_profile_body"];
         put?: never;
         post?: never;
@@ -828,8 +828,8 @@ export interface components {
             attending: boolean;
             categories: string[];
             community_id?: string | null;
-            /** @description Present on every item when `with_connected_users` is set; an empty array when the room is unknown. */
-            connected_addresses?: string[];
+            /** @description Present on every item when `with_connected_users` is set: the wallets at the event, an empty array for a place known to be empty, null while the population is unavailable. */
+            connected_addresses?: string[] | null;
             coordinates: number[];
             /** Format: date-time */
             created_at?: string | null;
@@ -861,7 +861,7 @@ export interface components {
             next_start_at?: string | null;
             place_id?: string | null;
             position: number[];
-            /** @description Only on the `/v1` routes; the `/api` routes answer the old events service's record without it. */
+            /** @description Original world place identifier retained by the import for rollback. Later edits leave it unchanged. New events return null. */
             previous_place_id?: string | null;
             recurrent: boolean;
             /** Format: int64 */
@@ -1282,6 +1282,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3009,6 +3011,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3054,6 +3058,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {

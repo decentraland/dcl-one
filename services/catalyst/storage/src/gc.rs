@@ -283,12 +283,14 @@ pub const CONTENT_SOURCES: &[&str] = &[
     "shop.campaign_images.blob_cid",
 ];
 
-/// The columns that keep the item-files tree's copy alive: the upload record its only writer
-/// (the Builder's item upload and video routes) commits beside the bytes, and a draft's computed
-/// hash. Neither keeps a public copy ([`CONTENT_SOURCES`]).
+/// The columns that keep the item-files tree's copy alive: the upload record its writers
+/// (the Builder's item upload and video routes) commit beside the bytes, a draft's computed
+/// hash, and a picture the validator stored for a review. None keeps a public copy
+/// ([`CONTENT_SOURCES`]).
 pub const ITEM_FILES_SOURCES: &[&str] = &[
     "builder.items.local_content_hash",
     "builder.uploaded_contents.hash",
+    "builder.validation_pictures.hash",
 ];
 
 /// The column that keeps the restricted report-evidence tree's copy alive: an evidence row whose
@@ -670,6 +672,26 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "a CreditsManager credit digest",
     ),
     ("credits.revocations.tx_hash", "a transaction hash"),
+    (
+        "credits.shop_activity_progress.seek_hash",
+        "the expected block hash in the Shop activation ancestry walk",
+    ),
+    (
+        "credits.name_routes.call_hash",
+        "a CreditsManager custom external call digest",
+    ),
+    (
+        "credits.name_routes.data_hash",
+        "the keccak256 of a custom external call's data",
+    ),
+    (
+        "credits.name_route_executions.tx_hash",
+        "a transaction hash",
+    ),
+    (
+        "credits.name_route_executions.data_hash",
+        "the keccak256 of a custom external call's data",
+    ),
     ("land_authz.authz_event.tx_hash", "a transaction hash"),
     (
         "credits.studio_budget_entries.request_hash",
@@ -717,7 +739,7 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     (
         "social.community_mirror.thumbnail_url",
-        "a URL (the upstream CDN's thumbnail of a mirrored community)",
+        "a legacy upstream URL retained for rollback",
     ),
     (
         "social.referral_reward_images.reward_image_url",
@@ -2076,13 +2098,22 @@ mod tests {
         let keys = vec![uploaded.clone(), scened.clone()];
 
         for tree in [&storage, &**items] {
-            let scan = scan_scenes(&pool, &keys).await.unwrap();
-            let mut lock = lock_store_exclusive(&pool).await.unwrap();
-            let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &keys, &scan)
-                .await
-                .unwrap();
-            assert!(failed.failed.is_empty() && failed.unsettled.is_empty());
-            lock.commit().await.unwrap();
+            // A hold stops after `UNLINK_HOLD`: a loaded runner leaves keys to the next one.
+            let mut left = keys.clone();
+            for _ in 0..10 {
+                if left.is_empty() {
+                    break;
+                }
+                let scan = scan_scenes(&pool, &left).await.unwrap();
+                let mut lock = lock_store_exclusive(&pool).await.unwrap();
+                let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &left, &scan)
+                    .await
+                    .unwrap();
+                assert!(failed.failed.is_empty());
+                lock.commit().await.unwrap();
+                left = failed.unsettled;
+            }
+            assert!(left.is_empty(), "{left:?}");
         }
         assert!(!storage.exist(&uploaded).await.unwrap());
         assert!(items.exist(&uploaded).await.unwrap());

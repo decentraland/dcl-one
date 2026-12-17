@@ -1438,7 +1438,8 @@ async fn the_leader_drains_from_the_end_of_its_bootstrap_then_every_tick() {
                 tick: Duration::from_millis(100),
                 older_rows_after,
             },
-        );
+        )
+        .await;
         ctx.cancel.cancelled().await;
         Ok(())
     });
@@ -1746,5 +1747,95 @@ async fn the_repair_never_moves_its_cursor_or_version_back() {
         Some(newer),
         "the version this binary recorded lowered a newer binary's"
     );
+    db.drop().await;
+}
+
+/// Registration checks the live database on both a standalone start and
+/// every sync leadership term. Keep the parent alive while observing its jobs.
+async fn drain_registered(pool: &PgPool, leader: bool) -> bool {
+    use crate::jobs::Jobs;
+    use crate::sync::worker;
+
+    let jobs = Arc::new(Jobs::new());
+    if leader {
+        let (ready, registered) = tokio::sync::oneshot::channel();
+        let (inner, pool) = (jobs.clone(), pool.clone());
+        jobs.spawn("sync", move |ctx| async move {
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            worker::spawn_leader_deleter_drain(&inner, &ctx, pool, rx, LoopSettings::default())
+                .await;
+            ready.send(()).unwrap();
+            ctx.cancel.cancelled().await;
+            Ok(())
+        });
+        tokio::time::timeout(Duration::from_secs(10), registered)
+            .await
+            .unwrap()
+            .unwrap();
+    } else {
+        worker::spawn_deleter_drain(&jobs, pool.clone()).await;
+    }
+    let present = jobs.report().iter().any(|job| job.name == "deleter-drain");
+    jobs.shutdown(Duration::from_secs(5)).await;
+    present
+}
+
+#[tokio::test]
+async fn only_explicit_complete_retirement_skips_both_drains() {
+    let Some(db) = Db::new().await else {
+        return;
+    };
+    let pool = &db.pool;
+    for leader in [false, true] {
+        assert!(drain_registered(pool, leader).await);
+    }
+    sqlx::raw_sql(
+        "INSERT INTO content.system_properties VALUES ('deleter_queue_retired', '3');
+         ALTER TABLE content.deployments DISABLE TRIGGER deployments_deleter_pending_insert;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(!retired(pool).await, "one producer remains enabled");
+    sqlx::query(
+        "ALTER TABLE content.deployments DISABLE TRIGGER deployments_deleter_pending_update",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    for leader in [false, true] {
+        assert!(!drain_registered(pool, leader).await);
+    }
+    for change in [
+        "INSERT INTO content.deleter_pending (deployment) VALUES (42)",
+        "UPDATE content.system_properties SET value = '2' WHERE key = 'deleter_repair_version'",
+        "DELETE FROM content.system_properties WHERE key = 'deleter_queue_retired'",
+        "CREATE FUNCTION content.unpublish_scene_be255dae6005(text) RETURNS text LANGUAGE sql AS 'SELECT $1'",
+    ] {
+        sqlx::query(change).execute(pool).await.unwrap();
+        assert!(!retired(pool).await, "{change}");
+        // Restore the offline state for the next independent check.
+        sqlx::raw_sql(
+            "DELETE FROM content.deleter_pending;
+             UPDATE content.system_properties SET value = '3' WHERE key = 'deleter_repair_version';
+             INSERT INTO content.system_properties VALUES ('deleter_queue_retired','3') ON CONFLICT DO NOTHING;
+             DROP FUNCTION IF EXISTS content.unpublish_scene_be255dae6005(text);",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(retired(pool).await);
+    }
+    sqlx::raw_sql(
+        "ALTER TABLE content.deployments ENABLE TRIGGER deployments_deleter_pending_insert;
+         ALTER TABLE content.deployments ENABLE TRIGGER deployments_deleter_pending_update;
+         DELETE FROM content.system_properties WHERE key = 'deleter_queue_retired';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    for leader in [false, true] {
+        assert!(drain_registered(pool, leader).await);
+    }
     db.drop().await;
 }

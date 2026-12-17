@@ -23,6 +23,36 @@ class WorldsMigrationCases:
     def permission_stage(self):
         return 'CREATE TEMP TABLE stage AS ' + self.migration_sql('worlds-content-server', 'world_permission', 'extract') + ';\n'
 
+    def test_world_permission_import_keeps_the_grants_of_a_preserved_world(self):
+        import os
+        from unittest.mock import patch
+        from tooling.tests import migration_harness as harness
+
+        db = self.permission_fixture()
+        self.sql(db, """
+            INSERT INTO worlds.worlds(name) VALUES ('other.eth');
+            INSERT INTO public.world_permissions VALUES
+                (2, 'other.eth', 'deployment', '0x' || repeat('b',40), '2026-01-01', '2026-01-01');
+        """)
+        load = self.migration_sql('worlds-content-server', 'world_permission', 'load')
+        self.sql(db, self.permission_stage() + load)
+        self.sql(db, """
+            DELETE FROM public.world_permissions WHERE id = 1;
+            UPDATE public.world_permissions SET updated_at = '2026-02-01' WHERE id = 2;
+        """)
+        preserved = self.tmp / 'preserved-worlds.json'
+        preserved.write_text('["Scope.ETH"]')
+        with patch.dict(os.environ, {'WORLDS_CONTENT_SERVER_DATABASE_URL': self.url(db),
+                                     'TARGET_DATABASE_URL': self.url(db)}):
+            code, report = self.migrate('run', 'worlds-content-server', '--step', 'world_permission',
+                                        '--worlds-preserve-target-names', str(preserved),
+                                        sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(self.sql(db, """SELECT world_name, updated_at::date
+            FROM worlds.world_permissions ORDER BY world_name;""").strip(),
+                         'other.eth\t2026-02-01\nscope.eth\t2026-01-01')
+        self.assertEqual(self.sql(db, "SELECT count(*) FROM dcl_migration.world_permission_loaded;").strip(), '2')
+
     def test_world_permissions_preserve_complete_integer_range_and_empty_scope(self):
         db = self.permission_fixture()
         self.sql(db, "INSERT INTO public.world_permission_parcels VALUES (1, '2147483647,-2147483648'), (1, ' +1000000000, 0 ');")
@@ -211,7 +241,9 @@ class WorldsMigrationCases:
             FROM explore.event_profile_settings WHERE "user"='wallet';''').strip(), 't\t2026-02-01 00:00:00')
 
     def test_event_browser_subscriptions_preserve_keys_and_first_import_time(self):
+        from tooling.tests import migration_harness as harness
         db = self.catalyst_db('worlds_fix_subscriptions')
+        self.sql(db, harness.migrate.CHECKPOINT_DDL)
         self.sql(db, '''CREATE TABLE public.profile_subscriptions (endpoint text PRIMARY KEY,
             "user" text NOT NULL, p256dh text NOT NULL, auth text NOT NULL);
             INSERT INTO public.profile_subscriptions VALUES ('https://push.example/device', 'Wallet', 'public-key', 'auth-secret');''')
@@ -225,6 +257,59 @@ class WorldsMigrationCases:
         self.sql(db, "UPDATE public.profile_subscriptions SET p256dh='new-key';")
         self.sql(db, stage + load)
         self.assertEqual(self.sql(db, 'SELECT count(*), min(p256dh) FROM explore.event_profile_subscriptions;').strip(), '1\tnew-key')
+
+    def test_event_subscriptions_reconcile_only_unchanged_imports(self):
+        import os
+        from unittest.mock import patch
+        from tooling.tests import migration_harness as harness
+
+        src = self.fresh_db('event_browsers')
+        db = self.catalyst_db('event_browser_target')
+        self.sql(src, """
+            CREATE TABLE profile_subscriptions (endpoint text PRIMARY KEY, "user" text, p256dh text, auth text);
+            INSERT INTO profile_subscriptions
+              SELECT name, 'Wallet', 'key', 'secret'
+              FROM unnest(ARRAY['gone','kept','rotated','replaced','local','removed']) AS name;
+        """)
+        self.sql(db, """INSERT INTO explore.event_profile_subscriptions(endpoint,"user",p256dh,auth)
+                        VALUES ('local','wallet','key','secret');""")
+
+        def sync(*args, expected=0):
+            with patch.dict(os.environ, EVENTS_DATABASE_URL=self.url(src), TARGET_DATABASE_URL=self.url(db)):
+                code, out = self.migrate('run', 'events', '--step', 'profile_subscription',
+                                         '--batch-size', '1', '--since', 'last', *args,
+                                         sources_dir=harness.migrate.SOURCES)
+            self.assertEqual(code, expected, out)
+
+        def rows():
+            return self.sql(db, """SELECT endpoint, "user", p256dh FROM explore.event_profile_subscriptions
+                                   ORDER BY endpoint;""").strip().splitlines()
+
+        sync()
+        self.assertEqual(self.count(db, 'dcl_migration.event_subscription_loaded'), 5)
+        self.sql(db, """
+            UPDATE explore.event_profile_subscriptions SET p256dh='local-key' WHERE endpoint='rotated';
+            UPDATE explore.event_profile_subscriptions SET "user"='other' WHERE endpoint='replaced';
+            DELETE FROM explore.event_profile_subscriptions WHERE endpoint='removed';
+        """)
+        self.sql(src, """DELETE FROM profile_subscriptions WHERE endpoint IN ('gone','local','replaced');
+                         UPDATE profile_subscriptions SET p256dh='new-key';""")
+        before = rows()
+        sync('--dry-run')
+        self.assertEqual(rows(), before)
+        for _ in range(2):
+            sync()
+            self.assertEqual(rows(), ['kept\twallet\tnew-key', 'local\twallet\tkey',
+                                      'replaced\tother\tkey', 'rotated\twallet\tlocal-key'])
+        self.sql(src, 'DELETE FROM profile_subscriptions;')
+        before = rows()
+        sync(expected=1)
+        self.assertEqual(rows(), before)
+        sync('--allow-empty', 'events/profile_subscription')
+        self.assertEqual(rows(), before[1:])
+        self.assertEqual(self.count(db, 'dcl_migration.event_subscription_loaded'), 0)
+        sync()
+        self.assertEqual(rows(), before[1:])
 
     def test_world_scene_final_imported_undeploy_retains_exact_removal_admin_keys(self):
         from tooling.tests import migration_harness as harness

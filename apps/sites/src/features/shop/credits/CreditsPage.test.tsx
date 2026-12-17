@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +10,7 @@ import type { FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { BOOK } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import CreditsPage from "./CreditsPage";
+import { grantedPackArt } from "./packArt";
 import { ORDER_NOT_FOUND } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashTopUpReturn, takeTopUpReturn } from "./returns";
@@ -19,6 +21,12 @@ afterEach(() => sessionStorage.clear());
 function ItemState() {
   const { state } = useLocation();
   return <p data-testid="item-state">{JSON.stringify(state)}</p>;
+}
+
+/** The NAMEs page, showing the state it was handed: `creditsAdded` is what opens Credits added for the NAME it saved. */
+function NamesState() {
+  const { state } = useLocation();
+  return <p data-testid="names-state">{JSON.stringify(state)}</p>;
 }
 
 /** The cart, showing the state it was handed: `resumeCheckout` is what makes it pay on its own. */
@@ -39,7 +47,7 @@ function renderCredits(s: Partial<DemoScenario> & { path?: string; handlers?: Fa
   demo.services.openExternal = openExternal;
   demo.host.onSignIn = onSignIn;
   const view = render(
-    <DemoShell demo={demo} path={s.path ?? "/shop/credits"} routes={{ "/shop/cart": <CartState />, "/shop/items": <p>ITEMS PAGE</p>, "/shop/item/:contract/:item": <ItemState /> }}>
+    <DemoShell demo={demo} path={s.path ?? "/shop/credits"} routes={{ "/shop/cart": <CartState />, "/shop/names": <NamesState />, "/shop/items": <p>ITEMS PAGE</p>, "/shop/item/:contract/:item": <ItemState /> }}>
       <CreditsPage />
     </DemoShell>,
   );
@@ -63,12 +71,63 @@ describe("the credits page", () => {
     const packs = await screen.findAllByTestId("pack");
     expect(screen.queryByTestId("credits-balance")).toBeNull();
     expect(screen.queryByTestId("held-credits")).toBeNull();
-    expect(packs.map((p) => p.getAttribute("aria-label"))).toEqual([
-      "40 Credits for $5.99",
-      expect.stringMatching(/^100 Credits for \$11\.99/),
-      expect.stringMatching(/^260 Credits for \$29\.99/),
-      expect.stringMatching(/^540 Credits for \$59\.99/),
+    expect(packs.map((p) => within(p).getByRole("button").getAttribute("aria-label"))).toEqual([
+      "Buy 40 Credits, $5.99",
+      expect.stringMatching(/^Buy 100 Credits, .* more than .* at the entry rate, \$11\.99$/),
+      expect.stringMatching(/^Buy 260 Credits, .*\$29\.99$/),
+      expect.stringMatching(/^Buy 540 Credits, .*\$59\.99$/),
     ]);
+  });
+
+  it("goes from pack to pack with the keyboard without buying any, and buys one with its button", async () => {
+    const { openExternal, demo } = renderCredits();
+    const group = await screen.findByRole("group", { name: "Credits packs" });
+    const radios = within(group).getAllByRole("radio");
+    const user = userEvent.setup();
+    act(() => radios[0]!.focus());
+    for (const [key, at] of [["ArrowRight", 1], ["ArrowRight", 2], ["ArrowRight", 3], ["ArrowLeft", 2]] as const) {
+      await user.keyboard(`{${key}}`);
+      expect(radios[at]).toHaveFocus();
+      expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual(radios.map((_, i) => i === at));
+    }
+    await user.keyboard(" ");
+    expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
+    expect(openExternal).not.toHaveBeenCalled();
+
+    await user.tab();
+    expect(within(group).getByRole("button", { name: /^Buy 260 Credits/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(openExternal).toHaveBeenCalledOnce());
+    expect(demo.shop.log.filter((r) => r.name === "createPackOrder").map((r) => (r.body as { packId: string }).packId)).toEqual(["pack_25"]);
+  });
+
+  it("orders once for a press on the card's face", async () => {
+    const { openExternal, demo } = renderCredits();
+    const pack = (await screen.findAllByTestId("pack"))[0]!;
+    await act(async () => fireEvent.click(within(pack).getByText("40")));
+    await waitFor(() => expect(openExternal).toHaveBeenCalledOnce());
+    expect(demo.shop.log.filter((r) => r.name === "createPackOrder")).toHaveLength(1);
+  });
+
+  it("shows the bundled picture when the node's fails to load", async () => {
+    renderCredits({ handlers: { packs: () => ({ packs: [{ id: "pack_5", usd: 5.99, credits: 40, order: 1, imageUrl: "https://node.test/gone.png" }] }) } });
+    const picture = (await screen.findByTestId("pack")).querySelector("img")!;
+    expect(picture.getAttribute("src")).toBe("https://node.test/gone.png");
+    fireEvent.error(picture);
+    expect(picture.getAttribute("src")).not.toBe("https://node.test/gone.png");
+    expect(picture.getAttribute("src")).toBeTruthy();
+  });
+
+  it("lists the questions, closed", async () => {
+    renderCredits();
+    const faq = await screen.findByRole("region", { name: "Learn More About Credits" });
+    const items = within(faq).getAllByTestId("faq-item");
+    expect(items).toHaveLength(6);
+    for (const item of items) {
+      expect(item.tagName).toBe("DETAILS");
+      expect(item).not.toHaveAttribute("open");
+    }
+    expect(within(items[4]!).getByText("Do Credits expire?").tagName).toBe("SUMMARY");
   });
 
   it("marks the pack the catalogue recommends with the featured tag", async () => {
@@ -95,6 +154,32 @@ describe("the credits page", () => {
     expect(onSignIn).toHaveBeenCalled();
   });
 
+  it("the node's card switch off: a note says so in place of the packs, and nothing is ordered", async () => {
+    const { demo } = renderCredits({ cardPurchases: "paused" });
+    const note = await screen.findByTestId("credits-card-closed");
+    expect(note).toHaveAttribute("data-card", "paused");
+    expect(note).toHaveTextContent(/paused for now/);
+    expect(screen.queryAllByTestId("pack")).toHaveLength(0);
+    expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
+  });
+
+  it("the switch on, or a node without one: the packs, held as skeletons until the read lands", async () => {
+    for (const card of ["open", undefined] as const) {
+      const { unmount } = renderCredits(card ? { cardPurchases: card } : {});
+      expect(screen.queryAllByTestId("pack")).toHaveLength(0);
+      expect((await screen.findAllByTestId("pack")).length).toBeGreaterThan(0);
+      expect(screen.queryByTestId("credits-card-closed")).toBeNull();
+      unmount();
+    }
+  });
+
+  it("a pack order the switch refuses (closed since the page read it) names the switch, not a failure", async () => {
+    const refused = { status: 403, body: { ok: false, message: "card purchases are paused", code: "CARD_PURCHASES_PAUSED" } };
+    renderCredits({ handlers: { createPackOrder: () => refused } });
+    await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[1]!));
+    expect(await screen.findByText(/paused for now/)).toBeInTheDocument();
+  });
+
   it("choosing a pack sends the buyer to the hosted checkout", async () => {
     const { openExternal, demo } = renderCredits();
     const pack = (await screen.findAllByTestId("pack"))[1]!;
@@ -108,6 +193,12 @@ describe("the credits page", () => {
     const success = (await screen.findByTestId("credits-success")).textContent;
     expect(success).toContain("Your purchase was successful!");
     expect(success).toContain("100 Credits Added to your account");
+    // One announcement, with the amount and without the buttons.
+    const said = within(screen.getByTestId("credits-success")).getAllByRole("status");
+    expect(said.map((n) => n.textContent)).toEqual(["Your purchase was successful! 100 Credits added to your account. You can find your Credits in your balance."]);
+    expect(within(said[0]!).queryByRole("button")).toBeNull();
+    // The thumbnail is the pack that was bought, as its own card draws it.
+    expect(screen.getByTestId("credits-card-art").querySelector("img")).toHaveAttribute("src", grantedPackArt(100));
   });
 
   it("Stripe return, credited, for a cart that ran short: back to the cart to resume it", async () => {
@@ -139,6 +230,24 @@ describe("the credits page", () => {
     expect(screen.getByTestId("cart-state")).toHaveTextContent('"topUpOrder":"o-1"');
   });
 
+  it("Stripe return, credited, for a NAME's top-up: back to the NAMEs page, with the Credits the order added", async () => {
+    stashTopUpReturn("/shop/names");
+    bindTopUpReturn("order-1");
+    renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "credited", creditsGranted: 100 }) } });
+    const state = JSON.parse((await screen.findByTestId("names-state")).textContent ?? "null");
+    // The account the Credits were added to: the NAMEs page shows Credits added only while it is signed in.
+    expect(state).toMatchObject({ topUpOrder: "order-1", creditsAdded: 100, creditsFor: BOOK.buyer.toLowerCase() });
+  });
+
+  it("Stripe return, credited, for another order: a NAME's way back is not taken, and the grant is shown here", async () => {
+    stashTopUpReturn("/shop/names");
+    bindTopUpReturn("order-1");
+    renderCredits({ path: "/shop/credits?order=order-2", handlers: { packOrder: () => ({ status: "credited", creditsGranted: 100 }) } });
+    expect(await screen.findByTestId("credits-success")).toBeTruthy();
+    expect(screen.queryByTestId("names-state")).toBeNull();
+    expect(takeTopUpReturn(Date.now(), "order-1")).toBeNull();
+  });
+
   it("Stripe return, credited, for Buy now's top-up: back to the item, with the order it credited", async () => {
     const attempt = stashBuyNowTopUp({ path: "/shop/item/0xc0/7", account: BOOK.buyer, lineId: "line-7", credits: 12 });
     bindBuyNowTopUp(attempt, "order-1");
@@ -167,6 +276,9 @@ describe("the credits page", () => {
   it("paid but not landed yet: 'on the way', never an error", async () => {
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "pending" }) } });
     expect((await screen.findByTestId("credits-pending")).textContent).toContain("Your Credits are on the way");
+    // The message is announced; its buttons are beside it, not part of it.
+    expect(within(screen.getByTestId("credits-pending")).queryAllByRole("button")).toEqual([]);
+    expect(screen.getByRole("button", { name: "Got it" })).toBeInTheDocument();
   });
 
   it("uses neutral wording when the order is still unconfirmed at the polling deadline", async () => {
@@ -202,6 +314,8 @@ describe("the credits page", () => {
   it("a failed grant says so; an unpaid order goes back to the packs with the canceled note", async () => {
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "failed", error: "declined" }) } });
     expect((await screen.findByTestId("credits-error")).textContent).toContain("We couldn't add your Credits");
+    expect(within(screen.getByTestId("credits-error")).queryAllByRole("button")).toEqual([]);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
   it("Stripe return on a full page load: waits for the session, then checks a signed-in buyer's order", async () => {

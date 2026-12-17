@@ -36,6 +36,108 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 }
 
 #[test]
+fn event_links_use_the_public_gateway_on_island_and_journey() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let public = ("PUBLIC_URL", "https://sites.example.org/gateway/");
+    for posture in ["island", "journey"] {
+        let config = parsed(&[db, (ENV, posture), public]);
+        assert_eq!(
+            config.events_site_url(),
+            "https://sites.example.org/gateway"
+        );
+        assert_eq!(
+            config.jump_in_site_url(),
+            "https://sites.example.org/gateway/jump"
+        );
+        let config = parsed_with_flags(
+            &[db, (ENV, posture), public],
+            &["--public-url=https://flag.example.org/"],
+        );
+        assert_eq!(config.jump_in_site_url(), "https://flag.example.org/jump");
+        for invalid in ["", "missing-origin", "https://sites.example.org/?q=1"] {
+            let config = parsed(&[db, (ENV, posture), ("PUBLIC_URL", invalid)]);
+            assert_eq!(config.events_site_url(), "https://decentraland.org");
+            assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+        }
+        let config = parsed(&[db, (ENV, posture)]);
+        assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+    }
+    for pairs in [vec![db, public], vec![db, (ENV, "mirror"), public]] {
+        let config = parsed(&pairs);
+        assert_eq!(config.events_site_url(), "https://decentraland.org");
+        assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+    }
+    assert!(
+        show(Posture::Island).contains("JUMP_IN_SITE_URL unset: this node's own <PUBLIC_URL>/jump")
+    );
+}
+
+#[test]
+fn explicit_event_link_bases_win_under_every_posture() {
+    for posture in Posture::ALL {
+        let config = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+            ("PUBLIC_URL", "https://node.example.org"),
+            ("EVENTS_SITE_URL", "https://site.example.org"),
+            ("JUMP_IN_SITE_URL", "/custom-jump"),
+        ]);
+        assert_eq!(config.events_site_url(), "https://site.example.org");
+        assert_eq!(config.jump_in_site_url(), "/custom-jump");
+        let config = parsed_with_flags(
+            &[
+                ("DATABASE_URL", "postgres:///catalyst"),
+                (ENV, posture.name()),
+            ],
+            &[
+                "--events-site-url=",
+                "--jump-in-site-url=https://jump.example.org",
+            ],
+        );
+        assert_eq!(config.events_site_url(), "");
+        assert_eq!(config.jump_in_site_url(), "https://jump.example.org");
+    }
+}
+
+#[test]
+fn translation_requires_explicit_settings_under_every_posture() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    for pairs in [
+        vec![db],
+        vec![db, (ENV, "mirror")],
+        vec![db, (ENV, "island")],
+        vec![db, (ENV, "journey")],
+    ] {
+        let config = parsed(&pairs).social;
+        assert!(config.translate_backend.is_empty(), "{pairs:?}");
+        assert!(config.translate_backend_url.is_empty(), "{pairs:?}");
+    }
+}
+
+#[test]
+fn translation_explicit_settings_override_posture_defaults() {
+    for posture in Posture::ALL {
+        for (backend, url) in [
+            ("http", "https://translate.example.org"),
+            ("", "https://translate.example.org"),
+            ("disabled", "https://translate.example.org"),
+            ("disabled", ""),
+            ("", ""),
+        ] {
+            let config = parsed(&[
+                ("DATABASE_URL", "postgres:///catalyst"),
+                (ENV, posture.name()),
+                ("TRANSLATE_BACKEND", backend),
+                ("TRANSLATE_BACKEND_URL", url),
+            ])
+            .social;
+            assert_eq!(config.translate_backend, backend);
+            assert_eq!(config.translate_backend_url, url);
+        }
+    }
+}
+
+#[test]
 fn worlds_mirror_filters_are_opt_in() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     let defaults = parsed(&[db, (ENV, "mirror")]).worlds_content;
@@ -56,6 +158,29 @@ fn worlds_mirror_filters_are_opt_in() {
         "a.dcl.eth,b.dcl.eth"
     );
     assert!(configured.worlds_content_mirror_public_only);
+}
+
+#[test]
+fn a_mirror_can_remove_only_its_worlds_content_source() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let defaults = parsed(&[db, (ENV, "mirror")]);
+    let default_source = &defaults.worlds_content.worlds_content_mirror_source;
+    assert!(!default_source.is_empty());
+
+    let pairs = [
+        db,
+        (ENV, "mirror"),
+        ("WORLDS_CONTENT_MIRROR_ENABLED", "false"),
+        ("WORLDS_CONTENT_MIRROR_SOURCE", ""),
+        ("WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS", "false"),
+    ];
+    let config = parsed(&pairs);
+    let worlds = &config.worlds_content;
+    assert!(worlds.worlds_content_mirror_source.is_empty());
+    assert!(!worlds.worlds_content_mirror_enabled);
+    assert!(!worlds.worlds_read_through_trust_upstream_grants);
+    assert!(config.content.read_through_enabled);
+    assert_eq!(config.content.sync_source, defaults.content.sync_source);
 }
 
 /// The posture expands from the environment before the arguments are
@@ -495,35 +620,96 @@ fn a_mirror_reads_the_subgraphs_lamb2_defaults_to() {
     }
 }
 
-/// lamb2's defaults for a mirror's profile snapshots and /about parcel
-/// view; island and journey leave both to the node's own routes.
 #[test]
-fn a_mirror_names_lamb2_snapshot_and_parcel_view_hosts() {
-    let mirror = expanded(Posture::Mirror, &[]);
-    assert_eq!(
-        mirror["PROFILE_CDN_BASE_URL"],
-        "https://profile-images.decentraland.org"
-    );
-    assert_eq!(
-        mirror["MAP_PARCEL_VIEW_URL"],
-        "https://api.decentraland.org/v1/minimap.png"
-    );
-    for posture in [Posture::Island, Posture::Journey] {
-        let got = expanded(posture, &[]);
-        assert!(!got.contains_key("PROFILE_CDN_BASE_URL"), "{posture:?}");
-        assert!(!got.contains_key("MAP_PARCEL_VIEW_URL"), "{posture:?}");
+fn badge_catalog_keeps_a_working_base_before_art_is_mounted() {
+    for posture in Posture::ALL {
+        let c = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+            ("PUBLIC_URL", "https://node.example/"),
+        ]);
+        assert_eq!(
+            c.badges_asset_base_url(),
+            "https://assets-cdn.decentraland.org"
+        );
     }
-    let c = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "mirror")]);
+}
+
+#[test]
+fn every_posture_links_images_on_the_node() {
+    for posture in Posture::ALL {
+        let c = parsed(&[
+            ("BADGES_ASSETS_DIR", "/shared/badge-art"),
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+            ("PUBLIC_URL", "https://node.example/"),
+        ]);
+        assert!(
+            c.market_upstreams.profile_cdn_base_url.is_none(),
+            "{posture:?}"
+        );
+        assert_eq!(
+            c.community_thumbnail_base_url(),
+            "https://node.example/social-api"
+        );
+        assert_eq!(
+            c.badges_asset_base_url(),
+            "https://node.example/badges/assets"
+        );
+        let urls = c.map_urls();
+        assert_eq!(urls.parcel_view, "https://node.example/api/v1/minimap.png");
+        assert_eq!(
+            urls.estate_view,
+            "https://node.example/api/v1/estatemap.png"
+        );
+        assert_eq!(urls.land_image_base, "https://node.example/api");
+        if posture == Posture::Mirror {
+            assert_eq!(
+                c.social.profile_images_origin_url,
+                "https://profile-images.decentraland.org"
+            );
+            assert_eq!(
+                urls.satellite_base.as_deref(),
+                Some("https://genesis.city/map/latest")
+            );
+        }
+    }
+}
+
+#[test]
+fn blank_community_cdn_keeps_the_public_node_prefix() {
+    let c = parsed(&[
+        ("DATABASE_URL", "postgres:///catalyst"),
+        (ENV, "mirror"),
+        ("PUBLIC_URL", "https://node.example/prefix/"),
+        ("COMMUNITIES_CDN_URL", " "),
+    ]);
+    assert_eq!(
+        c.community_thumbnail_base_url(),
+        "https://node.example/prefix/social-api"
+    );
+}
+
+#[test]
+fn a_mirror_respects_explicit_image_hosts() {
+    let c = parsed(&[
+        ("DATABASE_URL", "postgres:///catalyst"),
+        (ENV, "mirror"),
+        ("PROFILE_CDN_BASE_URL", "https://faces.example"),
+        ("COMMUNITIES_CDN_URL", "https://images.example/assets-cdn/"),
+        ("MAP_PARCEL_VIEW_URL", "https://maps.example/parcel.png"),
+        ("LAND_IMAGE_BASE_URL", "https://maps.example/land/"),
+    ]);
     assert_eq!(
         c.market_upstreams.profile_cdn_base_url.as_deref(),
-        Some("https://profile-images.decentraland.org")
+        Some("https://faces.example")
     );
     assert_eq!(
-        c.map_urls().parcel_view,
-        "https://api.decentraland.org/v1/minimap.png"
+        c.community_thumbnail_base_url(),
+        "https://images.example/assets-cdn"
     );
-    let island = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "island")]);
-    assert!(island.market_upstreams.profile_cdn_base_url.is_none());
+    assert_eq!(c.map_urls().parcel_view, "https://maps.example/parcel.png");
+    assert_eq!(c.map_urls().land_image_base, "https://maps.example/land");
 }
 
 /// A mirror may not blank the readers that filter its profiles; an island
@@ -889,6 +1075,82 @@ fn a_mirror_refuses_a_blank_nft_worker() {
     check_of(&[db, (ENV, "journey")]).unwrap();
 }
 
+#[test]
+fn a_single_primary_without_a_posture_keeps_its_configured_providers() {
+    for source in [
+        ("MARKETPLACE_NFT_INDEX_ENABLED", "true"),
+        ("MARKETPLACE_SUBGRAPH_URL", "https://example.org/market"),
+    ] {
+        let config = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            source,
+            ("CREDITS_USAGE_INDEX_ENABLED", "true"),
+            ("OPS_WRITES_ENABLED", "false"),
+        ]);
+        assert!(config.node.node_posture.is_none());
+        assert!(config.node.job_leases_enabled && config.node.fleet_jobs_enabled);
+        assert!(config.node.fleet_jobs_require.is_empty());
+        let names = walks_catalogue(&config)
+            || Config::non_empty(&config.market_upstreams.marketplace_subgraph_url).is_some();
+        assert!(names && !config.worlds.allow_ens_domains);
+        assert!(config.shop.credits_usage_index_enabled && !config.ops.ops_writes_enabled);
+        config
+            .node
+            .check_world_owner_sources(names, config.worlds.allow_ens_domains)
+            .unwrap();
+        config
+            .node
+            .check_usage_mode(
+                config.shop.credits_usage_index_enabled,
+                config.ops.ops_writes_enabled,
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn mirror_fleet_defaults_follow_writes_only_on_a_single_primary() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let mirror = (ENV, "mirror");
+    for writes in [false, true] {
+        let mut settings = vec![db, mirror];
+        if writes {
+            settings.push(("OPS_WRITES_ENABLED", "true"));
+        }
+        let config = parsed(&settings);
+        assert!(config.node.job_leases_enabled && config.node.fleet_jobs_enabled);
+        assert!(walks_catalogue(&config) && !config.worlds.allow_ens_domains);
+        assert!(config.shop.credits_usage_index_enabled);
+        assert_eq!(config.ops.ops_writes_enabled, writes);
+        config.node.check_world_owner_sources(true, false).unwrap();
+        config.node.check_usage_mode(true, writes).unwrap();
+        settings.push(("FLEET_JOBS_REQUIRE", "notification-mail"));
+        let required = parsed(&settings);
+        required
+            .node
+            .check_world_owner_sources(true, false)
+            .unwrap();
+        required.node.check_usage_mode(true, writes).unwrap();
+    }
+    for config in [
+        parsed(&[db, mirror, ("FLEET_API_PROCESSES", "2")]),
+        parsed(&[
+            db,
+            mirror,
+            ("FLEET_JOBS_ENABLED", "false"),
+            ("FLEET_JOBS_STANDBY", "true"),
+        ]),
+        parsed(&[
+            db,
+            mirror,
+            ("FLEET_JOBS_REQUIRE", "world-ens,credits-usage-fold"),
+        ]),
+    ] {
+        assert!(config.node.check_world_owner_sources(true, false).is_err());
+        assert!(config.node.check_usage_mode(true, false).is_err());
+    }
+}
+
 /// A mirror walks the chain every 30 s and keeps tracking open MANA
 /// executions every 5 s; island and journey keep the binary's pace.
 #[test]
@@ -1151,6 +1413,7 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "TRADES_SYNC_UPSTREAM_URL",
         "RPC_UPSTREAM_MAINNET",
         "ABGEN_UPSTREAM_AB_CDN",
+        "SATELLITE_MAPS_UPSTREAM_URL",
         "BVIMPOSTERS_UPSTREAM_URL",
         "EXPLORER_REGISTRY_SOURCE_URL",
         "OPENSEA_FALLBACK_URL",
@@ -1162,7 +1425,6 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "OPENSEA_CRYPTOKITTIES_API",
         "LEASE_AUTHORIZATIONS_URL",
         "WORLDS_CONTENT_MIRROR_SOURCE",
-        "COMMUNITIES_MIRROR_THUMBNAIL_URL",
         "MAP_SATELLITE_BASE_URL",
     ] {
         assert_eq!(got[key], "", "{key}");
@@ -1345,11 +1607,7 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
         c.map_urls().satellite_base.as_deref(),
         Some("https://genesis.city/map/latest")
     );
-    assert_eq!(
-        c.map_urls().land_image_base,
-        "https://api.decentraland.org",
-        "the base of the marketplace subgraph's LAND images"
-    );
+    assert_eq!(c.map_urls().land_image_base, "http://127.0.0.1:5210/api");
 
     // The site's own endpoints feed the trade list; a satellite mirror
     // still advertises genesis.city (its pyramid is another scheme).
@@ -1899,6 +2157,7 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             ("SENDGRID_API_KEY", "SendGrid"),
             ("MAGIC_SECRET_KEY", "Magic"),
             ("SLACK_BOT_TOKEN", "Slack"),
+            ("SHOP_SLACK_BOT_TOKEN", "Slack"),
             ("TURNSTILE_SECRET_KEY", "Turnstile"),
             ("STRIPE_SECRET_KEY", "Stripe"),
             ("CREDITS_CAPTCHA_SECRET", "hCaptcha"),

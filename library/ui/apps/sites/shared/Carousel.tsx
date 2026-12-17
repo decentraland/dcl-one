@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { CarrouselControls } from '../../../components/PagedRail/PagedRail'
+import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './Carousel.module.css'
 
@@ -28,6 +29,7 @@ type CarouselProps<T> = {
   labels: CarouselLabels
   className?: string
   slideClassName?: string
+  pagination?: 'pill' | 'dots'
   /** Source's weekly carousel uses 4000ms; video clips stay manual. */
   autoplayDelay?: number
 }
@@ -44,10 +46,13 @@ function Carousel<T>({
   labels,
   className,
   slideClassName,
+  pagination = 'pill',
   autoplayDelay = 0
 }: CarouselProps<T>) {
   const total = items.length
-  const [position, setPosition] = useState(total)
+  const multiple = total > 1
+  const [trackPosition, setPosition] = useState(total)
+  const position = multiple ? trackPosition : 0
   const [animated, setAnimated] = useState(false)
   const [dragOffset, setDragOffset] = useState(0)
   const [reduced, setReduced] = useState(true)
@@ -93,11 +98,18 @@ function Carousel<T>({
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+  const cancelDrag = useCallback(() => {
+    drag.current = null
+    dragged.current = false
+    setDragging(false)
+    setDragOffset(0)
+  }, [])
   useEffect(() => () => clearTimeout(clickReset.current), [])
   useEffect(() => {
     setAnimated(false)
     setPosition(total)
-  }, [total])
+    cancelDrag()
+  }, [total, cancelDrag])
 
   const move = useCallback(
     (offset: number, manual = true) => {
@@ -163,21 +175,14 @@ function Carousel<T>({
     ;(control ?? slide).focus()
   }, [current, position])
 
-  const cancelDrag = () => {
-    drag.current = null
-    dragged.current = false
-    setDragging(false)
-    setDragOffset(0)
-  }
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (
-      event.button !== 0 ||
-      (event.target instanceof Element &&
-        event.target.closest(
-          'button, input, select, textarea, [role="button"], [contenteditable="true"]'
-        ))
-    )
-      return
+    if (!multiple || event.button !== 0) return
+    const control =
+      event.target instanceof Element &&
+      event.target.closest(
+        'button, input, select, textarea, [role="button"], [contenteditable="true"]'
+      )
+    if (control && !control.hasAttribute('data-carousel-swipe')) return
     drag.current = { x: event.clientX, y: event.clientY }
     dragged.current = false
     if (animated) settle()
@@ -224,7 +229,7 @@ function Carousel<T>({
     event.stopPropagation()
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    if (!multiple || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
     rememberFocus()
     move(event.key === 'ArrowLeft' ? -1 : 1)
     event.preventDefault()
@@ -232,6 +237,7 @@ function Carousel<T>({
   // A pressed hover arrow takes no focus, which would rest inside aria-hidden on an arrow that fades away.
   const keepFocusOff = (event: MouseEvent<HTMLButtonElement>) => event.preventDefault()
   if (!total) return null
+  const slides = multiple ? [...items, ...items, ...items] : items
   return (
     <div
       ref={root}
@@ -239,12 +245,14 @@ function Carousel<T>({
       role="group"
       aria-roledescription="carousel"
       aria-labelledby={labelledBy}
-      data-dragging={dragging}
+      data-dragging={multiple ? dragging : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={cancelDrag}
-      onLostPointerCapture={() => {
+      onLostPointerCapture={(event) => {
+        // Losing capture while the primary mouse button is down can precede another move or up.
+        if (event.pointerType === 'mouse' && (event.buttons & 1) !== 0) return
         if (drag.current) cancelDrag()
       }}
       onDragStart={(event) => event.preventDefault()}
@@ -277,7 +285,7 @@ function Carousel<T>({
             if (event.target === event.currentTarget) settle()
           }}
         >
-          {[...items, ...items, ...items].map((item, index) => {
+          {slides.map((item, index) => {
             const active = index === position
             return (
               <div
@@ -306,10 +314,9 @@ function Carousel<T>({
           })}
         </div>
       </div>
-      {total > 1 ? (
+      {multiple ? (
         <>
-          {/* Source's hover arrows, from 991px up, for the pointer alone: the pill below holds the same actions for
-              the keyboard and assistive technology. */}
+          {/* The desktop hover arrows are pointer shortcuts. The controls below provide keyboard navigation. */}
           <div className={`${styles.arrow} ${styles.arrowStart}`} aria-hidden="true">
             <Button
               size="lg"
@@ -334,19 +341,27 @@ function Carousel<T>({
               <GeneralRightArrow size={24} aria-hidden="true" />
             </Button>
           </div>
-          {/* Figma's pagination-carrousel pill pages the slides at every width. Its arrows stay on: the carousel
-              wraps around. */}
           <div className={styles.dots}>
-            <CarrouselControls
-              count={total}
-              current={current}
-              onSelect={go}
-              pageLabel={labels.goTo}
-              previousLabel={labels.previous}
-              nextLabel={labels.next}
-              onPrevious={() => move(-1)}
-              onNext={() => move(1)}
-            />
+            {pagination === 'dots' ? (
+              <PaginationDots
+                count={total}
+                current={current}
+                onSelect={go}
+                pageLabel={labels.goTo}
+                spacing="minimum-target"
+              />
+            ) : (
+              <CarrouselControls
+                count={total}
+                current={current}
+                onSelect={go}
+                pageLabel={labels.goTo}
+                previousLabel={labels.previous}
+                nextLabel={labels.next}
+                onPrevious={() => move(-1)}
+                onNext={() => move(1)}
+              />
+            )}
           </div>
         </>
       ) : null}

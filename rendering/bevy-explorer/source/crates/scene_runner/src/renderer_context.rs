@@ -1,9 +1,9 @@
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc};
 
 use bevy::{platform::collections::HashSet, prelude::*};
 
 use common::{
-    structs::{PortableExperiencesToggle, SpawnPoint},
+    structs::{names_local_file_paths, PortableExperiencesToggle, SpawnPoint},
     util::{dcl_assert, RingBuffer},
 };
 use console::log_ring;
@@ -20,7 +20,7 @@ use crate::{
     primary_entities::PrimaryEntities,
     update_world::{
         mesh_collider::DisableCollisions,
-        transform_and_parent::{ParentPositionSync, SceneProxyStage},
+        transform_and_parent::{ForeignPlayerProxy, ParentPositionSync, SceneProxyStage},
     },
     ContainerEntity, SceneEntity, SceneThreadHandle, TargetParent,
 };
@@ -33,8 +33,9 @@ use crate::{
 // Bevy entities are only created on a PUT of a component we care about in the renderer,
 // or if they are required for hierarchy parenting
 // TODO - consider Vec<Option<page>>
-// one slot per u16 id, so indexing with an id is always in bounds
-type LiveEntityTable = Box<[(u16, Option<Entity>); SceneEntityId::LIVE_TABLE_LEN]>;
+// one slot per u16 id, so indexing with an id is always in bounds. The bevy entity is kept as its
+// bits, never zero, so the table is allocated zeroed and only the pages a scene uses are mapped
+type LiveEntityTable = Box<[(u16, Option<NonZeroU64>); SceneEntityId::LIVE_TABLE_LEN]>;
 
 // scene worker lifecycle. `Broken` consumes the thread handle, so marking a scene broken
 // structurally drops the renderer channel, which signals the scene host to terminate the
@@ -194,6 +195,14 @@ impl RendererSceneContext {
         matches!(self.state, SceneState::Broken)
     }
 
+    /// Whether the player is asked (`SendLocalFilePaths`) before what the scene plays on them goes
+    /// out to other players: it is a portable served by a local dev server. Any other scene of such
+    /// a server is the realm's own, and the players in that realm have it from the same server,
+    /// paths and all.
+    pub fn asks_to_send_local_file_paths(&self) -> bool {
+        self.is_portable && names_local_file_paths(&self.hash)
+    }
+
     /// The scene has run past its [`STARTUP_TICKS`] with nothing blocking it (its glTFs loaded).
     pub(crate) fn started(&self) -> bool {
         self.tick_number > STARTUP_TICKS && self.blocked.is_empty()
@@ -305,17 +314,24 @@ impl RendererSceneContext {
             crdt_bytes_per_second: None,
         };
 
-        new_context.live_entities[SceneEntityId::ROOT.id as usize] =
-            (SceneEntityId::ROOT.generation, Some(root));
+        new_context.set_entity_entry(
+            SceneEntityId::ROOT.id,
+            SceneEntityId::ROOT.generation,
+            Some(root),
+        );
         new_context
     }
 
-    fn entity_entry(&self, id: u16) -> &(u16, Option<Entity>) {
-        &self.live_entities[id as usize]
+    fn entity_entry(&self, id: u16) -> (u16, Option<Entity>) {
+        let (generation, bits) = self.live_entities[id as usize];
+        (generation, bits.map(|bits| Entity::from_bits(bits.get())))
     }
 
-    fn entity_entry_mut(&mut self, id: u16) -> &mut (u16, Option<Entity>) {
-        &mut self.live_entities[id as usize]
+    fn set_entity_entry(&mut self, id: u16, generation: u16, bevy_entity: Option<Entity>) {
+        self.live_entities[id as usize] = (
+            generation,
+            bevy_entity.and_then(|entity| NonZeroU64::new(entity.to_bits())),
+        );
     }
 
     pub fn associate_bevy_entity(&mut self, scene_entity: SceneEntityId, bevy_entity: Entity) {
@@ -325,21 +341,19 @@ impl RendererSceneContext {
         );
         dcl_assert!(self.entity_entry(scene_entity.id).0 <= scene_entity.generation);
         dcl_assert!(self.entity_entry(scene_entity.id).1.is_none());
-        *self.entity_entry_mut(scene_entity.id) = (scene_entity.generation, Some(bevy_entity));
+        self.set_entity_entry(scene_entity.id, scene_entity.generation, Some(bevy_entity));
     }
 
     pub fn bevy_entity(&self, scene_entity: SceneEntityId) -> Option<Entity> {
         match self.entity_entry(scene_entity.id) {
-            (gen, Some(bevy_entity)) if *gen == scene_entity.generation => Some(*bevy_entity),
+            (gen, Some(bevy_entity)) if gen == scene_entity.generation => Some(bevy_entity),
             _ => None,
         }
     }
 
     pub fn set_dead(&mut self, entity: SceneEntityId) {
-        let entry = self.entity_entry_mut(entity.id);
-        if entry.0 == entity.generation {
-            entry.0 += 1;
-            entry.1 = None;
+        if self.entity_entry(entity.id).0 == entity.generation {
+            self.set_entity_entry(entity.id, entity.generation + 1, None);
         }
     }
 
@@ -404,6 +418,10 @@ impl RendererSceneContext {
                 ParentPositionSync::<SceneProxyStage>::new(primaries.player()),
                 DisableCollisions,
             ));
+        }
+        if SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&id.id) {
+            // synced to that player by `follow_foreign_players`
+            commands.entity(spawned).try_insert(ForeignPlayerProxy);
         }
 
         commands.entity(root).add_child(spawned);

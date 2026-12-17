@@ -8,8 +8,13 @@ DO $prerequisite$ BEGIN
 LOCK TABLE builder.collections, builder.items, builder.uploaded_contents, builder.item_contents,
            builder.virtual_third_parties, builder.collection_curations, builder.item_curations,
            builder.collection_events, builder.slot_usage_cheques, builder.collection_publications,
-           builder.validation_requests IN ACCESS EXCLUSIVE MODE;
+           builder.validation_requests, builder.validation_pictures IN ACCESS EXCLUSIVE MODE;
 \ir fingerprint.sql
+DO $kept$ BEGIN
+  IF pg_temp.builder_adopted_count() > 0 THEN RAISE EXCEPTION
+    'builder-server: the node holds % builder rows of its own that a run with --keep-node-rows kept (dcl_migration.builder_imported.adopted), and starting over would delete them; a node that keeps its own rows cannot start over: run `migrate.py run builder-server --keep-node-rows --restart` for a full pass instead',
+    pg_temp.builder_adopted_count();
+  END IF; END $kept$;
 \if :{?unrecorded_import}
 DO $unrecorded$ BEGIN
   IF EXISTS (SELECT 1 FROM dcl_migration.builder_imported) THEN
@@ -25,7 +30,7 @@ DO $start_over$ BEGIN
 TRUNCATE builder.collections, builder.items, builder.item_contents, builder.uploaded_contents,
          builder.virtual_third_parties, builder.collection_curations, builder.item_curations,
          builder.collection_events, builder.slot_usage_cheques, builder.collection_publications,
-         builder.validation_requests;
+         builder.validation_requests, builder.validation_pictures;
 DELETE FROM dcl_migration.builder_imported;
 DELETE FROM dcl_migration.checkpoint WHERE source = 'builder-server';
 COMMIT;

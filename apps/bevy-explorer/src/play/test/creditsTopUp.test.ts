@@ -1,5 +1,6 @@
 // The web shell's side of Buy Credits (shell/credits/topUp): who may buy, the packs, the payment tab, and what the
 // watch of an order comes to. The node (packs, balance, checkout, order status) is a fake here.
+import { act, fireEvent, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ShopApiError } from '@shop/api/client'
 import type { ShopClient } from '@shop/api/shop'
@@ -8,7 +9,10 @@ import { isShellError } from '@explorer-core/lib/shellReply'
 import { CREDITS_BUSY, CREDITS_EVENT, CREDITS_UNAVAILABLE } from '@dcl/one-ui/apps/shop/creditsProtocol'
 import type { CreditsTopUpHandlers, CreditsTopUpView } from '@hud/features/credits/topUpTypes'
 import type { OrderStatus } from '@dcl/one-ui/apps/shop/credits/payments'
+import { createTopUpOverlay } from '../shell/credits/overlay'
 import { createShellTopUp, payable, type ShellTopUpServices } from '../shell/credits/topUp'
+import { CARD_CLOSED, type CardPurchases, type UsdBalance } from '@shop/credits/credits'
+import type { UsdCents } from '@shop/model/money'
 
 const BUYER = '0x' + 'aa'.repeat(20)
 const EXPIRES = new Date(Date.now() + 3_600_000).toISOString()
@@ -30,6 +34,9 @@ const PACKS = [
 const PAY = 'https://pay.test/c/session_1'
 const CLIENT = {} as ShopClient
 
+/** The account's Credits read: `credits` whole Credits, and the card switch. */
+const account = (credits: number, cardPurchases: CardPurchases = 'open'): UsdBalance => ({ balanceCents: (credits * 10) as UsdCents, credits, cardPurchases })
+
 function setup(over: Partial<ShellTopUpServices> = {}, opts: { login?: StoredLogin | null; otherDialog?: boolean; statuses?: Array<OrderStatus | Error> } = {}) {
   const views: CreditsTopUpView[] = []
   let handlers: CreditsTopUpHandlers | null = null
@@ -42,7 +49,7 @@ function setup(over: Partial<ShellTopUpServices> = {}, opts: { login?: StoredLog
   const services: Partial<ShellTopUpServices> = {
     client: () => CLIENT,
     packs: async () => PACKS,
-    balance: async () => 12,
+    account: async () => account(12),
     checkout: vi.fn(async () => ({ orderId: 'ord_1', url: PAY, mock: false })),
     // Each watch takes the whole of its time, then answers with the next status given (the last one, once they run out).
     poll: async (_order, phase) => {
@@ -91,6 +98,58 @@ describe('who may buy Credits here', () => {
     expect(await setup().topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: true })
     expect(await setup({}, { login: { ...LOGIN, guest: true } as StoredLogin }).topUp.request('credits.capabilities', undefined)).toMatchObject({ available: false, reason: 'guest' })
     expect(await setup({}, { login: null }).topUp.request('credits.capabilities', undefined)).toMatchObject({ available: false, reason: 'signedOut' })
+  })
+
+  it("the node's card switch is not asked: while it is off the dialog still opens, and says so", async () => {
+    const read = vi.fn(async () => account(12, 'paused'))
+    expect(await setup({ account: read }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: true })
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('a dialog opened while the switch is off says why, with no packs, no retry and no payment tab', async () => {
+    const t = setup({ account: async () => account(12, 'paused') })
+    await t.open()
+    expect(t.steps()).toEqual(['loading', 'paused'])
+    expect(t.views.at(-1)).toEqual({ step: 'paused', message: CARD_CLOSED.paused })
+    expect(t.handlers().onBuy).toBeUndefined()
+    expect(t.handlers().onRetry).toBeUndefined()
+    expect(t.tabs).toHaveLength(0)
+    expect(t.services.checkout).not.toHaveBeenCalled()
+  })
+
+  it("in the shell's dialog, the pause takes the loading step's place with the focus on CLOSE, which its message describes", async () => {
+    let answer!: (a: UsdBalance) => void
+    const restoreFocus = vi.fn()
+    const openPayment = vi.fn()
+    const topUp = createShellTopUp({
+      login: () => LOGIN,
+      ui: createTopUpOverlay(restoreFocus),
+      post: vi.fn(),
+      openPayment,
+      otherDialogOpen: () => false,
+      services: { client: () => CLIENT, packs: async () => PACKS, account: () => new Promise((resolve) => (answer = resolve)) }
+    })
+    await act(async () => void (await topUp.request('credits.open', { v: 1 })))
+    expect(screen.getByRole('status', { name: 'Loading the Credits packs' })).toBeTruthy()
+    await act(async () => answer(account(12, 'paused')))
+    expect(screen.queryByRole('status', { name: 'Loading the Credits packs' })).toBeNull()
+    const close = screen.getByText('CLOSE').closest('button')!
+    expect(document.activeElement).toBe(close)
+    expect(close).toHaveAccessibleName('CLOSE')
+    expect(close).toHaveAccessibleDescription(CARD_CLOSED.paused)
+    expect(openPayment).not.toHaveBeenCalled()
+    act(() => void fireEvent.keyDown(close, { key: 'Escape' }))
+    expect(topUp.dialogOpen()).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(restoreFocus).toHaveBeenCalledOnce()
+  })
+
+  it('reads the account once per opening, for both its balance and the card switch', async () => {
+    const read = vi.fn(async () => account(12))
+    const t = setup({ account: read })
+    await t.open()
+    expect(t.views.at(-1)).toMatchObject({ step: 'packs', balance: 12 })
+    expect(read).toHaveBeenCalledTimes(1)
   })
 
   it('refuses to open for a guest, while another dialog is up, and while its own is', async () => {
@@ -154,9 +213,11 @@ describe('buying a pack', () => {
   })
 
   it('shows the packs without a balance that could not be read, and offers RETRY when the packs could not', async () => {
-    const noBalance = setup({ balance: async () => Promise.reject(new Error('down')) })
+    // The account read failed: no balance, and the card switch is left to the node, so the packs can be bought.
+    const noBalance = setup({ account: async () => Promise.reject(new Error('down')) })
     await noBalance.open()
     expect(noBalance.views.at(-1)).toMatchObject({ step: 'packs', balance: null })
+    expect(noBalance.handlers().onBuy).toBeDefined()
 
     let fail = true
     const t = setup({ packs: async () => (fail ? Promise.reject(new Error('down')) : PACKS) })
@@ -261,6 +322,29 @@ describe('a payment that does not start', () => {
     expect(t.tabs).toEqual([{ went: [], closed: true }])
     expect(t.handlers().onRetry == null).toBe(!retry)
     expect(t.posts).toEqual([])
+  })
+
+  it("a 403 CARD_PURCHASES_PAUSED (the switch turned off since the packs were shown) names the switch, with no RETRY", async () => {
+    const code = 'CARD_PURCHASES_PAUSED'
+    const refused = new ShopApiError('refused', 403, 'https://node.test/shop-api/v1/pack-orders', { code }, code)
+    const t = setup({ checkout: async () => Promise.reject(refused) })
+    await t.open()
+    t.handlers().onBuy!('pack_5')
+    await t.settled()
+    expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED.paused, retry: false })
+    expect(t.tabs).toEqual([{ went: [], closed: true }])
+  })
+
+  it.each([
+    ['a plain 403', new ShopApiError('refused', 403, 'https://node.test/shop-api/v1/pack-orders')],
+    ['the new-account card limit', new ShopApiError('refused', 403, 'https://node.test/shop-api/v1/pack-orders', { code: 'NEW_ACCOUNT_CARD_LIMIT' }, 'NEW_ACCOUNT_CARD_LIMIT')]
+  ])('a 403 that is not the card switch (%s) keeps its message and RETRY', async (_what, refused) => {
+    const t = setup({ checkout: async () => Promise.reject(refused) })
+    await t.open()
+    t.handlers().onBuy!('pack_5')
+    await t.settled()
+    expect(t.views.at(-1)).toEqual({ step: 'failed', message: 'Something went wrong starting your purchase. Please try again.', retry: true })
+    expect(t.handlers().onRetry).toBeDefined()
   })
 
   it('RETRY goes back to the packs, where another can be bought', async () => {

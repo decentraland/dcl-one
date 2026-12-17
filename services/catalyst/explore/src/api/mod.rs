@@ -1,10 +1,9 @@
 //! The explorer-api surface unity-explorer hits at boot, served in-process:
 //! the realm-provider about doc over this node's own sync status
 //! ([`realm_provider`]), the asset-bundle Registry gateway
-//! ([`registry`]), three mirrors with a local overlay and a persisted
-//! pass marker: dcl-lists ([`lists`]), the config denylist ([`denylist`])
-//! and the feature flags ([`feature_flags`]), and the tile grid behind the
-//! api.decentraland.org map routes, built from this node's own LAND and
+//! ([`registry`]), banned names and local POIs ([`lists`]), the config denylist
+//! ([`denylist`]), feature flags ([`feature_flags`]), and the
+//! tile grid behind the api.decentraland.org map routes, built from this node's own LAND and
 //! marketplace indexes ([`map`]), plus the
 //! asset-bundle CDN as a bounded read-through cache of upstream's
 //! ([`ab_cdn`]), and the explorer statics the old gateway served beside
@@ -18,6 +17,9 @@
 //! service answers under its gateway prefix ([`router`]) or as its own
 //! vhost router ([`service_routers`]).
 //!
+//! The banned-name, config-denylist and feature-flag mirrors have a local
+//! overlay and a persisted pass marker. POIs come from stored rows and operator edits.
+//!
 //! Sources are explicit upstream endpoints ([`Sources`]); a private, local or
 //! self-referential source is refused at startup ([`Settings::validate`]),
 //! and every upstream call re-checks the SSRF guard ([`mirror::fetch`]).
@@ -28,6 +30,7 @@ mod ab_cdn_e2e;
 pub mod auth_api;
 pub mod denylist;
 pub mod feature_flags;
+pub mod flag_publisher;
 pub mod lists;
 pub mod map;
 pub mod mirror;
@@ -37,6 +40,7 @@ pub mod realm_provider;
 pub mod registry;
 pub mod runtime_config;
 pub mod satellite;
+pub mod satellite_maps;
 #[cfg(test)]
 mod statics_tests;
 #[cfg(test)]
@@ -64,7 +68,7 @@ use crate::opensea;
 /// a trailing slash, except the two that name one document.
 #[derive(Clone, Debug)]
 pub struct Sources {
-    /// dcl-lists: `POST {lists}/pois`, `POST {lists}/banned-names`.
+    /// dcl-lists banned-name policy: `POST {lists}/banned-names`.
     pub lists: String,
     /// The denylist document itself.
     pub denylist: String,
@@ -77,6 +81,9 @@ pub struct Sources {
     /// asset-bundle CDN: `GET {ab_cdn}/v{n}/{cid}_{platform}`, `/LOD/...`, `/manifest/...`;
     /// empty reads none.
     pub ab_cdn: String,
+    /// The satellite map's KTX2 tiles (`GET {satellite_maps}/sections/...ktx2`), which `/satellite-maps` serves as
+    /// JPEG ([`satellite_maps`]); empty serves none.
+    pub satellite_maps: String,
 }
 
 impl Sources {
@@ -85,6 +92,7 @@ impl Sources {
     pub const DEFAULT_FEATURE_FLAGS: &str = "https://feature-flags.decentraland.org/explorer.json";
     pub const DEFAULT_REGISTRY: &str = "https://asset-bundle-registry.decentraland.org";
     pub const DEFAULT_AB_CDN: &str = ab_cdn::DEFAULT_UPSTREAM;
+    pub const DEFAULT_SATELLITE_MAPS: &str = satellite_maps::DEFAULT_UPSTREAM;
 
     pub fn defaults() -> Self {
         Self {
@@ -93,10 +101,11 @@ impl Sources {
             feature_flags: Self::DEFAULT_FEATURE_FLAGS.into(),
             registry: Self::DEFAULT_REGISTRY.into(),
             ab_cdn: Self::DEFAULT_AB_CDN.into(),
+            satellite_maps: Self::DEFAULT_SATELLITE_MAPS.into(),
         }
     }
 
-    /// The five sources from [`Config`]; a blank one is none (the mirror
+    /// The six sources from [`Config`]; a blank one is none (the mirror
     /// posture sets Decentraland's): its mirror does not run and its
     /// on-demand reader reads nothing.
     pub fn from_config(config: &Config) -> Self {
@@ -112,16 +121,18 @@ impl Sources {
                 config.ab_cdn.abgen_upstream_ab_cdn.as_deref().unwrap_or(""),
                 String::new(),
             ),
+            satellite_maps: value_or(&config.ab_cdn.satellite_maps_upstream_url, String::new()),
         }
     }
 
-    pub fn all(&self) -> [(&'static str, &str); 5] {
+    pub fn all(&self) -> [(&'static str, &str); 6] {
         [
             ("EXPLORER_LISTS_SOURCE_URL", &self.lists),
             ("EXPLORER_DENYLIST_SOURCE_URL", &self.denylist),
             ("EXPLORER_FEATURE_FLAGS_SOURCE_URL", &self.feature_flags),
             ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
             ("ABGEN_UPSTREAM_AB_CDN", &self.ab_cdn),
+            ("SATELLITE_MAPS_UPSTREAM_URL", &self.satellite_maps),
         ]
     }
 }
@@ -210,6 +221,10 @@ pub struct Settings {
     /// cache of fetched objects (`/var/lib/catalyst/ab-cdn`, 20 GiB).
     pub ab_cdn_cache_dir: std::path::PathBuf,
     pub ab_cdn_cache_max_bytes: u64,
+    /// `SATELLITE_MAPS_CACHE_MAX_BYTES`: the satellite map tiles' own file cache
+    /// in `<ab_cdn_cache_dir>/satellite-maps` (2 GiB), apart from the bundles'.
+    pub satellite_maps_cache_max_bytes: u64,
+    pub satellite_maps_published_dir: Option<std::path::PathBuf>,
     /// `ASSET_BUNDLES_DIR`: the durable publications beside the cache;
     /// `None` keeps fetched objects in the cache alone.
     pub ab_cdn_publication_dir: Option<std::path::PathBuf>,
@@ -332,6 +347,8 @@ impl Settings {
             ab_cdn_enabled: true,
             ab_cdn_cache_dir: std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
             ab_cdn_cache_max_bytes: config.explore.ab_cdn_cache_max_bytes,
+            satellite_maps_cache_max_bytes: config.explore.satellite_maps_cache_max_bytes,
+            satellite_maps_published_dir: config.explore.satellite_maps_published_dir.clone(),
             ab_cdn_publication_dir: config.explore.asset_bundles_dir.clone(),
             ab_cdn_results: value_or(
                 config.admin.abgen_result_cdn.as_deref().unwrap_or(""),
@@ -441,6 +458,8 @@ impl Settings {
             ab_cdn_cache_dir: std::env::temp_dir()
                 .join(format!("catalyst-ab-cdn-tests-{}", std::process::id())),
             ab_cdn_cache_max_bytes: u64::MAX,
+            satellite_maps_cache_max_bytes: u64::MAX,
+            satellite_maps_published_dir: None,
             ab_cdn_publication_dir: None,
             ab_cdn_results: String::new(),
             ab_cdn_store_on_request: true,
@@ -667,6 +686,8 @@ pub struct State {
     pub flags: Arc<feature_flags::Snapshot>,
     pub map: map::MapState,
     pub ab_cdn: Arc<ab_cdn::Cache>,
+    /// The satellite map JPEGs have their own cache.
+    pub satellite_maps: satellite_maps::Tiles,
     pub satellite: satellite::SatelliteState,
     pub world_manifest: world_manifest::WorldManifestState,
     pub posters: posters::PosterState,
@@ -695,6 +716,11 @@ pub struct State {
 }
 
 pub type Shared = Arc<State>;
+
+// Each new owner must make progress even when all lifetimes are shorter than an hour.
+fn opensea_expiry_schedule() -> PeriodicCfg {
+    PeriodicCfg::every(Duration::from_secs(3600))
+}
 
 impl State {
     /// Validates the sources, then loads what the mirrors last persisted so
@@ -726,6 +752,7 @@ impl State {
         )))
         .with_request_storing(settings.ab_cdn_store_on_request);
         let ab_cdn = Arc::new(ab_cdn);
+        let satellite_maps = satellite_maps::Tiles::new(&settings)?;
         let state = Arc::new(Self {
             settings,
             pool,
@@ -737,6 +764,7 @@ impl State {
                 false,
             )),
             map: map::MapState::new(),
+            satellite_maps,
             ab_cdn,
             satellite: satellite::SatelliteState::new(settings_budget.0, settings_budget.1),
             world_manifest: world_manifest::WorldManifestState::default(),
@@ -793,14 +821,30 @@ impl State {
         projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
     }
 
+    pub fn register_file_maintenance(
+        &self,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+    ) {
+        if self.settings.ab_cdn_enabled {
+            if let Some(store) = &self.ab_cdn.store {
+                store.register_maintenance(files, "ab-cdn-maintenance");
+            }
+            if let Some(store) = self.satellite_maps.supply.store() {
+                store.register_maintenance(files, "satellite-maps-maintenance");
+            }
+        }
+        // Conversion publishes even when the CDN route is disabled.
+        self.ab_cdn.register_cleanup(files);
+    }
+
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::spawn_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
         self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "opensea-cache-expiry",
-            PeriodicCfg::every(Duration::from_secs(3600)).after_first_interval(),
+            opensea_expiry_schedule(),
             move |ctx| {
                 let pool = pool.clone();
                 async move {
@@ -833,47 +877,10 @@ impl State {
                 async move { map::follow(&s).await }
             },
         );
-        if self.settings.ab_cdn_enabled
-            && let Some(store) = self.ab_cdn.store.clone()
-        {
-            jobs.spawn_periodic(
-                "ab-cdn-maintenance",
-                PeriodicCfg::every(ab_cdn::MAINTENANCE_INTERVAL).after_first_interval(),
-                move |_ctx| {
-                    let store = store.clone();
-                    async move {
-                        tokio::task::spawn_blocking(move || store.maintenance_pass())
-                            .await
-                            .context("ab-cdn cache maintenance")?;
-                        Ok(())
-                    }
-                },
-            );
-        }
-        // The conversion job publishes here too, so these run whatever `ab_cdn_enabled` says.
         ab_cdn::spawn_jobs(self, jobs);
-        // The Foundation names follow the flags service whatever the mirror switch says.
-        if !self.settings.events_flags_url.is_empty() {
-            let s = self.clone();
-            jobs.spawn_periodic_leased(
-                feature_flags::EVENTS_JOB,
-                PeriodicCfg::every(crate::events::foundation::REFRESH_INTERVAL)
-                    .with_jitter(Duration::from_secs(30)),
-                move |_ctx| {
-                    let s = s.clone();
-                    async move { feature_flags::refresh_events(&s).await }
-                },
-            );
-        } else if self.settings.mirrors_enabled && !self.settings.sources.feature_flags.is_empty() {
-            tracing::warn!(
-                "EXPLORER_MIRRORS_ENABLED=true with EXPLORER_FEATURE_FLAGS_SOURCE_URL set but EVENTS_FEATURE_FLAGS_URL \
-                 empty: the explorer flags mirror no longer reads events.json, so the Foundation event creators \
-                 stay at the last stored list; set EVENTS_FEATURE_FLAGS_URL"
-            );
-        }
         if !self.settings.mirrors_enabled {
             tracing::info!(
-                "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; dcl-lists, the denylist, the feature \
+                "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; banned names, the denylist, the feature \
                  flags, the satellite regions and a copied world manifest stay at their last mirrored state"
             );
             return;
@@ -914,17 +921,6 @@ impl State {
             jobs.spawn_periodic_leased("explorer-denylist-mirror", cfg(300, 30), move |ctx| {
                 let s = s.clone();
                 async move { denylist::run_pass(&s, &ctx).await }
-            });
-        }
-        if named(
-            "EXPLORER_FEATURE_FLAGS_SOURCE_URL",
-            &sources.feature_flags,
-            "explorer-flags-mirror",
-        ) {
-            let s = self.clone();
-            jobs.spawn_periodic_leased("explorer-flags-mirror", cfg(300, 30), move |ctx| {
-                let s = s.clone();
-                async move { feature_flags::run_pass(&s, &ctx).await }
             });
         }
         if self.settings.satellite_upstream.is_some() {
@@ -996,13 +992,17 @@ pub fn service_routers(state: Shared) -> Vec<(&'static str, Router)> {
 /// `/api/v1/map.png`), plus `GET /mirrors`: every mirror's pass marker, and
 /// the statics the main vhost served at the root: `/world-manifest.json`,
 /// `/satellite/{z}/{x}/{y}` (web.nix's `/satellite/` location) and the
-/// poster bucket's `/poster[-vertical]/{file}` (the vhost's own paths).
+/// poster bucket's `/poster[-vertical]/{file}` (the vhost's own paths), and
+/// the satellite map's JPEG tiles under `/satellite-maps` ([`satellite_maps`]).
+/// Those are no service of their own; the gateway's generic alias still
+/// sends `satellite-maps.<domain>` to that prefix, as it does any host.
 /// The Registry and sign-in relay keep their own CORS policies.
 pub fn router(state: Shared) -> Router {
     let mut app = Router::new()
         .route("/mirrors", get(mirror::status))
         .route("/world-manifest.json", get(world_manifest::get))
         .route("/satellite/{z}/{x}/{y}", get(satellite::tile))
+        .nest("/satellite-maps", satellite_maps::routes())
         .merge(posters::routes())
         .with_state(state.clone());
     let socket_state = state.clone();
