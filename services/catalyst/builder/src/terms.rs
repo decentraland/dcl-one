@@ -5,7 +5,7 @@
 //! `{context, event, body}`. The acceptance is stored first; the forward is
 //! tried once right after, through the guarded client that follows no
 //! redirect, and then by [`forward_due`] (the leased `builder-terms-forward`
-//! job) at most [`MAX_ATTEMPTS`] times, doubling the wait from a minute.
+//! handler) at most [`MAX_ATTEMPTS`] times, doubling the wait from a minute.
 //! Only a status that refuses the body ([`BODY_REFUSED`]) ends its attempts;
 //! every other answer, and a failure on the way, is retried, so a rotated
 //! token or a moved address costs nothing that is fixed within the attempts.
@@ -24,6 +24,10 @@ use crate::access::{self, CollectionManage};
 use crate::chain_state;
 use crate::http::ApiError;
 use crate::newsletter::is_valid_email;
+
+pub(crate) const FORWARD: &str = "builder-terms-forward";
+pub(crate) const ACTIVE_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const IDLE_INTERVAL: Duration = Duration::from_secs(300);
 
 /// The most attempts an acceptance's forward gets.
 pub const MAX_ATTEMPTS: i32 = 6;
@@ -185,7 +189,13 @@ pub async fn accept(
     .execute(&mut *tx).await?;
     tx.commit().await?;
     if let Some(token) = claim {
-        forward(state, id, token, acceptance.event, &body).await?;
+        let outcome = send(state, acceptance.event, &body).await;
+        let retry = matches!(outcome, Sent::Retried);
+        settle(state.items.pool(), id, token, &body, outcome).await?;
+        if retry {
+            // Wake the lease holder only after the retry deadline is visible.
+            catalyst_jobs::notify(state.items.pool(), FORWARD).await;
+        }
     }
     Ok(())
 }
@@ -321,7 +331,35 @@ pub(super) async fn claim_due(
     .await
 }
 
+/// Probe the partial index even when a signal was missed or an API send
+/// was interrupted. Future reservations keep the minute cadence, but a
+/// wake never overrides next_attempt_at.
+pub(crate) async fn dispatch(
+    state: &State,
+    cancelled: impl Fn() -> bool,
+) -> anyhow::Result<Duration> {
+    let due = sqlx::query_scalar::<_, bool>(
+        "SELECT next_attempt_at <= timezone('UTC', now())
+         FROM builder.terms_acceptances WHERE forwarded_at IS NULL AND attempts < 6
+         ORDER BY next_attempt_at LIMIT 1",
+    )
+    .fetch_optional(state.items.pool())
+    .await?;
+    match due {
+        None => Ok(IDLE_INTERVAL),
+        Some(false) => Ok(ACTIVE_INTERVAL),
+        Some(true) => {
+            forward_until(state, cancelled).await?;
+            Ok(ACTIVE_INTERVAL)
+        }
+    }
+}
+
 pub async fn forward_due(state: &State) -> anyhow::Result<u64> {
+    forward_until(state, || false).await
+}
+
+async fn forward_until(state: &State, cancelled: impl Fn() -> bool) -> anyhow::Result<u64> {
     if state.settings.warehouse.is_none()
         || !state
             .terms_forward_gate
@@ -332,6 +370,10 @@ pub async fn forward_due(state: &State) -> anyhow::Result<u64> {
     let mut forwarded = 0;
     let mut visited = Vec::new();
     for _ in 0..PASS_LIMIT {
+        // Finish settling an in-flight send before yielding the lease.
+        if cancelled() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
         let token = Uuid::new_v4();
         let Some((id, event, body)) = claim_due(state.items.pool(), token, &visited).await? else {
             break;
