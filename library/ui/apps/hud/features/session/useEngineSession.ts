@@ -33,7 +33,7 @@ import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
 import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
 import { SCENE_BAN_NOTICE, SCENE_BAN_NOTICE_MS, SCENE_BAN_TOAST } from '../minimap/sceneBan'
-import { SELF_PREVIEW_INACTIVE, SELF_PREVIEW_NOTICE, SELF_PREVIEW_OUTFIT_REFUSAL, SELF_PREVIEW_TOAST, type SelfPreviewState } from '../backpack/selfPreview'
+import { SELF_PREVIEW_INACTIVE, SELF_PREVIEW_NOTICE, SELF_PREVIEW_TOAST, type SelfPreviewState } from '../backpack/selfPreview'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline } from '../friends/FriendOnlineToasts'
@@ -2005,7 +2005,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
   const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
-  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | null>(null)
+  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number; refusal?: string } | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
   const [outfitEquipping, setOutfitEquipping] = useState<number | null>(null)
   const [outfitHistory, setOutfitHistory] = useState<OutfitHistory>(NO_OUTFIT_HISTORY)
@@ -2842,7 +2842,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           track('equip_outfit')
           break
         case 'outfitSaveFailed':
-          setOutfitFailure({ action: msg.action, slot: msg.slot })
+          setOutfitFailure({ action: msg.action, slot: msg.slot, refusal: msg.refusal })
           console.error(`[outfits] ${msg.action} of slot ${msg.slot} failed:`, msg.message)
           break
         case 'outfitBusy': {
@@ -5099,8 +5099,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const extraSlotsWithoutName = ownedNamesKnown && ownedNames.length === 0 && extraSlotCount > 0
   const warnAboutClearingExtraOutfits = extraSlotsWithoutName && extraSlotCount > 1
   let outfitError: string | null = null
-  if (outfitFailure != null && selfPreview.active) {
-    outfitError = SELF_PREVIEW_OUTFIT_REFUSAL
+  if (outfitFailure?.refusal != null && selfPreview.active) {
+    // trying again won't help in a self-preview session: the engine says why
+    outfitError = outfitFailure.refusal
   } else if (outfitFailure != null) {
     outfitError = OUTFIT_FAILED_MESSAGE[outfitFailure.action]
     if (extraSlotsWithoutName) {

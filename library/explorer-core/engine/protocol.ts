@@ -2856,6 +2856,8 @@ export interface OutfitSaveFailedMessage {
   slot: number
   action: 'save' | 'delete'
   message: string
+  /** Why the change itself was refused, in the engine's words; absent when the saved outfits could not be read. */
+  refusal?: string
 }
 
 /** A save, a delete, a preview or an equip of the saved outfit in `slot` runs in the scene from

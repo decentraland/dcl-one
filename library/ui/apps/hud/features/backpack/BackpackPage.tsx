@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmoteSlot, EmptyState, GeneralColorPalette, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralSearch, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Toast, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Alert, Button, EmoteSlot, EmptyState, GeneralColorPalette, GeneralDownArrow, GeneralFilters, GeneralMarketplace, GeneralRedo, GeneralSearch, GeneralUndo, GeneralVerifiedOutline, IconButtonSplit, KeyCap, MaskIcon, RarityTag, Skeleton, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -969,9 +969,9 @@ export function BackpackPage({
           {!modal && !inOutfits && !(tab === 'wearables' && !backpack.loading && pageItems.length === 0) && !(tab === 'emotes' && emoteItems.length === 0) && <DetailPanel item={selected} />}
           {/* Stays while the session lasts: the landing toast can be dismissed. */}
           {backpack.selfPreview.active && (
-            <Toast className={styles.previewNotice} appearance="hud" placement="inline" duration={0} aria-label="Preview session">
+            <Alert className={tab === 'emotes' ? `${styles.previewNotice} ${styles.previewNoticeEmotes}` : styles.previewNotice} aria-label="Preview session">
               {SELF_PREVIEW_NOTICE}
-            </Toast>
+            </Alert>
           )}
           </section>
           </div>

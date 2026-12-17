@@ -648,10 +648,10 @@ mod tests {
             content.avatar.wearables = vec![wearable.to_owned()];
         };
         let recorded = |current: &CurrentUserProfile, active: bool| {
-            let preview = SelfPreview {
+            let preview = SelfPreview(system_bridge::SelfPreviewOptions {
                 active,
                 ..Default::default()
-            };
+            });
             name_and_wearables(recorded_profile(current, &preview))
         };
         look(&mut current, "published", WORN);

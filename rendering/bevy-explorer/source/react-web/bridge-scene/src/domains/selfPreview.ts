@@ -24,18 +24,24 @@ export async function selfPreview(): Promise<SelfPreviewOptions> {
   return await session
 }
 
+// A value left out as invalid may have named an item of either list, so an empty list then shows
+// nothing rather than the owned items under a preview notice.
+function listed(urns: string[], { active, skipped }: SelfPreviewOptions): string[] | null {
+  return urns.length > 0 || (active && skipped.length > 0) ? urns : null
+}
+
 /** The wearable URNs the grid lists instead of the owned catalogue, or null outside that mode.
  *  Rejects when the engine cannot answer now. */
 export async function previewWearableUrns(): Promise<string[] | null> {
-  const { wearables } = await selfPreview()
-  return wearables.length > 0 ? wearables : null
+  const options = await selfPreview()
+  return listed(options.wearables, options)
 }
 
 /** The emote URNs the grid lists beside the base emotes, or null outside that mode. Rejects when
  *  the engine cannot answer now. */
 export async function previewEmoteUrns(): Promise<string[] | null> {
-  const { emotes } = await selfPreview()
-  return emotes.length > 0 ? emotes : null
+  const options = await selfPreview()
+  return listed(options.emotes, options)
 }
 
 export function registerSelfPreview(ctx: Ctx): void {

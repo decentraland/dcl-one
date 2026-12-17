@@ -544,17 +544,23 @@
   margin: 12px 0 0;
   color: var(--error-text);
 }
-/* Under the card, centred over the grid: the detail column's 380px is left out. */
+/* In the card's header, between the section tabs and the Shop button: a 16:9 window cuts off what sits under the card. */
 .previewNotice {
   position: absolute;
-  top: 100%;
-  left: 0;
-  right: 380px;
-  margin: 12px auto 0;
+  top: 35px;
+  left: 330px;
+  right: 150px;
   width: fit-content;
+  margin: 0 auto;
+  transform: translateY(-50%);
 }
-.inModal .previewNotice {
-  right: 0;
+/* The Emotes tab has no header: the notice takes the strip above the grid's chip, clear of the detail panel. */
+.previewNoticeEmotes {
+  top: 27px;
+  right: 380px;
+}
+.inModal .previewNoticeEmotes {
+  right: 30px;
 }
 .outfitRow {
   display: flex;

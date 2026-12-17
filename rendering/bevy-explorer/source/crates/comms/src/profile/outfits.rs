@@ -238,11 +238,11 @@ mod tests {
         .init_resource::<OutfitsState>()
         .init_resource::<CurrentUserProfile>()
         .init_resource::<Wallet>()
-        .insert_resource(SelfPreview {
+        .insert_resource(SelfPreview(system_bridge::SelfPreviewOptions {
             active: true,
             wearables: vec!["urn:decentraland:off-chain:base-avatars:eyebrows_00".to_owned()],
             ..Default::default()
-        });
+        }));
         let (sender, mut reply) = RpcResultSender::channel();
         app.world_mut().send_event(SystemApi::DeployOutfits(
             "0x0000000000000000000000000000000000000001".to_owned(),

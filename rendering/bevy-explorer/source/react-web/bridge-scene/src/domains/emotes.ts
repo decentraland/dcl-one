@@ -143,6 +143,8 @@ export function registerEmotes(ctx: Ctx): void {
   ctx.on('equipEmote', async (msg) => {
     const me = getPlayer()
     if (me == null) return
+    // an unanswered read takes the owned lookup: a normal session deploys the token urn it finds, and
+    // a preview deploys nothing
     const previewing = (await previewEmoteUrns().catch(() => null)) != null
     if (!previewing && !isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
     const look = currentLook()

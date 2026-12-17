@@ -1,8 +1,9 @@
 //! The self-preview session: launch options that list chosen items in the Backpack. Fixed when
-//! the client starts; a wearable or emote list keeps every profile and outfits change of the
-//! session local, so a look made of items nobody else can load is never published.
+//! the client starts; a wearable or emote list keeps the session's profile changes local and its
+//! outfits unsaved, so a look made of items nobody else can load is never published.
 
-use bevy::prelude::Resource;
+use bevy::prelude::{Deref, Resource};
+use system_api_types::SelfPreviewOptions;
 
 /// The most values read from each launch list, invalid ones included.
 const MAX_ENTRIES: usize = 50;
@@ -10,20 +11,8 @@ const MAX_ENTRIES: usize = 50;
 const MAX_SKIPPED_CHARS: usize = 100;
 
 /// The session's self-preview lists, checked once at launch.
-#[derive(Resource, Default, Clone, Debug, PartialEq)]
-pub struct SelfPreview {
-    /// The wearable or emote list named a value, valid or not: the session saves nothing.
-    /// Builder collections alone do not, since their items are not listed yet.
-    pub active: bool,
-    /// Builder collection ids, lowercase hyphenated UUIDs, in launch order.
-    pub builder_collections: Vec<String>,
-    /// Wearable URNs that passed the launch check, normalised.
-    pub wearables: Vec<String>,
-    /// Emote URNs that passed the launch check, normalised.
-    pub emotes: Vec<String>,
-    /// Launch values left out as invalid, cut short, for `getSelfPreview` and the debug panel's count.
-    pub skipped: Vec<String>,
-}
+#[derive(Resource, Deref, Default, Clone, Debug, PartialEq)]
+pub struct SelfPreview(pub SelfPreviewOptions);
 
 /// Checks one launch value, returning its normal form, or `None` to skip it.
 type Check<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -74,13 +63,13 @@ pub fn parse(
     let wearables = split("--self-preview-wearables", wearables, wearable);
     let emotes = split("--self-preview-emotes", emotes, emote);
     (
-        SelfPreview {
+        SelfPreview(SelfPreviewOptions {
             active,
             builder_collections,
             wearables,
             emotes,
             skipped,
-        },
+        }),
         warnings,
     )
 }

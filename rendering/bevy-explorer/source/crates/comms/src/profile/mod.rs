@@ -1348,14 +1348,19 @@ impl CurrentUserProfile {
     }
 
     /// Applies a self-preview edit to the shown profile only. `begin_edits` pins the published
-    /// profile as the base, which peers keep reading.
+    /// profile as the base, which peers keep reading. The shown version, or `u32::MAX` with no profile.
     fn apply_local_edit(&mut self, patch: &SetAvatarData) -> u32 {
         self.begin_edits();
+        let Some(profile) = self.profile.as_mut() else {
+            return u32::MAX;
+        };
+        apply_avatar_patch(profile, patch);
         self.saves.local_only = true;
-        apply_avatar_patch(self.profile.as_mut().unwrap(), patch);
-        self.bump_version();
         self.local_edits += 1;
-        self.profile.as_ref().unwrap().version
+        self.bump_version();
+        self.profile
+            .as_ref()
+            .map_or(u32::MAX, |profile| profile.version)
     }
 
     /// Peers and profile readers see the latest published version. A throwaway guest's
@@ -3278,11 +3283,11 @@ mod tests {
     }
 
     fn previewing() -> SelfPreview {
-        SelfPreview {
+        SelfPreview(system_bridge::SelfPreviewOptions {
             active: true,
             wearables: vec!["urn:decentraland:off-chain:base-avatars:eyebrows_00".to_owned()],
             ..Default::default()
-        }
+        })
     }
 
     fn preview_saves() -> Saves {
