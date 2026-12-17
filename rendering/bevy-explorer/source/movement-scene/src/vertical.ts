@@ -182,6 +182,10 @@ export type VState = {
   // height of the walkable ground the ray finds straight under the centre this tick (-Infinity: none in range, or not
   // walkable)
   rayGround: number;
+  // height of whatever the ray finds straight under the centre this tick, walkable or not (the world's floor: none in
+  // range). The glider's least height counts from it, not from the capsule's ground: the capsule's cast also finds a
+  // wall or a corner it brushes beside the avatar, which would close the glider at any height.
+  glideGround: number;
 };
 const NEVER = -1e9;
 // tolerance of time comparisons (s)
@@ -193,7 +197,7 @@ export function initialVState(): VState {
     jumpCount: 0, glideWanted: false, prop: GlideProp.CLOSED, propT: NEVER, glideOpenT: NEVER, glideClosedT: NEVER,
     launched: false, y: 0, airPressT: NEVER, airLaunchT: NEVER, airLaunched: false,
     topY: -Infinity, stunEndT: NEVER, stunLandT: NEVER, pressBack: 0, slid: NaN, sx: 0, sz: 0, press: 0, slideH: 0, slideEndT: NEVER,
-    ground: -Infinity, rayGround: -Infinity,
+    ground: -Infinity, rayGround: -Infinity, glideGround: -Infinity,
   };
 }
 const vstate: VState = initialVState();
@@ -302,7 +306,7 @@ function vstep(
 
   // the model's height: the avatar reaches it at the end of the frame
   const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && slope.angle === 0
-    && s.y - s.ground > GLIDE_MIN_GROUND_DISTANCE;
+    && s.y - s.glideGround > GLIDE_MIN_GROUND_DISTANCE;
   // Once the prop starts opening it opens fully, through a release or a landing, then closes on the next step.
   if (s.prop === GlideProp.OPENING && t0 - s.propT >= GLIDE_OPEN_TIME - EPS) {
     s.prop = GlideProp.GLIDING;
@@ -547,6 +551,7 @@ function applyJumpAndGravity(noGravity: boolean) {
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);
+  vstate.glideGround = groundRayDistance < Infinity ? playerPosition.y - Math.max(0, groundRayDistance) : 0;
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
   // landing.
   if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > vstate.ground

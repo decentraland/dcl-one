@@ -108,8 +108,9 @@ export const STEP_UP_TIME = 0.1; // s, a slower climb from the riser's face
 export const GROUND_SNAP_HEIGHT = 0.40 // drop ahead at which the engine walk stops (walk.ts)
 // m. On the ground the avatar follows a drop under its centre up to this much beyond the slope. A larger drop is an edge.
 export const GROUND_SNAP_STEP_DROP = 0.15;
-// m below the capsule that the ground casts reach. The landing prediction, the glide's least height and the landing
-// stun measure from that ground. Further down the world floor (y 0) stands in.
+// m below the capsule that the ground casts reach. The landing prediction and the landing stun measure from that
+// ground, and the glide's least height from what the ray straight under the centre finds within it. Further down the
+// world floor (y 0) stands in.
 export const GROUND_CAST_RANGE = 3.6;
 
 

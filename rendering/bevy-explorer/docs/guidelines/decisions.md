@@ -2218,7 +2218,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the rate the horizontal pushes fade at; a fall does not fade. The pushes' part is capped at
     50 m/s over gravity's, and the speed sent at 50 m/s horizontally and 50 m/s vertically,
     apart. While gliding the whole vertical speed, up and down, fades toward the sink speed
-    (`gliding_falling_speed`) with time constant sink / g. The model takes a tick's physics
+    (`gliding_falling_speed`) with time constant sink / g. The glider opens and stays open only
+    more than 0.12 m above what the ray straight down from the centre finds, as unity-explorer
+    measures it with a 0.1 m sphere under the feet: the capsule's ground cast also finds a wall
+    or a corner it brushes beside the avatar, and closed the glider at any height. The model takes a tick's physics
     impulses and forces as one push: the part of it up to g over the tick acts across the frame
     against gravity, as a force would, and only the rest arrives at once. Each step is exact and
     the reply sends the step's travel, so a push gives nearly the same height at any frame rate.
