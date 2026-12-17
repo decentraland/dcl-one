@@ -709,6 +709,7 @@ impl ContentState {
         urls: &[String],
         fence: Option<&crate::jobs::Fence>,
     ) -> (usize, Vec<String>) {
+        let mut changed = false;
         let mut errors = Vec::new();
         for url in urls {
             let refreshed = async {
@@ -717,11 +718,15 @@ impl ContentState {
                     .await
                     .with_context(|| format!("{}: storing the list", shown(url)))?;
                 self.denylist.set_remote(url, ids);
+                changed = true;
                 anyhow::Ok(())
             };
             if let Err(err) = refreshed.await {
                 errors.push(format!("{err:#}"));
             }
+        }
+        if changed {
+            crate::jobs::shared_cache::hint(&self.pool, "content-denylist-remote-reload");
         }
         if let Err(err) = forget_remote(&self.pool, urls, fence).await {
             errors.push(format!("dropping the lists of removed URLs: {err:#}"));
@@ -762,15 +767,27 @@ impl ContentState {
             return;
         }
         let (state, stored) = (self.clone(), urls.clone());
-        jobs.spawn_periodic(
+        // Share the probe. Force a full read periodically even for edits
+        // which bypass the fetcher and leave fetched_at unchanged.
+        let previous = Arc::new(parking_lot::Mutex::new(None));
+        jobs.watch_cache_with_progress(
+            &self.pool,
             "content-denylist-remote-reload",
-            PeriodicCfg::every(reload).after_first_interval(),
-            move |ctx| {
-                let (state, urls) = (state.clone(), stored.clone());
+            "(SELECT COALESCE(string_agg(source || fetched_at::text, ',' ORDER BY source), '') FROM content.denylist_remote_source)",
+            reload.min(crate::jobs::shared_cache::RECOVERY),
+            move |marker: Option<String>| {
+                let (state, urls, previous) = (state.clone(), stored.clone(), previous.clone());
                 async move {
+                    let now = tokio::time::Instant::now();
+                    if let Some((old, last)) = &*previous.lock()
+                        && marker.as_ref() == Some(old)
+                        && now.duration_since(*last) < reload
+                    {
+                        return Ok(Some(format!("{} remote ids", state.denylist.remote_len())));
+                    }
                     let (n, _) = state.load_remote_denylist(&urls).await?;
-                    ctx.progress(format!("{n} remote ids"));
-                    Ok(())
+                    *previous.lock() = marker.map(|value| (value,now));
+                    Ok(Some(format!("{n} remote ids")))
                 }
             },
         );
