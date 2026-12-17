@@ -4,6 +4,7 @@ import { RouterContextProvider } from "react-router";
 import { communityKeys } from "@/data/lib/community/queries";
 
 import { communityLoader, type CommunityLoaderData } from "./community-loader.server";
+import { THUMBNAIL_PROBE_MS } from "./community-thumbnail.server";
 
 const ID = "e99471aa-31c4-4952-abf6-99905445f43b";
 const OWNER = "0xbcac4dafb7e215f2f6cb3312af6d5e4f9d9e7eda";
@@ -33,12 +34,20 @@ const members = {
 };
 const events = { ok: true, data: { events: [], total: 0 } };
 
-type Reply = { status: number; body?: unknown } | Error;
+type Reply = { status: number; body?: unknown } | Error | ((init?: RequestInit) => Response | Promise<Response>);
 type Thrown = { init?: { status?: number }; data?: unknown };
 type Outcome = { ok: true; data: CommunityLoaderData } | { ok: false; thrown: Thrown };
 
 let routes: { match: RegExp; reply: Reply }[];
 let calls: string[];
+let inits: Map<string, RequestInit | undefined>;
+
+const THUMBNAIL = /\/social-api\/social\/communities\/[^/]+\/raw-thumbnail\.png$/;
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48]);
+const text = (value: string) => new Uint8Array(new TextEncoder().encode(value));
+const image = (bytes: Uint8Array<ArrayBuffer> = PNG, type = "image/png", status = 200) => () =>
+  new Response(bytes, { status, headers: { "content-type": type } });
+const thumbnailCalls = () => calls.filter((url) => THUMBNAIL.test(url));
 
 const reply = (match: RegExp, r: Reply) => routes.push({ match, reply: r });
 
@@ -72,15 +81,18 @@ describe("communityLoader", () => {
 
   beforeEach(() => {
     calls = [];
+    inits = new Map();
     routes = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: string | URL) => {
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
         calls.push(url);
+        inits.set(url, init);
         const route = routes.find((r) => r.match.test(url));
         if (!route) return new Response("not mocked", { status: 500 });
         if (route.reply instanceof Error) throw route.reply;
+        if (typeof route.reply === "function") return route.reply(init);
         return new Response(JSON.stringify(route.reply.body ?? {}), { status: route.reply.status });
       }),
     );
@@ -116,7 +128,8 @@ describe("communityLoader", () => {
       expect(loaded(result).ownerName).toBe("DCLOfficial");
     });
 
-    it("should leave the card's image out when the social API names none", () => {
+    it("should leave the card's image out if the node holds none", () => {
+      expect(thumbnailCalls()).toHaveLength(1);
       expect(loaded(result).image).toBeNull();
     });
 
@@ -135,9 +148,150 @@ describe("communityLoader", () => {
     });
   });
 
-  describe("when the social API names the community's image", () => {
+  describe("when a public community's image is asked of the node", () => {
+    const publicCommunity = () => {
+      reply(/\/v1\/communities\/[^/?]+\/members/, { status: 200, body: members });
+      reply(/\/v1\/communities\/[^/?]+$/, { status: 200, body: community("public") });
+      reply(/\/events\?|\/v1\/events/, { status: 200, body: events });
+    };
+
+    describe("and the node answers with an image", () => {
+      beforeEach(async () => {
+        reply(THUMBNAIL, image());
+        publicCommunity();
+
+        result = await run(ID);
+      });
+
+      it("should give the card that image, read through this site", () => {
+        expect(loaded(result).image).toMatch(new RegExp(`/assets-cdn/social/communities/${ID}/raw-thumbnail\\.png$`));
+      });
+
+      it("should ask the node itself, past any cache and without following a redirect", () => {
+        const [url] = thumbnailCalls();
+        expect(url).toMatch(new RegExp(`/social-api/social/communities/${ID}/raw-thumbnail\\.png$`));
+        expect(inits.get(url)).toMatchObject({ cache: "no-store", redirect: "error" });
+      });
+    });
+
+    describe.each([
+      ["has no image for it", image(text("thumbnail not found"), "text/plain; charset=utf-8", 404)],
+      ["answers a page instead of an image", image(text("<!DOCTYPE html><html>"), "text/html")],
+      ["types as an image bytes that are not one", image(text("<!DOCTYPE html><html>"), "image/png")],
+      ["sends an image without saying it is one", image(PNG, "application/octet-stream")],
+      ["sends an empty body", image(new Uint8Array(), "image/png")],
+      ["fails", image(PNG, "image/png", 500)],
+    ])("and the node %s", (_name, answer) => {
+      beforeEach(async () => {
+        reply(THUMBNAIL, answer);
+        publicCommunity();
+
+        result = await run(ID);
+      });
+
+      it("should keep the shared image and still load the page", () => {
+        expect(loaded(result).image).toBeNull();
+        expect(loaded(result).title).toBe("Decentraland Foundation");
+      });
+    });
+
+    describe("and the request to the node throws", () => {
+      beforeEach(async () => {
+        reply(THUMBNAIL, new Error("socket hang up"));
+        publicCommunity();
+
+        result = await run(ID);
+      });
+
+      it("should keep the shared image and still load the page", () => {
+        expect(loaded(result).image).toBeNull();
+      });
+    });
+
+    describe("and the node does not answer in time", () => {
+      let aborted: boolean | undefined;
+
+      beforeEach(async () => {
+        vi.useFakeTimers();
+        // Like fetch, the stub settles only when its signal aborts: the probe's deadline ends the wait.
+        reply(
+          THUMBNAIL,
+          (init) =>
+            new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+            }),
+        );
+        publicCommunity();
+
+        const pending = run(ID);
+        await vi.advanceTimersByTimeAsync(THUMBNAIL_PROBE_MS - 1);
+        aborted = inits.get(thumbnailCalls()[0])?.signal?.aborted;
+        await vi.advanceTimersByTimeAsync(2);
+        result = await pending;
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it("should wait for the node up to the deadline and no longer", () => {
+        expect(aborted).toBe(false);
+        expect(inits.get(thumbnailCalls()[0])?.signal?.aborted).toBe(true);
+      });
+
+      it("should keep the shared image and still load the page", () => {
+        expect(thumbnailCalls()).toHaveLength(1);
+        expect(loaded(result).image).toBeNull();
+        expect(loaded(result).title).toBe("Decentraland Foundation");
+      });
+    });
+
+    describe("and the community has since become private", () => {
+      let before: Outcome;
+
+      beforeEach(async () => {
+        reply(THUMBNAIL, image());
+        publicCommunity();
+        before = await run(ID);
+
+        calls = [];
+        routes = [];
+        reply(THUMBNAIL, image());
+        reply(/\/v1\/communities\/[^/?]+$/, { status: 200, body: community("private") });
+        result = await run(ID);
+      });
+
+      it("should have shown the image while it was public", () => {
+        expect(loaded(before).image).not.toBeNull();
+      });
+
+      it("should show the shared image on the next load, without asking for the image", () => {
+        expect(loaded(result).image).toBeNull();
+        expect(thumbnailCalls()).toEqual([]);
+      });
+    });
+
+    describe("and the community has since become public", () => {
+      beforeEach(async () => {
+        reply(/\/v1\/communities\/[^/?]+$/, { status: 200, body: community("private") });
+        await run(ID);
+
+        routes = [];
+        reply(THUMBNAIL, image());
+        publicCommunity();
+        result = await run(ID);
+      });
+
+      it("should show its image on the next load", () => {
+        expect(loaded(result).image).not.toBeNull();
+      });
+    });
+  });
+
+  describe("when the social API names a private community's image", () => {
     beforeEach(async () => {
       const named = community("private");
+      reply(THUMBNAIL, image());
       reply(/\/v1\/communities\/[^/?]+$/, {
         status: 200,
         body: { data: { ...named.data, thumbnailUrl: `https://assets-cdn.decentraland.org/social/communities/${ID}/raw-thumbnail.png` } },
@@ -146,8 +300,24 @@ describe("communityLoader", () => {
       result = await run(ID);
     });
 
-    it("should give the card that image, read through this site", () => {
-      expect(loaded(result).image).toMatch(new RegExp(`/assets-cdn/social/communities/${ID}/raw-thumbnail\\.png$`));
+    it("should keep the shared image and not ask for the community's", () => {
+      expect(loaded(result).image).toBeNull();
+      expect(thumbnailCalls()).toEqual([]);
+    });
+  });
+
+  describe("when the social API answers a privacy this site does not know", () => {
+    beforeEach(async () => {
+      const unknown = community("public");
+      reply(THUMBNAIL, image());
+      reply(/\/v1\/communities\/[^/?]+$/, { status: 200, body: { data: { ...unknown.data, privacy: "unlisted" } } });
+
+      result = await run(ID);
+    });
+
+    it("should not load the page as a public community, nor ask for its image", () => {
+      expect(result.ok).toBe(false);
+      expect(thumbnailCalls()).toEqual([]);
     });
   });
 
