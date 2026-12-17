@@ -43,7 +43,7 @@ import { chainContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useTxWatch } from "../market/components/useTxWatch";
-import { APPROVAL_CONFIRMED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING } from "../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING } from "../market/lib/tx";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import {
   relayedUseCreditsSubmitter,
@@ -103,7 +103,7 @@ const ORDER_PROGRESS = 4;
 /** The Confirm step's line once what the wallet was asked first confirmed while the dialog waited for it. */
 const STEP_CONFIRMED = {
   approve: APPROVAL_CONFIRMED,
-  clear: "Your earlier MANA authorization was cleared. Press Buy to finish your purchase: your wallet will ask for the new one first.",
+  clear: ALLOWANCE_CLEARED,
 };
 
 /** How often the crossing to Ethereum is asked about: it takes minutes, and the bridge's own service answers. */

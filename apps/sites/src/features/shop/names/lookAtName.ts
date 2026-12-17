@@ -4,10 +4,9 @@ import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import { lookAtReceipt, type TxLook } from "../market/components/useTxWatch";
-import { readManaAllowance } from "../market/lib/mana";
 import { readContract } from "../market/lib/rpc";
 import { bounded, READ_TIMEOUT_MS } from "../market/lib/tx";
-import { lookAtApproval, lookAtSale } from "../market/purchase/lookAtPurchase";
+import { lookAtApproval, lookAtClearing, lookAtSale } from "../market/purchase/lookAtPurchase";
 import { nameTokenIdOf, pollAcrossNameStatus } from "./names";
 
 /**
@@ -42,10 +41,8 @@ export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsCh
       () => false,
     );
   switch (waits) {
-    case "clearing": {
-      const [sent, allowed] = await Promise.all([receipt(ethChain), bounded(readManaAllowance(ethChain, buyer, nameController), READ_TIMEOUT_MS).catch(() => null)]);
-      return allowed === 0n ? "confirmed" : sent;
-    }
+    case "clearing":
+      return lookAtClearing(ethChain, hash, buyer, nameController);
     case "approval":
       return lookAtApproval(ethChain, hash, buyer, nameController, NAME_PRICE_WEI);
     case "registration":
