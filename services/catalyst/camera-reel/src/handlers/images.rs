@@ -316,7 +316,7 @@ fn max_limit_reached(max_images: u64) -> ApiError {
 
 // A database abort is safe to retry. Transport failures at commit may
 // have an unknown outcome and must not invite a second upload.
-fn upload_database_error(error: sqlx::Error) -> ApiError {
+fn upload_database_error(error: sqlx::Error, message: &str) -> ApiError {
     if let sqlx::Error::Database(db) = &error
         && matches!(
             db.code().as_deref(),
@@ -329,8 +329,8 @@ fn upload_database_error(error: sqlx::Error) -> ApiError {
             after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
         };
     }
-    tracing::error!(%error, "failed to store image metadata");
-    ApiError::Internal("failed to upload image".to_owned())
+    tracing::error!(%error, "{message}");
+    ApiError::Internal(message.to_owned())
 }
 
 async fn finalize_upload(
@@ -397,7 +397,7 @@ async fn finalize_upload(
         .pool()
         .begin()
         .await
-        .map_err(upload_database_error)?;
+        .map_err(|error| upload_database_error(error, "failed to store image metadata"))?;
     let current_images = crate::db::Database::insert_image_within_limit_on(
         &mut tx,
         &new_image,
@@ -406,7 +406,7 @@ async fn finalize_upload(
         Some(&content_type),
     )
     .await
-    .map_err(upload_database_error)?
+    .map_err(|error| upload_database_error(error, "failed to store image metadata"))?
     .ok_or_else(|| max_limit_reached(max_images))?;
     match crate::storage::gc::lock_store_shared_within(
         &mut tx,
@@ -421,7 +421,7 @@ async fn finalize_upload(
             ));
         }
         Err(crate::storage::gc::GcError::Database(error)) => {
-            return Err(upload_database_error(error));
+            return Err(upload_database_error(error, "failed to upload image"));
         }
         Err(error) => {
             tracing::error!(%error, "failed to lock the image store");
@@ -451,8 +451,10 @@ async fn finalize_upload(
         .db
         .finish_upload_on(&mut tx, &new_image)
         .await
-        .map_err(upload_database_error)?;
-    tx.commit().await.map_err(upload_database_error)?;
+        .map_err(|error| upload_database_error(error, "failed to upload image"))?;
+    tx.commit()
+        .await
+        .map_err(|error| upload_database_error(error, "failed to upload image"))?;
 
     // The projection reads the current verdict after commit. Never wait for
     // the local gate while holding a connection that its owner may need.
