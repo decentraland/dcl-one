@@ -230,6 +230,8 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
      ONE retains its existing JSON order and gates the picture and presenter on a public picture URL.
    - PresentationML rendering resolves slide order, images, text and embedded clips locally.
      Complex PowerPoint layouts can differ. A corrupt ZIP still fails rendering.
+     Compare the [title and subtitle](cast/title.png) and [text inside a shape](cast/shape.png)
+     from a 4∶3 PowerPoint deck. The original PDF-only presenter rejected this input with 422.
    - Embedded clips use `presentation-video` and `presentation-audio`. Clients play supported
      YouTube, Drive and Vimeo HLS URLs using the source and clock in the state. A slide change
      clears playback. Timing fields are independent of slide picture configuration.
