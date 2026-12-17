@@ -36,8 +36,10 @@ function encode(notice: ServerClosing, now: number) {
 export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
   const listeners = new Set<Listener>()
   let current: ServerClosing | undefined
-  // Keep the last wire identity past expiry so delayed copies cannot restart the countdown.
-  let received: (ServerClosing & { sentAt: number }) | undefined
+  // A late retry can have a newer send time than the replacement server.
+  // Preserve recent identities across expiry, bounded per room.
+  const accepted: string[] = []
+  let lastSentAt = 0
   let pendingPublication = false
   let retries: number[] = []
 
@@ -101,15 +103,18 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
       const reason = bytes[0] === 1 ? 'shutdown' : 'redeploy'
       const deadlineMs = view.getFloat64(1, true)
       if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0) return
-      if (received?.deadlineMs === deadlineMs && received.reason === reason) return
+      const identity = reason + ':' + deadlineMs
+      if (accepted.includes(identity)) return
       const now = Date.now()
       // Older senders only supplied the absolute deadline and require synchronized clocks.
       const remaining = bytes.length === 13 ? view.getUint32(9, true) : deadlineMs - now
       if (remaining <= 0 || remaining > MAX_REMAINING_MS || remaining > deadlineMs) return
       const sentAt = deadlineMs - remaining
       // After expiry a replacement server in the same room may have a slower clock.
-      if (received && active() && sentAt < received.sentAt) return
-      received = { reason, deadlineMs, sentAt }
+      if (active() && sentAt < lastSentAt) return
+      lastSentAt = sentAt
+      accepted.push(identity)
+      if (accepted.length > 32) accepted.shift()
       publish({ reason, deadlineMs: now + remaining })
     },
     reply(sender: string) {
@@ -119,7 +124,8 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
     },
     reset() {
       pendingPublication = false
-      received = undefined
+      accepted.length = 0
+      lastSentAt = 0
       retries = []
       current = undefined
     }
