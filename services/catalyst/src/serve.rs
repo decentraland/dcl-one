@@ -187,8 +187,8 @@ mod metrics_tests {
             };
             let success = "comms_webhook_budget_sample_ok 1";
             assert!(scrape().await.contains(success));
-            // A saturated pool forces the 500 ms deadline. A concurrent scrape
-            // must still see the last completed observation until it expires.
+            // A saturated pool forces the 500 ms deadline. Scrapes during
+            // the background refresh still see the last completed observation.
             let _connection = pool.acquire().await.unwrap();
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             assert!(scrape().await.contains(success));

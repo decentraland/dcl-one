@@ -43,25 +43,7 @@ impl ServeSample {
         let refresh = async move {
             // Hold the slot until the query finishes, including on warm scrapes.
             let _guard = last;
-            let ok = match tokio::time::timeout(
-                Duration::from_millis(500),
-                crate::gatekeeper::webhook::durable::sample_budget(&pool),
-            )
-            .await
-            {
-                Ok(Ok(())) => true,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "webhook budget sample failed");
-                    false
-                }
-                Err(_) => {
-                    tracing::warn!("webhook budget sample timed out");
-                    false
-                }
-            };
-            declarations::WEBHOOK_BUDGET_SAMPLE_OK
-                .handle([])
-                .set(if ok { 1.0 } else { 0.0 });
+            record_budget_sample(crate::gatekeeper::webhook::durable::sample_budget(&pool)).await;
         };
         // Only the first scrape needs to wait for an initial observation.
         let task = crate::shared::task::spawn(refresh);
@@ -69,6 +51,34 @@ impl ServeSample {
             tracing::warn!(%error, "webhook budget sampling task failed");
         }
     }
+}
+
+/// Record failures inside the task because warm scrapes do not await the handle.
+async fn record_budget_sample(query: impl Future<Output = Result<(), sqlx::Error>>) {
+    use futures::FutureExt;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        std::panic::AssertUnwindSafe(query).catch_unwind(),
+    )
+    .await;
+    let ok = match result {
+        Ok(Ok(Ok(()))) => true,
+        Ok(Ok(Err(error))) => {
+            tracing::warn!(%error, "webhook budget sample failed");
+            false
+        }
+        Ok(Err(_)) => {
+            tracing::warn!("webhook budget sample panicked");
+            false
+        }
+        Err(_) => {
+            tracing::warn!("webhook budget sample timed out");
+            false
+        }
+    };
+    declarations::WEBHOOK_BUDGET_SAMPLE_OK
+        .handle([])
+        .set(if ok { 1.0 } else { 0.0 });
 }
 
 pub fn prometheus_builder() -> anyhow::Result<PrometheusBuilder> {
@@ -109,6 +119,54 @@ mod tests {
         assert!(first.is_some());
         sample.refresh().await;
         assert_eq!(*sample.last.lock().await, first);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_budget_sample_clears_the_previous_success() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        record_budget_sample(async { Ok(()) }).await;
+        assert!(
+            recorder
+                .handle()
+                .render()
+                .contains("comms_webhook_budget_sample_ok 1")
+        );
+        record_budget_sample(async { panic!("budget query panic") }).await;
+        assert!(
+            recorder
+                .handle()
+                .render()
+                .contains("comms_webhook_budget_sample_ok 0")
+        );
+    }
+
+    #[tokio::test]
+    async fn scrape_records_diagnostics_from_the_live_connector() {
+        use crate::archipelago::{Settings, test_support};
+        use crate::gatekeeper::bus::InProcessBus;
+        use std::sync::Arc;
+
+        let jobs = crate::jobs::Jobs::new();
+        let state =
+            test_support::state_on(Settings::for_tests(), Arc::new(InProcessBus::new()), &jobs)
+                .await;
+        let sample = ServeSample::new(Arc::downgrade(&state), test_support::lazy_pool());
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        sample.refresh().await;
+        let rendered = recorder.handle().render();
+        assert!(rendered.contains("dcl_connector_islands 0"), "{rendered}");
+        assert!(
+            rendered.contains("dcl_connector_uptime_seconds "),
+            "{rendered}"
+        );
+        crate::archipelago::shutdown(&state).await;
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
     }
 
     #[test]
