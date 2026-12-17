@@ -11,7 +11,7 @@ import { encodeFunctionData, type Abi } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
-import { learnNonce, nonceKnown } from "@shop/market/lib/sent";
+import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
 import { rpc } from "./rpc";
 
 export class TxRevertedError extends Error {
@@ -177,6 +177,7 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   assertReviewLive(call.review);
   const hash = (await provider.request({ method: "eth_sendTransaction", params: [tx] })) as string;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
+  noteSent(hash, from);
   void learnNonce((method, params) => provider.request({ method, params }), hash);
   return hash;
 }

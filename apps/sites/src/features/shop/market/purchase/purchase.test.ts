@@ -846,6 +846,7 @@ describe("an Ethereum MANA allowance that is set but short", () => {
       reverted,
       pending: chain.pending,
       nonces: opts.nonces,
+      sender: wallet.address,
       mined: opts.mined,
     });
     const provider = {

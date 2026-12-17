@@ -7,7 +7,7 @@
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
 import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
-import { learnNonce, nonceUsed, type Ask } from "@shop/market/lib/sent";
+import { learnNonce, nonceUsed, noteSent, type Ask } from "@shop/market/lib/sent";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
@@ -131,6 +131,7 @@ export async function sendTransaction(provider: Eip1193Provider, tx: TxRequest):
   assertReviewLive(tx.review);
   const hash = await provider.request({ method: "eth_sendTransaction", params: [params] });
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet returned no transaction hash.");
+  noteSent(hash, tx.from);
   void learnNonce(asking(provider), hash);
   return hash;
 }

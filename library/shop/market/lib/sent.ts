@@ -8,9 +8,17 @@ import { sameAddress } from "../../model/address";
 export type Ask = (method: string, params: unknown[]) => Promise<unknown>;
 
 const sent = new Map<string, { from: string; nonce: bigint }>();
+/** The account each transaction was asked of. Another one may send it for it: a relayer, or a smart wallet's bundler. */
+const askedOf = new Map<string, string>();
 
 export function resetSentForTests(): void {
   sent.clear();
+  askedOf.clear();
+}
+
+/** Notes that `account`'s wallet was asked for `hash` and sent it, as `nonceUsed` needs to know. */
+export function noteSent(hash: string, account: string): void {
+  askedOf.set(hash.toLowerCase(), account);
 }
 
 const quantity = (value: unknown): bigint | null => (typeof value === "string" && /^0x[0-9a-f]{1,64}$/i.test(value) ? BigInt(value) : null);
@@ -29,6 +37,7 @@ export function nonceOf(hash: string, from: string): bigint | null {
 
 /** Gives back what `nonceOf` told of a transaction of `from`'s. */
 export function keepNonce(hash: string, from: string, nonce: bigint): void {
+  noteSent(hash, from);
   sent.set(hash.toLowerCase(), { from, nonce });
 }
 
@@ -48,12 +57,12 @@ export async function learnNonce(ask: Ask, hash: string): Promise<void> {
 /**
  * Whether `hash` can't run any more: its sender has mined a transaction with its nonce, be it this one or the one that took
  * its place. Counted one block behind the newest, so a node that is a block late shows its effects too. No when the nonce was never
- * learnt or the count can't be read.
+ * learnt, when the count can't be read, or when another account sent it: that one may send the same again at another nonce.
  */
 export async function nonceUsed(ask: Ask, hash: string): Promise<boolean> {
   await learnNonce(ask, hash);
   const tx = sent.get(hash.toLowerCase());
-  if (!tx) return false;
+  if (!tx || !sameAddress(tx.from, askedOf.get(hash.toLowerCase()))) return false;
   try {
     const newest = quantity(await ask("eth_blockNumber", []));
     if (!newest) return false;
