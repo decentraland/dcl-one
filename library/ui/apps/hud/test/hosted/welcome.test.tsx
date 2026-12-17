@@ -3,6 +3,7 @@ import { act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { FakeDriver, renderSession, type Harness } from '../harness'
+import { pending, sessionId } from '@explorer-core/lib/analytics'
 
 // The web engine: launched by the page, which reads the terms state before it does.
 class LaunchRecordingDriver extends FakeDriver {
@@ -67,7 +68,12 @@ describe('welcome page', () => {
     expect(h.driver.last('acceptWelcome')).toEqual({ kind: 'acceptWelcome', name: 'NewName' })
     expect(h.session().welcome.saving).toBe(true)
 
+    const from = pending().length
     h.driver.emit({ kind: 'welcomeAccepted', ok: true })
+    // the old sign-in site's event, with the deployed name; the engine adds the wallet
+    expect(pending().slice(from).filter((e) => e.event === 'Terms of service success').map((e) => e.properties)).toEqual([
+      { is_guest: true, name: 'NewName', session_id: sessionId() }
+    ])
     // a new account made here skips the lobby: it travels to its home (Genesis Plaza) at once
     await waitFor(() => expect(h.session().phase).toBe('entering'))
     expect(h.driver.last('teleport')).toMatchObject({ x: 0, y: 0 })
@@ -136,10 +142,13 @@ describe('welcome page', () => {
     await waitFor(() => expect(h.session().phase).toBe('welcome'))
 
     act(() => h.session().welcome.accept('NewName'))
+    const from = pending().length
     h.driver.emit({ kind: 'welcomeAccepted', ok: false, error: 'failed to deploy to server.' })
     await waitFor(() => expect(h.session().welcome.error).toBe('failed to deploy to server.'))
     expect(h.session().welcome.saving).toBe(false)
     expect(h.session().phase).toBe('welcome')
+    // the terms were not asked, and nothing was saved: no terms event
+    expect(pending().slice(from).filter((e) => e.event === 'Terms of service success')).toEqual([])
   })
 
   it('shows the lobby once there is nothing to accept', async () => {

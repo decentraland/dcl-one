@@ -24,7 +24,8 @@ export function NewAccountName({
   saving,
   onJumpIn,
   onBack,
-  onLegal
+  onLegal,
+  onTermsChecked
 }: {
   /** The address an email sign-in used: its newsletter box shows. */
   email: string | null
@@ -33,6 +34,8 @@ export function NewAccountName({
   onBack: () => void
   /** Opens the terms or the privacy policy (the desktop client opens them in the browser). */
   onLegal?: (doc: 'terms' | 'privacy') => void
+  /** The terms box was ticked. */
+  onTermsChecked?: () => void
 }): React.JSX.Element {
   const [name, setName] = useState('')
   const [touched, setTouched] = useState(false)
@@ -107,7 +110,10 @@ export function NewAccountName({
           <Checkbox
             appearance="hud"
             checked={terms}
-            onCheckedChange={setTerms}
+            onCheckedChange={(checked) => {
+              setTerms(checked)
+              if (checked) onTermsChecked?.()
+            }}
             aria-label="I agree with the Terms of Use and Privacy Policy"
             id="new-account-terms"
           />

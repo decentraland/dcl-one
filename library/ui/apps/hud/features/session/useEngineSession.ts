@@ -1627,6 +1627,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const storedRef = useRef<StoredLogin | null>(null)
   storedRef.current = stored
   const welcomeRef = useRef<{ terms: boolean; newProfile: boolean } | null>(null)
+  // the name the welcome page's accept deployed, for "Terms of service success"
+  const welcomeName = useRef<string | undefined>(undefined)
   // A /hud_login's pick (name and look) went in with its sign-in and stands for the new account's
   // look, name and terms screens, so the welcome page is answered instead of shown.
   const guestPick = useRef<GuestPick | null>(null)
@@ -3280,6 +3282,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             setWelcomeError(null)
             // the name is a new profile's (the page's own accept passes one only then): an
             // existing account's profile keeps its name and is not deployed again
+            welcomeName.current = msg.newProfile ? chosen.name : undefined
             driver.send({ kind: 'acceptWelcome', name: msg.newProfile ? chosen.name : undefined })
             break
           }
@@ -3302,6 +3305,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             // an accept answered for the player (a /hud_login's pick) failed: the page shows, with the error
             if (welcomeRef.current != null) setWelcome((w) => w ?? welcomeRef.current)
             break
+          }
+          // the old sign-in site's event, with its properties; the engine adds the wallet as it does to
+          // every event. The email stays out: it is personal data.
+          if (welcomeRef.current?.terms) {
+            track('Terms of service success', {
+              is_guest: lastLoginType.current === 'guest',
+              ...(welcomeName.current != null && { name: welcomeName.current })
+            })
           }
           releaseLinkRef.current()
           termsOk.current = true
@@ -5807,6 +5818,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     }
     setWelcomeSaving(true)
     setWelcomeError(null)
+    welcomeName.current = name
     driverRef.current?.send({ kind: 'acceptWelcome', name })
   }, [signInEmail])
 

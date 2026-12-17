@@ -41,6 +41,8 @@ export function StartupFlow({
   const [step, setStep] = useState<'look' | 'name'>('look')
   const [look, setLook] = useState<LookChoice>({ body: 'a', slot: 0 })
   const { showLook } = session.welcome
+  // "Check terms of service", the old sign-in site's event: the first tick of the terms box, once per visit
+  const termsChecked = useRef(false)
   // a new account starts on its look, body type A's first: one that signed out from its name screen
   // and signs in again (a new guest, say) starts over
   const inWelcome = session.phase === 'welcome'
@@ -114,6 +116,11 @@ export function StartupFlow({
             onJumpIn={(name, newsletter) => welcome.accept(name, newsletter)}
             onBack={session.logout}
             onLegal={welcome.openLegal}
+            onTermsChecked={() => {
+              if (termsChecked.current) return
+              termsChecked.current = true
+              track('Check terms of service')
+            }}
           />
         )}
       </StartupFrame>

@@ -135,6 +135,20 @@ describe('after sign-in', () => {
     expect(screen.getByText('Character limit reached')).toBeInTheDocument()
   })
 
+  it('reports the first tick of the terms box once, as the old sign-in site did', async () => {
+    await show(welcomeSession({ pending: false, newProfile: true }))
+    await userEvent.click(screen.getByRole('button', { name: /CONTINUE/i }))
+    const from = pending().length
+    const terms = screen.getByRole('checkbox', { name: /Terms of Use/i })
+    await userEvent.click(terms)
+    await userEvent.click(terms)
+    await userEvent.click(terms)
+    expect(terms).toBeChecked()
+
+    const checks = pending().slice(from).filter((event) => event.event === 'Check terms of service')
+    expect(checks.map((event) => Object.keys(event.properties))).toEqual([['session_id']])
+  })
+
   it('signing out from the name screen and in again starts the new account on its look', async () => {
     const session = welcomeSession({ pending: false, newProfile: true })
     const view = (s: EngineSession): React.JSX.Element => (
