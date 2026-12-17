@@ -4,5 +4,6 @@
   "category": "doors",
   "tags": ["door", "vault", "scifi", "lab", "round", "entrance"],
   "description": "A heavy round sci-fi vault door that rolls open and closed when clicked.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

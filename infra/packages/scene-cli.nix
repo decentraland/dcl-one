@@ -96,7 +96,7 @@ let
     LIVEKIT_EMBED_CACHE = "${livekitCache}";
   };
   cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
-  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; });
+  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];

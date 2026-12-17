@@ -15,5 +15,6 @@
     "avatar"
   ],
   "description": "A tool to change how fast the player moves and how high they jump.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

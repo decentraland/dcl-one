@@ -142,7 +142,7 @@ let
     FFMPEG_DIR = "${ffmpeg}";
     CARGO_TARGET_DIR = "target";
   } // lib.optionalAttrs isDarwin { DYLD_FALLBACK_LIBRARY_PATH = "${ffmpeg}/lib"; };
-  cargoArtifacts = crane.buildDepsOnly common;
+  cargoArtifacts = crane.buildDepsOnly (common // { cargoCheckCommand = "true"; });
   helper = crane.buildPackage (common // {
     inherit cargoArtifacts;
     pname = "uuav-helper";
@@ -257,7 +257,7 @@ let
     BINDGEN_EXTRA_CLANG_ARGS = "--target=x86_64-w64-mingw32 -isystem ${cross.windows.mingw_w64_headers}/include -isystem ${pkgs.llvmPackages.clang-unwrapped.lib}/lib/clang/${lib.versions.major pkgs.llvmPackages.clang-unwrapped.version}/include ${bindgenSkipsAmx}";
   };
   helperWindows = crane.buildPackage (windowsCommon // {
-    cargoArtifacts = crane.buildDepsOnly windowsCommon;
+    cargoArtifacts = crane.buildDepsOnly (windowsCommon // { cargoCheckCommand = "true"; });
     pname = "uuav-helper-windows";
     cargoExtraArgs = "--locked -p uuav-server";
   });
