@@ -2055,7 +2055,7 @@
           "kind": "regular"
         },
         {
-          "name": "empty-category.webp",
+          "name": "empty-category.svg",
           "kind": "regular"
         },
         {
@@ -2071,10 +2071,6 @@
           "kind": "regular"
         },
         {
-          "name": "icon-arrow-down.webp",
-          "kind": "regular"
-        },
-        {
           "name": "icon-arrow-left.webp",
           "kind": "regular"
         },
@@ -2083,15 +2079,7 @@
           "kind": "regular"
         },
         {
-          "name": "icon-check.webp",
-          "kind": "regular"
-        },
-        {
           "name": "icon-close.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "icon-delete.webp",
           "kind": "regular"
         },
         {
@@ -2107,15 +2095,7 @@
           "kind": "regular"
         },
         {
-          "name": "icon-keyboard.webp",
-          "kind": "regular"
-        },
-        {
           "name": "icon-left-click.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "icon-marketplace.webp",
           "kind": "regular"
         },
         {
@@ -2124,14 +2104,6 @@
         },
         {
           "name": "icon-randomize-outfit.png",
-          "kind": "regular"
-        },
-        {
-          "name": "icon-redo.png",
-          "kind": "regular"
-        },
-        {
-          "name": "icon-undo.png",
           "kind": "regular"
         },
         {
@@ -2180,18 +2152,6 @@
         },
         {
           "name": "info-unique.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "outfit-container.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "outfit-empty.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "outfit-outline.webp",
           "kind": "regular"
         },
         {
@@ -4102,6 +4062,10 @@
           "kind": "regular"
         },
         {
+          "name": "Slot.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "Submenu.tsx",
           "kind": "regular"
         },
@@ -4370,6 +4334,10 @@
         },
         {
           "name": "emoteOrder.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "itemCreatorStore.ts",
           "kind": "regular"
         }
       ]
@@ -10408,6 +10376,10 @@
           "kind": "directory"
         },
         {
+          "name": "EmoteSlot",
+          "kind": "directory"
+        },
+        {
           "name": "EmptyState",
           "kind": "directory"
         },
@@ -10453,6 +10425,10 @@
         },
         {
           "name": "HintsButton",
+          "kind": "directory"
+        },
+        {
+          "name": "IconButtonSplit",
           "kind": "directory"
         },
         {
@@ -10541,6 +10517,10 @@
         },
         {
           "name": "OptionMenu",
+          "kind": "directory"
+        },
+        {
+          "name": "OutfitSlot",
           "kind": "directory"
         },
         {
@@ -10729,6 +10709,10 @@
         },
         {
           "name": "WearableCard",
+          "kind": "directory"
+        },
+        {
+          "name": "WearableSlot",
           "kind": "directory"
         },
         {
@@ -11176,6 +11160,10 @@
       "path": "library/ui/components/Chip",
       "entries": [
         {
+          "name": "Chip.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "Chip.module.css",
           "kind": "regular"
         },
@@ -11575,6 +11563,23 @@
       ]
     },
     {
+      "path": "library/ui/components/EmoteSlot",
+      "entries": [
+        {
+          "name": "EmoteSlot.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "EmoteSlot.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "EmoteSlot.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/EmptyState",
       "entries": [
         {
@@ -11794,6 +11799,23 @@
         },
         {
           "name": "HintsButton.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/IconButtonSplit",
+      "entries": [
+        {
+          "name": "IconButtonSplit.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "IconButtonSplit.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "IconButtonSplit.tsx",
           "kind": "regular"
         }
       ]
@@ -12284,6 +12306,23 @@
         },
         {
           "name": "OptionMenu.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/OutfitSlot",
+      "entries": [
+        {
+          "name": "OutfitSlot.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "OutfitSlot.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "OutfitSlot.tsx",
           "kind": "regular"
         }
       ]
@@ -13106,6 +13145,10 @@
           "kind": "regular"
         },
         {
+          "name": "ItemCategory.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "Location.figma.ts",
           "kind": "regular"
         },
@@ -13294,6 +13337,10 @@
       "path": "library/ui/components/WearableCard",
       "entries": [
         {
+          "name": "WearableCard.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "WearableCard.module.css",
           "kind": "regular"
         },
@@ -13307,6 +13354,23 @@
         },
         {
           "name": "rarity.module.css",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/WearableSlot",
+      "entries": [
+        {
+          "name": "WearableSlot.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "WearableSlot.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "WearableSlot.tsx",
           "kind": "regular"
         }
       ]
@@ -13874,7 +13938,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "01e71a509637cc48ee2fa2fb73b4082946a3d7608b5cf2d014b0ccbef7b3533b"
+      "sha256": "02561b2e7a4c9162f6bb21a505941f669ea2840244c83476116242c6a2011cd3"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -13906,7 +13970,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/marketplace.ts",
-      "sha256": "0f03d1ecb090d06c1c0a1bb5d7939677d22aa9e0f1d4be67ffccbf81818b8807"
+      "sha256": "775231efbf7eff4dc2b336a87a27564c33fac5a808545d3ff1b1babc22c53620"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/minimap.tsx",
@@ -13994,7 +14058,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/urns.ts",
-      "sha256": "7ac89d5678a8529be8f254d085258633d6323c7ef027f85e5017455929d816ab"
+      "sha256": "364de9281e727e960359d5b154d8642d24d4c22518ae52d64455943cf3734e74"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/voice.ts",
@@ -14006,7 +14070,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "a077c4a8641f410abb4f93763e92121b9fe298be3909d1d483039e674b46dd38"
+      "sha256": "3216db91f808db621f7f8b08c4a537e2971f2b86b7c7ded5634438008ddafa7b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14259,6 +14323,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
       "sha256": "d527203d261e6b84005039537d826c17348f000dbfebffb0c1c7f68a81672ff2"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
+      "sha256": "1e4d4674919941ae7dfbb28bf6b6e9691b6e5455d4690a16d0dfe1bf6c57ff7a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePassportPreview.test.ts",
@@ -14514,7 +14582,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "54e5f592ff72133eb64a13b00dadc340933c81c6485c783857bd543b23e3886c"
+      "sha256": "e14ddad39d71e68dbca8490896d6f7ade48afad9a50adaa5ac0029b69de2c361"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -14582,6 +14650,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeNearbyMutes.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeNotifications.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePassportPreview.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
@@ -14709,7 +14778,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "65c83d7790ff0712474efd1aa2e4f55b89c68388092c40071c49a1d11ec7972d"
+      "sha256": "f69400bb0823cf84db00c7a62dcce17ab17207f6c3803d30b8a2371ef0e67710"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14749,7 +14818,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "0997498d448ab8b64bf57d6e733dea30052f09520b3314169ffd4ba3232365d7"
+      "sha256": "24f520d0916ab519dd37e9b1aa107e4fde74f50326b665df6b08f5c5d1c41cde"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -15576,12 +15645,8 @@
       "sha256": "5397233573f59853d50020b2b778fa79efb9f777575ef37e0365cadc11050c2d"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/empty-category.webp",
-      "sha256": "c21a6368e31b208e0a294ef4627345596dc9d8afc002ee1f2c97dc423b526650"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "sha256": "59025bdc030dfd90dbdc6fd0d604bd448d37e797c6775c331afb222c6730eb43"
+      "path": "library/ui/apps/hud/assets/backpack/empty-category.svg",
+      "sha256": "486473de6ec5008f4ef40d617136de0399c7340beee3673fc80f127ee0f77c7c"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/equipped-outline.webp",
@@ -15592,10 +15657,6 @@
       "sha256": "7ab95d4534b03793c1f0bc8a2c9cf58219db55e175a8ddf5738b76541e9203a1"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "sha256": "dfad454c25e2a4bd1a8ecc37b49632f832b7208224ded8ca5fe6ca02e175614f"
-    },
-    {
       "path": "library/ui/apps/hud/assets/backpack/icon-arrow-left.webp",
       "sha256": "846b70d3df81cfac3d51794b425057f54e32e3fbc6d1d10f8d68206a6f5b82e0"
     },
@@ -15604,40 +15665,20 @@
       "sha256": "56a393b61fd561c6e49aaba4b243499b31c83bb1382dd17e5bb482d686f94b88"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "sha256": "49ab26438d6587643482fc71ea4ed673d0ce619b4122ffa279d1f23d59907a94"
-    },
-    {
       "path": "library/ui/apps/hud/assets/backpack/icon-close.webp",
       "sha256": "10f197c7e4c1959f088df3700430225affc4c2d6540902b457994135b326029c"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/icon-delete.webp",
-      "sha256": "4c2f96160cacc3578e64f56b6ad2c62b45226518204a74d63ec8ccdb80ad52c9"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-emotes.webp",
       "sha256": "dc8eaee0302430bf35856a11f56f8b25788f9a0aa7a3140e7f59ea869f5d0823"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "sha256": "4d5d6a288bdd1f20145369ba4c1589e84e8390f870afb8fd7d97deec8c185b4d"
-    },
-    {
       "path": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
       "sha256": "9db3361f689b4791caf416de1ad07a1c3814688345c0ccf94891ac2fe491824b"
     },
     {
-      "path": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "sha256": "a07a0c7ad60853f0f7fdb8e7495c2b905ded923531e13d8dca94665500522d0e"
-    },
-    {
       "path": "library/ui/apps/hud/assets/backpack/icon-left-click.webp",
       "sha256": "a2ea59f35cad4e7260e2fc4eea05f6226d2ea414f18d11f904fb43d0ec4a2ed1"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "sha256": "02bd46e7d7f76a708426907c5fdc315f0a5e53585ad752d3cab5356fda3bc437"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-outfits.webp",
@@ -15646,14 +15687,6 @@
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-randomize-outfit.png",
       "sha256": "820a328ecee1e9fa89fd13070a06915a87668264e8e15f2b30d2825f43854ae1"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "sha256": "2ab29ff49b2e1e3c76f2090910fa37c523fbfa620b8ab60df53a3e7f17478f29"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "sha256": "a3c2e15c0b82fd1a8438bee8f0ad33f99cdd2902aeea44e5df46718c542e382f"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/icon-visible.webp",
@@ -15702,14 +15735,6 @@
     {
       "path": "library/ui/apps/hud/assets/backpack/info-unique.webp",
       "sha256": "136d6f14c23beba4cd66eedb4445a5a90fc30a56854840b3d5bde4b1b1acc530"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/outfit-container.webp",
-      "sha256": "14b080b84565d92ff329768e5116603286839a673e41c93b8c426579de310fae"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/backpack/outfit-empty.webp",
-      "sha256": "25651966e3d215f240e56bacdf7b62bedfa479b4bbb741259ef83036680c1fcf"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/outfits-name-banner.webp",
@@ -17269,7 +17294,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/HintsButton.tsx",
-      "sha256": "43319d315358e92faddc2f9cde31f40c0215758e8f95463fa4b554b2a80db4a3"
+      "sha256": "9b960a278387981f6dfe0d91a021751144c029d33ec5000658056a063e89f06a"
     },
     {
       "path": "library/ui/apps/hud/design/IconButton.module.css",
@@ -17297,7 +17322,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/OptionMenu.tsx",
-      "sha256": "6f089c71995ac51ca26907ba5d3e010e4e336699b7bc2332e0d80444d97c4a2f"
+      "sha256": "ea2d954e32fa9ac769a355e8c9f531e7b9bd19926f06f80081d5560c8eeb533c"
     },
     {
       "path": "library/ui/apps/hud/design/Pager.tsx",
@@ -17317,11 +17342,15 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "c8d75eb9e3c116923e42505f52cdc0963d47dab745ee982ffa29c9b4a18117aa"
+      "sha256": "705e3a0547ff731b83ff95ab419d7e8b8c73c8c3f948873526e47198c3c12b32"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
-      "sha256": "ef6883163f81a93a98eb79a68ed9b5d726374a5ae51890604f79b35b604ad93d"
+      "sha256": "c1c12ff04313a1894356fe90dd7b5044c7e91e0c9039dd46b3fccf94ed4d0a06"
+    },
+    {
+      "path": "library/ui/apps/hud/design/Slot.tsx",
+      "sha256": "432267705073e9f86adb040fd660a57fb51f2adf3f3c7551c6f74ab88c00d7f9"
     },
     {
       "path": "library/ui/apps/hud/design/Submenu.tsx",
@@ -17353,7 +17382,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/WearableCard.tsx",
-      "sha256": "ae909ad8a2a5d3c38ae5fbd8dee64cd72949b30c4d1b4d2140158610c8b8eeab"
+      "sha256": "8b5f069bda58c28830ead468859b8166637ab113f775573f2648dddbcb5a8530"
     },
     {
       "path": "library/ui/apps/hud/design/icons.tsx",
@@ -17361,7 +17390,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/index.ts",
-      "sha256": "40e1828fd49929fad2c178bf39c00afdce9aedacf6ac97046a67e79d4533c0ed"
+      "sha256": "f3e6c740f5742a784990be726ae91628e53163926191e270aaa3856edaca71e3"
     },
     {
       "path": "library/ui/apps/hud/design/popups.tsx",
@@ -17385,15 +17414,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "8083305fb44a4279fcc336d3206de02a61b07f8f59594b88e236f56ecd700ae4"
+      "sha256": "b42556e299f4958c7d02eb1b0ab192238b5c2e9f0ecd55638bcb41bd949e64ee"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "8caa9e03daca907e349c15849310fac88cce8714aee6e51c1d32e66516f90589"
+      "sha256": "bb64c7cf7ef18dd58d8b509bf73360905baa9944281a7cf158724d451119295f"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "sha256": "6cac9da7f9cb2add6318b49617eb8a7a9c57eb5108310c689f07c36558ff929f"
+      "sha256": "f2b1664334f3ebacfa64ed8194677951b876022b88131bd782eeb72b9165980e"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/backpackOpener.ts",
@@ -17406,6 +17435,10 @@
     {
       "path": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
       "sha256": "b0bbb651f1c4e277aa3f3886fc5e098199f3ffd928392947295b3f7bb358cd19"
+    },
+    {
+      "path": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "sha256": "be77fdea42befdaab80791e9544ecdd2081ee6be9e89fa71f42d14b732f4883f"
     },
     {
       "path": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
@@ -18545,7 +18578,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "f1317269dc19e6db8ad17fb3db4aed8fb66030ca1e876ab4b47c5a05f0441711"
+      "sha256": "fdc2d6d82ec4f1bc2b4fe2e99a39433a7d239fa4a12f839556d8b03091d2ac90"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18861,7 +18894,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "d61f8e3347dafc12c53b1f8f141b48886e8138c2019d2b6743a216ab9f095e67"
+      "sha256": "6039cc89db078fd65cc82604e834c0c5e3823f57b97cbf6640f07e281a58e9a2"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19033,7 +19066,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
-      "sha256": "de3f5ed9a4b4e98e3ed53ab25f7e2ddfe56d228f9d594364daf6dd3cb8ddb621"
+      "sha256": "26cb1fbb22acdc19241f093f7579cc66018204c36901a35761cab5dc24c567d9"
     },
     {
       "path": "library/ui/apps/hud/test/host.ts",
@@ -19057,11 +19090,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
-      "sha256": "a7c369b5d17d5046742893fd49c61e26268dfa1d622e1bf373233b82cfac3669"
+      "sha256": "aebc9a5496dce854bb48ca27214fd2b16123ac41f8d8f6ab6f19fa681dc10e28"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
-      "sha256": "64da14a78ff25e071babcc0edf14407e22646d312f4f431832944cc7b7b2ba5d"
+      "sha256": "b56b1fda08d6dd02c11a120465a4a6f98dd741b43c7a224dd4feac5af86df7c1"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackDeploy.test.tsx",
@@ -19069,15 +19102,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackEmotePreview.test.tsx",
-      "sha256": "a92c39c3b0b969273a33a4e28ca506c7d17dc6288ff86552504d25cabdf2804a"
+      "sha256": "7a62708767d6ac2156fa478a7560acb51fbe19f40c90059b508ea49c9737bc44"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackFilter.test.tsx",
-      "sha256": "cbafbab83c5394dcbb6dabce0063e5bed1fd639dd14471d73c8f334973ab7be3"
+      "sha256": "f3496432c63a7764cf1744849a3c6a39ca051537e98615cabb3927bd01128895"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackHides.test.tsx",
-      "sha256": "82230e3b2f449999a527911478dbe0bb3a05e0e8e52861692b3d57d6dc4eceb3"
+      "sha256": "89fdcf75ce80fa286e11583406a0f7b2c925fe5587d3a9e2efcfc629f9067fad"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackHints.test.tsx",
@@ -19085,15 +19118,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitBusy.test.tsx",
-      "sha256": "5aef7f06407cfda95141b672b6243fd415054de509cfff970cc34a761bc739fa"
+      "sha256": "37ddb7a3aadbc254b32b8d76f596071bf7adb13c8952fb75aad7f023ac7190d8"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitErrors.test.tsx",
-      "sha256": "f716f87cfc2be768eb91b8e091ae975c75412a1cf9e77800c649e9408caddd12"
+      "sha256": "ee3f165350f5469513664e30d7a0a60b3e13a6ce92a4189fc0a68fc79dd808b2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitPicture.test.tsx",
-      "sha256": "c737a462c33ae9f169f691cd9ba2906ea8d87a8dc6d0fd1c424c7d45e0be3c63"
+      "sha256": "8020a806cd5a0629a6c2da91e0f0f82e25e2f2b683e7385e17341b910bf4ee86"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitSlots.test.tsx",
@@ -19113,19 +19146,19 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
-      "sha256": "f742b1bff9f28b5fad0ad16190a369b2c81655501995a53dad5bea41940798ab"
+      "sha256": "a64f9f376f7c2881ccd45b50349e075cee152d682938cffa22bc06c773f094c3"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackRules.test.tsx",
-      "sha256": "3980e842ce09f20ca8fe6242b711943d14d06e426a9c9626b2d84407d34124a2"
+      "sha256": "ff7f85711fa105a7835ab9ffd585b6c74c31bd19116ffb1d62a09963eb1a95b7"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "sha256": "6e1e0c8dc1c5673b715ffac76bbee39c9070bae218374f0fd848e8773f3adff1"
+      "sha256": "91648098b75082113dde12e6cea1448925f4f653ef055d959490728571006d04"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bodyShape.test.tsx",
-      "sha256": "4811cfb1475306c7c73c16d9959120d1c5fb0359c57286f2f299c7c82a6ff235"
+      "sha256": "32919cf481f28346eb81e94f14606167837467de5a4fcace2d2ccdc3c54d2afb"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bridgeReadiness.test.ts",
@@ -19541,7 +19574,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
-      "sha256": "62343dac776c3a1392086213eede1cd0c8c80b61b0b08a1a993bc7f45982c178"
+      "sha256": "9d4987523aa9cb6ab3abbb727424dcc30588397a13ea1f1eb115edfcfa4e499f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
@@ -19585,7 +19618,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shopLinks.test.tsx",
-      "sha256": "af3693f2f769105ff0b6b35f2b836853b19d1ffd83f2aae49ab804db427097ff"
+      "sha256": "a22d06a2189ca80bffc608b47c8bb51c68c3db72a67e49ae1a13802aacf26011"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
@@ -22137,7 +22170,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "3cacefa0932cc6a5844baf2acbbfa784981bb3a7b0393bcd99319de1b30c0b69"
+      "sha256": "3afe0cd334da8c36702783c8732cd37c114452117869b5727ef4c2a1ecb1516a"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -22145,7 +22178,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "f1cf52b986afb63ebbb6f23c93f24d26ad46152cb395b1e75bc6aa2b1a534f01"
+      "sha256": "2ac16cc8ff2dcfe6d8c3378be0d63cf632aa1af77cd61b14a9b5cc0598097afc"
     },
     {
       "path": "library/ui/components/Button/buttonSize.module.css",
@@ -22265,7 +22298,7 @@
     },
     {
       "path": "library/ui/components/ColorPicker/ColorPicker.module.css",
-      "sha256": "b388db9af76e439d597c680783caccc70ac84bf9b32254d28808b2191d7846ce"
+      "sha256": "a32dde8d8992278d91e86f9ce0bd1dce73e44b2a93674a4c8d45263fcfd9fb79"
     },
     {
       "path": "library/ui/components/ColorPicker/ColorPicker.tsx",
@@ -22400,8 +22433,16 @@
       "sha256": "4f2aa6b09969995db9a7a72fbf727c8b705dc2c313beb4a8804803e795074444"
     },
     {
+      "path": "library/ui/components/EmoteSlot/EmoteSlot.module.css",
+      "sha256": "83d44c2900cb83696d20fed9c52761c15ad7dbd31ffc775fad961633fa2216e6"
+    },
+    {
+      "path": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "sha256": "83618cbe3b7944d5b57e6eae8815136c3230b7bf581c85bbdaca8684de873764"
+    },
+    {
       "path": "library/ui/components/EmptyState/EmptyState.module.css",
-      "sha256": "9d7f6e8da46afdc7b26494a751ffa4689607182a9a9238b55be49827fd19f133"
+      "sha256": "13210e58ff8393037fb4b60abb060b59414f54983b715dfb78cd356533302c3e"
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.tsx",
@@ -22489,11 +22530,19 @@
     },
     {
       "path": "library/ui/components/HintsButton/HintsButton.module.css",
-      "sha256": "39e6a55ebea9029ddf4c7fd656e936a5a2a7052e078592fc18027eec64ae92fc"
+      "sha256": "85979cf9b3392f59e036299500b1a2610b06a788e00727c23488abe305eaeeea"
     },
     {
       "path": "library/ui/components/HintsButton/HintsButton.tsx",
-      "sha256": "dafaa046751f33a5ef93439bfa58586ca968b543979e9b0f69dd01ab9aed850c"
+      "sha256": "61a42c3eb192681196146e2e59d6fc053f8c9ac6d16ac8fa26018af518cf7918"
+    },
+    {
+      "path": "library/ui/components/IconButtonSplit/IconButtonSplit.module.css",
+      "sha256": "31c701d91b9ac8a36d0d9f47d3b078ff085b73b9201e1ec3e9449e060b4afe54"
+    },
+    {
+      "path": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "sha256": "f7d11f5043481af109074b0161af002852a2b5002eee6d598ab41a74d268d660"
     },
     {
       "path": "library/ui/components/InputExplorerNames/InputExplorerNames.module.css",
@@ -22681,11 +22730,19 @@
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.module.css",
-      "sha256": "71723605f0db8e5fc1b33b1194251064545749b2a86b5cab02684f3361846005"
+      "sha256": "1e10824d5ecddbef3fd786f3e3db0e22675e29645272a1fcd5709d584b8546fc"
     },
     {
       "path": "library/ui/components/OptionMenu/OptionMenu.tsx",
-      "sha256": "accc66b776cf8b504195c110e44fcc7b89664c0b0fb9b5f714ee3d8251ba8d69"
+      "sha256": "aa663df3186021189d9d6d2dee2ffec47fd5bd463cfeb5007b1f1f62c11a348e"
+    },
+    {
+      "path": "library/ui/components/OutfitSlot/OutfitSlot.module.css",
+      "sha256": "e94f9405d7aa161b842b8356ed40573c6d6ec68efdc91da9f020afbb072bbf0b"
+    },
+    {
+      "path": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "sha256": "9c3807f0e71ec2dbc820a23a35bcf1a12bd40651c433ee32516a641ade051ea6"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
@@ -23069,7 +23126,7 @@
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.tsx",
-      "sha256": "96037be8560a8d27a4f5c6305fb226d2556c4eb5484f1e5163e5eaa916de8964"
+      "sha256": "762fa602fe247fb8baf22547319767fb3524630c8f27d020bb215f5642fc4cf0"
     },
     {
       "path": "library/ui/components/Toast/Toast.module.css",
@@ -23117,15 +23174,23 @@
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.module.css",
-      "sha256": "70296d3a8824ac112905e126d40e6fd97e4e01e208647e0bdc1acdc44bcf9da7"
+      "sha256": "e5222ae5d518cf8944ca00efdb039ac307b2dc5032466c85793d1e18e076996f"
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.tsx",
-      "sha256": "7860fd1f3b5280d2bdf60452fc94bc4f8ded12894e2c5bde4d2ef6b83ebf658a"
+      "sha256": "02cbbe328916672c58023774326d304fefa9456a97860a59296d884e5569cea2"
     },
     {
       "path": "library/ui/components/WearableCard/rarity.module.css",
       "sha256": "14bda73a31d5b5e71f14754ebe26a4fdc610df0f15105d615c5389831adf3fbd"
+    },
+    {
+      "path": "library/ui/components/WearableSlot/WearableSlot.module.css",
+      "sha256": "40e582b64f62f5aee4a9c4a7ced44ef4aecccf78fff4fe54ed8b5e14308e5412"
+    },
+    {
+      "path": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "sha256": "f76aed15702c9fc640e8db2e718786149cefac179b1b2077e8fc07b7b02783df"
     },
     {
       "path": "library/ui/content.helpers.ts",
@@ -23269,7 +23334,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "f3bdcd84b53fddd2ccdd6eed95fb38e39122fbe970cff1890d2b0a2b5ad77dfd"
+      "sha256": "9884c8ae769c6c912467a778566fd0e938ca126258db0d898c4becc4e22f7296"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -28610,21 +28675,6 @@
     },
     {
       "from": "library/ui/apps/hud/design/HintsButton.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/HintsButton.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/HintsButton.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/HintsButton.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -28790,21 +28840,6 @@
     },
     {
       "from": "library/ui/apps/hud/design/OptionMenu.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/OptionMenu.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/OptionMenu.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/OptionMenu.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -28966,6 +29001,36 @@
     {
       "from": "library/ui/apps/hud/design/Showcase.tsx",
       "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/icon-visible.webp",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/icon-visible.webp",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/icon-visible.webp",
       "kind": "test:runtime"
     },
     {
@@ -29180,6 +29245,21 @@
     },
     {
       "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Showcase.tsx",
       "to": "library/ui/apps/hud/features/chat/Chat.tsx",
       "kind": "native:runtime"
     },
@@ -29250,6 +29330,36 @@
     },
     {
       "from": "library/ui/apps/hud/design/Showcase.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/apps/hud/design/rarityArt.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/apps/hud/design/rarityArt.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/apps/hud/design/rarityArt.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
       "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
@@ -30170,6 +30280,21 @@
     },
     {
       "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
       "to": "library/ui/apps/hud/design/Submenu.tsx",
       "kind": "native:runtime"
     },
@@ -30935,47 +31060,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "test:runtime"
     },
     {
@@ -31040,21 +31135,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
       "kind": "native:runtime"
     },
@@ -31085,21 +31165,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/assets/backpack/icon-outfits.webp",
       "kind": "native:runtime"
     },
@@ -31126,36 +31191,6 @@
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/assets/backpack/icon-randomize-outfit.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
       "kind": "test:runtime"
     },
     {
@@ -31340,6 +31375,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
       "kind": "native:runtime"
     },
@@ -31385,6 +31435,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/places/useCreatorName.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/places/useCreatorName.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/places/useCreatorName.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "native:runtime"
     },
@@ -31396,6 +31461,21 @@
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/session/profileStore.ts",
       "kind": "test:runtime"
     },
     {
@@ -31430,6 +31510,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -31456,51 +31551,6 @@
     {
       "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
       "to": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-delete.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-delete.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/icon-delete.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-container.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-container.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-container.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-empty.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-empty.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-empty.webp",
       "kind": "test:runtime"
     },
     {
@@ -31576,21 +31626,6 @@
     {
       "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
       "to": "library/ui/apps/hud/assets/backpack/silhouette-5.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "to": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
       "kind": "test:runtime"
     },
     {
@@ -51005,6 +51040,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
       "kind": "native:runtime"
     },
@@ -57950,6 +58000,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "native:runtime"
     },
@@ -57961,6 +58026,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
       "kind": "test:runtime"
     },
     {
@@ -58561,21 +58641,6 @@
     {
       "from": "library/ui/apps/hud/test/hosted/backpackRules.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "to": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "to": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "to": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
       "kind": "test:runtime"
     },
     {
@@ -87784,6 +87849,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/EmptyState/EmptyState.tsx",
       "to": "library/ui/components/EmptyState/EmptyState.module.css",
       "kind": "native:runtime"
@@ -88490,6 +88585,21 @@
     },
     {
       "from": "library/ui/components/HintsButton/HintsButton.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/HintsButton/HintsButton.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/HintsButton/HintsButton.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/HintsButton/HintsButton.tsx",
       "to": "library/ui/components/HintsButton/HintsButton.module.css",
       "kind": "native:runtime"
     },
@@ -88516,6 +88626,36 @@
     {
       "from": "library/ui/components/HintsButton/HintsButton.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.module.css",
       "kind": "test:runtime"
     },
     {
@@ -89535,6 +89675,81 @@
     },
     {
       "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/OutfitSlot/OutfitSlot.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/OutfitSlot/OutfitSlot.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/OutfitSlot/OutfitSlot.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
@@ -91985,6 +92200,21 @@
     },
     {
       "from": "library/ui/components/WearableCard/WearableCard.tsx",
+      "to": "library/ui/components/ItemLabel/ItemLabel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableCard/WearableCard.tsx",
+      "to": "library/ui/components/ItemLabel/ItemLabel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableCard/WearableCard.tsx",
+      "to": "library/ui/components/ItemLabel/ItemLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableCard/WearableCard.tsx",
       "to": "library/ui/components/WearableCard/WearableCard.module.css",
       "kind": "native:runtime"
     },
@@ -92011,6 +92241,36 @@
     {
       "from": "library/ui/components/WearableCard/WearableCard.tsx",
       "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "to": "library/ui/components/WearableSlot/WearableSlot.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "to": "library/ui/components/WearableSlot/WearableSlot.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "to": "library/ui/components/WearableSlot/WearableSlot.module.css",
       "kind": "test:runtime"
     },
     {
@@ -93080,6 +93340,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/EmptyState/EmptyState.tsx",
       "kind": "native:runtime"
     },
@@ -93256,6 +93531,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/HintsButton/HintsButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
       "kind": "test:runtime"
     },
     {
@@ -93631,6 +93921,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -94396,6 +94701,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/WearableCard/WearableCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/WearableSlot/WearableSlot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -96810,6 +97130,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/design/Submenu.tsx",
       "kind": "type"
     },
@@ -96891,6 +97216,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/backpack/itemCreatorStore.ts",
       "kind": "type"
     },
     {
@@ -100695,6 +101025,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/EmoteSlot/EmoteSlot.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/EmptyState/EmptyState.tsx",
       "kind": "type"
     },
@@ -100751,6 +101086,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/HintsButton/HintsButton.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/IconButtonSplit/IconButtonSplit.tsx",
       "kind": "type"
     },
     {
@@ -100886,6 +101226,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/OptionMenu/OptionMenu.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/OutfitSlot/OutfitSlot.tsx",
       "kind": "type"
     },
     {
@@ -101185,6 +101530,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/WearableSlot/WearableSlot.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/content.helpers.ts",
       "kind": "type"
     },
@@ -101430,32 +101780,17 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-category.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/empty-search.webp",
+      "to": "library/ui/apps/hud/assets/backpack/empty-category.svg",
       "kind": "test:asset"
     },
     {
@@ -101490,21 +101825,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-arrow-down.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-arrow-left.webp",
       "kind": "native:asset"
     },
@@ -101535,21 +101855,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-check.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-close.webp",
       "kind": "native:asset"
     },
@@ -101561,21 +101866,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-close.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-delete.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-delete.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-delete.webp",
       "kind": "test:asset"
     },
     {
@@ -101595,21 +101885,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-filter.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-hidden.webp",
       "kind": "native:asset"
     },
@@ -101625,21 +101900,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-keyboard.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-left-click.webp",
       "kind": "native:asset"
     },
@@ -101651,21 +101911,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-left-click.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-marketplace.webp",
       "kind": "test:asset"
     },
     {
@@ -101696,36 +101941,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/icon-randomize-outfit.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-redo.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/icon-undo.png",
       "kind": "test:asset"
     },
     {
@@ -101906,36 +102121,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/info-unique.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-container.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-container.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-container.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-empty.webp",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-empty.webp",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/backpack/outfit-empty.webp",
       "kind": "test:asset"
     },
     {
