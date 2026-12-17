@@ -11,8 +11,9 @@
 //! answer.
 //!
 //! A listed origin is echoed in `Access-Control-Allow-Origin` with
-//! builder-server's exposed headers and `Retry-After`, which the node's
-//! refusals at its bounds carry; any other origin gets no allow-origin;
+//! builder-server's exposed headers, `Retry-After`, which the node's
+//! refusals at its bounds carry, and `Date`, the clock a preview grant is
+//! signed against; any other origin gets no allow-origin;
 //! every answer varies by `Origin`; no answer allows credentials, since
 //! signatures, not cookies, authorize. A preflight is answered here, before
 //! the request budgets, the signature and the database, allowing the headers
@@ -56,11 +57,12 @@ const ALLOWED_HEADERS: [&str; 17] = [
     "authorization",
 ];
 
-const EXPOSED_HEADERS: [&str; 8] = [
+const EXPOSED_HEADERS: [&str; 9] = [
     "etag",
     "cache-control",
     "content-language",
     "content-type",
+    "date",
     "expires",
     "last-modified",
     "pragma",

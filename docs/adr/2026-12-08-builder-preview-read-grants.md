@@ -154,7 +154,9 @@ every asset read would spread identity handling across the asset pipeline.
   holds the token until it expires.
 - The grant's times come from the client's clock. A client more than 60
   seconds ahead gets `Invalid grant`, as its signed requests are refused; one
-  more than the `ttl` behind gets `Expired grant`. A node reads a grant for at
+  more than the `ttl` behind gets `Expired grant`. Answers expose `Date` to
+  pages of an allowed origin, so a web client can sign on the node's clock
+  after its pre-check. A node reads a grant for at
   most 660 seconds. Clock skew between replicas moves those edges by the skew.
 - `v` has two spellings, so one signature has two token strings; nothing keys
   on a token's identity.
