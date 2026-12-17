@@ -1911,20 +1911,31 @@ pub(super) fn spawn_prune(
     );
 }
 
-// A concurrent catalogue writer can force the commit phase to retry
-// identity ordering. Yield to the writer, then repeat the rolled-back
-// batch without charging the dispatcher an operational failure.
-fn listing_batch_delay(batch: sqlx::Result<(i32, bool)>, idle: Duration) -> Result<Duration> {
-    let more = match batch {
-        Ok((_, more)) => more,
-        Err(err) if sql_code(&err).as_deref() == Some("40001") => true,
-        Err(err) => return Err(err.into()),
-    };
-    Ok(crate::jobs::expiry_batch_delay(more, idle))
+// Retry a rolled-back batch with a fresh transaction. Bound retries inside
+// one dispatcher deadline so persistent contention reaches normal backoff.
+async fn listing_batch_delay<F>(mut batch: impl FnMut() -> F, idle: Duration) -> Result<Duration>
+where
+    F: std::future::Future<Output = sqlx::Result<(i32, bool)>>,
+{
+    let mut retries = 0;
+    loop {
+        match batch().await {
+            Ok((_, more)) => return Ok(crate::jobs::expiry_batch_delay(more, idle)),
+            Err(err) if retries < 3 && sql_code(&err).as_deref() == Some("40001") => {
+                retries += 1;
+                tracing::debug!(
+                    retries,
+                    "retrying account listing cleanup after serialization conflict"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 async fn scheduled_missing(pool: &PgPool) -> Result<Duration> {
-    listing_batch_delay(missing_batch(pool).await, MISSING_INTERVAL)
+    listing_batch_delay(|| missing_batch(pool), MISSING_INTERVAL).await
 }
 
 async fn scheduled_prune(pool: &PgPool) -> Result<Duration> {
@@ -1935,10 +1946,8 @@ async fn scheduled_prune(pool: &PgPool) -> Result<Duration> {
     if !capturing {
         return Ok(PRUNE_INTERVAL);
     }
-    listing_batch_delay(
-        prune_batch(pool, Utc::now().naive_utc() - PRUNE_MARGIN).await,
-        PRUNE_INTERVAL,
-    )
+    let before = Utc::now().naive_utc() - PRUNE_MARGIN;
+    listing_batch_delay(|| prune_batch(pool, before), PRUNE_INTERVAL).await
 }
 
 /// Raise the watermark to `before` and drop the rows and offers expired by

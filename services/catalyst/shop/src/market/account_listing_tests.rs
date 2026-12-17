@@ -1760,24 +1760,49 @@ async fn scheduled_listing_batches_resume_after_commit_conflicts_and_idle_when_d
     build(pool).await.unwrap();
     exec(pool, "
         INSERT INTO shop.account_listing_missing VALUES ('matic:0x0000000000000000000000000000000000000001:9');
+        CREATE SEQUENCE shop.expiry_attempts;
         CREATE FUNCTION shop.retry_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
-          BEGIN RAISE EXCEPTION 'identity ordering' USING ERRCODE = '40001'; END $$;
+          BEGIN
+            IF nextval('shop.expiry_attempts') NOT IN (10, 12) THEN
+              RAISE EXCEPTION 'identity ordering' USING ERRCODE = '40001';
+            END IF;
+            RETURN NEW;
+          END $$;
         CREATE CONSTRAINT TRIGGER retry_expiry_prune AFTER INSERT OR UPDATE ON shop.account_listing_pruned
           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.retry_expiry();
         CREATE CONSTRAINT TRIGGER retry_expiry_missing AFTER INSERT ON shop.account_listing_commit_marker
           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.retry_expiry()").await;
-    let retry = std::time::Duration::from_millis(10);
-    assert_eq!(scheduled_prune(pool).await.unwrap(), retry);
-    assert_eq!(scheduled_missing(pool).await.unwrap(), retry);
-    exec(
-        pool,
-        "DROP TRIGGER retry_expiry_prune ON shop.account_listing_pruned;
-        DROP TRIGGER retry_expiry_missing ON shop.account_listing_commit_marker",
-    )
-    .await;
+    // Sequences survive rollback. Each handler first exhausts the initial
+    // attempt and all three retries. The next pass succeeds on its first retry.
+    for error in [
+        scheduled_prune(pool).await.unwrap_err(),
+        scheduled_missing(pool).await.unwrap_err(),
+    ] {
+        assert_eq!(
+            sql_code(error.downcast_ref::<sqlx::Error>().unwrap()).as_deref(),
+            Some("40001")
+        );
+    }
+    let attempts = || {
+        sqlx::query_scalar::<_, i64>("SELECT last_value FROM shop.expiry_attempts").fetch_one(pool)
+    };
+    assert_eq!(attempts().await.unwrap(), 8);
     assert_eq!(scheduled_prune(pool).await.unwrap(), PRUNE_INTERVAL);
     assert_eq!(scheduled_missing(pool).await.unwrap(), MISSING_INTERVAL);
-    assert!(listing_batch_delay(Err(sqlx::Error::PoolClosed), MISSING_INTERVAL).is_err());
+    assert_eq!(attempts().await.unwrap(), 12);
+    let mut calls = 0;
+    assert!(
+        listing_batch_delay(
+            || {
+                calls += 1;
+                std::future::ready(Err(sqlx::Error::PoolClosed))
+            },
+            MISSING_INTERVAL
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(calls, 1);
     db.drop().await;
 }
 

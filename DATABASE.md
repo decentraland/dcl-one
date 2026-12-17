@@ -597,9 +597,10 @@ backlog or repeated failure extends retention.
 
 The scheduled client event, profile image, retired World scene and both
 account listing handlers return after one batch. The profile and scene
-handlers resume after 10 ms when a batch fills. The listing handlers use
-the same delay for more work or an identity-ordering conflict (SQLSTATE
-`40001`), which rolls back the batch and leaves it available to retry.
+handlers resume after 10 ms when a batch fills. Listing handlers use the
+same delay for more work. Each retries a serialization conflict (SQLSTATE
+`40001`) up to three times in the same pass, with 10 ms between attempts.
+A fourth conflict fails the pass and activates the dispatcher backoff.
 Full client event batches use 18 seconds to pace writes to the primary.
 Other errors and timeouts retry after five seconds, doubling to a minute.
 Normal intervals apply after draining.

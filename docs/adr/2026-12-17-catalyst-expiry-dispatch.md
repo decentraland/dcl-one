@@ -28,9 +28,11 @@ the next successful minute pass.
 
 The listing, client event, profile image and retired scene handlers return
 after one batch. Full profile image and retired scene batches resume after
-10 ms. Listing batches resume after 10 ms for more work or a serialization
-conflict (`40001`). These conflicts are routine under concurrent catalogue
-writes and roll back the whole batch. Client events wait 18 seconds after
+10 ms. Listing batches resume after 10 ms for more work. A serialization
+conflict (`40001`) rolls back the whole batch. Each listing pass allows
+three retries in fresh transactions with a 10 ms wait after each conflict.
+A fourth conflict fails the pass so the dispatcher reports the error and
+backs off. Client events wait 18 seconds after
 each full 5,000-row batch to spread the previous 200-batch hourly budget
 across the hour and limit pressure on replicas. This is pacing per leader.
 Lease handoff can start a fresh pass. Other failures retry after five
