@@ -33,7 +33,7 @@ let
       lib.throwIf (source != sdkSource) "message-router: ${source} is not the patched SDK (${sdkSource})"
         (patchedSource.vendoredCrates crane.craneUtils fetched sdk packages);
   });
-  cargoArtifacts = crane.buildDepsOnly (common // { inherit cargoVendorDir; });
+  cargoArtifacts = crane.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in crane.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   # As cast-bot: libwebrtc stays out of the runtime closure and its notices go beside the binary.
