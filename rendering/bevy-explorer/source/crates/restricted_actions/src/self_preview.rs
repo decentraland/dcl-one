@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use collectibles::{emotes::EmoteUrn, wearables::WearableUrn};
-use common::self_preview::SelfPreview;
+use common::{self_preview::SelfPreview, sets::SceneSets};
 use comms::profile::{outfits::OutfitsState, CurrentUserProfile};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use input_manager::SystemActionStreams;
@@ -19,7 +19,10 @@ pub(crate) struct SelfPreviewPlugin;
 
 impl Plugin for SelfPreviewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
+        // the offline renderers run without comms' profile plugin, which the session gates
+        app.init_resource::<SelfPreview>()
+            .init_resource::<OutfitsState>()
+            .add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
             .add_debug_section(DebugSection {
                 title: "Self preview",
                 query: "/self_preview_state",
@@ -50,6 +53,7 @@ impl Plugin for SelfPreviewPlugin {
                             resource_exists::<ForceOpenBackpack>
                                 .and(resource_changed::<HudFullscreen>),
                         )
+                        .in_set(SceneSets::RestrictedActions)
                         .after(track_explorer_ui),
                 ),
             );
