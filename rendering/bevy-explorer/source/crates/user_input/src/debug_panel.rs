@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{diagnostic::DiagnosticsStore, prelude::*};
 use bevy_console::ConsoleCommand;
 use common::{
     dynamics::landed,
@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::{
     avatar_movement::{
         ActivePlayerComponent, AvatarLocomotionSettings, AvatarMovement, LastMovementStep,
-        ReusedMovementReplies,
+        REUSED_MOVEMENT_REPLY,
     },
     camera_collision::{CameraCollision, CameraCollisionState},
     camera_zoom::CameraZoom,
@@ -85,10 +85,13 @@ impl Plugin for InputDebugPanelPlugin {
                     ("Height over the ground (m)", "groundHeight"),
                     ("Walk toggled on", "walkToggled"),
                     (
-                        "Frames on a reused scene reply (of frames a scene moved)",
+                        "Frames on a reused scene reply, of the last ones a scene moved the player (reused / frames)",
                         "reusedReplies",
                     ),
-                    ("Longest run of reused scene replies", "longestReusedRun"),
+                    (
+                        "Longest run of reused scene replies in those frames",
+                        "longestReusedRun",
+                    ),
                 ],
                 inputs: &[],
                 actions: &[],
@@ -255,7 +258,7 @@ fn movement_state(
     player: Query<(&ActivePlayerComponent<AvatarMovement>, &AvatarDynamicState), With<PrimaryUser>>,
     step: Res<LastMovementStep>,
     walk: Res<WalkToggle>,
-    replies: Res<ReusedMovementReplies>,
+    diagnostics: Res<DiagnosticsStore>,
 ) {
     let Some(Ok(_)) = cmd.take() else { return };
     let ground_height = player
@@ -269,6 +272,7 @@ fn movement_state(
         player.map(|(movement, _)| Vector3::world_vec_from_vec3(&movement.component.velocity))
     });
     // before the first step, a stationary controller reads as zero
+    let reused = diagnostics.get(&REUSED_MOVEMENT_REPLY);
     let actual = step.actual_velocity.or_else(|| {
         player
             .filter(|(_, dynamics)| dynamics.velocity == Vec3::ZERO)
@@ -288,8 +292,8 @@ fn movement_state(
         "grounded":ground_height.map(landed),
         "groundHeight":ground_height,
         "walkToggled":walk.toggled(),
-        "reusedReplies":format!("{} of {}", replies.reused, replies.frames),
-        "longestReusedRun":replies.longest_run,
+        "reusedReplies":reused.map(|d| [d.values().filter(|v| **v > 0.0).count(), d.history_len()]),
+        "longestReusedRun":reused.map(|d| longest_run(d.values().map(|v| *v > 0.0))),
         "unavailable":{
             "grounded":"No player movement state.",
             "groundHeight":"No player movement state.",
@@ -298,8 +302,20 @@ fn movement_state(
             "requested":"No active player movement controller.",
             "actual":"No completed player movement step.",
             "external":"No SDK force or impulse in the last movement step.",
+            "reusedReplies":"No movement reply diagnostic.",
+            "longestReusedRun":"No movement reply diagnostic.",
         },
     }).to_string());
+}
+
+/// The most `true`s in a row.
+fn longest_run(flags: impl Iterator<Item = bool>) -> usize {
+    flags
+        .fold((0, 0), |(run, longest), flag| {
+            let run = if flag { run + 1 } else { 0 };
+            (run, longest.max(run))
+        })
+        .1
 }
 
 #[cfg(test)]
@@ -317,7 +333,7 @@ mod tests {
             .add_event::<PrintConsoleLine>()
             .init_resource::<LastMovementStep>()
             .init_resource::<WalkToggle>()
-            .init_resource::<ReusedMovementReplies>()
+            .init_resource::<DiagnosticsStore>()
             .add_systems(Update, movement_state);
         app.world_mut().spawn((
             PrimaryUser::default(),
@@ -339,6 +355,39 @@ mod tests {
     }
 
     #[test]
+    fn the_movement_state_counts_reused_replies_and_their_longest_run_in_the_window() {
+        use bevy::diagnostic::{DiagnosticMeasurement, RegisterDiagnostic};
+        use bevy::platform::time::Instant;
+
+        let mut app = App::new();
+        app.add_event::<ConsoleCommandEntered>()
+            .add_event::<PrintConsoleLine>()
+            .init_resource::<LastMovementStep>()
+            .init_resource::<WalkToggle>()
+            .register_diagnostic(crate::avatar_movement::reused_reply_diagnostic())
+            .add_systems(Update, movement_state);
+        let mut store = app.world_mut().resource_mut::<DiagnosticsStore>();
+        let diagnostic = store.get_mut(&REUSED_MOVEMENT_REPLY).unwrap();
+        for value in [0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0] {
+            diagnostic.add_measurement(DiagnosticMeasurement {
+                time: Instant::now(),
+                value,
+            });
+        }
+        let (tx, rx) = mpsc::channel();
+        app.world_mut().send_event(ConsoleCommandEntered {
+            command_name: "/movement_state".into(),
+            args: vec![],
+            responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
+        });
+        app.update();
+        let report: serde_json::Value =
+            serde_json::from_str(&rx.try_recv().unwrap().unwrap()).unwrap();
+        assert_eq!(report["reusedReplies"], json!([5, 8]));
+        assert_eq!(report["longestReusedRun"], json!(3));
+    }
+
+    #[test]
     fn the_movement_state_tells_whether_a_tap_toggled_walking_on() {
         use bevy::input::ButtonInput;
         use common::inputs::InputMap;
@@ -349,7 +398,7 @@ mod tests {
             .add_event::<PrintConsoleLine>()
             .init_resource::<LastMovementStep>()
             .init_resource::<WalkToggle>()
-            .init_resource::<ReusedMovementReplies>()
+            .init_resource::<DiagnosticsStore>()
             .init_resource::<InputMap>()
             .init_resource::<Time>()
             .init_resource::<ButtonInput<MouseButton>>()
@@ -500,7 +549,7 @@ mod tests {
                 .add_event::<PrintConsoleLine>()
                 .init_resource::<LastMovementStep>()
                 .init_resource::<WalkToggle>()
-                .init_resource::<ReusedMovementReplies>()
+                .init_resource::<DiagnosticsStore>()
                 .add_systems(Update, movement_state);
             app.world_mut().spawn((
                 PrimaryUser::default(),
@@ -542,7 +591,8 @@ mod tests {
             .init_resource::<AvatarMovementInfo>()
             .init_resource::<LastMovementStep>()
             .init_resource::<WalkToggle>()
-            .init_resource::<ReusedMovementReplies>()
+            .init_resource::<DiagnosticsStore>()
+            .init_resource::<bevy::diagnostic::FrameCount>()
             .init_resource::<CentralCollisions>()
             .init_resource::<PenetrationBounds>()
             .init_resource::<ScenePointers>()

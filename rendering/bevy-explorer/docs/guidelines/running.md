@@ -753,8 +753,10 @@ Movement:
 
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
-  and its height over it, and whether a tap of the walk key toggled walking on (`walkToggled`) (the
-  debug panel's Locomotion section).
+  and its height over it, whether a tap of the walk key toggled walking on (`walkToggled`), and, of
+  the last 600 frames a scene's reply moved the player, how many applied a reply from an earlier
+  frame (`reusedReplies`: `[reused, frames]`) and the longest run of them (`longestReusedRun`)
+  (the debug panel's Locomotion section).
 - `/move_player_to <x> <y> <z> [duration] [--camera-target x y z] [--avatar-target x y z] [--wait
   [--timeout-seconds S]]` (preview only): moves the player to a Decentraland world point, over
   `duration` seconds or at once, as a scene's `movePlayerTo` does and through the same mapping

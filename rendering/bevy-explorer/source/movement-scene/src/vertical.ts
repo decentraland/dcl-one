@@ -84,8 +84,8 @@ var heldOffGround = false;
 // face under that move: down it as far as the face falls, and less far as the face rises, but never up. The face is
 // taken as a plane, so a crease in it is missed for a step, until the next cast finds the face beyond. A frame the
 // scene misses applies the reply again, past the ground, so it still slides. The model keeps its own speed for the
-// landing. On a steep face (`slopeAngle` over 0, or a face the cast
-// finds too steep to stand on) the fall goes out whole, since the slide down the face is the engine's.
+// landing. On a steep face (`slopeAngle` over 0, or a face the cast finds too steep to stand on) the fall goes out
+// whole, since the slide down the face is the engine's.
 export function landingReply(
   vy: number, vx: number, vz: number, hit: GroundHit | undefined, slopeAngle: number, step: number,
 ): number {

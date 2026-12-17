@@ -1,7 +1,7 @@
 use std::f32::consts::TAU;
 
 use bevy::{
-    diagnostic::FrameCount,
+    diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, FrameCount, RegisterDiagnostic},
     math::{DVec2, DVec3},
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -71,7 +71,7 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<AvatarMovementInfo>();
         app.add_event::<PlayerTeleported>();
         app.init_resource::<LastMovementStep>();
-        app.init_resource::<ReusedMovementReplies>();
+        app.register_diagnostic(reused_reply_diagnostic());
         app.register_required_components::<PrimaryUser, LocomotionSpeeds>();
         app.register_required_components::<RendererSceneContext, MovementPeriod>();
         app.init_resource::<CollisionPush>();
@@ -90,9 +90,6 @@ impl Plugin for AvatarMovementPlugin {
                 update_locomotion_speeds
                     .after(ActivePlayerComponent::<AvatarLocomotionSettings>::pick_by_priority),
                 update_priority_scene.after(
-                    ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                ),
-                count_reused_replies.after(
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
                 update_scene_driven_animation
@@ -466,41 +463,15 @@ pub struct LastMovementStep {
     pub external_velocity: Option<Vector3>,
 }
 
-/// The frames whose movement is a scene's reply from an earlier frame: the scene missed the frame,
-/// so the engine applies its last reply again. For the Locomotion debug section.
-#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
-pub struct ReusedMovementReplies {
-    /// Frames a scene's reply moves the player.
-    pub frames: u64,
-    /// Of those, the frames that apply a reply again.
-    pub reused: u64,
-    /// The frames in a row up to this one that apply a reply again.
-    pub run: u32,
-    /// The longest such run.
-    pub longest_run: u32,
-}
+/// On each frame a scene's reply moves the player: 1 when the reply is from an earlier frame (the scene missed the
+/// frame, so the engine applies its last reply again), else 0. For the Locomotion debug section.
+pub(crate) const REUSED_MOVEMENT_REPLY: DiagnosticPath =
+    DiagnosticPath::const_new("locomotion/reused_movement_reply");
+/// The frames a scene moved the player that `REUSED_MOVEMENT_REPLY` keeps: about 10 s at 60 frames a second.
+pub(crate) const REUSED_REPLY_WINDOW: usize = 600;
 
-// Counts this frame's movement into `ReusedMovementReplies`, once the frame's reply is picked.
-fn count_reused_replies(
-    player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
-    frame: Res<FrameCount>,
-    mut replies: ResMut<ReusedMovementReplies>,
-) {
-    let Ok(movement) = player.single() else {
-        return;
-    };
-    if movement.scene == Entity::PLACEHOLDER {
-        replies.run = 0;
-        return;
-    }
-    replies.frames += 1;
-    if movement.scene_last_update == frame.0 {
-        replies.run = 0;
-    } else {
-        replies.reused += 1;
-        replies.run += 1;
-        replies.longest_run = replies.longest_run.max(replies.run);
-    }
+pub(crate) fn reused_reply_diagnostic() -> Diagnostic {
+    Diagnostic::new(REUSED_MOVEMENT_REPLY).with_max_history_length(REUSED_REPLY_WINDOW)
 }
 
 impl<C: Component + FromConfig> FromConfig for ActivePlayerComponent<C> {
@@ -832,6 +803,8 @@ pub(crate) fn apply_movement(
     movement_control: Res<EngineMovementControl>,
     central: Res<CentralCollisions>,
     penetration_bounds: Res<PenetrationBounds>,
+    frame: Res<FrameCount>,
+    mut diagnostics: Diagnostics,
 ) {
     let Ok((player, mut transform, mut dynamic_state, movement, mut ground)) = player.single_mut()
     else {
@@ -869,6 +842,11 @@ pub(crate) fn apply_movement(
         };
         return;
     };
+
+    if movement.scene != Entity::PLACEHOLDER {
+        let reused = movement.scene_last_update != frame.0;
+        diagnostics.add_measurement(&REUSED_MOVEMENT_REPLY, || if reused { 1.0 } else { 0.0 });
+    }
 
     let disabled = &central.0;
 
@@ -1479,6 +1457,7 @@ fn accumulate_movement_periods(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::diagnostic::DiagnosticsStore;
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::EngineMovementControl;
     use scene_runner::update_world::mesh_collider::ColliderId;
@@ -1507,6 +1486,8 @@ mod tests {
                 accept_movement_after: -1.0,
                 ..default()
             })
+            .init_resource::<FrameCount>()
+            .register_diagnostic(reused_reply_diagnostic())
             .add_systems(PostUpdate, apply_movement);
         add_scene_resources(&mut app);
         let mut colliders = SceneColliderData::default();
@@ -1799,27 +1780,11 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_whose_reply_is_from_an_earlier_frame_counts_as_reused() {
-        let mut app = App::new();
-        app.init_resource::<FrameCount>()
-            .init_resource::<ReusedMovementReplies>()
-            .add_systems(Update, count_reused_replies);
+    fn a_frame_a_scene_moves_the_player_with_an_earlier_reply_measures_as_reused() {
+        let (mut app, player) = movement_app(Vec3::new(8.0, 0.0, -8.0));
         let scene = app.world_mut().spawn_empty().id();
-        let player = app
-            .world_mut()
-            .spawn((
-                PrimaryUser::default(),
-                ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
-            ))
-            .id();
-        // no scene moves the player: nothing to count
-        app.update();
-        assert_eq!(
-            *app.world().resource::<ReusedMovementReplies>(),
-            ReusedMovementReplies::default()
-        );
-        // (frame, the frame of the reply it applies): replies on 1, 2 and 6; 3 to 5 and 7 missed
-        for (frame, reply) in [(1, 1), (2, 2), (3, 2), (4, 2), (5, 2), (6, 6), (7, 6)] {
+        // (frame, the frame of the reply it applies, its velocity)
+        let step = |app: &mut App, frame: u32, reply: u32, velocity: Vec3| {
             app.world_mut().resource_mut::<FrameCount>().0 = frame;
             let mut movement = app
                 .world_mut()
@@ -1827,17 +1792,33 @@ mod tests {
                 .unwrap();
             movement.scene = scene;
             movement.scene_last_update = reply;
+            movement.component.velocity = velocity;
             app.update();
-        }
-        assert_eq!(
-            *app.world().resource::<ReusedMovementReplies>(),
-            ReusedMovementReplies {
-                frames: 7,
-                reused: 4,
-                run: 1,
-                longest_run: 3,
-            }
-        );
+        };
+        step(&mut app, 1, 1, Vec3::X);
+        step(&mut app, 2, 1, Vec3::X);
+        // a reply that moves nothing is not measured, reused or not
+        step(&mut app, 3, 3, Vec3::ZERO);
+        step(&mut app, 4, 3, Vec3::ZERO);
+        // nor is one the engine suppresses
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .accept_movement_after = f64::MAX;
+        step(&mut app, 5, 3, Vec3::X);
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .accept_movement_after = -1.0;
+        step(&mut app, 6, 6, Vec3::X);
+        step(&mut app, 7, 6, Vec3::X);
+        let measured: Vec<f64> = app
+            .world()
+            .resource::<DiagnosticsStore>()
+            .get(&REUSED_MOVEMENT_REPLY)
+            .unwrap()
+            .values()
+            .copied()
+            .collect();
+        assert_eq!(measured, [0.0, 1.0, 0.0, 1.0]);
     }
 
     /// An app that runs `apply_ground_collider_movement` alone, and its player: it stands on a
