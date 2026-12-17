@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildInspectorUrl } from './inspectorUrl';
 
@@ -31,6 +31,10 @@ function fakeProject(info: Partial<ProjectInfo> = {}): Project {
 }
 
 describe('buildInspectorUrl', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   describe('when building the url with the default input', () => {
     it('should enable the UI editor', () => {
       expect(buildParams().get('uiEditorEnabled')).toBe('true');
@@ -110,9 +114,29 @@ describe('buildInspectorUrl', () => {
       );
     });
 
-    it('should not point at the development CDN when disabled', () => {
-      expect(buildParams({ useDevAssetCatalog: false }).get('contentUrl')).not.toBe(
+    it('should win over the content url set at build time', () => {
+      vi.stubEnv('VITE_ASSET_PACKS_CONTENT_URL', 'http://localhost:9000/asset-packs');
+
+      expect(buildParams({ useDevAssetCatalog: true }).get('contentUrl')).toBe(
         'https://builder-items.decentraland.zone',
+      );
+    });
+  });
+
+  describe('when the dev asset catalog is disabled', () => {
+    it('should name the production CDN, since a test build defaults to the development one', () => {
+      vi.stubEnv('VITE_ASSET_PACKS_CONTENT_URL', '');
+
+      expect(buildParams({ useDevAssetCatalog: false }).get('contentUrl')).toBe(
+        'https://builder-items.decentraland.org',
+      );
+    });
+
+    it('should use the content url set at build time', () => {
+      vi.stubEnv('VITE_ASSET_PACKS_CONTENT_URL', 'http://localhost:9000/asset-packs');
+
+      expect(buildParams({ useDevAssetCatalog: false }).get('contentUrl')).toBe(
+        'http://localhost:9000/asset-packs',
       );
     });
   });

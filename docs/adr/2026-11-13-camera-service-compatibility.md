@@ -26,6 +26,11 @@ pixels and output media types;
 enabling the same format names alone does not establish equivalent behavior.
 The bounded world-place cache uses Moka with explicit capacity and expiry.
 
+A World gallery also lists the photos whose place is the World's name. Places
+answers a World lookup with the name as its id, and the Explorers store it. The
+reference contract resolves the name to scene ids alone, so it returns none of
+those photos; this is a deliberate difference.
+
 Storage remains the shared immutable blob store. A photo row retains its
 filename and accepted MIME, so two aliases for identical bytes can retain
 different declared media types. Public URLs concatenate the configured base

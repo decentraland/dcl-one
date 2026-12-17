@@ -20,7 +20,8 @@ const values = (name: string) =>
   ].json.value;
 
 const PLACES = 'https://places.decentraland.org/api';
-const PHOTOS = 'https://camera-reel-service.decentraland.org/api/places/place-1/images';
+const photosOf = (place: string) =>
+  `https://camera-reel-service.decentraland.org/api/places/${place}/images`;
 
 describe('Photo Mural', () => {
   it('should call its own script from the Reset action, wherever the item is installed', () => {
@@ -41,8 +42,12 @@ describe('Photo Mural', () => {
       vi.stubGlobal('fetch', async (url: string) => {
         fetched.push(url);
         return {
-          json: async () =>
-            url.startsWith(PLACES) ? { ok: true, data: [{ id: 'place-1' }] } : { images: [] },
+          json: async () => {
+            if (!url.startsWith(PLACES)) return { images: [] };
+            // Places gives a world's name as its id, and a parcel's place a UUID.
+            const id = url.includes('world_names=') ? 'mural.dcl.eth' : 'place-1';
+            return { ok: true, data: [{ id }] };
+          },
         };
       });
     });
@@ -57,20 +62,22 @@ describe('Photo Mural', () => {
         from: 'its world',
         sceneJson: { worldConfiguration: { name: 'mural.dcl.eth' }, scene: { base: '10,20' } },
         place: `${PLACES}/destinations?world_names=mural.dcl.eth&only_worlds=true&limit=1`,
+        photos: photosOf('mural.dcl.eth'),
       },
       {
         from: 'its base parcel, with no world',
         sceneJson: { scene: { base: '10,20' } },
         place: `${PLACES}/places/?positions=10,20`,
+        photos: photosOf('place-1'),
       },
-    ])('should load the photos of $from', async ({ sceneJson, place }) => {
+    ])('should load the photos of $from', async ({ sceneJson, place, photos }) => {
       getSceneInformation.mockResolvedValue({ metadataJson: JSON.stringify(sceneJson) });
       const ecs = await loadScriptEngine();
       const { PhotoMural } = await import('../packs/smart_items/assets/photo_mural/photoMural');
 
       await new PhotoMural('src', ecs.engine.addEntity()).start();
 
-      expect(fetched).toEqual([place, PHOTOS]);
+      expect(fetched).toEqual([place, photos]);
       expect(console.error).not.toHaveBeenCalledWith(
         'PhotoMural: No valid configuration found (world or coordinates)',
       );

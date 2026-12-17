@@ -8383,7 +8383,12 @@ catalogue row bearing its UUID, including a retired identity. Eligible identitie
 also resolve to their original catalogue IDs in the requested World, preserving
 uppercase and `urn:uuid:` spellings for photos whose `place_id` retains them.
 An alias cannot bypass the identity's eligibility checks. The World-name
-aggregate is not a scene. Listing visibility does not control photo eligibility.
+aggregate is not a scene, but Places answers a World lookup with its id, the
+lowercase name, and the Explorers store that id as the photo's `place_id`. The
+name is therefore one of the resolved IDs while the World has an eligible scene
+and its aggregate row is not disabled. Such a photo does not say which scene it
+was taken in, so disabling one scene of a World with others keeps it listed.
+Listing visibility does not control photo eligibility.
 Canonical scene resolution excludes blocked Worlds and disabled scenes or
 parents through `explore.place_moderation` and catalogue state.
 
