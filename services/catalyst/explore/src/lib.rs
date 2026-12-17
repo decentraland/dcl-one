@@ -357,8 +357,7 @@ impl ExploreState {
                 &settings.content_public_url,
                 settings.asset_rewrite_base.clone(),
             )
-            // A completed catalogue remains authoritative after imports stop.
-            .with_worlds_mirror(true),
+            .with_worlds_mirror(settings.worlds_upstream.is_some()),
             events: EventsComponent::new(
                 pool.clone(),
                 settings.asset_rewrite_base.clone(),
