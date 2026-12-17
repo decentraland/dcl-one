@@ -784,19 +784,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // and store with the validator above, the LAND index (the unpublish
     // route's parcel check), the shared EIP-1654 validator and the durable
     // operator denylist (content.denylist, loaded now and reloaded every
-    // 60 s), behind CONTENT_WRITES_ENABLED. With CONTENT_FORWARD_UPSTREAM_URL
-    // every local deploy is also queued for that catalyst and sent on by the
-    // `content-forward` job (src/content/forward.rs).
-    let content_forwarder = forwarder(
-        "CONTENT_FORWARD_UPSTREAM_URL",
-        config.writes.content_forward_upstream_url.as_deref(),
-        content::forward::CONTENT_LANE,
-        &config,
-        &pool,
-        &storage,
-        &self_hosts,
-        &jobs,
-    )?;
+    // 60 s), behind CONTENT_WRITES_ENABLED.
     let deployer = content::write_deployer::WriteDeployer::new(
         pool.clone(),
         storage.clone(),
@@ -804,8 +792,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         content_validator.clone(),
     )
     .with_land_authz(Some(land.clone()))
-    .with_denylist(content.denylist.clone())
-    .with_forwarder(content_forwarder);
+    .with_denylist(content.denylist.clone());
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
     // Locally published entities are handed to the asset-bundle function
     // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
@@ -1062,7 +1049,30 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .public_url
         .clone()
         .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
-    let camera_reel = Arc::new(camera_reel::State::new(
+    // The operator plane and the remaining services (the old
+    // catalyrst-credits, -rpc and -bvimposters units): every one over the
+    // same pool, client, blob store, validator and job lifecycle. The credits
+    // ledger is local authority behind OPS_WRITES_ENABLED (the social
+    // switch's twin).
+    // One analytics client: Social posts under `ANALYTICS_CONTEXT`, the
+    // credits revenue events under credits-server's context.
+    let analytics = social_analytics(&config, &http_client)?;
+    let stage5_ops = ops_states(
+        &config,
+        &pool,
+        &http_client,
+        &jobs,
+        OpsSources {
+            market: &market,
+            price: &price,
+            economy: &economy_state,
+            eip1654: eip1654.clone(),
+            public_url: &public_url,
+            analytics: analytics.as_ref(),
+        },
+    )
+    .await?;
+    let mut camera_reel = camera_reel::State::new(
         pool.clone(),
         storage.clone(),
         camera_reel::Settings {
@@ -1078,13 +1088,34 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             places_cache_max_size: config.create.camera_reel_places_cache_max_size,
         },
         eip1654.clone(),
-    ));
+    );
+    // Trial startup also requires Credits writes. Both upload and leased
+    // ranking repair can publish, even when this replica accepts no uploads.
+    let credits = &stage5_ops.credits;
+    if credits.settings.trial.is_some() && credits.settings.writes_enabled {
+        camera_reel
+            .db
+            .attach_photo_receipt(|conn, photo, event, owner, created| {
+                Box::pin(shop::credits::goals::record_trial_photo(
+                    conn, photo, event, owner, created,
+                ))
+            });
+    }
+    if !shop::credits::goals::can_skip_photo_scan(
+        credits,
+        config.shop.credits_trial_photo_scan_disabled,
+    )
+    .await
+    {
+        shop::credits::goals::spawn_job(credits, &jobs);
+    }
+    let camera_reel = Arc::new(camera_reel);
     let withheld = camera_reel
         .load_withheld()
         .await
         .context("loading camera_reel.withheld_blobs")?;
     camera_reel.watch_withheld(&jobs);
-    camera_reel.spawn_ranking_job(&jobs);
+    camera_reel.register_ranking_repair(&jobs);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
     tracing::info!(
@@ -1133,29 +1164,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // The operator plane and the remaining services (the old
-    // catalyrst-credits, -rpc and -bvimposters units): every one over the
-    // same pool, client, blob store, validator and job lifecycle. The credits
-    // ledger is local authority behind OPS_WRITES_ENABLED (the social
-    // switch's twin).
-    // One analytics client: Social posts under `ANALYTICS_CONTEXT`, the
-    // credits revenue events under credits-server's context.
-    let analytics = social_analytics(&config, &http_client)?;
-    let stage5_ops = ops_states(
-        &config,
-        &pool,
-        &http_client,
-        &jobs,
-        OpsSources {
-            market: &market,
-            price: &price,
-            economy: &economy_state,
-            eip1654: eip1654.clone(),
-            public_url: &public_url,
-            analytics: analytics.as_ref(),
-        },
-    )
-    .await?;
     let mut files = jobs::file_maintenance::FileMaintenance::default();
     explorer_api.register_file_maintenance(&mut files);
     stage5_ops.imposters.register_file_maintenance(&mut files);
@@ -1835,6 +1843,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
     );
     jobs.verify_lease_names().await?;
+    jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
     run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
 }
@@ -1842,7 +1851,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 /// Shared rate limit buckets that are full again, deleted by one process.
 fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use crate::shared::fleet_limit;
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_expiry_with_delay(
         fleet_limit::SWEEP_JOB,
         jobs::PeriodicCfg::every(fleet_limit::SWEEP_INTERVAL),
         move |_ctx| {
@@ -1864,17 +1873,21 @@ fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use storage::gc::handoff;
     const MAX_BATCHES: usize = 20;
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         handoff::SWEEP_JOB,
         jobs::PeriodicCfg::every(handoff::SWEEP_INTERVAL),
-        move |_ctx| {
+        move |ctx| {
             let pool = pool.clone();
             async move {
+                let mut deleted = 0;
                 for _ in 0..MAX_BATCHES {
-                    if handoff::sweep(&pool).await? < handoff::SWEEP_BATCH.unsigned_abs() {
+                    let count = handoff::sweep(&pool).await?;
+                    deleted += count;
+                    if count < handoff::SWEEP_BATCH.unsigned_abs() {
                         break;
                     }
                 }
+                ctx.progress(format!("{deleted} expired handoff pins deleted"));
                 Ok(())
             }
         },

@@ -618,6 +618,10 @@ pub struct SocialConfig {
     #[arg(long, env = "SENDGRID_API_KEY", hide_env_values = true)]
     pub sendgrid_api_key: Option<String>,
 
+    /// Optional key only for Account confirmation. Without it the shared key applies.
+    #[arg(long, env = "SENDGRID_ACCOUNT_API_KEY", hide_env_values = true)]
+    pub sendgrid_account_api_key: Option<String>,
+
     /// SendGrid's API origin; `/v3/mail/send` is appended. Empty means no SendGrid.
     #[arg(
         long,
@@ -869,7 +873,7 @@ pub struct SocialConfig {
     #[arg(long, env = "TRANSLATE_REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     pub translate_request_timeout_secs: u64,
 
-    /// Prune translation_cache rows older than this many days; 0 keeps them.
+    /// Refresh and prune by days since the last successful translation. Zero disables both.
     #[arg(long, env = "TRANSLATE_CACHE_TTL_DAYS", default_value_t = 0)]
     pub translate_cache_ttl_days: u64,
 

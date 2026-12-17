@@ -6,6 +6,7 @@ import { decodeFunctionData, encodeFunctionResult, type Abi, type Hex } from "vi
 import { privateKeyToAccount } from "viem/accounts";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { noteSent } from "@shop/market/lib/sent";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
 import type { Bid } from "@shop/market/lib/api";
@@ -106,9 +107,15 @@ export function fakeChain(opts: {
   pending?: Set<string>;
   /** Receipts whose read never answers (a stalled RPC). */
   stalled?: Set<string>;
+  /** The nonce of each transaction the page sent, by hash, and how many its sender has mined as of a block (the newest is 100). */
+  nonces?: Map<string, number>;
+  sender?: string;
+  mined?: (block: number) => number;
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
 }): () => void {
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+  const sender = opts.sender ?? "0x00000000000000000000000000000000000000aa";
+  for (const hash of opts.nonces?.keys() ?? []) noteSent(hash, sender);
   return setRpcTransport(async (chainId, method, params) => {
     opts.calls?.push({ chainId, method, params });
     if (method === "eth_call") {
@@ -126,6 +133,13 @@ export function fakeChain(opts: {
       if (opts.pending?.has(hash)) return null;
       return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash };
     }
+    if (method === "eth_getTransactionByHash" && opts.nonces) {
+      const [hash] = params as [string];
+      const nonce = opts.nonces.get(hash);
+      return nonce === undefined ? null : { hash, from: sender, nonce: `0x${nonce.toString(16)}` };
+    }
+    if (method === "eth_blockNumber") return "0x64";
+    if (method === "eth_getTransactionCount" && opts.mined) return `0x${opts.mined(Number((params as [string, string])[1])).toString(16)}`;
     throw new Error(`unsupported ${method}`);
   });
 }

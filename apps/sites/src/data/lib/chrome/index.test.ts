@@ -14,6 +14,21 @@ describe("chrome notification queries", () => {
     vi.resetAllMocks();
   });
 
+  it.each(["array", "envelope"])("accepts a notification %s", async (shape) => {
+    const items = [{ id: "global", type: "broadcast" }];
+    const response = shape === "array" ? items : { notifications: items };
+    const rows = await client.fetchQuery(chromeNotificationsQuery("0xa", async () => response));
+    expect(rows).toMatchObject([{ ...items[0], read: false }]);
+  });
+
+  it.each([{ notifications: "invalid" }, { notifications: [{ id: "missing-type" }] }])(
+    "rejects malformed data instead of reporting an empty inbox: %j",
+    async (response) => {
+      await expect(client.fetchQuery(chromeNotificationsQuery("0xa", async () => response)))
+        .rejects.toThrow("Invalid notification");
+    },
+  );
+
   describe("when the query is cancelled through the normalized account key", () => {
     let signal: AbortSignal | undefined;
     let pending: Promise<unknown>;

@@ -451,10 +451,7 @@ impl NodeConfig {
     }
 }
 
-/// The local-authority switches of the social and content planes and of the data plane's
-/// market half, and the upstream local content deploys are forwarded to (with both forwarding
-/// lanes' retry schedule); the creator, worlds and operator planes keep theirs beside their
-/// settings.
+/// Local write switches for social, content and market data.
 #[derive(Args, Clone)]
 pub struct WritesConfig {
     // social: the first slice where this node is the authority for user
@@ -480,31 +477,7 @@ pub struct WritesConfig {
     #[arg(long, env = "READ_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
     pub read_only: bool,
 
-    /// A catalyst base URL every local deploy is sent on to, unchanged, at
-    /// `<url>/content/entities` once it committed here (src/content/forward.rs;
-    /// local authority is unchanged). Unset forwards nothing. A public http(s)
-    /// origin with no path (not the `/content` URL) that is not this node,
-    /// checked at startup.
-    #[arg(long, env = "CONTENT_FORWARD_UPSTREAM_URL")]
-    pub content_forward_upstream_url: Option<String>,
-
-    /// Sends a forwarded deployment gets before it is `failed`: a 5xx, 404,
-    /// 405, 408, 425, 429 or a transport error is retried, any other status
-    /// is the upstream's verdict. Both forwarding lanes (content, worlds).
-    /// The retries end sooner, unsent, once the entity is older than the
-    /// upstream takes (a catalyst 20 minutes from its signature, a worlds
-    /// server 5); the default schedule (about 30 minutes) outlasts both.
-    #[arg(long, env = "FORWARD_MAX_ATTEMPTS", default_value_t = 12)]
-    pub forward_max_attempts: u32,
-
-    /// The first retry's delay, seconds; each retry doubles it, up to five
-    /// minutes (both forwarding lanes).
-    #[arg(long, env = "FORWARD_RETRY_BASE_SECS", default_value_t = 5)]
-    pub forward_retry_base_secs: u64,
-
-    /// Bearer of the content operator routes (`GET /content/forwarding`,
-    /// `/content/forwarding/{entityId}` and its `POST .../retry`; or
-    /// CATALYRST_CONTENT_ADMIN_TOKEN_FILE); unset refuses them.
+    /// Bearer for historical content forwarding records.
     #[arg(long, env = "CATALYRST_CONTENT_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_content_admin_token: Option<String>,
 
@@ -791,18 +764,7 @@ mod tests {
         assert!(!c.writes.social_writes_enabled, "social writes are opt-in");
         assert!(!c.writes.content_writes_enabled, "local deploys are opt-in");
         assert!(!c.writes.read_only && !c.writes.content_writes());
-        assert!(
-            c.writes.content_forward_upstream_url.is_none()
-                && c.writes.catalyrst_content_admin_token.is_none(),
-            "nothing is forwarded until an operator names an upstream"
-        );
-        assert_eq!(
-            (
-                c.writes.forward_max_attempts,
-                c.writes.forward_retry_base_secs
-            ),
-            (12, 5)
-        );
+        assert!(c.writes.catalyrst_content_admin_token.is_none());
         assert!(
             !c.writes.data_writes_enabled,
             "data-plane writes are opt-in, the social switch's twin"

@@ -182,6 +182,8 @@ pub struct Supervisor {
     /// How long a projection's own step in a shared walk (its gate, its
     /// opening, its filters, its commit) may take before it leaves the walk.
     pub member_deadline: Duration,
+    /// Maximum wait across all idle closes of a shared walk.
+    pub post_fold_wait: Duration,
     /// What the shared walks cost, summed.
     pub stats: Arc<SharedStats>,
     /// Where accepted windows are compared (`CHAIN_LOGS_SOURCE=shadow`).
@@ -844,7 +846,34 @@ async fn settle(
             for &j in &members {
                 slots[j].phase = Phase::Idle;
             }
-            for (j, end) in ends {
+            // Companions use one network and endpoint. Only closes of
+            // this walk may share a fresh post-fold read.
+            let mut count = 0;
+            let mut idle = true;
+            for (_, end) in &ends {
+                if let MemberEnd::Walked {
+                    close: Some(_),
+                    out,
+                    ..
+                } = end
+                {
+                    count += 1;
+                    idle &= out.blocks() == 0 && !out.rebuilt && out.reorg_rewound_to.is_none();
+                }
+            }
+            let batch = (idle && count > 1).then(|| {
+                Arc::new(chain_walk::PostFoldBatch::new(
+                    count,
+                    supervisor.post_fold_wait,
+                ))
+            });
+            for (j, mut end) in ends {
+                if let MemberEnd::Walked {
+                    close: Some(close), ..
+                } = &mut end
+                {
+                    close.batch = batch.clone();
+                }
                 settle_member(
                     ctx, supervisor, cfgs, slots, j, end, tasks, running, leases, stopping,
                 );
@@ -1683,6 +1712,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 settings: state.settings.market.indexes.clone(),
                 projections,
                 member_deadline: Duration::from_secs(60),
+                post_fold_wait: Duration::from_millis(1),
                 stats: Arc::default(),
                 shadow,
                 portal: admission,
@@ -2015,6 +2045,7 @@ mod tests {
             settings: IndexSettings::default(),
             projections,
             member_deadline: Duration::from_secs(60),
+            post_fold_wait: Duration::from_millis(1),
             stats: Arc::default(),
             shadow: None,
             portal: None,

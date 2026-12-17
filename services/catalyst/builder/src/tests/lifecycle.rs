@@ -2383,6 +2383,108 @@ async fn interrupted_terms_claim_preserves_attempts_and_fences_the_replaced_work
 }
 
 #[tokio::test]
+async fn terms_retries_wake_on_failure_and_take_over_the_legacy_lease() {
+    use crate::terms::{ACTIVE_INTERVAL, FORWARD, IDLE_INTERVAL, dispatch};
+    use catalyst_jobs::{JobState, Jobs, LeaseSettings};
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+
+    let Some(pool) = own_pool(8).await else {
+        return;
+    };
+    let warehouse = FakeWarehouse::default();
+    warehouse.answer(500);
+    let node = node_over(
+        pool.clone(),
+        Options {
+            warehouse: Some(warehouse.url().await),
+            ..Options::default()
+        },
+    )
+    .await;
+    let (id, _, _) = draft(&node, 0).await;
+    assert_eq!(
+        dispatch(&node.state, || false).await.unwrap(),
+        IDLE_INTERVAL
+    );
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let (status, _) = call(
+        &node.app,
+        Some(OWNER_KEY),
+        "POST",
+        &format!("/v1/collections/{id}/tos"),
+        Some(json!({ "email": "jane.doe@example.com" })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    timeout(Duration::from_secs(5), async {
+        while listener.recv().await.unwrap().payload() != FORWARD {}
+    })
+    .await
+    .unwrap();
+    assert!(dispatch(&node.state, || false).await.unwrap() <= ACTIVE_INTERVAL);
+    sqlx::query("UPDATE builder.terms_acceptances SET next_attempt_at = timezone('UTC', now()) + interval '5 seconds' WHERE collection_id = $1")
+        .bind(id).execute(&pool).await.unwrap();
+    let delay = dispatch(&node.state, || false).await.unwrap();
+    assert!((Duration::from_secs(1)..=Duration::from_secs(5)).contains(&delay));
+    assert_eq!(
+        warehouse.received().len(),
+        1,
+        "a wake cannot bypass backoff"
+    );
+
+    let settings = LeaseSettings {
+        namespace: format!("terms-{}", Uuid::new_v4()),
+        poll: Duration::from_millis(100),
+        keepalive: Duration::from_secs(5),
+    };
+    let old = Jobs::with_leases(pool.clone(), settings.clone());
+    let lease = old
+        .leases()
+        .unwrap()
+        .try_acquire("builder-terms-forward")
+        .await
+        .unwrap()
+        .unwrap();
+    warehouse.answer(200);
+    sqlx::query("UPDATE builder.terms_acceptances SET next_attempt_at = timezone('UTC', now()) WHERE collection_id = $1")
+        .bind(id).execute(&pool).await.unwrap();
+    let error = dispatch(&node.state, || true).await.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+    assert_eq!(pending_terms(&pool, id).await, vec![(false, 1)]);
+    let jobs = Jobs::with_leases(pool.clone(), settings);
+    node.state.spawn_jobs(&jobs);
+    jobs.start_notification_dispatcher();
+    timeout(Duration::from_secs(10), async {
+        // Registration itself reports standby. Keep the old lease through
+        // several poll intervals with a due acceptance before handing off.
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(jobs.delivery_reports()[0].state, JobState::Standby);
+        assert_eq!(warehouse.received().len(), 1);
+        assert_eq!(pending_terms(&pool, id).await, vec![(false, 1)]);
+        lease.release().await;
+        while pending_terms(&pool, id).await != vec![(true, 2)] {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(warehouse.received().len(), 2);
+    assert_eq!(
+        dispatch(&node.state, || false).await.unwrap(),
+        IDLE_INTERVAL
+    );
+    jobs.shutdown(Duration::from_secs(5)).await;
+    old.shutdown(Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
 async fn only_a_write_capable_builder_with_a_warehouse_registers_the_terms_forwarder() {
     let Some(pool) = own_pool(3).await else {
         return;
@@ -2409,10 +2511,15 @@ async fn only_a_write_capable_builder_with_a_warehouse_registers_the_terms_forwa
                 .any(|j| j.name == "builder-validation-requests"),
             writes
         );
-        assert_eq!(
+        assert!(
             jobs.report()
                 .iter()
-                .any(|j| j.name == "builder-terms-forward"),
+                .all(|j| j.name != "builder-terms-forward")
+        );
+        assert_eq!(
+            jobs.delivery_names()
+                .iter()
+                .any(|name| name == "builder-terms-forward"),
             registered
         );
     }
