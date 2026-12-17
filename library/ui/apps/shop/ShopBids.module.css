@@ -10,14 +10,14 @@
 .header,
 .row {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 0.9fr) 208px;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 1.1fr) 208px;
   align-items: center;
   column-gap: var(--dcl-space-16);
 }
 
 /* table-header-cell: label/xs-caps in text/secondary, over the rows' columns. */
 .header {
-  padding: 0 var(--dcl-space-16);
+  padding: 0 var(--dcl-space-16) 0 var(--dcl-space-8);
   font-size: var(--dcl-font-size-label-xs-caps);
   font-weight: 600;
   line-height: 1.25;
@@ -163,11 +163,10 @@
 
   .row {
     grid-template-areas:
-      'item price'
-      'account expires'
-      'actions actions'
-      'status status';
-    grid-template-columns: minmax(0, 1fr) auto;
+      'item item price'
+      'account expires expires'
+      'actions actions actions';
+    grid-template-columns: minmax(0, 1fr) auto auto;
     row-gap: var(--dcl-space-12);
     padding: var(--dcl-space-12);
   }
@@ -187,6 +186,7 @@
 
   .expires {
     grid-area: expires;
+    text-align: end;
   }
 
   .actions {
@@ -199,7 +199,6 @@
   }
 
   .status {
-    grid-area: status;
     padding: 0;
   }
 

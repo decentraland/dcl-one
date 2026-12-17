@@ -8,7 +8,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useHref, useLinkClickHandler } from "react-router";
 
-import { Button, ShopBidItem } from "@dcl/one-ui";
+import { Button, ShopBidItem, ShopCategoryNamesIcon } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession, relayedBid } from "@shop/market/access-rule";
 import { sameAddress } from "@shop/model/address";
@@ -66,7 +66,7 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
         detail={asset?.issuedId ? `#${asset.issuedId}` : null}
         image={asset?.image}
         rarity={asset?.rarity}
-        glyph={name.slice(0, 1)}
+        glyph={asset?.category === "ens" ? <ShopCategoryNamesIcon /> : name.slice(0, 1)}
         href={target}
         Link={ActivityLink}
         account={<AccountCell address={mine ? bid.seller : bid.bidder} />}

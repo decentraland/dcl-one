@@ -49,6 +49,7 @@ export {
   ShopCategoryFilter,
   ShopCategoryButton,
   ShopCategoryLandsIcon,
+  ShopCategoryNamesIcon,
   ShopFilterSection,
   ShopFilterSidebar,
   ShopRarityFilter

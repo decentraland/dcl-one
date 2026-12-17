@@ -19825,7 +19825,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBids.module.css",
-      "sha256": "fa8e27a7b2ebd5733bdb3dad7459d9314dfed5fda3745d5e34aa9b1941f56e20"
+      "sha256": "f51f7ade185d3399920648dca4736e9267acb63a5142aa4e9ad603efe467cb4f"
     },
     {
       "path": "library/ui/apps/shop/ShopBids.tsx",
@@ -19897,7 +19897,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
-      "sha256": "084ef148754ccf11fe1af8cfe5a2119ac5312642e71dd5768dd71dbab19d10a2"
+      "sha256": "c922c4d7608b7c3785956d201756716edd6d6c835f9d1a5bf02cebef4bc901f1"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryGlyph.tsx",
@@ -20453,7 +20453,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "f156f2827f37b40d13def837c0f9c7a690d6979da7dec2c2d44fb58bf79bcedf"
+      "sha256": "2c80aee5061da09436f5017822d4ba6d85b58fa90aaa7b9a38f3f88e06a03fc6"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
