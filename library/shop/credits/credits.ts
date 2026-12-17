@@ -78,9 +78,8 @@ export function cardRefusal(e: unknown): Exclude<CardPurchases, "open"> | null {
 }
 
 /**
- * How long a surface waits for the card switch's read before it lets a pack be bought anyway (/play's question to the
- * app, the Shop's Buy): a read that is slow answers `open`, as a failed one does, and the node refuses a payment itself
- * while the switch is off. Well under the app's 10 s for a shell request.
+ * How long the Shop's Buy waits for the card switch's read before it lets a pack be bought anyway: a read that is slow
+ * answers `open`, as a failed one does, and the node refuses a payment itself while the switch is off.
  */
 export const CARD_READ_BOUND_MS = 5_000;
 

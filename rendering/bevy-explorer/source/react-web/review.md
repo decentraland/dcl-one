@@ -887,6 +887,23 @@ Not yet baselined: the Auto Graphics toast (tier-1.5 visual baseline). Its contr
 `library/ui/apps/hud/test/hosted/autoGraphics.test.tsx` and `autoGraphicsHud.test.tsx`. The tier-1.5
 `panel-settings` baseline also needs refreshing for the mock's new Performance tab (its Auto Graphics row).
 
+## Notifications panel
+
+The notifications open one at a time with the rail's own panels. Expectations:
+
+- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions, Nearby Voice,
+  Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the notifications closes
+  whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide while they are open.
+- **Lobby**: opening anything over the lobby closes them, and the bell closes the profile menu
+  (`features/lobby/LobbyHome.tsx`).
+- **Drawn or closed**: in the world the panel is drawn only with the rail, so it is never open while undrawn,
+  where it would keep the UI's focus and take the scene's or the editor's input. HideUi closes it, photo mode
+  and the scene editor don't open it, and the session closes it whenever it can't be drawn
+  (`notificationsDrawable`). Opening it while HideUi hid the HUD, from a toast for example, brings the HUD
+  back. The in-world lobby keeps it under its own bell.
+- Tests: `library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx`, `sidebar.test.tsx`,
+  `sidebarAutoHide.test.tsx`, `lobby.test.tsx`.
+
 ## Rewards
 
 A reward's two notifications, on every host. Expectations:
@@ -1146,10 +1163,13 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   the Shop, read from the chain on Polygon and on Ethereum. One pill at a time: Ethereum MANA, its mark in
   the text colour like Polygon's, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands
   too while no Ethereum figure was read (a read that failed or was late). A balance under a hundredth of a MANA shows no
-  pill. It is read again with the Credits, and after a NAME registered for real (not a rehearsal).
-- **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
-  buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
-  site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
+  pill. Over the lobby, 10,000 and more is drawn short ("12.34K", never rounded up), the whole of it on hover. It is read
+  again with the Credits, and after a NAME registered for real (not a rehearsal).
+- **BUY CREDITS** (the Shop header's Credits, the lobby's Credits): the host's own dialog where this session can
+  buy there (`credits.canBuy`, asked once per account, so the press itself knows): any signed-in account, also while
+  the node has card purchases paused, which the dialog then says. Elsewhere the lobby's opens the credits page of the
+  site in a new tab (`useBuyCredits`, `openCreditsPage`) and the Shop header's is no button. The mock host cannot buy,
+  so `?mock=1` opens the page.
   The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
 - **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
   (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the

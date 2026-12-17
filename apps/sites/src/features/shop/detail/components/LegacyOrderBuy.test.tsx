@@ -5,23 +5,29 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
-import { describe, expect, it, vi, type MockInstance } from "vitest";
+import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
-import { APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
+import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { readEstateAsShown, type EstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
+import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LegacyOrderBuy from "./LegacyOrderBuy";
+import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
 import { ReviewEndedError } from "@shop/model/review";
 
 // The wallet's side of the order is not under test here: it settles at once with one transaction.
 vi.mock("../../market/purchase/executeOrder", () => ({
   executeLegacyOrder: vi.fn(async () => `0x${"f".repeat(64)}`),
 }));
+
+/** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
+vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
@@ -41,7 +47,12 @@ let invalidations: MockInstance<QueryClient["invalidateQueries"]> | null = null;
  */
 const invalidated = (key: unknown[]) =>
   invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i]));
+/** The order's price. */
+const PRICE = 10n ** 18n;
 const SALE = `0x${"d".repeat(64)}`;
+
+/** The wallet's node knows what it sent, unless a test says otherwise. */
+const known = (hash: string) => learnNonce(async () => ({ hash, from: BOOK.buyer, nonce: "0x7" }), hash);
 
 /** The page's hook for a sale still confirming. */
 let onPending = vi.fn();
@@ -61,6 +72,7 @@ async function buy() {
         quoted={null}
         onClose={() => {}}
         onPending={onPending}
+        watchMs={5}
       />
     </DemoShell>,
   );
@@ -72,9 +84,92 @@ async function buy() {
   expect(screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+  return demo;
 }
 
+/** The sale went out (its hash reached `onSubmitted`) and then its wait ran out. */
+const saleStillConfirming = async (opts: { onSubmitted?: (hash: string) => void }) => {
+  opts.onSubmitted?.(SALE);
+  throw new TxPendingError(SALE, "The purchase");
+};
+
 describe("LegacyOrderBuy", () => {
+  beforeEach(async () => {
+    resetSentForTests();
+    await known(SALE);
+    await known(`0x${"a".repeat(64)}`);
+    vi.mocked(executeLegacyOrder).mockClear();
+    vi.mocked(lookAtPurchase).mockReset().mockResolvedValue("waiting");
+  });
+
+  describe("while it is still confirming, keeps checking and moves on by itself", () => {
+    const APPROVAL = `0x${"a".repeat(64)}`;
+    const approvalStillConfirming = async () => {
+      throw new TxPendingError(APPROVAL, "The MANA approval");
+    };
+    const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
+
+    it("a sale that confirms is a purchase completed", async () => {
+      vi.mocked(lookAtPurchase).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
+      await buy();
+      expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(screen.queryByTestId("order-pending")).toBeNull();
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
+      // It was sent once: checking asks nothing of the wallet.
+      expect(executeLegacyOrder).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["an approval", false, APPROVAL_CONFIRMED],
+      ["a clearing, with the approval still to come,", true, ALLOWANCE_CLEARED],
+    ])("%s that confirms goes back to the review, where Buy is the buyer's to press again", async (_what, clears, note) => {
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", clears));
+      await buy();
+      expect((await screen.findAllByText(note)).length).toBeGreaterThan(0);
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "approval-pending", txHash: APPROVAL, clears }, expect.objectContaining({ buyer: buyerOf, price: PRICE }));
+      expect(executeLegacyOrder).toHaveBeenCalledOnce();
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["a sale", true, "reverted", /The purchase failed on-chain/],
+      ["an approval", false, "reverted", APPROVAL_REVERTED],
+      ["a sale", true, "dropped", SALE_DROPPED],
+      ["an approval", false, "dropped", APPROVAL_DROPPED],
+    ] as const)("%s (%s) that ends %s says that nothing was bought, and can be tried again", async (_what, sale, end, says) => {
+      vi.mocked(lookAtPurchase).mockResolvedValue(end);
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(sale ? saleStillConfirming : approvalStillConfirming);
+      await buy();
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      expect(screen.queryByTestId("order-complete")).toBeNull();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+      expect(await screen.findByTestId("order-buy")).toBeEnabled();
+      expect(executeLegacyOrder).toHaveBeenCalledOnce();
+    });
+
+    it("keeps looking for the buyer who sent it once the wallet moves to another account", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
+      const demo = await buy();
+      await screen.findByTestId("order-pending");
+      await act(async () => demo.wallet.emit("accountsChanged", [`0x${"9".repeat(40)}`]));
+      vi.mocked(lookAtPurchase).mockClear().mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(lookAtPurchase).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ buyer: buyerOf }));
+    });
+
+    it("one whose nonce nobody told says to reload if it was cancelled", async () => {
+      resetSentForTests();
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
+      await buy();
+      expect(await within(await screen.findByTestId("order-pending")).findByText(SALE_STILL_PENDING + RELOAD_IF_CANCELLED)).toBeInTheDocument();
+    });
+  });
+
   it("a bought order has the page read its MANA balance again", async () => {
     await buy();
     await vi.waitFor(() => expect(invalidated(balance)).toBe(true));
@@ -87,7 +182,7 @@ describe("LegacyOrderBuy", () => {
       throw new TxPendingError(SALE, "The purchase");
     });
     await buy();
-    await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/);
+    await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/);
     expect(invalidated(balance)).toBe(true);
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
   });
@@ -102,7 +197,7 @@ describe("LegacyOrderBuy", () => {
     expect(tx.getAttribute("href")).toBe(`https://polygonscan.com/tx/0x${"a".repeat(64)}`);
     // Too long to share a phone's row with Close: the two stack there (CheckoutDialog.browser.test.ts measures it).
     expect(tx.parentElement).toHaveAttribute("data-stack");
-    expect(screen.queryByText(/The purchase was sent/)).toBeNull();
+    expect(screen.queryByText(/Your purchase was sent/)).toBeNull();
     // No second Buy while the approval confirms: it would send a second approval.
     expect(screen.queryByTestId("order-buy")).toBeNull();
     expect(invalidated(balance)).toBe(false);
