@@ -4,8 +4,8 @@ import type { ChainId } from "@shop/model/chain";
 import { rpc } from "../lib/rpc";
 import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
 
-/** How a transaction ended, once the network says. */
-export type TxEnd = "confirmed" | "reverted";
+/** How a transaction ended, once the network says. `dropped`: it can't run any more and did nothing, as when the wallet cancelled it. */
+export type TxEnd = "confirmed" | "reverted" | "dropped";
 /** What one look at it found. `waiting` also when it couldn't be read: that says nothing about how it ended. */
 export type TxLook = TxEnd | "waiting";
 

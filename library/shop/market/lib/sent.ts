@@ -1,0 +1,49 @@
+// Whether a transaction the wallet sent can still run. Once it is sped up or cancelled, another one takes its place at the
+// same nonce, and the first never gets a receipt: only the sender's nonce tells that it is over. A node forgets one that was
+// replaced, so its nonce is read early and kept for the page's life.
+
+/** Asks a chain one JSON-RPC method: the Shop's own node, or the wallet's. */
+export type Ask = (method: string, params: unknown[]) => Promise<unknown>;
+
+const sent = new Map<string, { from: string; nonce: bigint }>();
+
+export function resetSentForTests(): void {
+  sent.clear();
+}
+
+const quantity = (value: unknown): bigint | null => (typeof value === "string" && /^0x[0-9a-f]{1,64}$/i.test(value) ? BigInt(value) : null);
+
+/** Whether this page can tell that `hash` is over without its receipt. */
+export const nonceKnown = (hash: string): boolean => sent.has(hash.toLowerCase());
+
+/** Keeps who sent `hash`, and at which nonce, while the node still knows it. One that doesn't leaves it for the next try. */
+export async function learnNonce(ask: Ask, hash: string): Promise<void> {
+  const key = hash.toLowerCase();
+  if (sent.has(key)) return;
+  try {
+    const tx = (await ask("eth_getTransactionByHash", [hash])) as { hash?: unknown; from?: unknown; nonce?: unknown } | null;
+    const nonce = quantity(tx?.nonce);
+    if (typeof tx?.hash === "string" && tx.hash.toLowerCase() === key && typeof tx.from === "string" && nonce !== null) sent.set(key, { from: tx.from, nonce });
+  } catch {
+    // Not read: the next try asks again.
+  }
+}
+
+/**
+ * Whether `hash` can't run any more: its sender has mined a transaction with its nonce, be it this one or the one that took
+ * its place. Counted one block behind the newest, so a node that is a block late shows its effects too. No when the nonce was never
+ * learnt or the count can't be read.
+ */
+export async function nonceUsed(ask: Ask, hash: string): Promise<boolean> {
+  await learnNonce(ask, hash);
+  const tx = sent.get(hash.toLowerCase());
+  if (!tx) return false;
+  try {
+    const newest = quantity(await ask("eth_blockNumber", []));
+    if (!newest) return false;
+    const mined = quantity(await ask("eth_getTransactionCount", [tx.from, `0x${(newest - 1n).toString(16)}`]));
+    return mined !== null && mined > tx.nonce;
+  } catch {
+    return false;
+  }
+}

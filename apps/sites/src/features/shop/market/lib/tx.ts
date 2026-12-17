@@ -11,6 +11,7 @@ import { encodeFunctionData, type Abi } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
+import { learnNonce } from "@shop/market/lib/sent";
 import { rpc } from "./rpc";
 
 export class TxRevertedError extends Error {
@@ -50,6 +51,15 @@ export const APPROVAL_CONFIRMED = "Your MANA approval confirmed. Press Buy to fi
 
 /** The same once what confirmed was the clearing of an earlier allowance (`@shop/market/lib/allowance`). */
 export const ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. Press Buy to finish your purchase: your wallet will ask for the new one first.";
+
+/** A buy dialog's answer when that approval can't confirm any more: the wallet cancelled it, or sent something else in its place. */
+export const APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
+
+/** The same for the purchase itself. */
+export const SALE_DROPPED = "Your purchase was cancelled or replaced in your wallet. Nothing was bought.";
+
+/** Added to a pending answer about a transaction whose end only its receipt can tell (`@shop/market/lib/sent`). */
+export const RELOAD_IF_CANCELLED = " If you cancelled it in your wallet, reload the page to try again.";
 
 /** A buy dialog's answer when the MANA approval reverted: the sale was never sent. */
 export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";
@@ -163,6 +173,7 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   assertReviewLive(call.review);
   const hash = (await provider.request({ method: "eth_sendTransaction", params: [tx] })) as string;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet did not return a transaction hash.");
+  void learnNonce((method, params) => provider.request({ method, params }), hash);
   return hash;
 }
 
@@ -195,6 +206,7 @@ export async function waitForReceipt(chainId: ChainId, txHash: string, what = "T
     }
     if (receipt?.status === "0x1") return txHash;
     if (receipt?.status === "0x0") throw new TxRevertedError(txHash);
+    void learnNonce((method, params) => rpc(chainId, method, params), txHash);
     if (now() - started >= timeoutMs) throw new TxPendingError(txHash, what);
     await sleep(pollMs);
   }

@@ -12,6 +12,7 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
+import { nonceUsed } from "@shop/market/lib/sent";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
 import { readNonce, sendMetaTransaction } from "./metaTx";
@@ -36,8 +37,9 @@ export async function readManaAllowance(chainId: ChainId, owner: string, spender
  * the owner's meta-transaction nonce is past the one it signed (it can then never run: it ran, under this hash or a
  * relay's replacement, or another write took that nonce). Never released by time: while it stands, no second approval
  * goes out for that spender (it would only cost a second fee), and a purchase the allowance does not cover stops on its
- * hash. It lives in this page's memory: a direct (Ethereum) approval dropped without a receipt holds a short allowance back until
- * the page is reloaded, and one replaced by another hash is over once the allowance shows it (`tookEffect`). `clears`: it
+ * hash. A direct (Ethereum) approval sped up or cancelled in the wallet has no receipt: it is over once the allowance shows it
+ * (`tookEffect`) or its account's nonce is past it (`@shop/market/lib/sent`). It lives in this page's memory: one whose nonce
+ * was never learnt holds a short allowance back until the page is reloaded. `clears`: it
  * takes the allowance to zero, so no purchase counts on the allowance beside it, as the clearing would mine first.
  */
 type Unconfirmed = { hash: string; nonce?: bigint; clears?: true };
@@ -54,7 +56,7 @@ export function resetUnconfirmedApprovalsForTests(): void {
   approvalQueue.clear();
 }
 
-/** Whether an earlier approval has ended, read within `ms` each: its receipt, else its meta-transaction nonce. */
+/** Whether an earlier approval has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with. */
 async function approvalEnded(chainId: ChainId, owner: string, record: Unconfirmed, ms: number): Promise<boolean> {
   try {
     const receipt = await bounded(rpc<{ status?: string } | null>(chainId, "eth_getTransactionReceipt", [record.hash]), ms);
@@ -62,8 +64,8 @@ async function approvalEnded(chainId: ChainId, owner: string, record: Unconfirme
   } catch {
     // No answer in time: the nonce may still settle it.
   }
-  if (record.nonce === undefined) return false;
   try {
+    if (record.nonce === undefined) return await bounded(nonceUsed((method, params) => rpc(chainId, method, params), record.hash), ms);
     return (await bounded(readNonce(manaToken(chainId), owner), ms)) > record.nonce;
   } catch {
     return false;

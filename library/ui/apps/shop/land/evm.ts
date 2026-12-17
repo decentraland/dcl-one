@@ -7,6 +7,7 @@
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
 import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
+import { learnNonce, nonceUsed, type Ask } from "@shop/market/lib/sent";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
@@ -130,8 +131,15 @@ export async function sendTransaction(provider: Eip1193Provider, tx: TxRequest):
   assertReviewLive(tx.review);
   const hash = await provider.request({ method: "eth_sendTransaction", params: [params] });
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("The wallet returned no transaction hash.");
+  void learnNonce(asking(provider), hash);
   return hash;
 }
+
+/** The chain's answers through the wallet's own node, which knows what it just sent. */
+const asking =
+  (provider: Eip1193Provider): Ask =>
+  (method, params) =>
+    provider.request({ method, params });
 
 export class AccountChangedError extends Error {
   override name = "AccountChangedError";
@@ -173,6 +181,7 @@ export async function waitForReceipt(
       if (status === 1) return;
       throw new TxRevertedError(hash);
     }
+    void learnNonce(asking(provider), hash);
     if (now() >= deadline) throw new TxPendingError(hash);
     await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? 3000));
   }
@@ -191,10 +200,10 @@ export function resetUnconfirmedAllowancesForTests(): void {
   unconfirmedApprovals.clear();
 }
 
-/** Whether a transaction has a receipt, good or bad. A read that fails says no. */
-async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolean> {
+/** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
+export async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolean> {
   const receipt = (await provider.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null)) as Receipt;
-  return receipt != null;
+  return receipt != null || nonceUsed(asking(provider), hash);
 }
 
 /**
