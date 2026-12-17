@@ -13493,7 +13493,7 @@ document and two stamps
 
 - **One writer per node**, chosen by `WORLD_MANIFEST_UPSTREAM_URL`
   (`Settings::world_manifest_copied`), both leased:
-  - **Set** (the mirror posture): `explorer-world-manifest-mirror` copies the
+  - **Set** (an explicit copy source): `explorer-world-manifest-mirror` copies the
     upstream document once a day, with the explorer mirrors, and owns the
     row. The computing job writes nothing there and only compares (below).
   - **Unset**: `explorer-world-manifest`

@@ -1021,7 +1021,7 @@ class DevTest(unittest.TestCase):
                 os.environ.pop(key, None)
             self.assertFalse(set(dev.PUBLIC_SIGN_IN_IDS) & set(dev.runtime_env(self.config)))
 
-    def test_mirror_fetches_catalogues_and_requested_content_only(self):
+    def test_mirror_fetches_events_shop_and_requested_content_only(self):
         env = dev.runtime_env({**self.config, 'profile': 'mirror'})
         self.assertNotIn('NODE_POSTURE', env)
         self.assertEqual(env['READ_THROUGH_ENABLED'], 'true')
@@ -1068,10 +1068,17 @@ class DevTest(unittest.TestCase):
         # The map grid is built from the node's own indexes, not copied from api.decentraland.org.
         self.assertNotIn('EXPLORER_MAP_SOURCE_URL', env)
         self.assertEqual(env['PRICE_POLL_ENABLED'], 'true')
-        self.assertNotIn('WORLD_MANIFEST_UPSTREAM_URL', env)
         self.assertNotIn('PULSE_ROOM_AUTHORITY_KEY', env)
         for key in ('STORAGE_ROOT_FOLDER', 'AB_CDN_CACHE_DIR', 'PROFILE_IMAGES_CACHE_DIR', 'BVIMPOSTERS_STORE_ROOT'):
             self.assertTrue(Path(env[key]).is_relative_to(self.state))
+
+    def test_catalogue_and_manifest_sources_are_not_set_in_dev_profiles(self):
+        for profile in dev.PROFILES:
+            catalogue_env = dev.runtime_env({**self.config, 'profile': profile})
+            for key in ('PLACES_MIRROR_UPSTREAM', 'PLACES_UPSTREAM_URL',
+                        'WORLDS_MIRROR_UPSTREAM', 'WORLDS_UPSTREAM_URL',
+                        'WORLD_MANIFEST_UPSTREAM_URL'):
+                self.assertNotIn(key, catalogue_env, (profile, key))
 
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})

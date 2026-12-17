@@ -30,8 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / 'services/catalyst'
 STATE = ROOT / '.cache/dev'
 SETTINGS = STATE / 'settings.json'
-# mirror: mainnet catalogues; testnet: the same mirrors over Decentraland's testnet (.zone, Amoy and
-# Sepolia), for trading with testnet wallets; offline: empty, for local deployments.
+# mirror: mainnet Event and Shop catalogues; testnet: move the Shop mirrors to Decentraland's
+# testnet (.zone, Amoy and Sepolia); offline: empty, for local deployments.
 PROFILES = ('mirror', 'testnet', 'offline')
 DARWIN = platform.system() == 'Darwin'
 PROGRESS_SECONDS = 30
@@ -673,8 +673,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
             # This unsynced copy of the peers still takes the user's own signed profile deploys
             # (/play saves the avatar); every other type answers the bootstrapping 503.
             'SERVE_UNSYNCED_DEPLOY_TYPES': 'profile',
-            'PLACES_MIRROR_UPSTREAM': 'true', 'PLACES_UPSTREAM_URL': 'https://places.decentraland.org',
-            'WORLDS_MIRROR_UPSTREAM': 'true', 'WORLDS_UPSTREAM_URL': 'https://places.decentraland.org',
             # No worlds content pass (WORLDS_CONTENT_MIRROR_ENABLED=false): a world is read
             # through from this source, verified, the first time it is asked for.
             'WORLDS_CONTENT_MIRROR_SOURCE': 'https://worlds-content-server.decentraland.org',
@@ -748,10 +746,11 @@ def testnet_env(config, refuse_exposed_relayer=True):
     """The mirror profile's upstreams on Decentraland's testnet: .zone services, Amoy and Sepolia.
 
     The Shop settles on Amoy (VITE_SHOP_CHAIN_ID, read by the Sites dev server), its order book is the
-    .zone marketplace API's, and POST /v1/trades checks ownership over the testnet RPCs. Places, events,
-    worlds and the map stay on their production sources, but ETH_NETWORK and SYNC_SOURCE move content
-    read-through, LAND authorization and the node's network id to Sepolia and the .zone peer, so /play
-    does not resolve mainnet scenes on this profile.
+    .zone marketplace API's, and POST /v1/trades checks ownership over the testnet RPCs. Events keep
+    their production source. Places, Worlds and the map read held data. Worlds content has a separate
+    read-through source. ETH_NETWORK and SYNC_SOURCE move Genesis content read-through, LAND
+    authorization and the node's network id to Sepolia and the .zone peer, so /play does not
+    resolve mainnet scenes on this profile.
 
     The trade-events index walks Amoy and Sepolia's marketplaces (MARKETPLACE_INDEX_CHAIN_ID_*), so a
     trade signed into this stack leaves `open` once it is cancelled, replaced or executed on chain."""

@@ -21264,11 +21264,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "f5ab90ffdc7335471784c5bb84010f91b2d045d9dfce3532228828aea4619953"
+      "sha256": "38fb807030b3be1fa14b667bb31dcbdeb3459680df236c49ee49354c5871a110"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "46443fafae06e2455b40f89bc22a6dee6da698efcab48085b34a42816c4f8a84"
+      "sha256": "c770ab801b2f182a3d852a755e9010f7f470fda321a51d46b69e9de6392aebb3"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -22092,7 +22092,7 @@
     },
     {
       "path": "library/ui/components/AppChrome/chrome-auth.ts",
-      "sha256": "392691f4b9ba731d4e5e4f4c53c9edab8eea58e153d550b3b14754389c30a24f"
+      "sha256": "1383ccfe5665a9d7c3695722fed6278fc316266ac72b8adfbb983c54839b2b3d"
     },
     {
       "path": "library/ui/components/AppChrome/chrome-nav.ts",
@@ -77993,6 +77993,21 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/components/CloseButton/CloseButton.tsx",
       "kind": "native:runtime"
     },
@@ -78049,6 +78064,21 @@
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {

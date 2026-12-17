@@ -13,8 +13,8 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_mirror_upstream: bool,
 
-    /// Explicit upstream places API (the mirror posture's: Decentraland's);
-    /// refused if private, loopback or this node, and empty with the mirror on.
+    /// Explicit upstream places API. An enabled mirror requires a public URL
+    /// on another node.
     #[arg(long, env = "PLACES_UPSTREAM_URL", default_value = "")]
     pub places_upstream_url: String,
 
@@ -35,7 +35,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "WORLDS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_mirror_upstream: bool,
 
-    /// The places API the world list mirrors from (the mirror posture's).
+    /// Explicit places API the world list mirrors from.
     #[arg(long, env = "WORLDS_UPSTREAM_URL", default_value = "")]
     pub worlds_upstream_url: String,
 
@@ -266,10 +266,9 @@ pub struct ExploreConfig {
     #[arg(long, env = "SATELLITE_OUTPUT_ENTRIES", default_value_t = 4096)]
     pub satellite_output_entries: usize,
 
-    /// The genesis manifest served at `/world-manifest.json`, mirrored with
-    /// the explorer mirrors (the old worldManifestMirror; the mirror
-    /// posture's); empty runs no manifest mirror, and the node serves the
-    /// manifest it computes from its own active scenes instead. Read through
+    /// Explicit copy source for `/world-manifest.json`, fetched with the
+    /// explorer mirrors. An empty URL selects the manifest computed from this
+    /// node's active scenes. Read through
     /// [`ExploreConfig::world_manifest_upstream`].
     #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
     pub world_manifest_upstream_url: String,
