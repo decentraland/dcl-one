@@ -455,6 +455,10 @@ pub mod scratch {
     use tokio::sync::OnceCell;
 
     static URL: OnceCell<Option<String>> = OnceCell::const_new();
+    /// Dead-process scratch databases from earlier runs are reaped once per
+    /// process instead of rescanning `pg_database` on every `isolated_pool` /
+    /// `OwnedDatabase::new` call.
+    static SWEPT: OnceCell<()> = OnceCell::const_new();
 
     pub(super) fn prefix_for_run(run: Option<&str>) -> Result<String, &'static str> {
         match run {
@@ -509,18 +513,25 @@ pub mod scratch {
     /// It follows the shared database's process-based cleanup lifecycle.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn isolated_pool(max_connections: u32) -> Option<PgPool> {
-        let url = create().await?;
-        Some(
-            connect_pool(
-                &url,
-                &PoolSettings {
-                    max_connections,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("connecting to the isolated test database"),
+        let (admin, name, url) = create_database(None, Schema::Full, false).await?;
+        let pool = connect_pool(
+            &url,
+            &PoolSettings {
+                max_connections,
+                ..Default::default()
+            },
         )
+        .await
+        .expect("connecting to the isolated test database");
+        if let Err(error) = reset_federation_identity(&pool).await {
+            pool.close().await;
+            let cleanup = drop_database_force(&admin, &name).await;
+            admin.close().await;
+            panic!("initializing {name}: {error}; cleanup: {cleanup:?}");
+        }
+        admin.close().await;
+        eprintln!("lib tests: scratch database {name}");
+        Some(pool)
     }
 
     /// What an [`OwnedDatabase`] starts with.
@@ -556,7 +567,7 @@ pub mod scratch {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
                 "test database tag {tag:?} holds only letters, digits, _ and -"
             );
-            let (admin, name, url) = create_database(Some(tag), schema).await?;
+            let (admin, name, url) = create_database(Some(tag), schema, false).await?;
             let pool = connect_pool(
                 &url,
                 &PoolSettings {
@@ -566,6 +577,14 @@ pub mod scratch {
             )
             .await
             .unwrap_or_else(|e| panic!("connecting to {name}: {e}"));
+            if schema == Schema::Full
+                && let Err(error) = reset_federation_identity(&pool).await
+            {
+                pool.close().await;
+                let cleanup = drop_database_force(&admin, &name).await;
+                admin.close().await;
+                panic!("initializing {name}: {error}; cleanup: {cleanup:?}");
+            }
             Some(Self {
                 pool,
                 url,
@@ -594,7 +613,7 @@ pub mod scratch {
     }
 
     async fn create() -> Option<String> {
-        let (admin, name, url) = create_database(None, Schema::Full).await?;
+        let (admin, name, url) = create_database(None, Schema::Full, true).await?;
         admin.close().await;
         eprintln!("lib tests: scratch database {name}");
         Some(url)
@@ -602,11 +621,12 @@ pub mod scratch {
 
     /// Creates a `<run prefix><pid>[_<tag>]_<rand>` database, empty or
     /// cloned from the schema template, after sweeping its run's dead
-    /// processes' ones; returns the admin pool (on the cluster's `postgres`
-    /// database), its name and its URL.
+    /// processes' ones once per process; returns the admin pool (on the
+    /// cluster's `postgres` database), its name and its URL.
     async fn create_database(
         tag: Option<&str>,
         schema: Schema,
+        reset_identity: bool,
     ) -> Option<(PgPool, String, String)> {
         let base = std::env::var("CATALYST_TEST_DATABASE_URL").ok()?;
         let prefix = run_prefix();
@@ -620,7 +640,11 @@ pub mod scratch {
             .unwrap_or_else(|e| {
                 panic!("connecting to the postgres database of the test cluster: {e}")
             });
-        sweep_dead(&admin, &prefix).await;
+        SWEPT
+            .get_or_init(|| async {
+                sweep_dead(&admin, &prefix).await;
+            })
+            .await;
         let tag = tag.map(|t| format!("{t}_")).unwrap_or_default();
         let name = format!(
             "{prefix}{}_{tag}{}",
@@ -631,7 +655,7 @@ pub mod scratch {
         // a database that does not exist.
         assert!(name.len() <= 63, "test database name {name} is too long");
         match schema {
-            Schema::Full => create_with_schema(&admin, &name).await,
+            Schema::Full => create_with_schema(&admin, &name, reset_identity).await,
             Schema::Blank => {
                 sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
                     .execute(&admin)
@@ -649,10 +673,10 @@ pub mod scratch {
     /// per cluster. Clones run concurrently, unlike applies.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn create_database_with_schema(admin: &PgPool, name: &str) {
-        create_with_schema(admin, name).await;
+        create_with_schema(admin, name, true).await;
     }
 
-    async fn create_with_schema(admin: &PgPool, name: &str) {
+    async fn create_with_schema(admin: &PgPool, name: &str, reset_identity: bool) {
         let opts = admin.connect_options();
         let mut template = TEMPLATE.get_or_init(|| ensure_template(&opts)).await;
         let rebuilt;
@@ -671,17 +695,41 @@ pub mod scratch {
             }
             Err(e) => panic!("CREATE DATABASE {name} from {}: {e}", template.name),
         }
-        if let Err(error) = initialize_clone(admin, name, template).await {
-            let cleanup = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
-            )))
-            .execute(admin)
-            .await;
+        if let Err(error) = initialize_clone(admin, name, template, reset_identity).await {
+            let cleanup = drop_database_force(admin, name).await;
             panic!("initializing {name}: {error}; cleanup: {cleanup:?}");
         }
     }
 
-    async fn initialize_clone(admin: &PgPool, name: &str, template: &Template) -> sqlx::Result<()> {
+    async fn drop_database_force(
+        admin: &PgPool,
+        name: &str,
+    ) -> sqlx::Result<sqlx::postgres::PgQueryResult> {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
+        )))
+        .execute(admin)
+        .await
+    }
+
+    async fn reset_federation_identity<'e, E>(executor: E) -> sqlx::Result<()>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        sqlx::query(
+            "UPDATE social.fed_instance_identity SET peer_id = 'instance-' || gen_random_uuid()",
+        )
+        .execute(executor)
+        .await
+        .map(drop)
+    }
+
+    async fn initialize_clone(
+        admin: &PgPool,
+        name: &str,
+        template: &Template,
+        reset_identity: bool,
+    ) -> sqlx::Result<()> {
         // A clone needs its own database settings and federation identity.
         for setting in &template.settings {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -690,16 +738,15 @@ pub mod scratch {
             .execute(admin)
             .await?;
         }
-        use sqlx::Connection;
-        let opts = admin.connect_options();
-        let mut conn =
-            sqlx::PgConnection::connect_with(&opts.as_ref().clone().database(name)).await?;
-        sqlx::query(
-            "UPDATE social.fed_instance_identity SET peer_id = 'instance-' || gen_random_uuid()",
-        )
-        .execute(&mut conn)
-        .await?;
-        conn.close().await
+        if reset_identity {
+            use sqlx::Connection;
+            let opts = admin.connect_options();
+            let mut conn =
+                sqlx::PgConnection::connect_with(&opts.as_ref().clone().database(name)).await?;
+            reset_federation_identity(&mut conn).await?;
+            conn.close().await?;
+        }
+        Ok(())
     }
 
     async fn clone_template(admin: &PgPool, name: &str, template: &Template) -> sqlx::Result<()> {

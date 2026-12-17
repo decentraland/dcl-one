@@ -1048,11 +1048,14 @@ def sql(config, query, database='catalyst'):
                capture_output=True, env=env).stdout.strip()
 
 
-# A CI test cluster holds only scratch databases, so it skips durability: every DROP DATABASE forces a
-# checkpoint, and with fsync on its sync phase stalls the cluster for seconds on a shared runner disk.
+# A CI test cluster holds only scratch databases, so it skips durability, autovacuum
+# across hundreds of throwaway databases, and SCRAM password hashing on loopback: every
+# DROP DATABASE forces a checkpoint, and with fsync on its sync phase stalls the cluster
+# for seconds on a shared runner disk.
 DISPOSABLE_POSTGRES_SETTINGS = ('fsync=off', 'synchronous_commit=off', 'full_page_writes=off',
                                 'wal_level=minimal', 'max_wal_senders=0',
-                                'checkpoint_timeout=1h', 'max_wal_size=2GB')
+                                'checkpoint_timeout=1h', 'max_wal_size=2GB',
+                                'autovacuum=off', 'shared_buffers=256MB')
 # Written into a data directory initialized with FOUNDATION_DEV_DISPOSABLE_POSTGRES=1; only such a cluster runs
 # without durability, so the flag never weakens a cluster that already holds data.
 DISPOSABLE_MARKER = 'foundation-dev-disposable'
@@ -1068,8 +1071,9 @@ def postgres(config):
         password_file = STATE / 'pg-password'
         password_file.write_text(config['password'])
         try:
+            auth_host = 'trust' if disposable else 'scram-sha-256'
             run(['initdb', '-D', data, '-U', 'foundation', '--auth-local=trust',
-                 '--auth-host=scram-sha-256', '--pwfile', password_file, '--encoding=UTF8', '--locale=en_US.UTF-8'], env=env)
+                 f'--auth-host={auth_host}', '--pwfile', password_file, '--encoding=UTF8', '--locale=en_US.UTF-8'], env=env)
         finally:
             password_file.unlink(missing_ok=True)
         if disposable:

@@ -318,10 +318,12 @@ class DevTest(unittest.TestCase):
         cli('wait', '--postgres-only', '--timeout', '30')
         self.assertEqual(dev.sql(config, 'SELECT value FROM preserved', 'scratch_fixture'), 'saved')
 
-    def postgres_argv(self, disposable_env, stderr=None):
+    def postgres_argv(self, disposable_env, stderr=None, initdb_calls=None):
         """The PostgreSQL argv of a start with initdb and the version check stubbed; output goes to stderr if given."""
         def fake_run(argv, **kwargs):
             if argv[0] == 'initdb':
+                if initdb_calls is not None:
+                    initdb_calls.append(list(argv))
                 Path(argv[2]).mkdir(parents=True)
                 (Path(argv[2]) / 'PG_VERSION').write_text('18\n')
             return subprocess.CompletedProcess(argv, 0, 'postgres (PostgreSQL) 18.6\n')
@@ -337,17 +339,22 @@ class DevTest(unittest.TestCase):
         return argv
 
     def test_postgres_keeps_full_durability_by_default(self):
-        argv = self.postgres_argv(None)
-        for setting in ('fsync=off', 'synchronous_commit=off', 'full_page_writes=off'):
+        initdb_calls = []
+        argv = self.postgres_argv(None, initdb_calls=initdb_calls)
+        for setting in ('fsync=off', 'synchronous_commit=off', 'full_page_writes=off', 'autovacuum=off'):
             self.assertNotIn(setting, argv)
+        self.assertIn('--auth-host=scram-sha-256', initdb_calls[0])
         self.assertEqual(list((self.state / 'postgres').iterdir()), [self.state / 'postgres/PG_VERSION'])
 
     def test_disposable_test_cluster_runs_without_durability(self):
-        argv = self.postgres_argv('1')
+        initdb_calls = []
+        argv = self.postgres_argv('1', initdb_calls=initdb_calls)
         settings = [argv[i + 1] for i, arg in enumerate(argv) if arg == '-c']
         for setting in ('fsync=off', 'synchronous_commit=off', 'full_page_writes=off',
+                        'autovacuum=off', 'shared_buffers=256MB',
                         'max_locks_per_transaction=256'):
             self.assertIn(setting, settings)
+        self.assertIn('--auth-host=trust', initdb_calls[0])
         self.assertIn('fsync=off', self.postgres_argv('1'), 'a restart keeps the settings')
 
     def test_existing_cluster_keeps_durability_when_the_disposable_flag_is_set(self):
