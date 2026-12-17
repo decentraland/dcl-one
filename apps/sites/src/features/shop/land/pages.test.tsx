@@ -12,6 +12,8 @@ const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
 const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../market/components/useTxWatch", async (original) => ({ ...(await original<object>()), lookAtReceipt: vi.fn(async () => "waiting") }));
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
 vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAt: vi.fn(async () => "waiting"), lookAtApproval: vi.fn(async () => "waiting"), lookAtClearing: vi.fn(async () => "waiting") }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 // The card dialog itself is tested in its own file; here only what the notice opens it with matters.
@@ -28,6 +30,7 @@ import { estateResult, nameResult, NET, OWNER, parcelResult, rentalListing, samp
 import LandsPage from "./LandsPage";
 import ManageAsset from "./ManageAsset";
 import RentalTxModal from "./RentalTxModal";
+import { primeRemoteFlags, REMOTE_FLAG } from "@dcl/one-ui/apps/shop/remote-flags";
 import RentPage from "./RentPage";
 import { lookAtReceipt, type TxEnd } from "../market/components/useTxWatch";
 import { lookAt, lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
@@ -704,6 +707,27 @@ describe("/shop/lands", () => {
     await waitFor(() => expect(walletNote()).not.toBeNull());
     expect(walletNote()).toHaveTextContent("LAND, estates and rentals are sold in MANA. Buying or renting LAND needs a web3 wallet holding MANA on Ethereum, and some ETH there to pay the network fee.");
     noCredits();
+  });
+
+  it.each([
+    ["an email account that may pay on Ethereum", "web2", true, false],
+    ["an email account that may not", "web2", false, true],
+    ["a visitor, who may sign in as one", "signedOut", false, false],
+  ] as const)("with Ethereum by email switched on, %s is told to bring a wallet: %s (%s) -> %s", async (_who, session, pays, told) => {
+    primeRemoteFlags({ [`dapps-${REMOTE_FLAG.ethereumByEmail}`]: true });
+    capability.on = pays;
+    onTestFinished(() => {
+      capability.on = false;
+      primeRemoteFlags(null);
+    });
+    renderLands(session, "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByRole("region", { name: "LAND results" });
+    expect(walletNote() !== null).toBe(told);
+    cleanup();
+    // Renting still takes a wallet, so whoever looks at rentals is told, and only that.
+    renderLands(session, "/shop/lands?isMap=false&onlyOnRent=true", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByRole("region", { name: "LAND results" });
+    expect(walletNote()).toHaveTextContent(`${told ? "Buying or renting" : "Renting"} LAND needs a web3 wallet`);
   });
 
   it.each([

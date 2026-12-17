@@ -42,7 +42,7 @@ export async function readManaAllowance(chainId: ChainId, owner: string, spender
  * was never learnt holds a short allowance back until the page is reloaded. `clears`: it
  * takes the allowance to zero, so no purchase counts on the allowance beside it, as the clearing would mine first.
  */
-type Unconfirmed = { hash: string; nonce?: bigint; clears?: true };
+type Unconfirmed = { hash: string; allows: bigint; nonce?: bigint; clears?: true };
 const unconfirmedApprovals = new Map<string, Unconfirmed>();
 /** One approval decision at a time per key: what the next decision on that key waits for. */
 const approvalQueue = new Map<string, Promise<unknown>>();
@@ -152,7 +152,8 @@ async function decideApproval(
           await stillOn(opts.provider, owner, ms);
           return null;
         }
-        throw new TxPendingError(earlier.hash, "The MANA approval", earlier.clears);
+        // On Polygon an approval takes the place of another amount, so what is allowed doesn't tell whether this one is in.
+        throw new TxPendingError(earlier.hash, "The MANA approval", earlier.clears, isPolygon(opts.chainId) ? null : earlier.allows);
       }
     }
     // Ended: it no longer holds a second approval back.
@@ -183,18 +184,18 @@ async function decideApproval(
       readTimeoutMs: ms,
       review: opts.review,
     });
-    return settled(opts, key, { hash, nonce });
+    return settled(opts, key, { hash, allows: opts.amount, nonce });
   }
   const approve = (amount: bigint) =>
     sendCall(opts.provider, { chainId: opts.chainId, to: mana.address, abi: ERC20_ABI, functionName: "approve", args: [opts.spender, amount], account: owner, readTimeoutMs: ms, review: opts.review });
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     opts.onStep?.("clear");
-    await settled(opts, key, { hash: await approve(0n), clears });
+    await settled(opts, key, { hash: await approve(0n), allows: 0n, clears });
     opts.onStep?.("approve");
   }
   try {
-    return await settled(opts, key, { hash: await approve(opts.amount) });
+    return await settled(opts, key, { hash: await approve(opts.amount), allows: opts.amount });
   } catch (e) {
     // One still confirming says so with its own hash.
     if (!clears || isTxPending(e)) throw e;
@@ -211,7 +212,7 @@ async function settled(opts: { chainId: ChainId; wait?: WaitOptions }, key: stri
     return confirmed;
   } catch (e) {
     // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
-    if (isTxPending(e)) throw new TxPendingError(record.hash, "The MANA approval", record.clears);
+    if (isTxPending(e)) throw new TxPendingError(record.hash, "The MANA approval", record.clears, record.allows);
     if (unconfirmedApprovals.get(key) === record) unconfirmedApprovals.delete(key);
     throw e;
   }

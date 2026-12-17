@@ -135,6 +135,10 @@
   --connection-modal-glow: #ff4bed;
   --connection-modal-glow-top: 0.101960786;
   --connection-modal-glow-bottom: 0.14901961;
+  /* The chat link prompts: the design system's Explorer modal overlay, and the parts it does not draw, in
+     unity-explorer's look. */
+  --prompt-scrim: var(--black-80);
+  --prompt-destination: #32ceff; /* the World and the link */
   /* The Get a NAME banner at the foot of the name dialog. */
   --name-banner: linear-gradient(110deg, #ffb875 -55%, #d02ac0 22%, #691fa9 100%);
   /* ---- radii ---- */

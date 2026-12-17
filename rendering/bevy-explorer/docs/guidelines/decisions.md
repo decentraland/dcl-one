@@ -127,8 +127,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   one whose vertices are black would draw black, not its texture. An avatar drops the attribute
   from the meshes of a wearable unless its metadata sets `data.useVertexColor` to `true`; the
   body is a wearable and answers for its own meshes. The absent flag is compatibility for the
-  wearables published before it existed, not the default for new ones: the creator tools are to
-  set it to `true` on every new wearable, and do not write it yet. Unity does not read the flag.
+  wearables published before it existed, not the default for new ones: the item editor sets
+  it to `true` on every new wearable, with a switch to turn it off. Unity does not read the flag.
   Emote props keep their colours. See the
   [decision record](../../../../docs/adr/2026-11-30-wearable-vertex-colour-opt-in.md).
 - **A Material that names a glTF keeps the glTF's rules.** An SDK unlit material is opaque
@@ -2177,11 +2177,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     Kept difference from unity-explorer, which eases the position with a smoothstep and picks
     the gait from each frame's speed: the speed here is constant, so one gait plays for the
     whole move.
-- **Scene pushes come in two styles: legacy pushes keep unity-explorer's rules, physics pushes
-  are physical.** `PhysicsCombinedImpulse` and `PhysicsCombinedForce` carry both: `vector`, the
-  legacy push that scenes built for unity-explorer write and the SDK helpers' default, and
-  `physics_vector`, which the helpers write with `{ legacy: false }`. The engine reports them
-  apart in `AvatarMovementInfo` (`avatar_movement.rs`); `external_velocity` keeps their total.
+- **Scene pushes support Physics 1 and Physics 2.** The movement scene calls Physics 1
+  pushes “legacy pushes” and Physics 2 pushes “physics pushes”.
+  For both `PhysicsCombinedImpulse`
+  and `PhysicsCombinedForce`, the SDK helpers write to `vector` by default or with
+  `{ physics: 1 }`. With `{ physics: 2 }`, they write to `vector_2`.
+  The engine reports the two versions separately in `AvatarMovementInfo`
+  (`avatar_movement.rs`). `external_velocity` keeps their total.
   unity-explorer applies only `vector`.
   - Legacy pushes (`movement-scene/src/legacy-push.ts`) follow unity-explorer's rules, so the
     scenes built for it behave as they do there. Impulses, and the horizontal part of forces,

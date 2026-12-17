@@ -1071,7 +1071,7 @@ impl CommsState {
             },
         );
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "comms-secret-attempts-sweep",
             PeriodicCfg::every(Duration::from_secs(300))
                 .with_error_backoff(Duration::from_secs(600)),
