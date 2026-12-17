@@ -137,7 +137,10 @@ const unsubscribe = onServerClosing(({ reason, deadlineMs }) => {
 ```
 
 The reason is `shutdown` or `redeploy`. The deadline is an absolute Unix timestamp in milliseconds.
-A new listener receives the current notice synchronously while the deadline is in the future.
+The server queues the broadcast immediately and calls listeners at the start of the next transport tick,
+after the renderer has had a chance to send the notice. Clients call listeners on receipt.
+Once listeners have been notified, new listeners receive the current notice synchronously until the deadline.
+The SDK does not wait for promises returned by listeners.
 Repeated copies of the same notice are ignored. Disconnecting or changing rooms or realms clears the client copy.
 If a replacement server uses the same room and identity without a visible disconnect,
 the client can replay the previous notice until its deadline or a new notice arrives.

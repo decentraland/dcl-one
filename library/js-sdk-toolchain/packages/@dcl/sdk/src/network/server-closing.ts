@@ -30,6 +30,7 @@ function encode(notice: ServerClosing) {
 export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
   const listeners = new Set<Listener>()
   let current: ServerClosing | undefined
+  let pendingPublication = false
   let retries: number[] = []
 
   function active() {
@@ -59,7 +60,7 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
     onServerClosing(listener: Listener): () => void {
       listeners.add(listener)
       const notice = active()
-      if (notice) void notify(listener, notice)
+      if (notice && !pendingPublication) void notify(listener, notice)
       return () => {
         listeners.delete(listener)
       }
@@ -70,8 +71,15 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
       const now = Date.now()
       retries = [now + 1000, now + 5000]
       const result = send(craftCommsMessage(CommsMessage.SERVER_CLOSING, encode(notice)))
-      publish(notice)
+      current = notice
+      pendingPublication = true
       return result
+    },
+    publishPending() {
+      if (!pendingPublication) return
+      pendingPublication = false
+      const notice = active()
+      if (notice) publish(notice)
     },
     retry() {
       if (!retries.length) return
@@ -93,6 +101,7 @@ export function createServerClosing(bus: ReturnType<typeof BinaryMessageBus>) {
       if (notice) bus.emit(CommsMessage.SERVER_CLOSING, encode(notice), [sender])
     },
     reset() {
+      pendingPublication = false
       retries = []
       current = undefined
     }

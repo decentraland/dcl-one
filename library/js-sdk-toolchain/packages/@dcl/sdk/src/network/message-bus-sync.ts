@@ -108,6 +108,8 @@ export function addSyncTransport(
   const transport: Transport = {
     filter: syncFilter(engine),
     send: async (messages) => {
+      // Let the renderer flush the previous tick's broadcast before running server listeners.
+      closing.publishPending()
       // Reserve the first send of the tick for a retry before bulk sync can exhaust the budget.
       const retry = closing.retry()
       if (retry) await exchange([{ data: [retry], address: [] }])
