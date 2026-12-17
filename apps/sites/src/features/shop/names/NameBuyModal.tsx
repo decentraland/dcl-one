@@ -43,7 +43,8 @@ import { chainContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useTxWatch } from "../market/components/useTxWatch";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING } from "../market/lib/tx";
+import { nonceKnown } from "@shop/market/lib/sent";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED } from "../market/lib/tx";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import {
   relayedUseCreditsSubmitter,
@@ -56,6 +57,7 @@ import {
   NameRouteCostTooHighError,
   NameSettlementUnknownError,
   NameTakenError,
+  pollAcrossNameStatus,
   registerNameWithEthereumMana,
   registerNameWithUsdCredits,
   settlePendingRegistration,
@@ -534,21 +536,39 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           : null;
   useTxWatch(
     waits && txHash && buyer ? `${waits}:${txHash}:${buyer}:${wallet.account}` : null,
-    () => lookAtName({ waits: waits!, hash: txHash!, name, buyer: buyer!, ethChain, creditsChain: polygonChain, acrossPoll: timing?.acrossPoll }),
+    () =>
+      lookAtName({
+        waits: waits!,
+        hash: txHash!,
+        name,
+        buyer: buyer!,
+        ethChain,
+        creditsChain: polygonChain,
+        relayed: wallet.session.kind !== "web3",
+        across: () => pollAcrossNameStatus(txHash!, { ...timing?.acrossPoll, maxAttempts: 1, originChainId: polygonChain }),
+      }),
     (end) => {
       if (phase === "approval-pending") {
-        if (end === "reverted") return failed(new Error(APPROVAL_REVERTED));
+        if (end !== "confirmed") return failed(new Error(end === "reverted" ? APPROVAL_REVERTED : APPROVAL_DROPPED));
         // The purchase itself is the buyer's to confirm again, with what pays it and its price in front of them.
         setStepDone(true);
         return setPhase("confirm");
       }
       if (withMana) settlePendingRegistration(buyer!, name);
       else readBalanceAgain();
-      if (end === "reverted") failed(waits === "crossing" ? new NameNotRegisteredError() : new TxRevertedError(txHash!));
-      else setPhase(waits === "payment" ? "pending" : "success");
+      if (end === "confirmed") return setPhase(waits === "payment" ? "pending" : "success");
+      if (waits === "crossing") return failed(new NameNotRegisteredError());
+      if (end === "reverted") return failed(new TxRevertedError(txHash!));
+      // Another transaction took the place of a Credits payment: it may be the same payment, sent again, and its NAME is
+      // minutes away. Nothing read here tells that from a cancelled one.
+      failed(withMana ? new Error(SALE_DROPPED) : new NameSettlementUnknownError());
     },
     timing?.watchMs ?? (waits === "crossing" ? CROSSING_POLL_MS : undefined),
   );
+
+  // With no nonce to go by, one cancelled in the wallet looks as if it were still confirming. What holds the next try back
+  // is this page's memory for an approval, and this tab's storage for a registration.
+  const cancelHint = !!txHash && !nonceKnown(txHash);
 
   const titleText =
     phase === "packs" || phase === "ordering"
@@ -829,11 +849,13 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           ) : phase === "approval-pending" ? (
             <p className={styles.doneText} role="status">
               {APPROVAL_STILL_PENDING} You can also close this and buy it later.
+              {cancelHint && RELOAD_IF_CANCELLED}
             </p>
           ) : phase === "unconfirmed" ? (
             <p className={styles.doneText} role="status">
               Your purchase was sent, and the network hasn&apos;t confirmed it yet. We&apos;ll keep checking here. You can also close this: if it goes through, your NAME will appear in My items, so check there before
               you buy it again.
+              {cancelHint && withMana && " If you cancelled it in your wallet, close this tab and open the Shop again to try again."}
             </p>
           ) : (
             <p className={styles.doneText} role="status">

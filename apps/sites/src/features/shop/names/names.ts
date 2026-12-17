@@ -37,6 +37,7 @@ import { landNetwork } from "@shop/land/contracts";
 import {
   encodeCall,
   ensureAllowance,
+  hasEnded,
   readContract,
   sendTransaction,
   TxPendingError,
@@ -48,7 +49,9 @@ import {
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { NAME_PRICE_IN_WEI, NAME_PRICE_WEI, nameTokenIdOf, registrarAbi } from "@shop/names/name";
 import { submitNameWithMana } from "@shop/names/mana";
+import { keepNonce, learnNonce, nonceOf, type Ask } from "@shop/market/lib/sent";
 import { APPROVAL_REVERTED } from "../market/lib/tx";
+import { lookAtRegistration } from "./lookAtName";
 
 export { controllerAbi, InsufficientManaError, NameControllerChangedError, NameTakenError } from "@shop/names/mana";
 
@@ -470,8 +473,11 @@ function pendingStore(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | n
 /** A registration already handed to the wallet for this account and NAME, so a retry follows it instead of paying twice. */
 export function pendingNameRegistration(account: string, name: string): string | null {
   try {
-    const hash = pendingStore()?.getItem(PENDING_KEY(account, name)) ?? null;
-    return hash && /^0x[0-9a-fA-F]{64}$/.test(hash) ? hash : null;
+    const [, hash, nonce] = /^(0x[0-9a-fA-F]{64})(?::(\d+))?$/.exec(pendingStore()?.getItem(PENDING_KEY(account, name)) ?? "") ?? [];
+    if (!hash) return null;
+    // A node forgets a transaction the wallet replaced, so after a reload its nonce comes from here.
+    if (nonce) keepNonce(hash, account, BigInt(nonce));
+    return hash;
   } catch {
     return null;
   }
@@ -479,7 +485,8 @@ export function pendingNameRegistration(account: string, name: string): string |
 
 function savePending(account: string, name: string, hash: string | null) {
   try {
-    if (hash) pendingStore()?.setItem(PENDING_KEY(account, name), hash);
+    const nonce = hash && nonceOf(hash);
+    if (hash) pendingStore()?.setItem(PENDING_KEY(account, name), nonce === null ? hash : `${hash}:${nonce}`);
     else pendingStore()?.removeItem(PENDING_KEY(account, name));
   } catch {
     // Without storage a retry re-checks availability, which catches a registration that landed.
@@ -535,7 +542,8 @@ export type RegisterWithManaInput = {
  * approves (only when short, clearing first an allowance that isn't zero) and registers, and checks the registrar now
  * names the buyer. Returns `unconfirmed` when the registration was sent and has not confirmed within the wait. A MANA approval,
  * or its clearing, that has not confirmed throws `NameApprovalPendingError`: the registration was never sent. So does one
- * sent before that hasn't ended, and the wallet is asked for nothing.
+ * sent before that hasn't ended, and the wallet is asked for nothing. A registration sent before is followed, unless it
+ * can't run any more.
  */
 export async function registerNameWithEthereumMana(
   input: RegisterWithManaInput,
@@ -554,26 +562,33 @@ export async function registerNameWithEthereumMana(
   progress("preparing");
   await requireChain(input.provider, chainId);
   const reader = input.reader ?? walletReader(input.provider, chainId);
+  const ask: Ask = (method, params) => input.provider.request({ method, params });
+  const kept = pendingNameRegistration(buyer, input.name);
+  // One the wallet cancelled, or sent again under another hash, never gets a receipt: waiting for it wouldn't end.
+  const found = kept && (await lookAtRegistration(chainId, kept, input.name, buyer));
+  if (found === "confirmed" || found === "dropped") savePending(buyer, input.name, null);
+  if (kept && found === "confirmed") return { status: "registered", originTxHash: kept, tokenId: nameTokenIdOf(input.name) };
   const approvalKey = `${chainId}:${buyer}`;
-  const hasReceipt = (sent: string) =>
-    input.provider.request({ method: "eth_getTransactionReceipt", params: [sent] }).then(
-      (receipt) => receipt != null,
-      () => false,
-    );
+  const earlier = unconfirmedApprovals.get(approvalKey);
+  // Looked at before the allowance is read: one that confirms in between shows in it, or still holds the next one back.
+  const held = earlier && !(await hasEnded(input.provider, earlier.hash)) ? earlier : null;
   const hash = await submitNameWithMana(
     { chainId, buyer, name: input.name, reader },
     input.review,
     async (step, call) => {
-      const earlier = unconfirmedApprovals.get(approvalKey);
       // A registration goes out once the allowance is there, and an approval after a clearing once nothing is allowed: the
       // earlier one did its part, whatever hash it ended under.
-      const over = step === "register" || (step === "approve" && earlier?.step === "clear");
-      if (earlier && !over && !(await hasReceipt(earlier.hash))) throw new NameApprovalPendingError(earlier.hash, earlier.step);
+      const over = step === "register" || (step === "approve" && held?.step === "clear");
+      if (held && !over) throw new NameApprovalPendingError(held.hash, held.step);
       unconfirmedApprovals.delete(approvalKey);
       progress(step === "clear" ? "clearing" : "awaiting-confirmation");
       const submitted = await sendTransaction(input.provider, { ...call, chainId, from: buyer, review: input.review });
-      if (step === "register") savePending(buyer, input.name, submitted);
-      else unconfirmedApprovals.set(approvalKey, { hash: submitted, step });
+      if (step === "register") {
+        savePending(buyer, input.name, submitted);
+        void learnNonce(ask, submitted).then(() => {
+          if (pendingNameRegistration(buyer, input.name) === submitted) savePending(buyer, input.name, submitted);
+        });
+      } else unconfirmedApprovals.set(approvalKey, { hash: submitted, step });
       return submitted;
     },
     async (approval, step) => {
@@ -593,7 +608,11 @@ export async function registerNameWithEthereumMana(
   try {
     await waitForReceipt(input.provider, hash, input.wait);
   } catch (e) {
-    if (e instanceof TxPendingError) return { status: "unconfirmed", originTxHash: hash };
+    if (e instanceof TxPendingError) {
+      // Again, with its nonce if the wait was what learnt it.
+      savePending(buyer, input.name, hash);
+      return { status: "unconfirmed", originTxHash: hash };
+    }
     savePending(buyer, input.name, null);
     throw e;
   }

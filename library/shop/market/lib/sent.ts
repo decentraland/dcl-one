@@ -16,6 +16,14 @@ const quantity = (value: unknown): bigint | null => (typeof value === "string" &
 /** Whether this page can tell that `hash` is over without its receipt. */
 export const nonceKnown = (hash: string): boolean => sent.has(hash.toLowerCase());
 
+/** The nonce of `hash`, if it was learnt: kept with the hash, it still tells that one is over after a reload (`keepNonce`). */
+export const nonceOf = (hash: string): bigint | null => sent.get(hash.toLowerCase())?.nonce ?? null;
+
+/** Gives back what `nonceOf` told of a transaction of `from`'s. */
+export function keepNonce(hash: string, from: string, nonce: bigint): void {
+  sent.set(hash.toLowerCase(), { from, nonce });
+}
+
 /** Keeps who sent `hash`, and at which nonce, while the node still knows it. One that doesn't leaves it for the next try. */
 export async function learnNonce(ask: Ask, hash: string): Promise<void> {
   const key = hash.toLowerCase();

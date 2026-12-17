@@ -3,11 +3,12 @@ import { encodeFunctionResult, toFunctionSelector } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { ERC20_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
+import { ERC20_ABI } from "@shop/market/lib/contracts";
+import { resetSentForTests } from "@shop/market/lib/sent";
 import { CHAIN } from "@shop/model/chain";
 import { setRpcTransport } from "../market/lib/rpc";
 import { lookAtName, type NameWait } from "./lookAtName";
-import { NAME_PRICE_WEI } from "./names";
+import { NAME_PRICE_WEI, pollAcrossNameStatus, registrarAbi } from "./names";
 
 const HASH = `0x${"a".repeat(64)}`;
 const BUYER = "0x0000000000000000000000000000000000000b0b";
@@ -15,37 +16,54 @@ const OTHER = "0x0000000000000000000000000000000000000c0c";
 const NET = landNetwork(CHAIN.ETHEREUM);
 
 describe("lookAtName", () => {
-  /** The receipt's status by chain, the NAME's owner and what the controller may take; null answers as an error. */
+  /** The receipt's status by chain, and the accounts' mined count once another transaction took this one's nonce (7). */
   let receipts: Partial<Record<number, "0x0" | "0x1">>;
-  let owner: string | null;
-  let allowed: bigint | null;
+  let mined: bigint;
+  /** The NAME's owner, null while nobody has it, and what the controller may take; "down" answers as an error. */
+  let owner: string | null | "down";
+  let allowed: bigint | "down";
   let asked: string[];
   let restore: () => void;
 
   beforeEach(() => {
+    resetSentForTests();
     receipts = {};
+    mined = 7n;
     owner = null;
-    allowed = null;
+    allowed = "down";
     asked = [];
     restore = setRpcTransport(async (chainId, method, params) => {
-      if (method === "eth_getTransactionReceipt") {
-        asked.push(`${chainId}:receipt:${String(params[0])}`);
-        return receipts[chainId] ? { status: receipts[chainId] } : null;
-      }
+      if (method === "eth_getTransactionReceipt") return receipts[chainId] ? { status: receipts[chainId] } : null;
+      if (method === "eth_getTransactionByHash") return { hash: HASH, from: BUYER, nonce: "0x7" };
+      if (method === "eth_blockNumber") return "0x10";
+      if (method === "eth_getTransactionCount") return `0x${mined.toString(16)}`;
       const { to, data } = params[0] as { to: string; data: string };
       asked.push(`${chainId}:${to.toLowerCase()}`);
-      if (data.startsWith(toFunctionSelector("ownerOf(uint256)"))) {
-        if (owner === null) throw new Error("execution reverted");
-        return encodeFunctionResult({ abi: ERC721_ABI, functionName: "ownerOf", result: owner as `0x${string}` });
+      if (data.startsWith(toFunctionSelector("available(string)"))) {
+        if (owner === "down") throw new Error("the node is down");
+        return encodeFunctionResult({ abi: registrarAbi, functionName: "available", result: owner === null });
       }
-      if (allowed === null) throw new Error("the node is down");
+      if (data.startsWith(toFunctionSelector("ownerOf(uint256)"))) {
+        if (owner === null || owner === "down") throw new Error("execution reverted");
+        return encodeFunctionResult({ abi: registrarAbi, functionName: "ownerOf", result: owner as `0x${string}` });
+      }
+      if (allowed === "down") throw new Error("the node is down");
       return encodeFunctionResult({ abi: ERC20_ABI, functionName: "allowance", result: allowed } as never);
     });
   });
   afterEach(() => restore());
 
-  const look = (waits: NameWait, across: unknown = { status: "pending" }) =>
-    lookAtName({ waits, hash: HASH, name: "Nacho", buyer: BUYER, ethChain: CHAIN.ETHEREUM, creditsChain: CHAIN.POLYGON, acrossPoll: { fetchImpl: async () => new Response(JSON.stringify(across)) } });
+  const look = (waits: NameWait, { across = { status: "pending" } as unknown, relayed = false } = {}) =>
+    lookAtName({
+      waits,
+      hash: HASH,
+      name: "Nacho",
+      buyer: BUYER,
+      ethChain: CHAIN.ETHEREUM,
+      creditsChain: CHAIN.POLYGON,
+      relayed,
+      across: () => pollAcrossNameStatus(HASH, { maxAttempts: 1, fetchImpl: async () => new Response(JSON.stringify(across)) }),
+    });
 
   it.each([
     ["clearing", CHAIN.ETHEREUM],
@@ -68,6 +86,8 @@ describe("lookAtName", () => {
     expect(await look(waits)).toBe("waiting");
     owner = BUYER;
     expect(await look(waits)).toBe("confirmed");
+    mined = 8n;
+    expect(await look(waits)).toBe("confirmed");
     expect(asked).toContain(`${CHAIN.ETHEREUM}:${NET.nameRegistrar}`);
   });
 
@@ -81,6 +101,31 @@ describe("lookAtName", () => {
   });
 
   it.each([
+    ["registration, with the NAME still free", "registration", null, "down"],
+    ["registration, with the NAME somebody else's", "registration", OTHER, "down"],
+    ["approval", "approval", null, 0n],
+    ["clearing", "clearing", null, 1n],
+    ["payment from the buyer's wallet", "payment", null, "down"],
+  ] as const)("says that a %s is dropped once another transaction took its nonce and it did nothing", async (_, waits, has, allows) => {
+    owner = has;
+    allowed = allows;
+    expect(await look(waits)).toBe("waiting");
+    mined = 8n;
+    expect(await look(waits)).toBe("dropped");
+    receipts = { [CHAIN.ETHEREUM]: "0x1", [CHAIN.POLYGON]: "0x1" };
+    expect(await look(waits)).toBe("confirmed");
+  });
+
+  it("never says dropped while it can't read what it did, nor for a payment its relayer may have sent again", async () => {
+    mined = 8n;
+    owner = "down";
+    expect([await look("registration"), await look("payment"), await look("approval"), await look("clearing")]).toEqual(["waiting", "waiting", "waiting", "waiting"]);
+    owner = null;
+    expect(await look("payment", { relayed: true })).toBe("waiting");
+    expect(await look("crossing")).toBe("waiting");
+  });
+
+  it.each([
     [{ status: "pending" }, "waiting"],
     [{ status: "filled" }, "waiting"],
     [{ status: "filled", actionsSucceeded: true }, "confirmed"],
@@ -88,6 +133,8 @@ describe("lookAtName", () => {
     [{ status: "refunded" }, "reverted"],
     [{ status: "expired" }, "reverted"],
   ])("reads the crossing's %j as %s", async (across, found) => {
-    expect(await look("crossing", across)).toBe(found);
+    expect(await look("crossing", { across })).toBe(found);
+    owner = "down";
+    expect(await look("crossing", { across })).toBe(found);
   });
 });

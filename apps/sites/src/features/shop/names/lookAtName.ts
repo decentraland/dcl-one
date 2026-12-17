@@ -1,13 +1,12 @@
 import { landNetwork } from "@shop/land/contracts";
-import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
-import { NAME_PRICE_WEI } from "@shop/names/name";
+import { NAME_PRICE_WEI, nameTokenIdOf, registrarAbi } from "@shop/names/name";
 import { lookAtReceipt, type TxLook } from "../market/components/useTxWatch";
 import { readContract } from "../market/lib/rpc";
 import { bounded, READ_TIMEOUT_MS } from "../market/lib/tx";
-import { lookAtApproval, lookAtClearing, lookAtSale } from "../market/purchase/lookAtPurchase";
-import { nameTokenIdOf, pollAcrossNameStatus } from "./names";
+import { lookAt, lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
+import type { AcrossNameStatus } from "./names";
 
 /**
  * What a NAME purchase is waiting for. With MANA on Ethereum: the `clearing` of an earlier allowance, the `approval`, the
@@ -24,40 +23,46 @@ export type NameWaitLook = {
   /** Where NAMEs are registered, and where Credits pay. */
   ethChain: ChainId;
   creditsChain: ChainId;
-  acrossPoll?: Parameters<typeof pollAcrossNameStatus>[1];
+  /** The payment was relayed for the buyer: its sender may send it again by itself. */
+  relayed: boolean;
+  /** What the bridge says of the crossing. */
+  across: () => Promise<AcrossNameStatus>;
 };
 
 /**
- * One look at it (`useTxWatch`), by its transaction or by its result: one the wallet sent again with another fee has
- * another hash, and the first never gets a receipt. Read from the Shop's node, never through the wallet.
+ * Whether the registrar names `buyer` as the NAME's owner; throws when it can't be read. A NAME nobody has is asked for
+ * first: the registrar answers who owns it with a revert, as a read that failed.
  */
-export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsChain, acrossPoll }: NameWaitLook): Promise<TxLook> {
-  const { nameRegistrar, nameController } = landNetwork(ethChain);
-  const tokenId = nameTokenIdOf(name);
-  const receipt = (chainId: ChainId) => lookAtReceipt(chainId, hash).catch((): TxLook => "waiting");
-  const registered = () =>
-    bounded(readContract({ chainId: ethChain, address: nameRegistrar, abi: ERC721_ABI, functionName: "ownerOf", args: [BigInt(tokenId)] }), READ_TIMEOUT_MS).then(
-      (owner) => typeof owner === "string" && sameAddress(owner, buyer),
-      () => false,
-    );
+async function isRegisteredTo(chainId: ChainId, name: string, buyer: string): Promise<boolean> {
+  const read = (functionName: "available" | "ownerOf", args: readonly unknown[]) => readContract({ chainId, address: landNetwork(chainId).nameRegistrar, abi: registrarAbi, functionName, args });
+  if (await read("available", [name])) return false;
+  return sameAddress((await read("ownerOf", [BigInt(nameTokenIdOf(name))])) as string, buyer);
+}
+
+/** How a registration on Ethereum went: the NAME is the buyer's. */
+export const lookAtRegistration = (chainId: ChainId, hash: string, name: string, buyer: string): Promise<TxLook> => lookAt(chainId, hash, () => isRegisteredTo(chainId, name, buyer));
+
+/** One look at what the purchase waits for (`useTxWatch`), read from the Shop's node, never through the wallet. */
+export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsChain, relayed, across }: NameWaitLook): Promise<TxLook> {
+  const { nameController } = landNetwork(ethChain);
   switch (waits) {
     case "clearing":
       return lookAtClearing(ethChain, hash, buyer, nameController);
     case "approval":
       return lookAtApproval(ethChain, hash, buyer, nameController, NAME_PRICE_WEI);
     case "registration":
-      return lookAtSale(ethChain, hash, { contractAddress: nameRegistrar, tokenId }, buyer);
+      return lookAtRegistration(ethChain, hash, name, buyer);
     case "payment-approval":
-      return receipt(creditsChain);
+      return lookAtReceipt(creditsChain, hash);
     case "payment": {
-      const [sent, owned] = await Promise.all([receipt(creditsChain), registered()]);
-      return owned ? "confirmed" : sent;
+      const found = await lookAt(creditsChain, hash, () => isRegisteredTo(ethChain, name, buyer));
+      return relayed && found === "dropped" ? "waiting" : found;
     }
     case "crossing": {
-      const [across, owned] = await Promise.all([pollAcrossNameStatus(hash, { ...acrossPoll, maxAttempts: 1, originChainId: creditsChain }), registered()]);
-      if (owned || (across.status === "filled" && across.actionsSucceeded === true)) return "confirmed";
+      const [bridge, registered] = await Promise.all([across(), bounded(isRegisteredTo(ethChain, name, buyer), READ_TIMEOUT_MS).catch(() => false)]);
+      if (registered || (bridge.status === "filled" && bridge.actionsSucceeded === true)) return "confirmed";
       // Filled with no word on the registration: the registrar is what tells.
-      return across.status === "pending" || across.actionsSucceeded === null ? "waiting" : "reverted";
+      return bridge.status === "pending" || bridge.actionsSucceeded === null ? "waiting" : "reverted";
     }
   }
 }
