@@ -11491,6 +11491,12 @@ rows. It folds a collection again from its creation in three cases:
   publication rebuilds every row of the network in its transaction,
   replacing the rows it does not produce, the mirror's included.
 
+A publication on a testnet rebuilds the same way when a stored collection's
+URN is not of the walked chain (below), which it checks with one scan of the
+network's collections. That corrects rows an earlier fold named as
+mainnet's, with no operator step: readers see the old rows until the rebuild
+commits. Mainnet skips the check.
+
 A rewind also undoes the gate's reads taken past its point, so a read of a
 branch the chain left is read again on the new one:
 - it deletes the creation reads taken past it;
@@ -11564,6 +11570,12 @@ The rows follow the contract where the collections subgraph differs:
   `shop.items.minters` and `minter_allowances` hold the item minters with an
   allowance left, and what they hold;
 - an item's supply is its highest issued id.
+
+Collections and items are named as the walked chain's subgraph names them:
+`urn:decentraland:matic:collections-v2:…` with thumbnails on
+`peer.decentraland.org` on Polygon, `urn:decentraland:amoy:collections-v2:…`
+with thumbnails on `peer.decentraland.zone` on Amoy. The rows' `network` is
+`matic` on both. The Builder looks an item's entity up at its row's URN.
 
 Item metadata follows the subgraph's format: `w`, `sw` and `e` items,
 wearables with a known category, emotes with an unknown category as `dance`,

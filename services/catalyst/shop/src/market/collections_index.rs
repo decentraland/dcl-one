@@ -42,6 +42,7 @@ use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
+use super::collections_fold::IMAGE_BASE;
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, Rpc, RpcLog};
 
@@ -58,17 +59,24 @@ pub const FACTORIES: [(&str, u64); 2] = [
 pub const START_BLOCK: u64 = FACTORIES[0].1;
 
 /// One Polygon chain's collection factories, in deployment order, each with
-/// the block a full history of it starts at.
+/// the block a full history of it starts at, and how the collections subgraph
+/// of that chain names what they create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Factories {
-    chain: i64,
+    pub(super) chain: i64,
     contracts: &'static [(&'static str, u64)],
+    /// The network segment of its collection and item URNs.
+    urn_protocol: &'static str,
+    /// The base of its items' thumbnails.
+    image_base: &'static str,
 }
 
 /// Polygon mainnet's [`FACTORIES`].
 pub const POLYGON: Factories = Factories {
     chain: 137,
     contracts: &FACTORIES,
+    urn_protocol: "matic",
+    image_base: IMAGE_BASE,
 };
 
 /// Amoy's single `CollectionFactoryV3` (`amoy` in `evm/addresses.json`),
@@ -77,6 +85,8 @@ pub const POLYGON: Factories = Factories {
 pub const AMOY: Factories = Factories {
     chain: 80_002,
     contracts: &[("0x802de0c509add2ee29de24de7225daaff4741c43", 5_763_249)],
+    urn_protocol: "amoy",
+    image_base: "https://peer.decentraland.zone/lambdas/collections/contents",
 };
 
 impl Factories {
@@ -89,6 +99,19 @@ impl Factories {
     /// The first factory's start: a full history begins here.
     pub fn start_block(self) -> u64 {
         self.contracts[0].1
+    }
+
+    /// What every collection URN of the chain starts with.
+    pub fn urn_prefix(self) -> String {
+        format!("urn:decentraland:{}:collections-v2:", self.urn_protocol)
+    }
+
+    pub fn collection_urn(self, contract: &str) -> String {
+        format!("{}{contract}", self.urn_prefix())
+    }
+
+    pub fn item_image(self, item_urn: &str) -> String {
+        format!("{}/{item_urn}/thumbnail", self.image_base)
     }
 
     fn deployed(self, emitter: &str) -> bool {

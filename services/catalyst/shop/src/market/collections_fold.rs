@@ -27,10 +27,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use alloy_primitives::U256;
 
 use super::collections_index::{
-    CollectionEvent, KIND_ADD_ITEM, KIND_COMPLETE, KIND_CREATORSHIP_TRANSFERRED, KIND_ISSUE,
-    KIND_OWNERSHIP_TRANSFERRED, KIND_PROXY_CREATED, KIND_RESCUE_ITEM, KIND_SET_APPROVED,
-    KIND_SET_EDITABLE, KIND_SET_GLOBAL_MANAGER, KIND_SET_GLOBAL_MINTER, KIND_SET_ITEM_MINTER,
-    KIND_UPDATE_ITEM_DATA, Seed,
+    CollectionEvent, Factories, KIND_ADD_ITEM, KIND_COMPLETE, KIND_CREATORSHIP_TRANSFERRED,
+    KIND_ISSUE, KIND_OWNERSHIP_TRANSFERRED, KIND_PROXY_CREATED, KIND_RESCUE_ITEM,
+    KIND_SET_APPROVED, KIND_SET_EDITABLE, KIND_SET_GLOBAL_MANAGER, KIND_SET_GLOBAL_MINTER,
+    KIND_SET_ITEM_MINTER, KIND_UPDATE_ITEM_DATA, Seed,
 };
 use super::sales_index::STORE_MATIC;
 
@@ -283,6 +283,7 @@ impl ItemState {
 /// A collection being folded: the state the contract keeps, as the events
 /// applied so far left it.
 struct CollectionState {
+    factories: Factories,
     contract: String,
     name: String,
     symbol: String,
@@ -314,12 +315,8 @@ fn decimal(v: &Option<String>) -> Option<U256> {
     v.as_deref().and_then(|s| U256::from_str_radix(s, 10).ok())
 }
 
-/// The catalogue base of an item's thumbnail, as the subgraph writes it.
+/// The mainnet catalogue's base of an item's thumbnail, as the subgraph writes it.
 pub const IMAGE_BASE: &str = "https://peer.decentraland.org/lambdas/collections/contents";
-
-pub fn collection_urn(contract: &str) -> String {
-    format!("urn:decentraland:matic:collections-v2:{contract}")
-}
 
 impl CollectionState {
     fn item(&mut self, id: Option<U256>) -> Result<Option<&mut ItemState>, NeedsReplay> {
@@ -472,7 +469,8 @@ impl CollectionState {
     }
 
     fn rows(self) -> (CollectionRow, Vec<ItemRow>) {
-        let urn = collection_urn(&self.contract);
+        let factories = self.factories;
+        let urn = factories.collection_urn(&self.contract);
         let store = STORE_MATIC;
         let (creator, approved, store_global) =
             (self.creator.clone(), self.approved, self.store_global);
@@ -492,7 +490,7 @@ impl CollectionState {
                 Some(ItemRow {
                     item_id: id,
                     item_type: meta.item_type,
-                    image: format!("{IMAGE_BASE}/{item_urn}/thumbnail"),
+                    image: factories.item_image(&item_urn),
                     urn: item_urn,
                     creator: creator.clone(),
                     beneficiary: item.beneficiary,
@@ -554,8 +552,10 @@ impl CollectionState {
 /// Folds `contract` from its creation: its `events` (every kind but
 /// `issue`, plus the issues of item minters holding a finite allowance, in
 /// chain order, all at or below `upto`), its creation read and its items'
-/// mints. Items whose metadata no type takes have no row.
+/// mints. Items whose metadata no type takes have no row. `factories` are the
+/// walked chain's, which names the collection and its items.
 pub fn fold(
+    factories: Factories,
     contract: &str,
     events: &[CollectionEvent],
     seed: Option<&Seed>,
@@ -582,6 +582,7 @@ pub fn fold(
         .and_then(|e| e.previous_account.clone())
         .unwrap_or_else(|| seed.creator.clone());
     let mut state = CollectionState {
+        factories,
         contract: contract.to_string(),
         name: seed.name.clone(),
         symbol: seed.symbol.clone(),
@@ -622,11 +623,13 @@ pub fn fold(
 /// of the collection at the newest event. An event naming an item without a
 /// row asks for a fold from the creation instead.
 pub fn resume(
+    factories: Factories,
     collection: CollectionRow,
     items: Vec<ItemRow>,
     events: &[CollectionEvent],
 ) -> Result<(CollectionRow, Vec<ItemRow>), NeedsReplay> {
     let mut state = CollectionState {
+        factories,
         contract: collection.contract_address,
         name: collection.name,
         symbol: collection.symbol,
@@ -703,6 +706,7 @@ mod tests {
         reason = "test fixtures use small literal values"
     )]
 
+    use super::super::collections_index::{AMOY, POLYGON};
     use super::*;
     use crate::chain_index::rpc::RpcLog;
 
@@ -789,7 +793,7 @@ mod tests {
     }
 
     fn folded(events: Vec<CollectionEvent>) -> (CollectionRow, Vec<ItemRow>) {
-        fold(C, &events, Some(&seed(1)), &HashMap::new(), 1_000).unwrap()
+        fold(POLYGON, C, &events, Some(&seed(1)), &HashMap::new(), 1_000).unwrap()
     }
 
     #[test]
@@ -938,7 +942,7 @@ mod tests {
             is_editable: true,
             read_block: 97_800_000,
         };
-        let (c, items) = fold(contract, &walked, Some(&read), &mints, 97_895_000).unwrap();
+        let (c, items) = fold(POLYGON, contract, &walked, Some(&read), &mints, 97_895_000).unwrap();
         assert_eq!(c.name, "World Track Memorabilia");
         assert_eq!(c.search_text, "world track memorabilia");
         assert_eq!(
@@ -1162,14 +1166,14 @@ mod tests {
         let events = created(10);
         let mints = HashMap::new();
         assert_eq!(
-            fold(C, &events, None, &mints, 1_000).unwrap_err(),
+            fold(POLYGON, C, &events, None, &mints, 1_000).unwrap_err(),
             Pending::Seed
         );
         assert_eq!(
-            fold(C, &events, Some(&seed(1_001)), &mints, 1_000).unwrap_err(),
+            fold(POLYGON, C, &events, Some(&seed(1_001)), &mints, 1_000).unwrap_err(),
             Pending::Seed
         );
-        let (c, _) = fold(C, &events, Some(&seed(1_000)), &mints, 1_000).unwrap();
+        let (c, _) = fold(POLYGON, C, &events, Some(&seed(1_000)), &mints, 1_000).unwrap();
         assert_eq!(
             (c.creator.as_str(), c.is_approved, c.is_editable),
             (CREATOR, false, true)
@@ -1185,13 +1189,13 @@ mod tests {
             grant(KIND_SET_APPROVED, 12, MINTER, true),
             grant(KIND_SET_EDITABLE, 13, MINTER, false),
         ]);
-        let (c, _) = fold(C, &set, Some(&seed(5_000)), &mints, 1_000).unwrap();
+        let (c, _) = fold(POLYGON, C, &set, Some(&seed(5_000)), &mints, 1_000).unwrap();
         assert_eq!(
             (c.creator.as_str(), c.is_approved, c.is_editable),
             (MINTER, true, false)
         );
         assert_eq!(
-            fold(C, &events[1..], Some(&seed(1)), &mints, 1_000).unwrap_err(),
+            fold(POLYGON, C, &events[1..], Some(&seed(1)), &mints, 1_000).unwrap_err(),
             Pending::NotCreated
         );
     }
@@ -1223,7 +1227,7 @@ mod tests {
             })
             .cloned()
             .collect();
-        fold(C, &walked, Some(read), &mints, upto).unwrap()
+        fold(POLYGON, C, &walked, Some(read), &mints, upto).unwrap()
     }
 
     fn numbered(kinds: Vec<CollectionEvent>) -> Vec<CollectionEvent> {
@@ -1315,7 +1319,7 @@ mod tests {
         for cut in 2..history.len() {
             let (done, rest) = history.split_at(cut);
             let (c, items) = fold_all(done, &read, done.last().unwrap().block_number);
-            let resumed = resume(c, items, rest).unwrap();
+            let resumed = resume(POLYGON, c, items, rest).unwrap();
             assert_eq!(resumed, whole, "cut after {} events", cut);
         }
     }
@@ -1350,7 +1354,7 @@ mod tests {
             let (done, rest) = history.split_at(cut);
             let (c, items) = fold_all(done, &read, done.last().unwrap().block_number);
             assert_eq!(
-                resume(c, items, rest).unwrap(),
+                resume(POLYGON, c, items, rest).unwrap(),
                 whole,
                 "cut after {cut} events"
             );
@@ -1366,7 +1370,7 @@ mod tests {
             name: "Élan Vital".into(),
             ..seed(1)
         };
-        let (c, items) = fold(C, &events, Some(&read), &HashMap::new(), 1_000).unwrap();
+        let (c, items) = fold(POLYGON, C, &events, Some(&read), &HashMap::new(), 1_000).unwrap();
         assert_eq!(c.search_text, "Élan vital");
         assert_eq!(items[0].search_text, "Élan hat Ö cap");
     }
@@ -1385,11 +1389,11 @@ mod tests {
             ..ev(KIND_RESCUE_ITEM, 30)
         };
         assert_eq!(
-            resume(c.clone(), items.clone(), &[rescue]),
+            resume(POLYGON, c.clone(), items.clone(), &[rescue]),
             Err(NeedsReplay)
         );
         let mint = issue(31, 0, CREATOR);
-        let (_, items) = resume(c, items, &[mint]).unwrap();
+        let (_, items) = resume(POLYGON, c, items, &[mint]).unwrap();
         assert_eq!(items[0].total_supply, U256::from(1));
     }
 
@@ -1416,5 +1420,48 @@ mod tests {
             ),
             (EMOTE_V1, Some("simple_outcome"), 1_013)
         );
+    }
+
+    /// The rows name the chain the walk is bound to, as that chain's
+    /// collections subgraph does, from a replay and from a resume alike.
+    #[test]
+    fn urns_and_thumbnails_are_of_the_walked_chain() {
+        let mut events = created(1);
+        events.push(add(2, 3, HAT));
+        for (factories, urn, peer) in [
+            (
+                POLYGON,
+                "urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000c0",
+                "https://peer.decentraland.org",
+            ),
+            (
+                AMOY,
+                "urn:decentraland:amoy:collections-v2:0x00000000000000000000000000000000000000c0",
+                "https://peer.decentraland.zone",
+            ),
+        ] {
+            let named = |(c, items): (CollectionRow, Vec<ItemRow>)| {
+                assert_eq!(c.urn, urn);
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].urn, format!("{urn}:3"));
+                assert_eq!(
+                    items[0].image,
+                    format!("{peer}/lambdas/collections/contents/{urn}:3/thumbnail")
+                );
+                (c, items)
+            };
+            let (c, items) = named(
+                fold(
+                    factories,
+                    C,
+                    &events,
+                    Some(&seed(1)),
+                    &HashMap::new(),
+                    1_000,
+                )
+                .unwrap(),
+            );
+            named(resume(factories, c, items, &[issue(5, 3, MINTER)]).unwrap());
+        }
     }
 }
