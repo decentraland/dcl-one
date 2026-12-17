@@ -8,7 +8,7 @@
     reason = "test fixtures use small literal values"
 )]
 
-mod support;
+use super::support;
 
 use catalyst_comms::pulse::handshake::MAX_TIMESTAMP_SKEW_MS;
 use catalyst_comms_e2e::engine::{Outcome, RunOptions, run_scenarios};

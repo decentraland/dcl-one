@@ -3,7 +3,7 @@
 //! whose area of interest is smaller than the crowd.
 #![allow(clippy::unwrap_used, reason = "test support")]
 
-mod support;
+use super::support;
 
 use std::sync::Arc;
 

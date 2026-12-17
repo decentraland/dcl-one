@@ -1,7 +1,7 @@
 //! The explorer actor without an explorer: what happens when the child is not one.
 #![allow(clippy::unwrap_used, reason = "test support")]
 
-mod support;
+use super::support;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

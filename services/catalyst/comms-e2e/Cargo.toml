@@ -4,10 +4,16 @@ version.workspace = true
 edition = "2024"
 description = "End-to-end scenarios against a running comms stack: protocol bots, a fault link and the headless explorer"
 publish = false
+autotests = false
 
 [[bin]]
 name = "comms-e2e"
 path = "src/main.rs"
+
+
+[[test]]
+name = "e2e"
+path = "tests/e2e.rs"
 
 [dependencies]
 catalyst-comms = { path = "../comms", features = ["test-support"] }

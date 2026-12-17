@@ -1,7 +1,7 @@
 //! The Pulse scenarios against a real Pulse server in this process: each passes against a
 //! correct server, and the ones that guard a limit fail against a server that lacks it.
 
-mod support;
+use super::support;
 
 use std::collections::HashSet;
 use std::sync::Arc;

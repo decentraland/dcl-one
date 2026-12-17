@@ -5,7 +5,7 @@
     reason = "test fixtures use small literal values"
 )]
 
-mod support;
+use super::support;
 
 use std::time::Duration;
 

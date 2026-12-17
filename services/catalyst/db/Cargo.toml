@@ -4,6 +4,16 @@ version = "0.1.0"
 edition = "2024"
 description = "Postgres pool, the rendered fresh schema and the additive schema migrations of the catalyst node"
 publish = false
+autotests = false
+
+
+[[test]]
+name = "upgrades_1"
+path = "tests/upgrades_1.rs"
+
+[[test]]
+name = "upgrades_2"
+path = "tests/upgrades_2.rs"
 
 [dependencies]
 tokio.workspace = true

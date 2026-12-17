@@ -10,7 +10,7 @@
     reason = "test fixtures use small literal values"
 )]
 
-mod support;
+use super::support;
 
 use std::sync::Arc;
 use std::time::Duration;

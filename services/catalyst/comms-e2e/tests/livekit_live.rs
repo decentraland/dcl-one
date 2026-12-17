@@ -5,8 +5,6 @@
 //! `cargo test -p catalyst-comms-e2e --test livekit_live -- --ignored --nocapture`
 #![allow(clippy::unwrap_used, reason = "test support")]
 
-mod support;
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

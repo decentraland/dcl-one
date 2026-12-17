@@ -1,7 +1,7 @@
 //! The doctor: what it says about a stack that is there, one that is not, and one that is only
 //! partly described.
 
-mod support;
+use super::support;
 
 use std::sync::Arc;
 
