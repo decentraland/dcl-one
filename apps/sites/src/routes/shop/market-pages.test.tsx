@@ -392,6 +392,57 @@ describe("My items", () => {
   });
 });
 
+describe("bids on the same contract and number of two chains", () => {
+  it("never shows one's item for the other while its own is read", async () => {
+    const wallet = fakeWallet();
+    const contract = RECEIVED_BIDS[0]!.contractAddress;
+    const polygon = nftRow({ tokenId: "123", name: "On Polygon", contract, chainId: 137 });
+    polygon.nft.image = "https://images.test/polygon.png";
+    const ethereum = nftRow({ tokenId: "123", name: "On Ethereum", contract, chainId: 1 });
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    let reads = 0;
+    mountShop({
+      path: "/shop/my-items?section=bids",
+      who: "web3",
+      wallet,
+      routes: [
+        importable(0),
+        {
+          method: "GET",
+          path: /^\/v1\/nfts$/,
+          reply: async () => {
+            if (++reads > 1) await held;
+            // The id says no chain: both come back.
+            return { body: { data: [polygon, ethereum], total: 2 } };
+          },
+        },
+        {
+          method: "GET",
+          path: /^\/v1\/bids$/,
+          reply: ({ url }) => {
+            const bid = url.searchParams.get("bidder")
+              ? { ...MADE_BIDS[0]!, bidder: wallet.address, contractAddress: contract, tokenId: "123", chainId: 1, network: "ETHEREUM" }
+              : { ...RECEIVED_BIDS[0]!, seller: wallet.address, tokenId: "123" };
+            return { body: { ok: true, data: { results: [bid], total: 1, page: 0, pages: 1, limit: 1000 } } };
+          },
+        },
+      ],
+    });
+    expect(await screen.findByRole("link", { name: "On Polygon" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Made" }));
+    const made = await screen.findByTestId("shop-bid-row");
+    await waitFor(() => expect(reads).toBe(2));
+    expect(made).not.toHaveTextContent("On Polygon");
+    expect(made.querySelector('img[src*="polygon.png"]')).toBeNull();
+    release();
+    expect(await screen.findByRole("link", { name: "On Ethereum" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Received" }));
+    expect(await screen.findByRole("link", { name: "On Polygon" })).toBeInTheDocument();
+    expect(screen.queryByText("On Ethereum")).toBeNull();
+  });
+});
+
 describe("old links naming a bid", () => {
   it("My items with ?bid= opens that received bid's review on its token's bids page", async () => {
     const wallet = fakeWallet();

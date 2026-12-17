@@ -295,8 +295,11 @@ export type BidAsset = { name: string; image: string; rarity: string | null; cat
 
 type BidTarget = Pick<Bid, "chainId" | "contractAddress" | "tokenId" | "itemId">;
 
-/** The key of a bid's asset in `fetchBidAssets`' answer. */
-export const bidAssetKey = (bid: BidTarget): string => `${bid.tokenId ? "token" : "item"}:${bid.contractAddress.toLowerCase()}-${bid.tokenId ?? bid.itemId ?? ""}`;
+/** A bid's asset in `fetchBidAssets`' answer. The chain is part of it: two can hold the same contract and number. */
+export const bidAssetKey = (bid: BidTarget): string => `${bid.chainId}:${bid.tokenId ? "token" : "item"}:${assetId(bid)}`;
+
+/** The id the API gives an asset, which says no chain. */
+const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()}-${bid.tokenId ?? bid.itemId ?? ""}`;
 
 /** Assets asked for at once: a token's id and its contract take up to 190 characters of the address. */
 const ASSETS_PER_READ = 40;
@@ -306,33 +309,39 @@ function chunks<T>(all: readonly T[], size: number): T[][] {
 }
 
 /**
- * The assets of a list of bids: the items in one read, Polygon's tokens in another and Ethereum's in one for each contract
- * (the server answers a read that names its contracts sooner, and one of LAND or NAMEs alone). An asset it doesn't know is
- * left out.
+ * The assets of a list of bids. Of each chain, the items in one read, Polygon's tokens in another and Ethereum's in one for
+ * each contract (the server answers a read that names its contracts sooner, and one of LAND or NAMEs alone). An asset is
+ * kept only under its own chain, kind, contract and number, and only if that read asked for it: one the server doesn't know,
+ * or answers for another chain, is left out.
  */
 export async function fetchBidAssets(client: ShopClient, bids: readonly BidTarget[]): Promise<Record<string, BidAsset>> {
   const groups = new Map<string, Map<string, BidTarget>>();
   for (const bid of bids) {
-    const group = !bid.tokenId ? "items" : isPolygon(bid.chainId) ? "polygon" : bid.contractAddress.toLowerCase();
+    const group = `${bid.chainId}:${!bid.tokenId ? "items" : isPolygon(bid.chainId) ? "tokens" : bid.contractAddress.toLowerCase()}`;
     if (!groups.has(group)) groups.set(group, new Map());
     groups.get(group)!.set(bidAssetKey(bid), bid);
   }
   const assets: Record<string, BidAsset> = {};
-  const read = async (group: string, targets: BidTarget[]) => {
-    const id = targets.map((bid) => bidAssetKey(bid).replace(/^\w+:/, ""));
-    if (group === "items") {
+  const read = async (targets: BidTarget[]) => {
+    const asked = new Set(targets.map(bidAssetKey));
+    const keep = (of: BidTarget, asset: BidAsset) => {
+      const key = bidAssetKey(of);
+      if (asked.has(key)) assets[key] = asset;
+    };
+    const id = targets.map(assetId);
+    if (!targets[0]!.tokenId) {
       for (const item of (await client.catalog.items<{ data?: Item[] }>({ id, first: id.length })).data ?? []) {
-        assets[`item:${item.contractAddress.toLowerCase()}-${item.itemId}`] = { name: item.name, image: item.thumbnail, rarity: item.rarity || null, category: item.category, issuedId: null };
+        keep({ chainId: item.chainId, contractAddress: item.contractAddress, itemId: item.itemId }, { name: item.name, image: item.thumbnail, rarity: item.rarity || null, category: item.category, issuedId: null });
       }
       return;
     }
     const contractAddress = [...new Set(targets.map((bid) => bid.contractAddress.toLowerCase()))];
     for (const { nft } of (await client.market.nfts({ id, contractAddress, first: id.length })).data) {
       const data = nft.data as { wearable?: { rarity?: string }; emote?: { rarity?: string } };
-      assets[`token:${nft.contractAddress.toLowerCase()}-${nft.tokenId}`] = { name: nft.name, image: nft.image, rarity: data.wearable?.rarity ?? data.emote?.rarity ?? null, category: nft.category, issuedId: nft.issuedId };
+      keep({ chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId }, { name: nft.name, image: nft.image, rarity: data.wearable?.rarity ?? data.emote?.rarity ?? null, category: nft.category, issuedId: nft.issuedId });
     }
   };
-  await Promise.all([...groups].flatMap(([group, targets]) => chunks([...targets.values()], ASSETS_PER_READ).map((some) => read(group, some))));
+  await Promise.all([...groups.values()].flatMap((targets) => chunks([...targets.values()], ASSETS_PER_READ).map(read)));
   return assets;
 }
 
