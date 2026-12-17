@@ -544,7 +544,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         buyer: buyer!,
         ethChain,
         creditsChain: polygonChain,
-        relayed: wallet.session.kind !== "web3",
         across: () => pollAcrossNameStatus(txHash!, { ...timing?.acrossPoll, maxAttempts: 1, originChainId: polygonChain }),
       }),
     (end) => {

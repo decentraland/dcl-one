@@ -23,8 +23,6 @@ export type NameWaitLook = {
   /** Where NAMEs are registered, and where Credits pay. */
   ethChain: ChainId;
   creditsChain: ChainId;
-  /** The payment was relayed for the buyer: its sender may send it again by itself. */
-  relayed: boolean;
   /** What the bridge says of the crossing. */
   across: () => Promise<AcrossNameStatus>;
 };
@@ -43,7 +41,7 @@ async function isRegisteredTo(chainId: ChainId, name: string, buyer: string): Pr
 export const lookAtRegistration = (chainId: ChainId, hash: string, name: string, buyer: string): Promise<TxLook> => lookAt(chainId, hash, () => isRegisteredTo(chainId, name, buyer));
 
 /** One look at what the purchase waits for (`useTxWatch`), read from the Shop's node, never through the wallet. */
-export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsChain, relayed, across }: NameWaitLook): Promise<TxLook> {
+export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsChain, across }: NameWaitLook): Promise<TxLook> {
   const { nameController } = landNetwork(ethChain);
   switch (waits) {
     case "clearing":
@@ -54,10 +52,8 @@ export async function lookAtName({ waits, hash, name, buyer, ethChain, creditsCh
       return lookAtRegistration(ethChain, hash, name, buyer);
     case "payment-approval":
       return lookAtReceipt(creditsChain, hash);
-    case "payment": {
-      const found = await lookAt(creditsChain, hash, () => isRegisteredTo(ethChain, name, buyer));
-      return relayed && found === "dropped" ? "waiting" : found;
-    }
+    case "payment":
+      return lookAt(creditsChain, hash, () => isRegisteredTo(ethChain, name, buyer));
     case "crossing": {
       const [bridge, registered] = await Promise.all([across(), bounded(isRegisteredTo(ethChain, name, buyer), READ_TIMEOUT_MS).catch(() => false)]);
       if (registered || (bridge.status === "filled" && bridge.actionsSucceeded === true)) return "confirmed";

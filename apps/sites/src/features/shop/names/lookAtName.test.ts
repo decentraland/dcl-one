@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
-import { resetSentForTests } from "@shop/market/lib/sent";
+import { noteSent, resetSentForTests } from "@shop/market/lib/sent";
 import { CHAIN } from "@shop/model/chain";
 import { setRpcTransport } from "../market/lib/rpc";
 import { lookAtName, type NameWait } from "./lookAtName";
@@ -27,6 +27,7 @@ describe("lookAtName", () => {
 
   beforeEach(() => {
     resetSentForTests();
+    noteSent(HASH, BUYER);
     receipts = {};
     mined = 7n;
     owner = null;
@@ -53,7 +54,7 @@ describe("lookAtName", () => {
   });
   afterEach(() => restore());
 
-  const look = (waits: NameWait, { across = { status: "pending" } as unknown, relayed = false } = {}) =>
+  const look = (waits: NameWait, across: unknown = { status: "pending" }) =>
     lookAtName({
       waits,
       hash: HASH,
@@ -61,7 +62,6 @@ describe("lookAtName", () => {
       buyer: BUYER,
       ethChain: CHAIN.ETHEREUM,
       creditsChain: CHAIN.POLYGON,
-      relayed,
       across: () => pollAcrossNameStatus(HASH, { maxAttempts: 1, fetchImpl: async () => new Response(JSON.stringify(across)) }),
     });
 
@@ -116,13 +116,16 @@ describe("lookAtName", () => {
     expect(await look(waits)).toBe("confirmed");
   });
 
-  it("never says dropped while it can't read what it did, nor for a payment its relayer may have sent again", async () => {
+  it("never says dropped while it can't read what it did, nor for a payment relayed for the buyer", async () => {
     mined = 8n;
     owner = "down";
     expect([await look("registration"), await look("payment"), await look("approval"), await look("clearing")]).toEqual(["waiting", "waiting", "waiting", "waiting"]);
     owner = null;
-    expect(await look("payment", { relayed: true })).toBe("waiting");
     expect(await look("crossing")).toBe("waiting");
+    expect(await look("payment")).toBe("dropped");
+    // The wallet only signed it: nothing notes it as sent.
+    resetSentForTests();
+    expect(await look("payment")).toBe("waiting");
   });
 
   it.each([
@@ -133,8 +136,8 @@ describe("lookAtName", () => {
     [{ status: "refunded" }, "reverted"],
     [{ status: "expired" }, "reverted"],
   ])("reads the crossing's %j as %s", async (across, found) => {
-    expect(await look("crossing", { across })).toBe(found);
+    expect(await look("crossing", across)).toBe(found);
     owner = "down";
-    expect(await look("crossing", { across })).toBe(found);
+    expect(await look("crossing", across)).toBe(found);
   });
 });
