@@ -26,9 +26,12 @@ let
   '';
   # The data behind the `region` label of `pulse_peer_rtt_seconds` (services/catalyst/comms/src/pulse/geo.rs),
   # pinned by hash and read by `catalyst pulse` from PULSE_GEO_DB_DIR. Address ranges: the npm package
-  # `@ip-location-db/geo-whois-asn-country` at one version (CC0). Country to continent: GeoNames'
-  # `countryInfo.txt` (CC BY 4.0), which GeoNames serves unversioned, so it is the Wayback Machine's raw
-  # snapshot (`id_`) of one timestamp. To update either pin, see docs/metrics/pulse.md.
+  # `@ip-location-db/geo-whois-asn-country` at one version. Its metadata says CC0-1.0, but the data is
+  # NRO statistics under CC BY 4.0 (attribution to nro.net, the package's NRO_LICENSE), so the image
+  # carries NRO_LICENSE and a NOTICE with both attributions beside the data. Country to continent:
+  # GeoNames' `countryInfo.txt` (CC BY 4.0), which GeoNames serves unversioned, so it is the Wayback
+  # Machine's raw snapshot (`id_`) of one timestamp. To update either pin, see
+  # services/catalyst/docs/metrics/pulse.md.
   pulseGeoDb = pkgs.runCommand "foundation-pulse-geo-db" { } ''
     mkdir -p "$out/share/dcl-one/geo"
     tar -xzf ${pkgs.fetchurl {
@@ -36,12 +39,26 @@ let
       url = "https://registry.npmjs.org/@ip-location-db/geo-whois-asn-country/-/geo-whois-asn-country-2.3.2026061719.tgz";
       hash = "sha256-Kj5gkBWITJPC05jnd84dLTTKsCYFTENVm/8yslZp9gY=";
     }} --strip-components=1 -C "$out/share/dcl-one/geo" \
-      package/geo-whois-asn-country-ipv4-num.csv package/geo-whois-asn-country-ipv6-num.csv
+      package/geo-whois-asn-country-ipv4-num.csv package/geo-whois-asn-country-ipv6-num.csv \
+      package/NRO_LICENSE
     install -m444 ${pkgs.fetchurl {
       name = "countryInfo-20261118110012.txt";
       url = "https://web.archive.org/web/20261118110012id_/https://download.geonames.org/export/dump/countryInfo.txt";
       hash = "sha256-efj1nqAcu0BDi/GFbdbC/yAfA/j8ctBTCyZGqvYD7wQ=";
     }} "$out/share/dcl-one/geo/countryInfo.txt"
+    cat > "$out/share/dcl-one/geo/NOTICE" <<'NOTICE_END'
+Pulse peer region data
+
+geo-whois-asn-country-ipv4-num.csv, geo-whois-asn-country-ipv6-num.csv:
+  IP address ranges by country, from the npm package @ip-location-db/geo-whois-asn-country
+  (https://github.com/sapics/ip-location-db), derived from statistics of the Number Resource
+  Organization (NRO). Licensed under Creative Commons Attribution 4.0 International
+  (https://creativecommons.org/licenses/by/4.0/). Attribution: nro.net. See NRO_LICENSE.
+
+countryInfo.txt:
+  Country to continent table from GeoNames (https://www.geonames.org), licensed under
+  Creative Commons Attribution 4.0 International. Attribution: GeoNames, geonames.org.
+NOTICE_END
   '';
   # `serve` starts one `cast-bot` per Cast presentation (CAST_BOT_BIN); the image carries it beside
   # the node, which never links it (docs/adr/2026-11-17-cast-presenter-bot-process.md). The

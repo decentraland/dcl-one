@@ -881,8 +881,10 @@ The APIs image carries the data behind the `region` label of Pulse's
 `pulse_peer_rtt_seconds` (the `pulseGeoDb` derivation in `images.nix`) at
 `share/dcl-one/geo`, and sets `PULSE_GEO_DB_DIR` to its store path. Both sources are pinned by
 hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
-(CC0) at one version, and GeoNames' `countryInfo.txt` (CC BY 4.0) from one Wayback Machine
-snapshot. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
+at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
+says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
+4.0, attribution to GeoNames) from one Wayback Machine snapshot. The folder also holds
+`NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
 how to move the pins.
 
 Upgrade Pulse and every Gatekeeper writer together while admissions are stopped;

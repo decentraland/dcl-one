@@ -175,12 +175,18 @@ Pulse reads three files from the folder `PULSE_GEO_DB_DIR` names, once at startu
 
 - `geo-whois-asn-country-ipv4-num.csv` and `geo-whois-asn-country-ipv6-num.csv`, rows of
   `start,end,country` with decimal integer bounds, from the npm package
-  [`@ip-location-db/geo-whois-asn-country`](https://github.com/sapics/ip-location-db), released
-  under CC0 1.0.
+  [`@ip-location-db/geo-whois-asn-country`](https://github.com/sapics/ip-location-db). The data
+  is derived from statistics of the Number Resource Organization (NRO) and licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with attribution to
+  [nro.net](https://www.nro.net/); the package's `NRO_LICENSE` says so, although its metadata
+  lists CC0-1.0.
 - `countryInfo.txt`, which maps each country to its continent, from
   [GeoNames](https://www.geonames.org/) (`download.geonames.org/export/dump/countryInfo.txt`),
   released under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribution: country
   and continent data from GeoNames, https://www.geonames.org.
+
+Pulse reads only those three files and ignores anything else in the folder. The image folder also
+holds `NRO_LICENSE`, copied from the package, and a `NOTICE` naming both attributions.
 
 A country the continent file does not list, Antarctica and any address outside the ranges read as
 `unknown`, and so does a loopback, private, link-local, shared (100.64.0.0/10) or multicast

@@ -2,8 +2,8 @@
 //!
 //! The data is two public files, read once at startup from the folder `PULSE_GEO_DB_DIR` names:
 //! `geo-whois-asn-country-ipv4-num.csv` and `geo-whois-asn-country-ipv6-num.csv` from the
-//! `@ip-location-db/geo-whois-asn-country` package (CC0; rows `start,end,CC` with decimal
-//! integer bounds), and GeoNames' `countryInfo.txt` (CC BY 4.0; tab-separated, `#` comments, the
+//! `@ip-location-db/geo-whois-asn-country` package (NRO data, CC BY 4.0; rows `start,end,CC` with
+//! decimal integer bounds), and GeoNames' `countryInfo.txt` (CC BY 4.0; tab-separated, `#` comments, the
 //! ISO alpha-2 code in field 0 and the continent code in field 8), which maps a country to its
 //! continent. A resolver that could not load them reads every address as
 //! [`Continent::Unknown`], and Pulse serves either way.
