@@ -1,9 +1,11 @@
 //! Finalized Shop activity. The sender consumes committed history independently
 //! of the folds. No production transport is constructed in shadow mode.
+mod across;
 mod cards;
 mod chain;
 mod delivery;
 mod ledger;
+mod shared_credits;
 pub(super) use ledger::{activity_owns, missing_epoch, terminal};
 #[cfg(test)]
 mod tests;
@@ -18,6 +20,7 @@ use sqlx::{FromRow, PgPool};
 use std::{sync::Arc, time::Duration};
 
 const FRESH: i64 = 900;
+const ETH_SALE_WINDOW: i64 = 30 * 60;
 const SALE_GRACE: i64 = 60;
 const FINANCIAL_WINDOW: i64 = 24 * 60 * 60;
 const FINANCIAL: [&str; 8] = [
@@ -164,10 +167,20 @@ struct Event {
     batch: Option<uuid::Uuid>,
 }
 
+fn sale_lifetime(network: &str) -> i64 {
+    if network == "ethereum" {
+        ETH_SALE_WINDOW
+    } else {
+        FRESH
+    }
+}
+
 impl Event {
     fn lifetime(&self) -> i64 {
         if FINANCIAL.contains(&self.kind.as_str()) {
             FINANCIAL_WINDOW
+        } else if self.sale() {
+            sale_lifetime(self.field("network"))
         } else {
             FRESH
         }
@@ -356,7 +369,14 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> R
         if !matches!(
             tokio::time::timeout(
                 Duration::from_secs(20),
-                chain::scan(pool, s, net, &rpc, start)
+                chain::scan(
+                    pool,
+                    s,
+                    net,
+                    &rpc,
+                    &crate::chain_index::rpc::Rpc::at(http, &s.endpoints[1]),
+                    start
+                )
             )
             .await,
             Ok(Ok(()))

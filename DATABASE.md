@@ -7041,8 +7041,12 @@ Compare shadow coverage against settled purchases as well as sales.
 A checkout can declare its origin. For Credits spent in the mobile Shop
 web view or the in-world Shop, the authorization stores `mobile` or
 `in_world` in `credits.authorizations.source`. The optional detail must
-agree with the original website or client field. It does not change the
-order key, the amount or authorization. A settled NAME retains the source
+agree with the original website or client field. Web, mobile web view
+and in-world Shop checkouts can also declare `shopCheckout` in the
+signed authorization. An explicit `cart` or `buy_now` appends that
+value to the stored surface after a colon. Older requests keep their
+source. These display hints do not change the order key, amount or
+authorization. A one-item purchase alone cannot identify the checkout. A settled NAME retains the source
 of its own authorization. Pack grants use the source on the Stripe order.
 The activity job resolves the source in its existing Polygon payment
 query with one primary-key lookup per settled salt. It shows a label
@@ -7050,6 +7054,22 @@ only when all authorizations belong to the payer and agree. Missing or
 conflicting values do not hide the payment. A change to the payment
 evidence clears the label with it. An on-chain receipt alone identifies
 neither the application nor the device.
+
+For a Polygon sale paid through a shared Credits manager, the job
+matches the single sale to the manager's individual debits, buyer,
+total and MANA transfer amount in the same receipt. This reports the
+MANA equivalent covered by Credits and any MANA paid separately.
+Only the local settlement ledger supplies a Credits count. External
+evidence changes display facts only and contributes no settlement salts.
+
+A single Ethereum NAME registration through the Across handler can
+point to a Polygon purchase. The job checks the fill and treasury
+payment, then looks up one deposit by pool, destination, id and
+depositor in the last 2,048 finalized Polygon blocks. Chain and tip,
+filtered logs, header and receipt reads share a two-second deadline.
+The deposit terms and message hash must match the fill, and the
+manager payment must fund the executor. Missing or ambiguous evidence
+leaves the payment and payer unknown without suppressing the registration.
 
 The workload is sparse and can burst. Budget for tens of purchases a day,
 several executions per transaction and hundreds of candidates in a busy day.
@@ -7113,8 +7133,12 @@ remain uncertain. A process lost after reservation may lose a post and will
 never automatically repeat it. Retain the identity rows across rebuilds.
 Initialize a new deployment with delivery disabled. After a restore, reconcile
 the independent delivery records and activation positions before restarting
-the sender. Never enable a fork of the live database. Sales, public recaps
-and collection notices expire at 15 minutes. Compare shadow observations, skips and dispatch ages by venue
+the sender. Never enable a fork of the live database. Polygon sales, public recaps and
+collection notices expire at 15 minutes. Ethereum sales, including NAME
+registrations, become due on finalized proof without waiting for the
+next grouping window. They expire 30 minutes after the block timestamp
+to allow for finality. A delayed notice shows the original UTC time
+from 15 minutes onward. Compare shadow observations, skips and dispatch ages by venue
 before enabling a deployment.
 
 Supply the HTTPS origin in `SHOP_SLACK_SITES_ORIGIN`, the chain endpoints
