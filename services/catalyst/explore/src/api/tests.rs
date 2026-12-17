@@ -2046,6 +2046,16 @@ async fn lists_mirror_only_fetches_policy_and_pois_use_local_rows() {
     assert_eq!(lists_row["complete"], true);
     assert!(lists_row["lastError"].is_null());
 
+    for names in [vec![""], vec!["  \t"], vec!["newname", " "]] {
+        *mock.banned.lock() = names.into_iter().map(String::from).collect();
+        let err = lists::run_pass(&node.state, &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("blank name"), "{err}");
+        let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
+        assert_eq!(banned, json!({"data": ["anotherbadname"]}));
+    }
     mock.banned.lock().clear();
     let err = lists::run_pass(&node.state, &ctx)
         .await

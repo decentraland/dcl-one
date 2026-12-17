@@ -111,6 +111,13 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         .await?;
         let doc: ListResponse = serde_json::from_slice(&fetched.body)
             .with_context(|| format!("{}: body is not {{\"data\": [...]}}", mirror::shown(&url)))?;
+        // A nonempty array of blanks would also lift every stored ban.
+        // Reject the whole refresh if any entry lost its name.
+        anyhow::ensure!(
+            doc.data.iter().all(|name| !name.trim().is_empty()),
+            "{} answered a blank name. Keeping stored banned names.",
+            mirror::shown(&url)
+        );
         let mut values = doc.data;
         values.sort();
         values.dedup();
