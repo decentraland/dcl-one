@@ -1,0 +1,353 @@
+From 0000000000000000000000000000000000000000
+Subject: perf(bevy_pbr): upload only changed blocks of joint matrices
+Date: 2026-12-15T15:23:52+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/render/skin.rs b/crates/bevy_pbr/src/render/skin.rs
+index 0bf13d3be0dd5cec60a07bd1b6bf163064ad301f..bcde1e7bf2367d6c401ea4e3a34aef08fddf41ba 100644
+--- a/crates/bevy_pbr/src/render/skin.rs
++++ b/crates/bevy_pbr/src/render/skin.rs
+@@ -85,20 +85,14 @@ impl SkinByteOffset {
+ 
+ /// The GPU buffers containing joint matrices for all skinned meshes.
+ ///
+-/// This is double-buffered: we store the joint matrices of each mesh for the
+-/// previous frame in addition to those of each mesh for the current frame. This
+-/// is for motion vector calculation. Every frame, we swap buffers and overwrite
+-/// the joint matrix buffer from two frames ago with the data for the current
+-/// frame.
+-///
+-/// Where skins use storage buffers, the double-buffered matrices are the world
+-/// matrices of the joint entities, one per distinct joint entity regardless of
++/// Motion vectors use the previous frame's final skinning matrices.
++/// In storage mode a single input buffer holds the world matrices of the joint entities, one per distinct joint entity regardless of
+ /// how many skins reference it, and slot 0 is always the identity. A separate,
+ /// static skin joints buffer holds one entry per joint of each skin: the
+ /// inverse bindpose with the joint's slot stored as a number in `x_axis.w`.
+ /// Once a frame a compute pass ([`SkinMatricesNode`]) multiplies the two into
+ /// the skin matrices buffer, one skinning matrix per joint of each skin, which
+-/// is what the vertex shader reads; it is double-buffered too. Where skins use
++/// is what the vertex shader reads; it is double-buffered. Where skins use
+ /// uniform buffers, the double-buffered joint matrices are the final skinning
+ /// matrices of each skin, and the skin joints and skin matrices buffers are
+ /// unused.
+@@ -107,13 +101,14 @@ impl SkinByteOffset {
+ #[derive(Resource)]
+ pub struct SkinUniforms {
+     /// The CPU-side buffer that stores the joint matrices for skinned meshes in
+-    /// the current frame.
++    /// the current frame. In storage mode, writes to it must go through
++    /// `StorageSkins` so the corresponding GPU block is marked dirty.
+     pub current_staging_buffer: Vec<Mat4>,
+     /// The GPU-side buffer that stores the joint matrices for skinned meshes in
+     /// the current frame.
+     pub current_buffer: Buffer,
+-    /// The GPU-side buffer that stores the joint matrices for skinned meshes in
+-    /// the previous frame.
++    /// Previous skinning matrices in uniform mode. In storage mode this
++    /// aliases the current input and is unused.
+     pub prev_buffer: Buffer,
+     /// The CPU-side bookkeeping of joint slots and skin joint entries (storage
+     /// buffers only).
+@@ -167,21 +162,21 @@ impl FromWorld for SkinUniforms {
+             BufferUsages::STORAGE
+         }) | BufferUsages::COPY_DST;
+ 
+-        // Create the current and previous buffer with the minimum sizes.
+-        //
+-        // These will be swapped every frame.
+-        let current_buffer = device.create_buffer(&BufferDescriptor {
+-            label: Some("skin uniform buffer"),
+-            size: MAX_JOINTS as u64 * size_of::<Mat4>() as u64,
+-            usage: buffer_usages,
+-            mapped_at_creation: false,
+-        });
+-        let prev_buffer = device.create_buffer(&BufferDescriptor {
+-            label: Some("skin uniform buffer"),
+-            size: MAX_JOINTS as u64 * size_of::<Mat4>() as u64,
+-            usage: buffer_usages,
+-            mapped_at_creation: false,
+-        });
++        // Only uniform mode needs two distinct joint buffers.
++        let create_buffer = || {
++            device.create_buffer(&BufferDescriptor {
++                label: Some("skin uniform buffer"),
++                size: MAX_JOINTS as u64 * size_of::<Mat4>() as u64,
++                usage: buffer_usages,
++                mapped_at_creation: false,
++            })
++        };
++        let current_buffer = create_buffer();
++        let prev_buffer = if use_uniform_buffers {
++            create_buffer()
++        } else {
++            current_buffer.clone()
++        };
+ 
+         let skin_joints_buffer = device.create_buffer(&BufferDescriptor {
+             label: Some("skin joints buffer"),
+@@ -200,7 +195,9 @@ impl FromWorld for SkinUniforms {
+             .then(|| SkinMatricesPipeline::new(device, world.resource::<PipelineCache>()));
+ 
+         Self {
+-            // With storage buffers, slot 0 is reserved as the identity.
++            // Storage slot 0 is the identity. The first upload always grows the
++            // initial MAX_JOINTS allocation because needed_size includes MAX_JOINTS
++            // extra matrices, so the full write initializes it even with no marks.
+             current_staging_buffer: if use_uniform_buffers {
+                 vec![]
+             } else {
+@@ -406,6 +403,8 @@ struct StorageSkins {
+     dirty: Option<Range<usize>>,
+     /// The slot and reference count of the joint matrix of each joint entity.
+     joint_slots: MainEntityHashMap<(u32, u32)>,
++    /// Pending uploads for changed joint-matrix blocks.
++    uploads: JointUploads,
+     /// Slots in the joint matrices that no skin references.
+     free_slots: Vec<u32>,
+     /// Maps each joint that has an inverse bindpose but no transform to the
+@@ -419,6 +418,53 @@ struct StorageSkins {
+     live_end: usize,
+ }
+ 
++// Track 4 KiB blocks of world matrices separately from the per-skin bindposes.
++const MATRICES_PER_BLOCK: usize = 4096 / size_of::<Mat4>();
++const MAX_JOINT_WRITES: usize = 8;
++type JointRanges = SmallVec<[Range<usize>; MAX_JOINT_WRITES]>;
++
++#[derive(Default)]
++struct JointUploads {
++    // Storage mode has one joint input buffer; each dirty block is uploaded once.
++    dirty: Vec<bool>,
++}
++
++impl JointUploads {
++    fn clear(&mut self) {
++        self.dirty.clear();
++    }
++
++    fn mark(&mut self, slot: u32) {
++        let block = slot as usize / MATRICES_PER_BLOCK;
++        if block >= self.dirty.len() {
++            self.dirty.resize(block + 1, false);
++        }
++        self.dirty[block] = true;
++    }
++
++    fn take(&mut self, len: usize) -> JointRanges {
++        let mut ranges = JointRanges::new();
++        for (block, dirty) in self.dirty.iter_mut().enumerate() {
++            if !*dirty {
++                continue;
++            }
++            *dirty = false;
++            let start = block * MATRICES_PER_BLOCK;
++            let end = (start + MATRICES_PER_BLOCK).min(len);
++            // Bound queue overhead on fragmented crowds by joining the tail.
++            let at_limit = ranges.len() == MAX_JOINT_WRITES;
++            if let Some(last) = ranges.last_mut() {
++                if last.end == start || at_limit {
++                    last.end = end;
++                    continue;
++                }
++            }
++            ranges.push(start..end);
++        }
++        ranges
++    }
++}
++
+ /// The joints of one skin that uses storage buffers.
+ struct StorageSkin {
+     /// The offset in matrices of the skin's first entry.
+@@ -538,6 +584,7 @@ impl StorageSkins {
+     ) {
+         if let Some(&(slot, _)) = self.joint_slots.get(&joint) {
+             matrices[slot as usize] = world_matrix;
++            self.uploads.mark(slot);
+         }
+         if self.pending_joints.is_empty() {
+             return;
+@@ -578,6 +625,7 @@ impl StorageSkins {
+                     matrices.len() as u32 - 1
+                 });
+                 matrices[slot as usize] = world_matrix;
++                self.uploads.mark(slot);
+                 entry.insert((slot, 1));
+                 slot
+             }
+@@ -711,15 +759,18 @@ pub fn prepare_skins(
+         }
+     }
+ 
+-    // Swap current and previous buffers.
+-    mem::swap(&mut uniform.current_buffer, &mut uniform.prev_buffer);
++    // Storage mode keeps one input and swaps the compute outputs above.
++    if uniform.use_uniform_buffers {
++        mem::swap(&mut uniform.current_buffer, &mut uniform.prev_buffer);
++    }
+ 
+     // Resize the buffers if necessary. Include extra space equal to `MAX_JOINTS`
+     // because we need to be able to bind a full uniform buffer's worth of data
+     // if skins use uniform buffers on this platform.
+     let needed_size = (uniform.current_staging_buffer.len() as u64 + MAX_JOINTS as u64)
+         * size_of::<Mat4>() as u64;
+-    if uniform.current_buffer.size() < needed_size {
++    let resized = uniform.current_buffer.size() < needed_size;
++    if resized {
+         let mut new_size = uniform.current_buffer.size();
+         while new_size < needed_size {
+             // 1.5× growth factor.
+@@ -738,36 +789,42 @@ pub fn prepare_skins(
+             size: new_size,
+             mapped_at_creation: false,
+         });
+-        uniform.prev_buffer = render_device.create_buffer(&BufferDescriptor {
+-            label: Some("skin uniform buffer"),
+-            usage: buffer_usages,
+-            size: new_size,
+-            mapped_at_creation: false,
+-        });
++        if uniform.use_uniform_buffers {
++            uniform.prev_buffer = render_device.create_buffer(&BufferDescriptor {
++                label: Some("skin uniform buffer"),
++                usage: buffer_usages,
++                size: new_size,
++                mapped_at_creation: false,
++            });
++            // No previous data survives growth. Use the current pose for
++            // motion vectors on this frame.
++            render_queue.write_buffer(
++                &uniform.prev_buffer,
++                0,
++                bytemuck::must_cast_slice(&uniform.current_staging_buffer[..]),
++            );
++        } else {
++            uniform.prev_buffer = uniform.current_buffer.clone();
++        }
++    }
+ 
+-        // We've created a new `prev_buffer` but we don't have the previous joint
+-        // data needed to fill it out correctly. Use the current joint data
+-        // instead.
+-        //
+-        // TODO: This is a bug - will cause motion blur to ignore joint movement
+-        // for one frame.
++    let matrices = &uniform.current_staging_buffer;
++    if uniform.use_uniform_buffers || resized {
+         render_queue.write_buffer(
+-            &uniform.prev_buffer,
++            &uniform.current_buffer,
+             0,
+-            bytemuck::must_cast_slice(&uniform.current_staging_buffer[..]),
++            bytemuck::must_cast_slice(&matrices[..]),
+         );
++        uniform.storage.uploads.clear();
++    } else {
++        for range in uniform.storage.uploads.take(matrices.len()) {
++            render_queue.write_buffer(
++                &uniform.current_buffer,
++                (range.start * size_of::<Mat4>()) as u64,
++                bytemuck::must_cast_slice(&matrices[range]),
++            );
++        }
+     }
+-
+-    // Write the data from `uniform.current_staging_buffer` into
+-    // `uniform.current_buffer`.
+-    render_queue.write_buffer(
+-        &uniform.current_buffer,
+-        0,
+-        bytemuck::must_cast_slice(&uniform.current_staging_buffer[..]),
+-    );
+-
+-    // We don't need to write `uniform.prev_buffer` because we already wrote it
+-    // last frame, and the data should still be on the GPU.
+ }
+ 
+ // Notes on implementation (uniform buffers only; storage buffers bind the whole
+@@ -1205,6 +1262,84 @@ mod tests {
+         entry
+     }
+ 
++    #[test]
++    fn joint_uploads_skip_clean_blocks() {
++        let mut uploads = JointUploads::default();
++        let block = MATRICES_PER_BLOCK;
++        let len = 4 * block + 1;
++        uploads.mark((4 * block) as u32);
++        assert_eq!(&uploads.take(len)[..], &[4 * block..len]);
++        uploads.mark(block as u32);
++        assert_eq!(&uploads.take(len)[..], &[block..2 * block]);
++        assert!(uploads.take(len).is_empty());
++    }
++
++    #[test]
++    fn reused_joint_slots_mark_their_block_again() {
++        let mut storage = StorageSkins::default();
++        let mut matrices = matrices();
++        let joint = entity(1);
++        let slot = storage.acquire_joint_slot(&mut matrices, joint, world_matrix(1));
++        storage.uploads.clear();
++        assert!(storage.uploads.take(2).is_empty());
++        storage.joint_changed(&mut matrices, joint, world_matrix(2), |_| None);
++        assert_eq!(storage.uploads.take(2).as_slice(), &[0..2]);
++        storage.release_joint_slot(joint);
++        assert_eq!(
++            storage.acquire_joint_slot(&mut matrices, entity(2), world_matrix(3)),
++            slot
++        );
++        assert_eq!(storage.uploads.take(2).as_slice(), &[0..2]);
++        assert!(storage.uploads.take(2).is_empty());
++    }
++
++    #[test]
++    fn sparse_changes_preserve_the_full_upload_result() {
++        let mut uploads = JointUploads::default();
++        let len = 26_900;
++        let mut matrices = vec![Mat4::IDENTITY; len];
++        let mut buffer = vec![Mat4::ZERO; len];
++        for frame in 0..8 {
++            let changed = match frame {
++                0 => 0..len,
++                1..=4 => 1..1_793,
++                5 => len - 1..len,
++                _ => 0..0,
++            };
++            for slot in changed {
++                matrices[slot] = world_matrix(frame + slot);
++                uploads.mark(slot as u32);
++            }
++            let ranges = uploads.take(len);
++            let written: usize = ranges.iter().map(Range::len).sum();
++            match frame {
++                0 => assert_eq!(written, len),
++                1..=4 => assert_eq!(written, 29 * MATRICES_PER_BLOCK),
++                7 => assert_eq!(written, 0),
++                _ => (),
++            }
++            for range in ranges {
++                buffer[range.clone()].copy_from_slice(&matrices[range]);
++            }
++            assert_eq!(buffer, matrices);
++        }
++    }
++
++    #[test]
++    fn fragmented_joint_uploads_bound_writes_and_cover_every_change() {
++        let mut uploads = JointUploads::default();
++        let stride = 2 * MATRICES_PER_BLOCK;
++        let len = stride * (MAX_JOINT_WRITES + 3);
++        for slot in (0..len).step_by(stride) {
++            uploads.mark(slot as u32);
++        }
++        let ranges = uploads.take(len);
++        assert_eq!(ranges.len(), MAX_JOINT_WRITES);
++        for slot in (0..len).step_by(stride) {
++            assert!(ranges.iter().any(|range| range.contains(&slot)));
++        }
++    }
++
+     #[test]
+     fn the_skin_matrices_dispatch_covers_every_joint_in_rows() {
+         let row = SKIN_MATRICES_GROUPS_PER_ROW * SKIN_MATRICES_WORKGROUP;

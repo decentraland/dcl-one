@@ -1116,10 +1116,13 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   the Shop, read from the chain on Polygon and on Ethereum. One pill at a time: Ethereum MANA, its mark in
   the text colour like Polygon's, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands
   too while no Ethereum figure was read (a read that failed or was late). A balance under a hundredth of a MANA shows no
-  pill. It is read again with the Credits, and after a NAME registered for real (not a rehearsal).
-- **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
-  buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
-  site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
+  pill. Over the lobby, 10,000 and more is drawn short ("12.34K", never rounded up), the whole of it on hover. It is read
+  again with the Credits, and after a NAME registered for real (not a rehearsal).
+- **BUY CREDITS** (the Shop header's Credits, the lobby's Credits): the host's own dialog where this session can
+  buy there (`credits.canBuy`, asked once per account, so the press itself knows): any signed-in account, also while
+  the node has card purchases paused, which the dialog then says. Elsewhere the lobby's opens the credits page of the
+  site in a new tab (`useBuyCredits`, `openCreditsPage`) and the Shop header's is no button. The mock host cannot buy,
+  so `?mock=1` opens the page.
   The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
 - **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
   (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the

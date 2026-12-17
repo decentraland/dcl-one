@@ -595,14 +595,11 @@ pub(super) async fn comms_states(
         .statistics
         .population()
         .set_genesis_realm(&worlds::node_realm_name(config));
-    // The public World routes and the Worlds status read the same view.
+    // Social's online status (`archipelago.feed.topology`) and the public World routes
+    // and the Worlds status read that same view.
     gatekeeper
         .presence
         .attach_population(archipelago.statistics.population());
-    // Social reads the union of Pulse islands and World presence from events and recovery.
-    gatekeeper
-        .presence
-        .attach_topology(archipelago.feed.topology.clone());
     if primary && config.node.connector_role_leased {
         // No term is open until this process takes the role's lease.
         archipelago.restart.close_term();

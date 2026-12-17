@@ -818,11 +818,14 @@ mod tests {
         sqlx::query("INSERT INTO social.friendship_mutation_limits(key,attempts,expires_at_ms) SELECT $1 || i,1,floor(extract(epoch FROM now())*1000)::bigint-1000 FROM generate_series(1,1200)i")
             .bind(format!("expired:{prefix}:")).execute(&l.pool).await.unwrap();
         assert_eq!(l.cleanup_expired().await.unwrap(), 1000);
-        let remainder = l.cleanup_expired().await.unwrap();
-        assert!(
-            (200..=1000).contains(&remainder),
-            "the shared scratch database may contain other expired test counters"
-        );
+        // The scratch database is shared with tests running in parallel, whose own counters
+        // expire too and sort ahead of ours; each pass removes at most 1000, so go on until a
+        // pass is short instead of assuming how many rows are left.
+        let mut passes = 0;
+        while l.cleanup_expired().await.unwrap() == 1000 {
+            passes += 1;
+            assert!(passes < 50, "cleanup must drain in bounded passes");
+        }
         let own_remaining: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM social.friendship_mutation_limits WHERE key LIKE $1",
         )

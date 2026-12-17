@@ -11,7 +11,9 @@ import { encodeFunctionData } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
-import { ERC20_ABI, manaToken } from "@shop/market/lib/contracts";
+import { AllowanceClearedError, clearsFirst } from "@shop/market/lib/allowance";
+import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
+import { sameAddress } from "@shop/model/address";
 import { readNonce, sendMetaTransaction } from "./metaTx";
 import { readContract, rpc } from "./rpc";
 import { ApprovalBusyError, bounded, isTxPending, READ_TIMEOUT_MS, sendCall, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "./tx";
@@ -28,11 +30,6 @@ export async function readManaAllowance(chainId: ChainId, owner: string, spender
   return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "allowance", args: [owner, spender] })) as bigint;
 }
 
-/** Whether `spender` may already move `amount` of the owner's MANA (no approval step needed). */
-export async function hasManaAllowance(chainId: ChainId, owner: string, spender: string, amount: bigint): Promise<boolean> {
-  return (await readManaAllowance(chainId, owner, spender)) >= amount;
-}
-
 /**
  * An approval this page sent whose end it has not seen (its wait ran out), per chain, owner and spender, with the
  * meta-transaction nonce it signed when it was relayed. Kept until its own receipt says it mined or reverted, or until
@@ -40,9 +37,10 @@ export async function hasManaAllowance(chainId: ChainId, owner: string, spender:
  * relay's replacement, or another write took that nonce). Never released by time: while it stands, no second approval
  * goes out for that spender (it would only cost a second fee), and a purchase the allowance does not cover stops on its
  * hash. It lives in this page's memory: a direct (Ethereum) approval dropped or replaced without a receipt holds a short
- * allowance back until the page is reloaded.
+ * allowance back until the page is reloaded. `clears`: it takes the allowance to zero, so no purchase counts on the
+ * allowance beside it, as the clearing would mine first, and it is over once the allowance reads zero.
  */
-type Unconfirmed = { hash: string; nonce?: bigint };
+type Unconfirmed = { hash: string; nonce?: bigint; clears?: true };
 const unconfirmedApprovals = new Map<string, Unconfirmed>();
 /** One approval decision at a time per key: what the next decision on that key waits for. */
 const approvalQueue = new Map<string, Promise<unknown>>();
@@ -92,10 +90,11 @@ function serialized<T>(key: string, decide: () => Promise<T>, waitMs: number): P
 
 /**
  * Approves `spender` for `amount` MANA when the current allowance is short. Resolves null when nothing was
- * needed, else the confirmed hash. The exact amount, never an unlimited allowance. Decisions for one chain, owner
- * and spender run one after another, each reading its own allowance, and each bound to the account it started on:
- * a wallet on another account, or none, ends it before any prompt. While an earlier approval for that spender has
- * not been seen to end, a purchase its allowance does not cover throws `TxPendingError` with the earlier hash. Every
+ * needed, else the confirmed hash. The exact amount, never an unlimited allowance. On Ethereum one that is set but short
+ * is cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`.
+ * Decisions for one chain, owner and spender run one after another, each reading its own allowance, and each bound to the
+ * account it started on: a wallet on another account, or none, ends it before any prompt. While an earlier approval for
+ * that spender has not been seen to end, a purchase its allowance does not cover throws `TxPendingError` with the earlier hash. Every
  * read is bounded (`wait.readTimeoutMs`): one that fails before sending sends nothing.
  */
 export async function ensureManaAllowance(opts: {
@@ -115,6 +114,8 @@ export async function ensureManaAllowance(opts: {
   before?: () => Promise<void>;
   /** The allowance falls short and the wallet is about to be asked. Throwing ends the decision with nothing asked. */
   onShort?: () => void;
+  /** Only when an earlier allowance is cleared first: `clear` before the wallet is asked for that, `approve` before the new one. */
+  onStep?: (step: "clear" | "approve") => void;
   /** How long to wait behind an earlier decision on the same key; tests shorten it. */
   queueTimeoutMs?: number;
 }): Promise<string | null> {
@@ -130,40 +131,43 @@ async function stillOn(provider: Eip1193Provider, owner: string, ms: number): Pr
 }
 
 async function decideApproval(
-  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; wait?: WaitOptions },
+  opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId; spender: string; amount: bigint; before?: () => Promise<void>; onShort?: () => void; onStep?: (step: "clear" | "approve") => void; wait?: WaitOptions },
   owner: string,
   key: string,
 ): Promise<string | null> {
   const ms = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   await stillOn(opts.provider, owner, ms);
   await opts.before?.();
-  const covered = () => bounded(hasManaAllowance(opts.chainId, owner, opts.spender, opts.amount), ms);
+  const allowed = () => bounded(readManaAllowance(opts.chainId, owner, opts.spender), ms);
   const earlier = unconfirmedApprovals.get(key);
   if (earlier) {
     if (!(await approvalEnded(opts.chainId, owner, earlier, ms))) {
+      const left = await allowed().catch(() => null);
+      // A clearing is over once nothing is allowed, whatever hash did it (the wallet may have sent it again with another
+      // fee). Should it still be out, what is approved next goes after it.
+      const cleared = earlier.clears && left === 0n;
       // A covering allowance lets this purchase pass, but says nothing about the earlier approval: it stays recorded.
-      if (await covered().catch(() => false)) {
+      if (!earlier.clears && left !== null && left >= opts.amount) {
         await stillOn(opts.provider, owner, ms);
         return null;
       }
-      throw new TxPendingError(earlier.hash, "The MANA approval");
+      if (!cleared) throw new TxPendingError(earlier.hash, "The MANA approval");
     }
     // Ended: it no longer holds a second approval back.
     if (unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
   }
-  let enough: boolean;
+  let allowance: bigint;
   try {
-    enough = await covered();
+    allowance = await allowed();
   } catch {
     throw new Error("We couldn't read your MANA allowance. Nothing was sent; try again in a moment.");
   }
-  if (enough) {
+  if (allowance >= opts.amount) {
     await stillOn(opts.provider, owner, ms);
     return null;
   }
   opts.onShort?.();
   const mana = manaToken(opts.chainId);
-  let record: Unconfirmed;
   if (isPolygon(opts.chainId)) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
@@ -177,11 +181,27 @@ async function decideApproval(
       readTimeoutMs: ms,
       review: opts.review,
     });
-    record = { hash, nonce };
-  } else {
-    const hash = await sendCall(opts.provider, { chainId: opts.chainId, to: mana.address, abi: ERC20_ABI, functionName: "approve", args: [opts.spender, opts.amount], account: owner, readTimeoutMs: ms, review: opts.review });
-    record = { hash };
+    return settled(opts, key, { hash, nonce });
   }
+  const approve = (amount: bigint) =>
+    sendCall(opts.provider, { chainId: opts.chainId, to: mana.address, abi: ERC20_ABI, functionName: "approve", args: [opts.spender, amount], account: owner, readTimeoutMs: ms, review: opts.review });
+  const clears = clearsFirst(opts.chainId, allowance);
+  if (clears) {
+    opts.onStep?.("clear");
+    await settled(opts, key, { hash: await approve(0n), clears });
+    opts.onStep?.("approve");
+  }
+  try {
+    return await settled(opts, key, { hash: await approve(opts.amount) });
+  } catch (e) {
+    // One still confirming says so with its own hash.
+    if (!clears || isTxPending(e)) throw e;
+    throw new AllowanceClearedError(e, sameAddress(opts.spender, latestOffChainMarketplace(opts.chainId).address));
+  }
+}
+
+/** Waits for an approval that was sent, recorded while its end isn't known. */
+async function settled(opts: { chainId: ChainId; wait?: WaitOptions }, key: string, record: Unconfirmed): Promise<string> {
   unconfirmedApprovals.set(key, record);
   try {
     const confirmed = await waitForReceipt(opts.chainId, record.hash, "The MANA approval", opts.wait);

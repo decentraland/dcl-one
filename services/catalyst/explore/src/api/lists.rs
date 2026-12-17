@@ -3,6 +3,8 @@
 //! operator edits. Only banned names are mirrored. Both reads apply the
 //! `lists_local` overlay over `explore_api.lists`.
 
+use std::sync::LazyLock;
+
 use crate::shared::routing::post;
 use anyhow::Context as _;
 use axum::extract::State;
@@ -94,8 +96,10 @@ pub async fn replace(pool: &PgPool, list: &str, values: &[String]) -> sqlx::Resu
     tx.commit().await
 }
 
-/// Refreshes the banned-name policy. An empty upstream answer would lift
-/// every mirrored ban, so a pass only publishes a nonempty list.
+/// Publishes only a nonempty list of nonempty names without surrounding
+/// whitespace, control, format or default-ignorable characters. Readers
+/// lowercase the stored names without trimming them. Rejecting the whole
+/// refresh keeps the last policy in force if any entry is malformed.
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
     mirror::run(&state.pool, MIRROR, ctx, || async {
         let url = format!("{}/{BANNED_NAMES}", state.settings.sources.lists);
@@ -111,6 +115,17 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         .await?;
         let doc: ListResponse = serde_json::from_slice(&fetched.body)
             .with_context(|| format!("{}: body is not {{\"data\": [...]}}", mirror::shown(&url)))?;
+        static INVISIBLE: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]")
+                .expect("literal regex compiles")
+        });
+        anyhow::ensure!(
+            doc.data.iter().all(|name| {
+                !name.is_empty() && name.trim() == name && !INVISIBLE.is_match(name)
+            }),
+            "{} answered a blank or malformed name. Keeping stored banned names.",
+            mirror::shown(&url)
+        );
         let mut values = doc.data;
         values.sort();
         values.dedup();

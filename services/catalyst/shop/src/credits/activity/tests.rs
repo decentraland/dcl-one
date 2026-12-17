@@ -4651,10 +4651,11 @@ async fn original_deadline_survives_missing_intake_and_a_return_to_the_webhook()
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO credits.alerts(kind,dedupe_key,payload)
-            VALUES('pack_credited','old',$1)",
+            "INSERT INTO credits.alerts(kind,dedupe_key,payload,next_attempt_at)
+            VALUES('pack_credited','old',$1,$2)",
         )
         .bind(json!({"activityKey":"old","stripeEvent":"old"}))
+        .bind(time(at))
         .execute(pool)
         .await
         .unwrap();
