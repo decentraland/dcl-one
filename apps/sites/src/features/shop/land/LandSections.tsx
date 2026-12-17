@@ -8,13 +8,13 @@ import { useEffect, useMemo, useState } from "react";
 import { Button, ShopActivityRentals } from "@dcl/one-ui";
 import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import type { NftResult } from "@catalyst-api/market/NftResult";
-import { shortAddress } from "@shop/model/address";
 import { parseManaWei } from "@shop/model/money";
 import type { ShopClient } from "@shop/api/shop";
 import { nodeMapImage } from "@web-core/thumbnail";
 import { landData, landParcels } from "@shop/land/api";
 import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
-import { dateText, epochMs } from "./format";
+import { dateText, epochMs, manaNetwork } from "./format";
+import { AccountName } from "../components/AccountName";
 import { accountHref, ActivityLink } from "../detail/components/ItemActivity";
 import { saleWhen } from "../detail/components/TradeHistory";
 import LandMap from "./LandMap";
@@ -96,7 +96,9 @@ export function LandDetails({ result, rental }: { result: NftResult; rental: Ren
         </div>
         <div>
           <dt>Owner</dt>
-          <dd title={result.nft.owner}>{shortAddress(result.nft.owner)}</dd>
+          <dd>
+            <AccountName address={result.nft.owner} />
+          </dd>
         </div>
         {result.order ? (
           <div>
@@ -196,7 +198,7 @@ export function RentalHistory({ contractAddress, tokenId, client }: { contractAd
             started: r.startedAt ? saleWhen(r.startedAt) : "—",
             days: period ? `${r.rentedDays ?? period.maxDays} days` : "—",
             mana: period ? parseManaWei(period.pricePerDay) : null,
-            network: r.network === "MATIC" ? "polygon" : "ethereum",
+            network: manaNetwork(r.network),
           };
         })}
         page={page - 1}

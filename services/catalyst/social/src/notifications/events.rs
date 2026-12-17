@@ -2149,22 +2149,52 @@ mod tests {
     }
 
     #[test]
-    fn queued_relative_defaults_use_the_asset_origin_and_keep_the_notice_link_origin() {
-        let payload = metadata(
-            &intent(
-                "event_approved",
-                json!({"name":"Legacy","image":catalyst_explore::events::posters::DEFAULT_EVENT_IMAGE}),
-            ),
-            &recipient(false, false),
-            &origins(
-                "https://web.example.org",
-                "https://assets.example.org/events/",
-            ),
+    fn queued_defaults_require_a_public_base_without_changing_notice_links() {
+        let private = origins(
+            "https://web.example.org",
+            "https://assets.example.org/events/",
         );
-        assert_eq!(
-            payload["image"],
-            "https://assets.example.org/events/assets/event-default.webp"
-        );
+        let public = Links {
+            public_base: Some("https://assets.example.org".into()),
+            ..private.clone()
+        };
+        for stored in [
+            catalyst_explore::events::posters::DEFAULT_EVENT_IMAGE,
+            "https://events.decentraland.org/images/event-default.jpg",
+            "https://decentraland.org/events/images/event-default.jpg",
+        ] {
+            let intent = intent("event_approved", json!({"name":"Legacy","image":stored}));
+            let recipient = recipient(false, false);
+            let visible = metadata(&intent, &recipient, &public);
+            assert_eq!(
+                visible["image"], "https://assets.example.org/events/assets/event-default.webp",
+                "{stored}"
+            );
+            let without_public_url = metadata(&intent, &recipient, &private);
+            assert_eq!(without_public_url["image"], "", "{stored}");
+            assert_eq!(without_public_url["link"], visible["link"]);
+
+            let render = |payload| {
+                crate::notifications::templates::render(
+                    &intent.kind,
+                    &recipient.address,
+                    payload,
+                    &crate::notifications::Settings::default().email,
+                )
+                .unwrap()
+                .unwrap()
+                .content
+            };
+            assert!(
+                render(&visible).contains(
+                    "src=\"https://assets.example.org/events/assets/event-default.webp\""
+                ),
+                "{stored}"
+            );
+            let html = render(&without_public_url);
+            assert!(!html.contains("<img"), "{stored}");
+            assert!(html.contains("Legacy"), "{stored}");
+        }
         for (stored, absolute) in [
             (
                 "/poster/a.webp",
@@ -2182,13 +2212,7 @@ mod tests {
             let payload = metadata(
                 &intent("event_approved", json!({"name":"Poster","image":stored})),
                 &recipient(false, false),
-                &Links {
-                    public_base: Some("https://assets.example.org".into()),
-                    ..origins(
-                        "https://web.example.org",
-                        "https://assets.example.org/events",
-                    )
-                },
+                &public,
             );
             assert_eq!(payload["image"], absolute, "{stored}");
         }
