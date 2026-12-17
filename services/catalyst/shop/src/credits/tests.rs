@@ -6539,6 +6539,168 @@ async fn a_multi_accounting_flag_blocks_the_claim_but_not_the_spend_or_the_reser
     db.drop().await;
 }
 
+fn flag_headers(key: &'static str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test-admin"),
+    );
+    headers.insert("Idempotency-Key", HeaderValue::from_static(key));
+    headers
+}
+
+#[tokio::test]
+async fn wallet_decision_replay_preserves_later_changes_across_replicas() {
+    let Some(db) = OwnDatabase::create("flag_replay").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let replica = |pool| {
+        test_state(
+            pool,
+            StateCfg {
+                admin_token: Some("test-admin"),
+                ..StateCfg::default()
+            },
+        )
+    };
+    let state = replica(pool.clone());
+    let a = app(state.clone());
+    let b = Router::new().nest(
+        "/shop-api",
+        super::shop_router(replica(db.another_pool(2).await)),
+    );
+    let who = scratch_wallet().address;
+    let other = scratch_wallet().address;
+    let body = json!({"addresses":[who, other], "source":"detector"});
+    let flags = "/credits/admin/flags";
+    let alias = "/shop-api/admin/flags";
+    let one = format!("{flags}/{who}");
+    let first = flag_headers("detector:1");
+    let second = flag_headers("detector:2");
+    let (left, right) = tokio::join!(
+        send(&a, "POST", flags, first.clone(), Some(body.clone())),
+        send(
+            &b,
+            "POST",
+            alias,
+            first.clone(),
+            Some(json!({"addresses":[other,who,who], "source":" detector "}))
+        )
+    );
+    assert_eq!((left.0, right.0), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(left.2["flagged"], right.2["flagged"]);
+    assert_ne!(
+        left.2["replayed"].as_bool().unwrap(),
+        right.2["replayed"].as_bool().unwrap()
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
+    assert_eq!(flag_count(pool, &other).await, 1);
+    let changed = json!({"addresses":[who,other],"source":"different"});
+    assert_eq!(
+        send(&a, "POST", flags, first.clone(), Some(changed))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(&a, "DELETE", &one, first.clone(), None).await.0,
+        StatusCode::CONFLICT
+    );
+
+    // An operator unblocks one member after the producer loses its response.
+    state
+        .credits
+        .admin_set_blocked(&who, false, None, None, &json!({}))
+        .await
+        .unwrap();
+    let (status, _, result) = send(&b, "POST", alias, first, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["replayed"], true);
+    assert_eq!(flag_count(pool, &who).await, 0);
+    let linked = format!("{flags}/{other}");
+    let (status, _, result) = send(&a, "DELETE", &linked, second.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": other, "deleted": true, "replayed": false})
+    );
+    assert_eq!(flag_count(pool, &other).await, 0);
+    let (status, _, _) = send(&a, "POST", flags, flag_headers("detector:3"), Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, result) = send(&b, "DELETE", &format!("{alias}/{other}"), second, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": other, "deleted": true, "replayed": true})
+    );
+    assert_eq!(flag_count(pool, &other).await, 1);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action IN ('user.flag', 'user.unflag') AND detail ? 'idempotencyKeyHash'",
+    ).fetch_one(pool).await.unwrap();
+    assert_eq!(audited, 5, "two linked pairs and one deletion");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
+    let Some(db) = OwnDatabase::create("flag_retry").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let app = app(test_state(
+        pool.clone(),
+        StateCfg {
+            admin_token: Some("test-admin"),
+            ..StateCfg::default()
+        },
+    ));
+    let who = scratch_wallet().address;
+    let body = json!({"addresses":[who],"source":"detector"});
+    let flags = "/credits/admin/flags";
+    let headers = flag_headers("retry-1");
+    let mut unauthenticated = headers.clone();
+    unauthenticated.remove(header::AUTHORIZATION);
+    assert_eq!(
+        send(&app, "POST", flags, unauthenticated, Some(body.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut duplicate = headers.clone();
+    duplicate.append("Idempotency-Key", HeaderValue::from_static("retry-2"));
+    for invalid in [duplicate, flag_headers(""), flag_headers("a,b")] {
+        assert_eq!(
+            send(&app, "POST", flags, invalid, Some(body.clone()))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    sqlx::query(
+        "ALTER TABLE ops.admin_audit ADD CONSTRAINT reject_flag CHECK (action <> 'user.flag')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(&app, "POST", flags, headers.clone(), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(flag_count(pool, &who).await, 0);
+    sqlx::query("ALTER TABLE ops.admin_audit DROP CONSTRAINT reject_flag")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, _, result) = send(&app, "POST", flags, headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result, json!({"flagged":[who],"replayed":false}));
+    assert_eq!(flag_count(pool, &who).await, 1);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
     let Some(db) = OwnDatabase::create("admin_flag_goals").await else {
@@ -6574,6 +6736,7 @@ async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["flagged"].as_array().unwrap().len(), 3);
+    assert!(v.get("replayed").is_none());
     assert!(
         v["flagged"].as_array().unwrap().contains(&json!(addr)),
         "lower-cased: {v}"
