@@ -197,6 +197,15 @@ CREATE TABLE social.private_voice_chats (
 -- The expiry sweep and the admin "active calls" read.
 CREATE INDEX private_voice_chats_created_idx ON social.private_voice_chats (created_at);
 
+-- One token per authenticated Social connection on a voice-capable server.
+CREATE TABLE social.voice_socket (
+    token uuid PRIMARY KEY,
+    address text NOT NULL,
+    valid_until timestamp without time zone NOT NULL
+);
+CREATE INDEX voice_socket_address ON social.voice_socket (address);
+CREATE INDEX voice_socket_expiry ON social.voice_socket (valid_until);
+
 -- Presence in the call room (the old comms voice_chat_users); follows the
 -- transport's lifecycle and the call row's.
 CREATE TABLE social.private_voice_chat_participants (

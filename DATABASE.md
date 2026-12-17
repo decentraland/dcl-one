@@ -12950,6 +12950,21 @@ write is by primary key. Only `auth_request_relays` references another row
 database gains them from the object pass, so no step exists. A restart of
 every replica keeps the relay's state.
 
+## Authenticated Social socket membership
+
+Voice-enabled Social replicas insert a random token, lowercase address and
+two-minute UTC deadline into `social.voice_socket` for each admitted
+connection. Every 30 seconds one batched update by token renews the active
+set. The address index checks for peers during disconnect. The deadline
+index lets the existing unanswered-call sweep collect up to 1,024 stale
+registrations per pass. A cancelled upgrade can leave a temporary row.
+An expired row cannot authorize call cancellation. The private-voice
+transaction lock serializes starts, admission and final removal per wallet.
+
+Migrate first and drain old socket owners during cutover. Older builds can
+still act on a local disconnect and do not register tokens. Use consistent
+voice configuration and one writable database on all Social replicas.
+
 ## Estate data documents workload
 
 `land_authz.estate_data_event` (`schemas/33_land_authz.sql`) holds the

@@ -54,6 +54,9 @@ pub struct ContextInner {
     identities: DashMap<u32, String>,
     subscriptions: DashMap<(u32, &'static str), Arc<CancellationToken>>,
     presence: DashMap<String, u32>,
+    wallets: AtomicUsize,
+    pub(super) voice_started: tokio::sync::Notify,
+    pub(super) voice_sockets: DashMap<uuid::Uuid, std::sync::Weak<SocketClose>>,
     topology: std::sync::OnceLock<Arc<crate::comms::topology::Topology>>,
     /// The communities state, attached in `serve`: a community voice start
     /// reads its places and thumbnail through it.
@@ -83,7 +86,7 @@ pub(crate) struct ConnectivityCursor {
 }
 
 #[derive(Clone)]
-pub struct Context(Arc<ContextInner>);
+pub struct Context(pub(super) Arc<ContextInner>);
 
 /// Releases only the subscription it acquired, including after transport-id reuse.
 pub(crate) struct SubscriptionGuard {
@@ -166,6 +169,9 @@ impl Context {
             identities: DashMap::new(),
             subscriptions: DashMap::new(),
             presence: DashMap::new(),
+            wallets: AtomicUsize::new(0),
+            voice_started: Default::default(),
+            voice_sockets: DashMap::new(),
             topology: std::sync::OnceLock::new(),
             communities: std::sync::OnceLock::new(),
             connectivity_operations: tokio::sync::Semaphore::new(4),
@@ -320,9 +326,22 @@ impl Context {
             .collect()
     }
 
+    pub fn subscriber_sampler(&self) -> impl Fn() + Send + Sync + use<> {
+        let weak = Arc::downgrade(&self.0);
+        move || {
+            if let Some(inner) = weak.upgrade() {
+                Context(inner).report_subscriber_metrics();
+            } else {
+                dcl_metrics::gauge!("subscribers_local_count").set(0.0);
+                dcl_metrics::gauge!("subscribers_generators_count").set(0.0);
+            }
+        }
+    }
+
     pub(crate) fn report_subscriber_metrics(&self) {
-        dcl_metrics::gauge!("subscribers_local_count")
-            .set(crate::casts::approx_len_f64(self.0.presence.len()));
+        dcl_metrics::gauge!("subscribers_local_count").set(crate::casts::approx_len_f64(
+            self.0.wallets.load(Ordering::Relaxed),
+        ));
         dcl_metrics::gauge!("subscribers_generators_count").set(crate::casts::approx_len_f64(
             self.0.pubsub.active_generators(),
         ));
@@ -356,23 +375,25 @@ impl Context {
     pub fn mark_online(&self, address: &str) -> bool {
         let mut entry = self.0.presence.entry(address.to_lowercase()).or_insert(0);
         *entry += 1;
+        if *entry == 1 {
+            self.0.wallets.fetch_add(1, Ordering::Relaxed);
+        }
         *entry == 1
     }
 
     /// True when this socket was the address's last.
     pub fn mark_offline(&self, address: &str) -> bool {
-        let addr = address.to_lowercase();
-        let mut became_offline = false;
-        if let Some(mut entry) = self.0.presence.get_mut(&addr) {
-            if *entry > 0 {
-                *entry -= 1;
-            }
-            became_offline = *entry == 0;
+        use dashmap::mapref::entry::Entry;
+        let Entry::Occupied(mut entry) = self.0.presence.entry(address.to_lowercase()) else {
+            return false;
+        };
+        if *entry.get() > 1 {
+            *entry.get_mut() -= 1;
+            return false;
         }
-        if became_offline {
-            self.0.presence.remove(&addr);
-        }
-        became_offline
+        self.0.wallets.fetch_sub(1, Ordering::Relaxed);
+        entry.remove();
+        true
     }
 
     pub fn topology(&self) -> &Arc<crate::comms::topology::Topology> {
@@ -737,6 +758,7 @@ impl Context {
 
     /// A Social disconnect ends only its pending call. Accepted media rooms
     /// have their own lifecycle and survive the Social socket disconnect.
+    #[cfg(test)]
     pub async fn end_private_voice_chat_on_disconnect(&self, address: &str) {
         let pending =
             crate::comms::gatekeeper::voice::db::PendingPrivateCall::Address(address.to_string());
@@ -748,7 +770,15 @@ impl Context {
                 return;
             }
         };
-        self.publish_private_voice_ended_by(&chat, address).await;
+        self.notify_disconnected(&chat, address).await;
+    }
+
+    pub(super) async fn notify_disconnected(
+        &self,
+        chat: &crate::comms::gatekeeper::voice::db::PrivateVoiceChatRow,
+        address: &str,
+    ) {
+        self.publish_private_voice_ended_by(chat, address).await;
         if let Some(state) = self.communities() {
             state.fire_analytics("END_CALL", serde_json::json!({"call_id":chat.id,"user_id":chat.caller_address,"receiver_id":chat.callee_address}));
         }
@@ -823,6 +853,16 @@ impl Context {
             return 0;
         }
         self.0.db.claim_private_voice_sweep();
+        if let Err(error) = sqlx::query(
+            "DELETE FROM social.voice_socket WHERE token IN
+            (SELECT token FROM social.voice_socket WHERE valid_until < timezone('UTC',now())
+             ORDER BY valid_until LIMIT 1024 FOR UPDATE SKIP LOCKED)",
+        )
+        .execute(self.db().pool())
+        .await
+        {
+            tracing::warn!(%error,"expired socket cleanup failed");
+        }
         let total = self
             .expire_private_voice_chats(expiration_ms, batch_size)
             .await;
@@ -991,7 +1031,8 @@ mod tests {
             !handle.render().contains("subscribers_generators_count"),
             "reporting waits for its callback"
         );
-        ctx.report_subscriber_metrics();
+        let sample = ctx.subscriber_sampler();
+        sample();
         let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"), "/services/catalyst/tests/fixtures/conformance/social/application-metrics-source-cases.json"))).unwrap();
         for observation in &fixture["subscriberObservations"].as_array().unwrap()[..2] {
             assert!(handle.render().contains(&format!(
@@ -1004,7 +1045,7 @@ mod tests {
         ctx.mark_offline("fixture");
         ctx.mark_offline("fixture");
         ctx.mark_offline("other");
-        ctx.report_subscriber_metrics();
+        sample();
         for observation in &fixture["subscriberObservations"].as_array().unwrap()[2..] {
             assert!(handle.render().contains(&format!(
                 "{} {}",

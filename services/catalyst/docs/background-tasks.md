@@ -30,11 +30,10 @@ draining replica and its replacement. Paths below start at `services/catalyst`.
    flush. Test two starts, one blocked export and a process stop. This
    could remove two timer tasks per enabled supervisor. It removes zero
    named Catalyst jobs.
-4. **Remove redundant observation work where reads suffice.** Try collecting
-   social subscriber counts at scrape time. Keep a deadline for expiring
-   incomplete population transfers even when nobody scrapes. Verify empty
-   and idle servers and check that collection does not hold a socket lock
-   across I/O. This can remove one internal timer on each RPC server.
+4. **Verify subscriber counts under churn.** The exporter reads counters
+   updated on wallet and stream lifecycle transitions. Compare with a
+   quiescent full scan after concurrent opens and drops. Active voice
+   membership still needs renewal even on a server without scrapes.
 5. **Make remaining process tasks drainable before combining them.** Count
    starts, completions, cancellations, panics and running tasks by fixed
    role. Record queue age, full-queue drops and shutdown duration. Compare
@@ -109,7 +108,7 @@ by one fleet leader when it holds local users, queues or sockets.
 | `comms/src/archipelago/feed.rs#run_legacy_producer` | registered | The archipelago feed publishes legacy positions every 500 ms. | Retire only after the last consumer migrates. This is inside the feed job. |
 | `comms/src/archipelago/feed.rs#run` | registered | Readiness polling and reconciliation share the feed with outbox delivery. | Use link changes for fast recovery while retaining reconciliation after missed signals. |
 | `comms/src/archipelago/ws.rs#handle_socket` | connection | Each socket checks legacy ownership so stale connections can close. | Measure checks per active socket. Keep a safety deadline even with push revocation. |
-| `social/src/rpc/mod.rs#spawn_jobs` | registered | A 30-second subscriber metrics timer runs inside the social RPC server until stop. | Move counts to scrape after validating locking and idle behavior. |
+| `social/src/rpc/socket_presence.rs#maintain_voice_presence` | process | A voice-capable Social server renews its socket tokens together only while clients are registered. | Keep expiry independent of scrapes. Monitor renewal failures and closed sockets. |
 | `worlds/src/scene_state/mod.rs#spawn_jobs` | registered | The scene authority job combines wakes with a one-second recheck. | Retain recovery on lost signals and stop with the local scene host. |
 | `multiplayer/src/main.rs#main` | process | The controller reconciles rooms periodically alongside a reconnecting event consumer. Shutdown aborts the consumer and drains lifecycle work. | Keep reconciliation for missed events and idempotent overlap. |
 | `src/abgen.rs#work` | registered | The conversion worker ticks while listening for work. | Keep recovery for pending conversions. Do not count its ticker as a second worker. |
