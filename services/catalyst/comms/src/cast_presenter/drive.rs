@@ -102,7 +102,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// As in Cast, ignore a malformed, suffix or multi-range request.
+/// Accept one forward range and limit the requested window.
 fn byte_range(headers: &HeaderMap) -> Option<HeaderValue> {
     let mut values = headers.get_all(header::RANGE).iter();
     let raw = values.next()?.to_str().ok()?.trim();
@@ -294,13 +294,19 @@ async fn video(State(access): State<Arc<Access>>, request: Request) -> Response 
     } else {
         return error(StatusCode::FORBIDDEN, "Not allowed to access this file");
     };
+    let range = byte_range(request.headers());
+    if range.is_none() && request.headers().contains_key(header::RANGE) {
+        return error(
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "Expected a single forward byte range",
+        );
+    }
     let Some(permit) = access.reserve(request.headers()) else {
         return error(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many active video streams",
         );
     };
-    let range = byte_range(request.headers());
     let ranged = range.is_some();
     let Ok(Some(response)) = tokio::time::timeout(OPEN_TIMEOUT, open(&id, range)).await else {
         return failed();

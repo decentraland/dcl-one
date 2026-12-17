@@ -282,3 +282,27 @@ async fn revocation_and_idle_timeout_release_slots_without_body_polls() {
         assert!(to_bytes(response.into_body(), 10).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn unsupported_ranges_are_rejected_before_reserving_an_upstream_slot() {
+    let access = Arc::new(Access {
+        presenter: None,
+        allowed: HashSet::from(["video".to_owned()]),
+        streams: Arc::new(Semaphore::new(0)),
+        clients: Mutex::default(),
+    });
+    for values in [
+        &["bytes=10-1"][..],
+        &["bytes=-50"],
+        &["bytes=1-3,6-8"],
+        &["bytes=0-1", "bytes=2-3"],
+        &["invalid"],
+    ] {
+        let mut request = Request::builder().uri("/api/drive-video?fileId=video");
+        for &value in values {
+            request = request.header(header::RANGE, value);
+        }
+        let response = video(State(access.clone()), request.body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+}
