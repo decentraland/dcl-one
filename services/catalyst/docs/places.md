@@ -13,8 +13,9 @@ The served values differ from the old service's where a scene names none: the ol
 The content check of the `/api/destinations` feed asks that somebody stands behind a Genesis City place: a non-empty `owner` in its document, or a contact name other than the SDK template's `sdk`. A derived place's document holds the owner its scene names, else its signer, so every derived place with a signer on record passes this part of the check. The old service leaves out a place whose scene names neither an owner nor such a contact; this node lists it. A derived place with no signer on record is listed only for such a contact name. A lookup (`positions`, `search`, `owner`, `creator_address`, ids, `only_highlighted`) answers a place the feed leaves out. The old service also stores no contact name for the scene template's `author-name`; this node keeps that name.
 
 A `GET /api/places` request with `names` includes visible scenes of the named worlds.
-The world name matches case-insensitively. A simultaneous `positions` filter selects
-scenes containing any requested parcel, including parcels other than the base.
+World names match case-insensitively. The Discovery contract gives `names`
+precedence over `positions` for every row. Once a world has active scene
+identities, those bindings replace its older catalogue scenes in named searches.
 A named lookup observes the scene and parent listing rules of the world scenes
 endpoint. A world aggregate remains a separate destination.
 

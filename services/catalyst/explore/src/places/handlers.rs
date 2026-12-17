@@ -61,7 +61,7 @@ const WORLD_ORDER_BY: &[&str] = &["most_active", "like_score", "created_at"];
 /// as gatsby `bool()` reads it. `limit` and `offset` are JavaScript non-negative
 /// integers; any other value is the default. `categories` and `names` split
 /// on commas. More than 1000 positions, categories or names is a 400.
-/// A parcel filter narrows named scenes. An empty text parameter is absent.
+/// `names` turns `positions` off. An empty text parameter is absent.
 fn list_filters(pairs: &[(String, String)]) -> Result<PlaceListFilters, ApiError> {
     let get = |k: &str| pairs.iter().find(|(p, _)| p == k).map(|(_, v)| v.as_str());
     let text = |k: &str| get(k).filter(|v| !v.is_empty()).map(str::to_string);
@@ -93,7 +93,7 @@ fn list_filters(pairs: &[(String, String)]) -> Result<PlaceListFilters, ApiError
     Ok(PlaceListFilters {
         limit: number("limit").unwrap_or(100).min(100),
         offset: number("offset").unwrap_or(0),
-        positions,
+        positions: if names.is_empty() { positions } else { vec![] },
         categories,
         only_highlighted,
         only_excluded_from_ranking: get("only_excluded_from_ranking").is_some_and(gatsby_bool),
@@ -2489,7 +2489,7 @@ mod tests {
                 .unwrap()
                 .only_served_creator
         );
-        assert_eq!(f.positions, vec!["1,2"]);
+        assert!(f.positions.is_empty(), "names turn positions off");
         assert_eq!((f.limit, f.offset), (100, 2));
         // `places-repository/component.ts:65-67`: names and only_highlighted lift `world IS false`.
         assert!(!f.only_places && f.places_table && !f.only_worlds);
