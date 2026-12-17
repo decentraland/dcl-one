@@ -72,17 +72,17 @@ pub fn spawn_scene(
                 let (code, (scene_js, rewritten)) = match scene_js.wasm_module() {
                     Some(wasm) => (wasm_guest::Code::Scene(wasm), (scene_js, false)),
                     None => match wasm_guest::interpreter() {
-                        Some(interpreter) => (
-                            wasm_guest::Code::Interpreter(interpreter),
-                            match wasm_guest::for_the_interpreter(scene_js, &scene_context) {
-                                Ok(scene_js) => scene_js,
-                                Err(why) => {
-                                    let _ =
-                                        renderer_sender.try_send(SceneResponse::Unsupported(why));
-                                    return;
-                                }
-                            },
-                        ),
+                        Some(interpreter) => {
+                            let (scene_js, relined, unsupported) =
+                                wasm_guest::for_the_interpreter(scene_js, &scene_context);
+                            if let Some(why) = unsupported {
+                                let _ = renderer_sender.try_send(SceneResponse::Unsupported(why));
+                            }
+                            (
+                                wasm_guest::Code::Interpreter(interpreter),
+                                (scene_js, relined),
+                            )
+                        }
                         None => {
                             let message = "there is no interpreter guest to run a javascript scene";
                             error!("[{id:?}] {message}");

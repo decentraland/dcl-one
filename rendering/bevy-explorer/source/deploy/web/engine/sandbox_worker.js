@@ -658,23 +658,17 @@ self.onmessage = async (event) => {
         // what rewrites a scene onto the guest's native core
         const rewriter = event.data.payload.rewriter;
         if (rewriter) {
-          let unsupported;
           try {
             const done = rewriteScene(rewriter, source);
-            unsupported = done.unsupported;
-            if (unsupported === undefined) console.log(`[Sandbox Worker] scene ${sceneId}: ${done.said}`);
+            console.log(`[Sandbox Worker] scene ${sceneId}: ${done.said}`);
             source = done.source;
             runsAsBuilt = !done.relined;
+            if (done.unsupported !== undefined) {
+              console.warn(`[Sandbox Worker] scene ${sceneId}: the engine cannot read all that its SDK writes: ${done.unsupported}`);
+              ops.op_unsupported(done.unsupported);
+            }
           } catch (e) {
             console.error(`[Sandbox Worker] scene ${sceneId}: the rewrite failed, so it runs as it is`, e);
-          }
-          if (unsupported !== undefined) {
-            console.error(`[Sandbox Worker] scene ${sceneId}: not supported: ${unsupported}`);
-            ops.op_unsupported(unsupported);
-            // the relay ends the scene once the engine has been told
-            while (ops.op_continue_running()) await new Promise((resolve) => setTimeout(resolve, 1));
-            tearDown();
-            return;
           }
         }
         // the system scene's channel to the page is the one it has here (createJsContext)

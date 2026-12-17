@@ -379,27 +379,6 @@ impl RendererSceneContext {
         self.nascent.iter().copied().chain(from_table)
     }
 
-    /// The scene is broken before it ran, and what its `main.crdt` placed goes too: its own
-    /// entities here, and what it put on those every scene has (the root, the player, the
-    /// camera) by the updates this answers with, each the removal of a component.
-    pub fn not_run(&mut self) -> CrdtStore {
-        self.state = SceneState::Broken;
-        let placed = self
-            .live_scene_entities()
-            .filter(|entity| entity.id > *SceneEntityId::FOREIGN_PLAYER_RANGE.end())
-            .collect::<Vec<_>>();
-        self.nascent.clear();
-        self.death_row.extend(placed);
-
-        let mut removed = CrdtStore::default();
-        for (component, state) in self.initial_crdt.iter().flat_map(|crdt| &crdt.lww) {
-            for entity in state.last_write.keys() {
-                removed.force_update(*component, CrdtType::LWW_ANY, *entity, None);
-            }
-        }
-        removed
-    }
-
     pub fn spawn_bevy_entity(
         &mut self,
         commands: &mut Commands,

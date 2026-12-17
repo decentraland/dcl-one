@@ -624,20 +624,16 @@ fn offers_the_core(text: &str) -> bool {
 
 /// How the error begins that a bundle is to be run as it is.
 pub const LEFT: &str = "not rewritten: ";
-/// How the error begins that a bundle is not to be run: the engine would read a component its
-/// SDK writes as something else.
-pub const UNSUPPORTED: &str = "not supported: ";
 
 fn refused(why: impl AsRef<str>) -> String {
     format!("{LEFT}{}", why.as_ref())
 }
 
-/// The shapes of the components a bundle defines, none of them one the engine would read as
-/// something else (`support.rs`).
-fn supported(bundle: &Script, strict: bool) -> Result<codecs::Shapes<'_>, String> {
-    let shapes = codecs::shapes(bundle);
-    support::supported(&shapes.read, strict).map_err(|why| format!("{UNSUPPORTED}{why}"))?;
-    Ok(shapes)
+/// What of the components a bundle defines the engine has not got, or would read as something
+/// else (`support.rs`). It does not stop the scene: it runs, rewritten or as it is, and the
+/// player is told.
+pub(crate) fn unsupported(shapes: &codecs::Shapes) -> Option<String> {
+    support::supported(&shapes.read, false).err()
 }
 
 /// The one shape of each component, for the core to write it in: an error where one could not be
@@ -663,7 +659,8 @@ fn alike<'s>(shapes: &'s codecs::Shapes<'s>) -> Result<BTreeMap<&'s str, &'s str
 /// it is read off the bundle.
 pub fn check(bundle: &str) -> Result<(), String> {
     let script = Script::open(bundle)?;
-    let shapes = supported(&script, true)?;
+    let shapes = codecs::shapes(&script);
+    support::supported(&shapes.read, true)?;
     match alike(&shapes)?.len() {
         0 => Err(format!("{bundle} defines no component")),
         components => {
@@ -863,15 +860,21 @@ pub fn rewrite(
     let library_text =
         std::fs::read_to_string(library).map_err(|error| format!("{library}: {error}"))?;
     let bundle = Script::open(bundle)?;
-    let done = rewritten(&bundle, &known, &library_text, odd)?;
+    let shapes = codecs::shapes(&bundle);
+    if let Some(why) = unsupported(&shapes) {
+        println!("the engine cannot read all of it: {why}");
+    }
+    let done = rewritten(&bundle, &shapes, &known, &library_text, odd)?;
     std::fs::write(out, &done.text).map_err(|error| format!("{out}: {error}"))?;
     println!("{}", done.said);
     Ok(())
 }
 
-/// The bundle with the library in the place of its SDK's `Engine`.
-pub fn rewritten(
+/// The bundle with the library in the place of its SDK's `Engine`, the core writing its
+/// components in `shapes`, which are read off it.
+pub(crate) fn rewritten(
     bundle: &Script,
+    shapes: &codecs::Shapes,
     known: &Tables,
     library_text: &str,
     odd: Odd,
@@ -879,8 +882,6 @@ pub fn rewritten(
     let libraries = &known.1;
     let known = &known.0;
     let text = &bundle.text;
-    // whatever else is done with the bundle
-    let shapes = supported(bundle, false)?;
 
     // The library is strict code, and is put in the bundle's own scope: that is only the same
     // program when the bundle is strict code too, which every bundle made as CommonJS is.
@@ -927,7 +928,7 @@ pub fn rewritten(
     // engine, and is given the shapes of its components' codecs, or no core where the core
     // could not write in them.
     if is.is_none() && asks && offers_the_core(text) {
-        let (first, said) = match alike(&shapes) {
+        let (first, said) = match alike(shapes) {
             Ok(shapes) => (
                 shaped(&shapes, &[]),
                 format!(
@@ -968,7 +969,7 @@ pub fn rewritten(
         )));
     };
 
-    let shapes = alike(&shapes).map_err(refused)?;
+    let shapes = alike(shapes).map_err(refused)?;
 
     let function = &bundle.read.functions[is.factory];
     let plain = function.form == Form::Declaration && !function.is_async && !function.generator;
@@ -1136,18 +1137,21 @@ mod tests {
     // the hosts name the places of a profile by the source map of such a bundle
     #[test]
     fn a_bundle_that_keeps_its_engine_keeps_its_lines() {
-        let built = "\"use strict\";\nvar api = require(\"~system/EngineApi\");\nvar PBThing; (function(a) { function encode(b, c = w.Writer.create()) { return b.x !== 0 && c.uint32(13).float(b.x), c; } a.encode = encode; })(PBThing || (PBThing = {}));\nvar schema = { COMPONENT_ID: 1, serialize(a) { PBThing.encode(a); }, jsonSchema: { protocolBuffer: \"PBThing\" } };\nvar transport = { core: api.ecs };\n//# sourceMappingURL=x";
+        let built = "\"use strict\";\nvar api = require(\"~system/EngineApi\");\nvar PBGltfContainer; (function(a) { function encode(b, c = w.Writer.create()) { return b.src !== 0 && c.uint32(10).string(b.src), c; } a.encode = encode; })(PBGltfContainer || (PBGltfContainer = {}));\nvar schema = { COMPONENT_ID: 1, serialize(a) { PBGltfContainer.encode(a); }, jsonSchema: { protocolBuffer: \"PBGltfContainer\" } };\nvar transport = { core: api.ecs };\n//# sourceMappingURL=x";
         let tables = Tables(Vec::new(), Vec::new());
         let library = format!("{STRICT}var {LIBRARY}={{}};");
         let rewrite = |text: &str| {
             let bundle = Script::of(text.to_owned(), "the bundle").unwrap();
-            rewritten(&bundle, &tables, &library, Odd::default())
+            let shapes = codecs::shapes(&bundle);
+            assert_eq!(unsupported(&shapes), None);
+            rewritten(&bundle, &shapes, &tables, &library, Odd::default())
         };
         let done = rewrite(built).unwrap();
         assert!(done.versions.is_empty());
         let (first, rest) = done.text.split_once('\n').unwrap();
         assert!(
-            first.starts_with(STRICT) && first.contains(r#""PBThing":"PBThing:1:x:default:float""#)
+            first.starts_with(STRICT)
+                && first.contains(r#""PBGltfContainer":"PBGltfContainer:1:src:default:string""#)
         );
         assert_eq!(rest, built.split_once('\n').unwrap().1);
 
@@ -1156,24 +1160,23 @@ mod tests {
         assert!(rewrite(&stock).err().unwrap().starts_with(LEFT));
 
         // one with another copy of the SDK that has the component another way
-        let copy = "var Other; (function(a) { function encode(b, c = w.Writer.create()) { return b.y !== 0 && c.uint32(21).float(b.y), c; } a.encode = encode; })(Other || (Other = {}));\nvar other = { COMPONENT_ID: 1, serialize(a) { Other.encode(a); }, jsonSchema: { protocolBuffer: \"PBThing\" } };\n";
+        let copy = "var Other; (function(a) { function encode(b, c = w.Writer.create()) { return b.src !== 0 && c.uint32(10).string(b.src), b.visibleMeshesCollisionMask !== void 0 && c.uint32(32).uint32(b.visibleMeshesCollisionMask), c; } a.encode = encode; })(Other || (Other = {}));\nvar other = { COMPONENT_ID: 1, serialize(a) { Other.encode(a); }, jsonSchema: { protocolBuffer: \"PBGltfContainer\" } };\n";
         // or with an encoder that cannot be read: its own code writes all of its components
-        let unread = built.replace("b.x !== 0 && c.uint32", "c.uint32");
+        let unread = built.replace("b.src !== 0 && c.uint32", "c.uint32");
         for bundle in [format!("{built}\n{copy}"), unread] {
             let done = rewrite(&bundle).unwrap();
             let (first, rest) = done.text.split_once('\n').unwrap();
-            assert!(first.contains("m.ecs=void 0") && !first.contains("PBThing"));
+            assert!(first.contains("m.ecs=void 0") && !first.contains("PBGltfContainer"));
             assert_eq!(rest, bundle.split_once('\n').unwrap().1);
         }
 
-        // one whose particles the engine cannot read, whatever else the bundle is
-        for bundle in [built, &stock, "var a"] {
-            let bundle = bundle.replace("var a", "var PBParticleSystem; (function(a) { function encode(b, c = w.Writer.create()) { return b.rate !== 0 && c.uint32(18).string(b.rate), c; } a.encode = encode; })(PBParticleSystem || (PBParticleSystem = {}));\nvar other = { COMPONENT_ID: 2, serialize(a) { PBParticleSystem.encode(a); }, jsonSchema: { protocolBuffer: \"PBParticleSystem\" } };\nvar a");
-            let said = rewrite(&bundle).err().unwrap();
-            assert!(
-                said.starts_with(UNSUPPORTED) && said.contains("PBParticleSystem: its field 2"),
-                "{said}"
-            );
-        }
+        // one whose particles the engine cannot read is said to be, and rewritten all the same
+        let particles = built.replace("var api", "var PBParticleSystem; (function(a) { function encode(b, c = w.Writer.create()) { return b.rate !== 0 && c.uint32(18).string(b.rate), c; } a.encode = encode; })(PBParticleSystem || (PBParticleSystem = {}));\nvar other = { COMPONENT_ID: 2, serialize(a) { PBParticleSystem.encode(a); }, jsonSchema: { protocolBuffer: \"PBParticleSystem\" } };\nvar api");
+        let bundle = Script::of(particles, "the bundle").unwrap();
+        let shapes = codecs::shapes(&bundle);
+        let said = unsupported(&shapes).unwrap();
+        assert!(said.contains("PBParticleSystem: its field 2"), "{said}");
+        let done = rewritten(&bundle, &shapes, &tables, &library, Odd::default()).unwrap();
+        assert!(done.text.contains("PBParticleSystem:2:rate:default:string"));
     }
 }

@@ -64,6 +64,17 @@ const MAX_MESSAGES_PER_PUMP: usize = 64;
 // rpc channels the scene may hold open at once (pending results plus live subscriptions)
 // a scene's error message, as forwarded
 const MAX_ERROR_BYTES: usize = 8 * 1024;
+
+/// A scene's message to the engine cut to `MAX_ERROR_BYTES`.
+fn truncate(message: &mut String) {
+    if message.len() > MAX_ERROR_BYTES {
+        let mut end = MAX_ERROR_BYTES;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+    }
+}
 // the stacks a guest noted its script's time under, and a number with each: it keeps a
 // mebibyte of them at most, which grows to two at the most where their places are named by file
 const MAX_PROFILE_BYTES: usize = 4 * 1024 * 1024;
@@ -95,6 +106,8 @@ struct Relay {
     allocation_requests: VecDeque<usize>,
     // only a test scene may ask for snapshot comparisons
     testing: bool,
+    // whether the worker has said what of the scene the engine cannot read, which it may once
+    told_unsupported: bool,
     // set when the scene broke a relay limit; the worker then tears the scene down
     ended: bool,
     // whether the engine wakes this scene, as it sets it each frame
@@ -321,6 +334,7 @@ pub fn relay_init() -> u32 {
         snapshot_requests: 0,
         profile_requests: 0,
         allocation_requests: VecDeque::new(),
+        told_unsupported: false,
         ended: false,
         scene_wake,
         wake: wake.clone(),
@@ -551,22 +565,20 @@ pub fn relay_pump() -> u32 {
                     }
                     relay.forward(SceneResponse::EntityAllocated(results));
                 }
-                // the scene's last word: forwarded once, then the scene is over
-                Ok(ToEngine::Response(
-                    mut response @ (SceneResponse::Error(_) | SceneResponse::Unsupported(_)),
-                )) => {
-                    if let SceneResponse::Error(message) | SceneResponse::Unsupported(message) =
-                        &mut response
-                    {
-                        if message.len() > MAX_ERROR_BYTES {
-                            let mut end = MAX_ERROR_BYTES;
-                            while !message.is_char_boundary(end) {
-                                end -= 1;
-                            }
-                            message.truncate(end);
-                        }
+                // said once, before the scene's code runs: a second time ends the scene
+                Ok(ToEngine::Response(SceneResponse::Unsupported(mut why))) => {
+                    if relay.told_unsupported {
+                        relay.end("said twice what the engine cannot read");
+                        break;
                     }
-                    relay.forward(response);
+                    relay.told_unsupported = true;
+                    truncate(&mut why);
+                    relay.forward(SceneResponse::Unsupported(why));
+                }
+                // the scene's last word: forwarded once, then the scene is over
+                Ok(ToEngine::Response(SceneResponse::Error(mut message))) => {
+                    truncate(&mut message);
+                    relay.forward(SceneResponse::Error(message));
                     relay.ended = true;
                     break;
                 }

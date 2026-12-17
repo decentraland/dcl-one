@@ -254,7 +254,8 @@ mod comms_message_tests {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum SceneResponse {
     Error(String),
-    /// The scene was not started: the engine cannot read what its SDK writes, and why.
+    /// What of the components the scene's SDK writes the engine has not got, or would read as
+    /// something else. The scene runs all the same.
     Unsupported(String),
     Ok(
         SceneCensus,

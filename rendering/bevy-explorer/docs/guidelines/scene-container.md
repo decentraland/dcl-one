@@ -81,8 +81,8 @@ an older SDK's engine, which the guest would interpret. Where the rewrite
 (`../scene-runtime/scene_rewrite`) has a table for that SDK build, the scene's engine is
 replaced as it starts by a library that works with the core. A scene of an SDK that hands its
 engine the core itself keeps its engine, and only has the core told the shapes its SDK has its
-components in; any other scene runs as it is. Each scene logs which it was. A scene with a component
-the engine would read as something else is not run
+components in; any other scene runs as it is. Each scene logs which it was. A scene whose SDK
+has a component otherwise than the engine runs all the same, and the player is told
 ([which those are](../../scene-runtime/README.md#the-components-of-a-scenes-sdk)). The rewrite
 parses what a scene ships, so both hosts run it as a
 wasm module of its own (`scene_rewrite.wasm`), a fresh instance per scene held to 512 MiB and

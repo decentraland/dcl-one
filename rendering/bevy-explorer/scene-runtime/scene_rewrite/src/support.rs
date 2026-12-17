@@ -1,20 +1,22 @@
 //! Whether the engine can read what a bundle's components are written as.
 //!
 //! A bundle writes and reads each component as the SDK it was built with has it (`codecs.rs`),
-//! and the engine as the protocol it was built of. Between two versions of that protocol most
-//! of what differs is harmless: a field one side does not know is passed over, and a name is
-//! not sent. What is not is a field each side knows as something else, which is then misread,
-//! or loses the whole component: a number that is of another type or is a list on one side
-//! only, or a name that is another number's. A scene with a component like that is not run.
+//! and the engine as the protocol it was built of. What the engine has and the bundle has not is
+//! harmless: the bundle never sends it, and passes over it. What the bundle has is the engine's
+//! too, or the scene does what the engine does not know of or takes for something else: a
+//! component or a field the engine has not got, a number that is of another type or is a list on
+//! one side only, or a name that is another number's. A scene with one of those runs all the
+//! same, and the player is told, whether or not it uses it. A number the protocol has retired
+//! (`reserved`) is one the engine knows to pass over.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// What the engine reads each component as (`build.rs`).
 const ENGINE: &str = include_str!(concat!(env!("OUT_DIR"), "/engine_shapes.txt"));
 
-/// The fields a scene is run with though the engine has them as something else, each as the
-/// start of what a shape has of it: the component, then the field. Such a scene goes without
-/// them.
+/// The fields nothing is said of though the engine has them as something else, each as the
+/// start of what a shape has of it: the component, then the field. A scene with one goes
+/// without it.
 ///
 /// - The bursts of SDK 7.22.3's particles, which 7.22.4 wrote another way. An entity whose
 ///   bursts the engine cannot read has no particles.
@@ -107,21 +109,6 @@ fn mismatch(component: &str, scene: &str, engine: &str, strict: bool) -> Option<
                 continue;
             }
             let Field { name, number, .. } = field;
-            if let Some(other) = known.iter().find(|other| other.number == *number) {
-                if field.wire() != other.wire() || field.is_a_list() != other.is_a_list() {
-                    return Some(format!(
-                        "its field {number}, `{name}`, is {}, and the engine's, `{}`, is {}",
-                        field.said(),
-                        other.name,
-                        other.said()
-                    ));
-                }
-                if let (Some(scene), Some(engine)) = (inside(field), inside(other)) {
-                    if !pairs.contains(&(scene, engine)) {
-                        pairs.push((scene, engine));
-                    }
-                }
-            }
             let moved = |other: &&Field| other.name == *name && other.number != *number;
             if let Some(other) = known.iter().find(moved) {
                 return Some(format!(
@@ -129,21 +116,43 @@ fn mismatch(component: &str, scene: &str, engine: &str, strict: bool) -> Option<
                     other.number
                 ));
             }
+            let Some(other) = known.iter().find(|other| other.number == *number) else {
+                return Some(format!(
+                    "its field {number}, `{name}`, is none of the engine's"
+                ));
+            };
+            if other.how == "retired" {
+                continue;
+            }
+            if field.wire() != other.wire() || field.is_a_list() != other.is_a_list() {
+                return Some(format!(
+                    "its field {number}, `{name}`, is {}, and the engine's, `{}`, is {}",
+                    field.said(),
+                    other.name,
+                    other.said()
+                ));
+            }
+            if let (Some(scene), Some(engine)) = (inside(field), inside(other)) {
+                if !pairs.contains(&(scene, engine)) {
+                    pairs.push((scene, engine));
+                }
+            }
         }
         at += 1;
     }
     None
 }
 
-/// Whether the engine can read each component in the shape a bundle has it, and the bundle what
-/// the engine writes: if not, which it cannot and why. One the engine has not got is nothing to
-/// it. `strict` is without the fields a scene is let go without.
+/// Whether the engine knows each component, and all of it, in the shape a bundle has it: if not,
+/// which it does not and why. `strict` is without the fields a scene is let go without.
 pub fn supported(shapes: &BTreeMap<&str, Vec<String>>, strict: bool) -> Result<(), String> {
-    for line in ENGINE.lines() {
-        let Some((component, engine)) = line.split_once('\t') else {
-            continue;
+    let engine = ENGINE.lines().filter_map(|line| line.split_once('\t'));
+    let engine = engine.collect::<HashMap<_, _>>();
+    for (component, shapes) in shapes {
+        let Some(engine) = engine.get(component) else {
+            return Err(format!("{component}: the engine has no such component"));
         };
-        for scene in shapes.get(component).into_iter().flatten() {
+        for scene in shapes {
             if let Some(why) = mismatch(component, scene, engine, strict) {
                 return Err(format!("{component}: {why}"));
             }
@@ -156,7 +165,7 @@ pub fn supported(shapes: &BTreeMap<&str, Vec<String>>, strict: bool) -> Result<(
 mod tests {
     use super::*;
 
-    const ENGINES: &str = "1:at:present:#1,2:on:default:bool,3:shape.size:oneof:float,4:names:repeated:string,6:bursts:present:#2|1:x:default:float|1:values:repeated:#1";
+    const ENGINES: &str = "1:at:present:#1,2:on:default:bool,3:shape.size:oneof:float,4:names:repeated:string,6:bursts:present:#2,7::retired:|1:x:default:float,2::retired:|1:values:repeated:#1";
 
     fn says(scene: &str) -> Option<String> {
         mismatch("PBThing", scene, ENGINES, false)
@@ -166,10 +175,11 @@ mod tests {
     fn what_two_versions_of_the_protocol_may_differ_in_is_supported() {
         for scene in [
             ENGINES,
-            // a field neither has, one only the scene has, and a message with one
+            // less than the engine has
             "2:on:default:bool",
-            "2:on:default:bool,9:later:default:float",
-            "1:at:present:#1|1:x:default:float,2:y:default:float",
+            // a number the protocol has retired, and one in a message
+            "7:old:default:float",
+            "1:at:present:#1|1:x:default:float,2:y:default:string",
             // another name, another moment it is written, and a number written alike
             "2:is_on:default:bool",
             "2:on:present:int32,3:size:default:float",
@@ -186,6 +196,11 @@ mod tests {
             (
                 "6:bursts:repeated:#1|1:x:default:float",
                 "is a list, each a message",
+            ),
+            ("9:later:default:float", "its field 9, `later`, is none"),
+            (
+                "1:at:present:#1|3:z:default:float",
+                "its field 3, `z`, is none",
             ),
             (
                 "5:names:repeated:string",
@@ -261,13 +276,13 @@ mod tests {
                 true,
             )
         };
-        assert_eq!(copies("1:src:default:string,9:later:default:bool"), Ok(()));
+        assert_eq!(copies("1:src:present:string"), Ok(()));
         assert!(copies("2:src:default:string").is_err());
     }
 
     #[test]
-    fn a_component_the_engine_has_not_got_is_supported() {
+    fn a_component_the_engine_has_not_got_is_not_supported() {
         let shapes = BTreeMap::from([("PBNewest", vec!["1:x:default:float".to_owned()])]);
-        assert_eq!(supported(&shapes, true), Ok(()));
+        assert!(supported(&shapes, false).is_err());
     }
 }

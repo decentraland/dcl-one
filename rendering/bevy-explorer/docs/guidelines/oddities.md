@@ -77,7 +77,7 @@ than once. Check here before correcting something surprising.
 - **A scene built with SDK 7.22.3 has no particles where they burst.** That release writes
   `PBParticleSystem.bursts` as a repeated field, and the engine reads one message. A burst with a
   time makes the engine drop the entity's whole `PBParticleSystem`; one without is not seen. This
-  is accepted: such a scene is run without them (`GONE_WITHOUT` in
+  is accepted: such a scene runs without them, and nothing is said of it (`GONE_WITHOUT` in
   `../scene-runtime/scene_rewrite/src/support.rs`).
 - **Avatar-attach transforms are written back to the scene** every frame, Unity-style:
   rotation player-relative, position an unrotated world-axis delta. The SDK's

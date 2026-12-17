@@ -72,10 +72,14 @@ fn shape_of(name: &str, messages: &HashMap<String, &DescriptorProto>) -> String 
     let mut shape = Vec::new();
     while let Some(name) = order.get(shape.len()) {
         let message = messages[name];
+        // a number the protocol had a field of once, and keeps from being given to another
+        let retired = message.reserved_range.iter();
+        let retired = retired.flat_map(|range| range.start()..range.end());
         let fields = message
             .field
             .iter()
             .map(|field| said(field, message, &mut order))
+            .chain(retired.map(|number| format!("{number}::retired:")))
             .collect::<Vec<_>>();
         shape.push(fields.join(","));
     }

@@ -14,7 +14,8 @@ pub fn op_error(state: &WorkerContext, message: String) {
     dcl_js::op_error(state.rc(), message);
 }
 
-/// The scene is not to be run: the engine cannot read what its SDK writes, and why.
+/// What of the components the scene's SDK writes the engine has not got, or would read as
+/// something else. The scene runs all the same.
 #[wasm_bindgen]
 pub fn op_unsupported(state: &WorkerContext, why: String) {
     let state = state.rc();

@@ -347,7 +347,7 @@ fn rewriter() -> Option<&'static SceneRewrite> {
         let opened = opened.and_then(|rewriter| {
             match rewritten_by(&rewriter, "", MAX_REWRITE_MEMORY_BYTES, MAX_REWRITE_TIME) {
                 Err(Unrewritten::Broken(why) | Unrewritten::Failed(why)) => Err(why),
-                Ok(_) | Err(Unrewritten::Left(_) | Unrewritten::Unsupported(_)) => Ok(rewriter),
+                Ok(_) | Err(Unrewritten::Left { .. }) => Ok(rewriter),
             }
         });
         match opened {
@@ -364,23 +364,21 @@ fn rewriter() -> Option<&'static SceneRewrite> {
     REWRITER.as_ref()
 }
 
-/// What the rewrite answers of a bundle that is not to be run (`scene_rewrite/src/web.rs`).
-const UNSUPPORTED: i32 = 3;
-
 /// A bundle rewritten: its text, and the SDK builds it was found to be of. None for a bundle
-/// that keeps its engine: only its first line is added to.
+/// that keeps its engine: only its first line is added to. And what of its components the
+/// engine has not got or would read as something else: empty for none.
 struct Rewritten {
     text: String,
     versions: String,
+    unsupported: String,
 }
 
-/// Why a bundle is not rewritten. It runs as it is, unless it is `Unsupported`.
+/// Why a bundle is not rewritten. It runs as it is.
 #[derive(Debug)]
 enum Unrewritten {
-    /// It is not to be run: the engine would read what its SDK writes as something else.
-    Unsupported(String),
-    /// The rewrite left it: not an SDK it knows.
-    Left(String),
+    /// The rewrite left it: not an SDK it knows. With what of its components the engine
+    /// cannot read, as `Rewritten` has it.
+    Left { why: String, unsupported: String },
     /// The rewrite trapped, ran out of memory or time on it: the scene's doing.
     Failed(String),
     /// The rewrite could not start with its tables and library: ours.
@@ -389,15 +387,14 @@ enum Unrewritten {
 
 impl std::fmt::Display for Unrewritten {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Unsupported(why) | Self::Left(why) | Self::Failed(why) | Self::Broken(why)) =
-            self;
+        let (Self::Left { why, .. } | Self::Failed(why) | Self::Broken(why)) = self;
         f.write_str(why)
     }
 }
 
 /// Rewrite one bundle in a fresh instance of the rewrite, held to `memory` bytes and `time`.
-/// `Err` says why the bundle is to run as it is, or not at all: the rewrite left it, failed on
-/// it, could not start, or found it unsupported. Wasm runs on
+/// `Err` says why the bundle is to run as it is: the rewrite left it, failed on it, or could
+/// not start. Wasm runs on
 /// the caller's stack, so call this on a scene thread: one with more stack than the engine's
 /// wasm stack.
 fn rewritten_by(
@@ -473,73 +470,85 @@ fn rewritten_by(
         .and_then(|rewrite| rewrite.call(&mut store, bundle))
         .map_err(failed)?;
     let said = text(&mut store, "said_ptr", "said_len").map_err(failed)?;
-    match status {
-        0 => {}
-        UNSUPPORTED => return Err(Unrewritten::Unsupported(said)),
-        _ => return Err(Unrewritten::Left(said)),
+    let unsupported = text(&mut store, "unsupported_ptr", "unsupported_len").map_err(failed)?;
+    if status != 0 {
+        return Err(Unrewritten::Left {
+            why: said,
+            unsupported,
+        });
     }
     let versions = text(&mut store, "versions_ptr", "versions_len").map_err(failed)?;
     Ok(Rewritten {
         text: said,
         versions,
+        unsupported,
     })
 }
 
 /// A scene's javascript as the interpreter guest is to run it: rewritten onto the native core
 /// where that is configured and the bundle is of an SDK the rewrite knows, and as it is
-/// otherwise. And whether its lines are no longer those it was built as. `Err` is why the scene
-/// is not to be run: the engine cannot read what its SDK writes.
+/// otherwise. And whether its lines are no longer those it was built as, and what of the
+/// components its SDK writes the engine has not got or would read as something else: it runs
+/// all the same.
 pub(crate) fn for_the_interpreter(
     scene_js: SceneJsFile,
     scene: &CrdtContext,
-) -> Result<(SceneJsFile, bool), String> {
+) -> (SceneJsFile, bool, Option<String>) {
     let Some(rewriter) = rewriter() else {
-        return Ok((scene_js, false));
+        return (scene_js, false, None);
     };
     let (hash, title) = (&scene.hash, &scene.title);
     let start = Instant::now();
-    Ok(
-        match rewritten_by(
-            rewriter,
-            &scene_js.0,
-            MAX_REWRITE_MEMORY_BYTES,
-            MAX_REWRITE_TIME,
-        ) {
-            Err(Unrewritten::Unsupported(why)) => return Err(why),
-            Ok(rewritten) if rewritten.versions.is_empty() => {
-                info!("[{hash}] {title}: keeps its engine ({:?})", start.elapsed());
-                (SceneJsFile(std::sync::Arc::new(rewritten.text)), false)
-            }
-            Ok(rewritten) => {
-                info!(
+    let done = rewritten_by(
+        rewriter,
+        &scene_js.0,
+        MAX_REWRITE_MEMORY_BYTES,
+        MAX_REWRITE_TIME,
+    );
+    let unsupported = match &done {
+        Ok(Rewritten { unsupported, .. }) | Err(Unrewritten::Left { unsupported, .. }) => {
+            Some(unsupported.clone()).filter(|said| !said.is_empty())
+        }
+        Err(_) => None,
+    };
+    let (scene_js, relined) = match done {
+        Ok(rewritten) if rewritten.versions.is_empty() => {
+            info!("[{hash}] {title}: keeps its engine ({:?})", start.elapsed());
+            (SceneJsFile(std::sync::Arc::new(rewritten.text)), false)
+        }
+        Ok(rewritten) => {
+            info!(
                 "[{hash}] {title}: rewritten onto the native core in {:?}, as sdk {} ({} -> {} bytes)",
                 start.elapsed(),
                 rewritten.versions,
                 scene_js.0.len(),
                 rewritten.text.len()
             );
-                (SceneJsFile(std::sync::Arc::new(rewritten.text)), true)
-            }
-            Err(Unrewritten::Left(why)) => {
-                info!("[{hash}] {title}: {why} ({:?})", start.elapsed());
-                (scene_js, false)
-            }
-            Err(Unrewritten::Failed(why)) => {
-                warn!(
-                    "[{hash}] {title}: runs as built: {why} ({:?})",
-                    start.elapsed()
-                );
-                (scene_js, false)
-            }
-            Err(Unrewritten::Broken(why)) => {
-                error!(
-                    "[{hash}] {title}: runs as built: {why} ({:?})",
-                    start.elapsed()
-                );
-                (scene_js, false)
-            }
-        },
-    )
+            (SceneJsFile(std::sync::Arc::new(rewritten.text)), true)
+        }
+        Err(Unrewritten::Left { why, .. }) => {
+            info!("[{hash}] {title}: {why} ({:?})", start.elapsed());
+            (scene_js, false)
+        }
+        Err(Unrewritten::Failed(why)) => {
+            warn!(
+                "[{hash}] {title}: runs as built: {why} ({:?})",
+                start.elapsed()
+            );
+            (scene_js, false)
+        }
+        Err(Unrewritten::Broken(why)) => {
+            error!(
+                "[{hash}] {title}: runs as built: {why} ({:?})",
+                start.elapsed()
+            );
+            (scene_js, false)
+        }
+    };
+    if let Some(why) = &unsupported {
+        warn!("[{hash}] {title}: the engine cannot read all that its SDK writes: {why}");
+    }
+    (scene_js, relined, unsupported)
 }
 
 /// The scene's state, as the shared ops expect it. The javascript host keeps the same things
@@ -2828,14 +2837,15 @@ mod tests {
         );
     }
 
-    // A scene with a component the engine cannot read is over before a line of it runs: what
-    // its thread says is why. The same scene with that component as the engine has it runs.
+    // A scene with a component the engine cannot read runs, and the first its thread says is
+    // what the engine cannot read. The same scene with that component as the engine has it
+    // says nothing of it.
     #[test]
     #[cfg_attr(
         not(feature = "embed-scene-runtime"),
         ignore = "needs the scene runtime built: see scene-runtime/README.md"
     )]
-    fn a_scene_the_engine_cannot_read_is_not_run() {
+    fn a_scene_the_engine_cannot_read_runs_and_says_so() {
         prepare_runtime_files();
         let said = |name: &str, field: &str| {
             let source = format!(
@@ -2884,19 +2894,21 @@ mod tests {
             )
             .expect("a scene thread");
             let (_, first) = response_rx.blocking_recv().expect("the scene said nothing");
-            drop(renderer_sx);
-            let mut more = 0;
-            while response_rx.blocking_recv().is_some() {
-                more += 1;
-            }
-            thread.join().expect("the scene thread panicked");
-            match first {
+            let said = match first {
                 SceneResponse::Unsupported(why) => {
-                    assert_eq!(more, 0, "{why}");
+                    let (_, next) = response_rx.blocking_recv().expect("the scene did not run");
+                    assert!(matches!(next, SceneResponse::Ok(..)), "{why}: {next:?}");
                     Some(why)
                 }
-                _ => None,
-            }
+                first => {
+                    assert!(matches!(first, SceneResponse::Ok(..)), "{first:?}");
+                    None
+                }
+            };
+            drop(renderer_sx);
+            while response_rx.blocking_recv().is_some() {}
+            thread.join().expect("the scene thread panicked");
+            said
         };
         let src = "message.src !== '' && writer.uint32(10).string(message.src);";
         // one the engine reads, one whose encoder is not as the SDK's, and one with no name
@@ -2920,7 +2932,7 @@ mod tests {
                 "PBGltfContainer: its `src` is field 2",
             ),
         ] {
-            let said = said(name, field).unwrap_or_else(|| panic!("run: {why}"));
+            let said = said(name, field).unwrap_or_else(|| panic!("nothing said: {why}"));
             assert!(said.starts_with(why), "{said}");
         }
     }
@@ -3428,7 +3440,9 @@ mod tests {
                 (func (export "said_ptr") (result i32) (i32.const {said}))
                 (func (export "said_len") (result i32) (i32.const 9))
                 (func (export "versions_ptr") (result i32) (i32.const 32))
-                (func (export "versions_len") (result i32) (i32.const 6)))"#
+                (func (export "versions_len") (result i32) (i32.const 6))
+                (func (export "unsupported_ptr") (result i32) (i32.const 48))
+                (func (export "unsupported_len") (result i32) (i32.const 0)))"#
         );
         SceneRewrite {
             module: Module::new(&ENGINE, wat).unwrap(),
@@ -3454,7 +3468,7 @@ mod tests {
         );
         let left = rewrite("(i32.const 1)", 16, memory, time).err().unwrap();
         assert!(
-            matches!(&left, Unrewritten::Left(why) if why == "rewritten"),
+            matches!(&left, Unrewritten::Left { why, .. } if why == "rewritten"),
             "{left}"
         );
 

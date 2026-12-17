@@ -155,12 +155,15 @@ component with (`scene_rewrite/src/codecs.rs`) and gives it to the core
 repository keeps its engine and is given its shapes only.
 
 The rewrite holds each shape to what the engine reads, which it has from the protocol the engine
-is built of (`scene_rewrite/build.rs`, `src/support.rs`). A scene is not run where a field's
-number is of another type in the engine, or a list on one side only, or its name is another
-number's there. A field or a component only one of the two has is no reason: it is passed over.
-Nor are the fields of `GONE_WITHOUT` in `src/support.rs`, which such a scene goes without. A scene
-that is not run leaves nothing in the world, its log says which component it is and why, and the
-player is told in the chat.
+is built of (`scene_rewrite/build.rs`, `src/support.rs`). Where its SDK has a component or a
+field the engine has not, or a field's number is of another type in the engine, or a list on one
+side only, or its name is another number's there, the scene runs all the same, and what of it the
+engine cannot read does nothing or the wrong thing. The engine's log and the scene's say which
+component it is and why, and the player is told in the chat, once a session for each scene. What
+only the engine has is not said, nor is a field whose number the protocol has since retired
+(`reserved`): a field taken out of a component has to leave its number so, or it is said of every
+scene built before. Nor are the fields of `GONE_WITHOUT` in `src/support.rs`, which such a scene
+goes without.
 
 Where an encoder is not as the SDK's generated code has one (an obfuscated bundle, say), or the
 bundle has two copies of the SDK that differ on a component, the core cannot be told what to
@@ -169,4 +172,4 @@ rewritten, and one whose SDK hands its engine the core itself is given none.
 
 The build of the scene runtime holds the SDK in this repository to the same (`supported`,
 above), with nothing gone without: a change to the SDK or the protocol that the engine built
-with it would not run a scene of fails there.
+with it could not read all of fails there.
