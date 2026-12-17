@@ -172,7 +172,7 @@ MV-1 to MV-4 (Cast routes, watcher token, the `apps/sites` streamer and watcher,
 Toolkit's base URLs) are done; see the Cast table and the client notes above.
 
 5. **MV-5: Presenter service.** P1 for slides, M–L. Upstream: `decentraland/cast-presenter-server` @
-   `cae7861`. Served for PDF at `POST <node>/cast-presenter-service/presentations`, the path the Admin
+   `cae7861`. Served for PDF and PPTX at `POST <node>/cast-presenter-service/presentations`, the path the Admin
    Toolkit calls (`C/comms/src/cast_presenter/`; the gateway admits a 101 MiB body there). The bot's
    LiveKit connection is a `cast-bot` process per session (`C/cast-bot`, the Explorer's LiveKit SDK
    rev; [ADR](../../../../../../docs/adr/2026-11-17-cast-presenter-bot-process.md)) at `CAST_BOT_BIN`.
@@ -183,16 +183,14 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
    - Answers and statuses: `create-presentation-handler.ts:38-178`. A token LiveKit refuses answers
      401 on the JSON path, before the download, and 500 on the multipart path, as upstream.
    - Data channel: the RFC-4 `Packet.scene` framing on topic `presentation` (`comms.ts:1-86`), with
-     commands only from the room metadata's `presenters`. `navigate`, `get-state`, `stop` and
-     `overlay:update` are handled; the `presentation:state`, `presentation:stopped` and bot-metadata
-     JSON is byte for byte (`component.ts:320-335`, `1405`, `1432-1448`; publisher
-     `component.ts:62`, `208-211`).
-   - Track and lifetime: one SCREENSHARE VP8 track `presentation`, the last frame repeated every
+     commands from authorized presenters. Navigation, state, stop, overlay and video controls
+     use the same presenter checks. The bot broadcasts state and publishes room metadata.
+   - Track and lifetime: the SCREENSHARE VP8 track `presentation`, the last frame repeated every
      500 ms; a session with no remote participant for 5 minutes stops.
    - Client composition, with `CAST_PRESENTER_PUBLIC_URL` (upstream: `PUBLIC_BASE_URL` and the
      `cast-client-composition` flag): after `overlay`, `slide {url, width, height}`,
      `presenterIdentity` (the request's, then a presenter's last `presentation:presenter:claim`) and
-     the `null` video position fields (`component.ts:1450-1476`); `GET
+     the slide picture route `GET
      /presentations/:id/slides/:hash.png` answers a session's last 8 slides as `image/png`,
      `Cache-Control: private, max-age=31536000, immutable`, else 404 (`slide-image-handler.ts`). The
      Unity Explorer composes from these and fetches only from
@@ -226,13 +224,14 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
      (`stream:<place>:<uuid>`): with a place name over 47 characters they pass neither the
      `presenterIdentity` pattern nor the Unity Explorer's 128-character limit, and that client draws
      the slide without the camera.
-   Not served:
-   - PPTX (422 `Unable to render the presentation`).
-   - Embedded video: `video:play` is answered with a `presentation:error` event
-     (`video-playback-failed`); the other `video:*` commands are ignored and `videoState` stays
-     `idle`. With client composition there is no `presentation-video` or `presentation-audio`
-     track and no `slideVideos[i].source`.
-   - `/api/drive-video` and `/ping`.
+   Media contract (`cast-presenter-server` at `96178887`):
+   - PresentationML rendering resolves slide order, images, text and embedded clips locally.
+     Complex PowerPoint layouts can differ. A corrupt ZIP still fails rendering.
+   - Embedded clips use `presentation-video` and `presentation-audio`. Clients play supported
+     YouTube, Drive and Vimeo HLS URLs using the source and clock in the state. A slide change
+     clears playback. Timing fields are independent of slide picture configuration.
+   - `GET /api/drive-video` checks the file ID against current playback or explicit operator
+     configuration before fetching from Google. `GET /ping` returns the path.
    Not run: a scene client presenting through the Admin Toolkit; the Unity Explorer composing a
    presentation of this node. The Cast streamer page of this tree sends the claim when the bot
    shows a slide whose presenter is not in the room
