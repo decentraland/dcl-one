@@ -325,6 +325,17 @@ pub struct ExpiredUploadsCleanup {
     pub failed: u64,
 }
 
+impl ExpiredUploadsCleanup {
+    /// A busy store defers work until the next interval without a cleanup failure.
+    pub(super) fn check_outcome(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.outcome != "error",
+            "worlds partial upload cleanup failed"
+        );
+        Ok(())
+    }
+}
+
 /// Whether the request's query string carries `partial=true`.
 pub fn query_declares_partial(uri: &Uri) -> bool {
     uri.query().is_some_and(|q| {

@@ -696,8 +696,9 @@ HTML reports unavailable, never zero or an empty fleet. No new
 connection pool or scheduler is introduced.
 
 The leased `worlds-partial-upload-cleanup` operation in `file-maintenance`
-reclaims expired uploads. Worlds owns `worlds.partial_upload_cleanup`, a typed singleton recording attempt
-generation, start/finish, runner interval, outcome and independent last success.
+reclaims expired uploads. Worlds owns `worlds.partial_upload_cleanup`, a typed
+singleton recording attempt generation, start/finish, runner interval, outcome
+and independent last success.
 There are O(1) writes per cleanup attempt, and a keyed read only on throttled
 upload paths through the transaction's existing connection. Database time drives
 the retry estimate; a finished attempt plus its interval informs the next retry

@@ -561,11 +561,7 @@ impl CoreState {
                         "{} expired uploads removed, {} failed ({})",
                         report.removed, report.failed, report.outcome
                     ));
-                    anyhow::ensure!(
-                        report.outcome != "error",
-                        "worlds partial upload cleanup failed"
-                    );
-                    Ok(())
+                    report.check_outcome()
                 }
             },
         );

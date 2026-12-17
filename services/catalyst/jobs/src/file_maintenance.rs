@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn holding_sweep_waits_a_full_interval_after_lease_acquisition() {
+    async fn delayed_file_sweep_waits_for_first_interval_with_a_real_lease() {
         let Some(pool) = catalyst_db::scratch::pool(4).await else {
             return;
         };
@@ -330,7 +330,7 @@ mod tests {
         let interval = Duration::from_millis(250);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         jobs.register_file_sweep(
-            "ab-cdn-holding-sweep",
+            "delayed-file-sweep",
             PeriodicCfg::every(interval).after_first_interval(),
             move |ctx| {
                 let tx = tx.clone();
