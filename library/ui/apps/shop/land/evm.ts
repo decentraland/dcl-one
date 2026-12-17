@@ -7,7 +7,7 @@
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
 import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
-import { bounded, READ_TIMEOUT_MS } from "@shop/market/lib/bounded";
+import { bounded, READ_TIMEOUT_MS } from "../../../../web-core/bounded";
 import { learnNonce, nonceUsed, noteSent, type Ask } from "@shop/market/lib/sent";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";

@@ -11,11 +11,11 @@ import { encodeFunctionData, type Abi } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
-import { bounded, READ_TIMEOUT_MS } from "@shop/market/lib/bounded";
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
 import { rpc } from "./rpc";
 
-export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@shop/market/lib/bounded";
+export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@web-core/bounded";
 
 export class TxRevertedError extends Error {
   override name = "TxRevertedError";
