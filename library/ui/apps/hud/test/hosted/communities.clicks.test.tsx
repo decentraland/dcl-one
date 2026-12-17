@@ -394,19 +394,19 @@ describe('community modal clicks', () => {
   })
 
   // A member leaves from the Joined button, asked first, and the card stays.
-  it('member: open chat, and Joined leaves once the question is answered YES', async () => {
+  it('member: open chat, and Joined leaves once the question is answered LEAVE', async () => {
     const s = renderModal(community({ role: 'member' }))
     await userEvent.click(screen.getByRole('button', { name: 'Open chat' }))
     expect(s.onOpenChat).toHaveBeenCalledTimes(1)
     await userEvent.click(screen.getByRole('button', { name: 'Joined, Leave' }))
-    expect(await screen.findByText("Are you sure you want to leave 'Builders'?")).toBeInTheDocument()
-    const leaving = screen.getByRole('dialog', { name: "Are you sure you want to leave 'Builders'?" })
-    expect(leaving.querySelector('[data-rim] img')?.getAttribute('src')).toMatch(/thumbnail-default/)
+    expect(await screen.findByText("Are you sure you want to leave Builders?")).toBeInTheDocument()
+    const leaving = screen.getByRole('dialog', { name: "Are you sure you want to leave Builders?" })
+    expect(leaving.querySelector('img[data-rim]')?.getAttribute('src')).toMatch(/thumbnail-default/)
     expect([...leaving.querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '').at(-1)).toMatch(/leave-badge/)
-    await userEvent.click(screen.getByRole('button', { name: 'NO' }))
+    await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(s.onLeave).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: 'Joined, Leave' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'LEAVE' }))
     expect(s.onLeave).toHaveBeenCalledWith('c1')
     expect(s.onClose).not.toHaveBeenCalled()
   })
@@ -448,7 +448,7 @@ describe('community modal clicks', () => {
     const s = renderModal(community({ role: 'moderator' }))
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Leave Community' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'LEAVE' }))
     expect(s.onLeave).toHaveBeenCalledWith('c1')
     expect(s.onClose).not.toHaveBeenCalled()
   })
@@ -505,7 +505,7 @@ describe('community modal clicks', () => {
     const answers = screen.getAllByRole('button', { name: /INVITE$/ }).map((b) => b.textContent?.trim())
     expect(answers).toEqual(['REJECT INVITE', 'ACCEPT INVITE'])
     await userEvent.click(screen.getByRole('button', { name: 'REJECT INVITE' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'DELETE INVITE' }))
     expect(onRejectInvite).toHaveBeenCalledWith('c1', 'i1')
     expect(s.onClose).toHaveBeenCalledTimes(1)
   })
@@ -730,9 +730,9 @@ describe('community card places', () => {
     const s = renderCard('moderator', [mine])
     await openPlaces()
     await userEvent.click(screen.getByRole('button', { name: 'Delete My Plaza' }))
-    expect(screen.getByText("Are you sure you want to delete [My Plaza] from [Builders]'s Places?")).toBeInTheDocument()
+    expect(screen.getByText("Are you sure you want to remove My Plaza from Builders's Places?")).toBeInTheDocument()
     expect(screen.getByText("Photos and events associated with this Place won't appear on the Community's profile anymore.")).toBeInTheDocument()
-    const asking = screen.getByRole('dialog', { name: "Are you sure you want to delete [My Plaza] from [Builders]'s Places?" })
+    const asking = screen.getByRole('dialog', { name: "Are you sure you want to remove My Plaza from Builders's Places?" })
     expect(asking.querySelector('img')?.getAttribute('src')).toMatch(/delete/)
     expect(asking.querySelector('[data-rim]')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
@@ -1385,7 +1385,7 @@ describe('community delete', () => {
     expect(screen.queryByRole('menuitem', { name: 'Leave Community' })).toBeNull()
   })
 
-  it('asks first, and deletes only on CONTINUE', async () => {
+  it('asks first, with the delete illustration, and deletes only on DELETE', async () => {
     const onDelete = vi.fn()
     render(
       <>
@@ -1395,13 +1395,16 @@ describe('community delete', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete Community' }))
-    expect(screen.getByText('Are you sure you want to delete [Builders] Community?')).toBeInTheDocument()
+    expect(screen.getByText('Are you sure you want to delete Builders?')).toBeInTheDocument()
+    const asking = screen.getByRole('dialog', { name: 'Are you sure you want to delete Builders?' })
+    expect(asking.querySelector('img')?.getAttribute('src')).toMatch(/delete/)
+    expect(asking.querySelector('[data-rim]')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(onDelete).not.toHaveBeenCalled()
 
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete Community' }))
-    await userEvent.click(screen.getByRole('button', { name: 'CONTINUE' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE' }))
     expect(onDelete).toHaveBeenCalledWith('c7')
   })
 
@@ -1709,8 +1712,8 @@ describe('community card members', () => {
   })
 
   it.each([
-    ['Remove Member', 'Are you sure you want to remove [Plain] from the [Builders] Community?', 'KICK', 'kick'],
-    ['Ban', 'Are you sure you want to ban [Plain] from the [Builders] Community?', 'BAN', 'ban']
+    ['Remove Member', 'Are you sure you want to remove Plain from Builders?', 'REMOVE', 'kick'],
+    ['Ban', 'Are you sure you want to ban Plain from Builders?', 'BAN', 'ban']
   ] as const)('%s asks first', async (label, question, confirm, action) => {
     const s = renderCard('owner')
     await openMembers()

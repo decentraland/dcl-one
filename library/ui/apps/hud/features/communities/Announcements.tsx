@@ -60,7 +60,7 @@ function AnnouncementCard({
   // the like's mark grows and fades once
   const [burst, setBurst] = useState(0)
   const askDelete = (): void => {
-    void showConfirmation({ text: 'Are you sure you want to delete this Announcement?', image: deleteImage, confirmLabel: 'DELETE', cancelLabel: 'CANCEL' }).then((yes) => {
+    void showConfirmation({ text: 'Are you sure you want to delete this announcement?', image: deleteImage, confirmLabel: 'DELETE', cancelLabel: 'CANCEL' }).then((yes) => {
       if (yes) onDelete()
     })
   }

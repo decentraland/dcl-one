@@ -322,9 +322,9 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
     const nothing = (): void => undefined
     return (
       <div style={{ ...row, alignItems: 'flex-start', gap: 24 }}>
-        <ConfirmationDialog text="Are you sure you want to leave 'All Hail The Cube'?" cancelLabel="NO" confirmLabel="YES" image={confirmCommunityImage} imageRim quitBadge onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog text="Are you sure you want to leave All Hail The Cube?" cancelLabel="CANCEL" confirmLabel="LEAVE" image={confirmCommunityImage} imageRim quitBadge onCancel={nothing} onConfirm={nothing} />
         <ConfirmationDialog
-          text="Are you sure you want to delete [Genesis Plaza] from [All Hail The Cube]'s Places?"
+          text="Are you sure you want to remove Genesis Plaza from All Hail The Cube's Places?"
           subText="Photos and events associated with this Place won't appear on the Community's profile anymore."
           cancelLabel="CANCEL"
           confirmLabel="DELETE"
@@ -333,7 +333,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
           onConfirm={nothing}
         />
         <ConfirmationDialog
-          text="Are you sure you want to ban [Pablo] from the [All Hail The Cube] Community?"
+          text="Are you sure you want to ban Pablo from All Hail The Cube?"
           cancelLabel="CANCEL"
           confirmLabel="BAN"
           image={confirmBanIcon}
@@ -363,9 +363,9 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
           onCancel={nothing}
           onConfirm={nothing}
         />
-        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." subTextBlock cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
         <ConfirmationDialog
-          text="Are you sure you want to ban [SomePlayerName15] from the [Decentraland Community Thirty] Community?"
+          text="Are you sure you want to ban SomePlayerName15 from Decentraland Community Thirty?"
           subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
           cancelLabel="CANCEL"
           confirmLabel="BAN"
