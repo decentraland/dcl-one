@@ -9,7 +9,8 @@ export type ServerClosing = Readonly<{
 
 export type ClosingSignal = { reason: string; deadlineMs: number }
 
-// The headless scene server grants a 60-second closing window.
+// Keep this limit in sync with CLOSE_WINDOW in rendering/bevy-explorer/source/src/bin/headless.rs.
+// Both the authoritative SDK and players reject longer notices.
 const MAX_REMAINING_MS = 60_000
 
 function isValid(notice: ClosingSignal, now: number): notice is ServerClosing {
