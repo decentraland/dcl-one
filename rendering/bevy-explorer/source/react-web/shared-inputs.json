@@ -18578,7 +18578,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "fdc2d6d82ec4f1bc2b4fe2e99a39433a7d239fa4a12f839556d8b03091d2ac90"
+      "sha256": "f8d2e2f039a6503669e5525a4e635acd9a5849569b12b4fc0e3dfd081164ade6"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18742,7 +18742,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/startup/NewAccountName.tsx",
-      "sha256": "a05717768475be1fb16272ea88d61819f257b5b5f27bae498c3b8b4e3bf32c96"
+      "sha256": "b3e06ad8653e1cf4e25ae914827acc7464cb77703fa84b1a8765b9567fbee575"
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupBack.module.css",
@@ -18758,7 +18758,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
-      "sha256": "c6d1a66be3bd7bd1cae956a8982ad97efd4ed0a891741c0126afc7f1b8e7fe6b"
+      "sha256": "35ed974f515760f3eb5774f12f02db9c0458f3b36485e72b8ebe1bf947eeef17"
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupFooter.module.css",
@@ -19506,7 +19506,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/newAccount.test.tsx",
-      "sha256": "8320d1b2d3f62d71069e65a428373b47979eef07112366594e76e0132a061081"
+      "sha256": "dc40af9bb7652a21c6d9a0af008ff5f16f2cfe24a888d30bc7e20bede390df94"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
@@ -19678,7 +19678,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "05f5a3d76697dd5f764455e66292cd116ba5d5a19df04840df8d19295de4884f"
+      "sha256": "96ac02cf7f0a6b9d817a777131d0310e2545e2b21d016c0ec496a4c9a7d23817"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -66771,6 +66771,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
       "kind": "test:runtime"
     },
     {
