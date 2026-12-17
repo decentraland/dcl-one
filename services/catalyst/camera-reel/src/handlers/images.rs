@@ -416,9 +416,10 @@ async fn finalize_upload(
     {
         Ok(()) => {}
         Err(crate::storage::gc::GcError::LockTimeout) => {
-            return Err(ApiError::ServiceUnavailable(
-                "the image store is being collected; retry later".to_owned(),
-            ));
+            return Err(ApiError::RetryLater {
+                message: "the image store is being collected; retry later".to_owned(),
+                after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+            });
         }
         Err(crate::storage::gc::GcError::Database(error)) => {
             return Err(upload_database_error(error, "failed to upload image"));

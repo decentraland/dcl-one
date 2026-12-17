@@ -1068,9 +1068,9 @@ async fn an_upload_that_times_out_on_the_store_lock_frees_the_last_slot() {
                 multipart(&bytes, "image/png", &metadata_json(&owner, ""), Some(false));
             let headers = signed_headers(&owner_wallet, "post", &path, true).await;
             let started = std::time::Instant::now();
-            let (status, _, body) =
+            let (status, response, body) =
                 send(app, "POST", &path, headers, Some((body, &content_type))).await;
-            (status, body, started.elapsed())
+            (status, response, body, started.elapsed())
         }
     };
 
@@ -1086,16 +1086,25 @@ async fn an_upload_that_times_out_on_the_store_lock_frees_the_last_slot() {
     .await
     .expect("the upload never waited on the store lock");
     let queued = tokio::spawn(upload(second));
-    let (status, _, waited) = timing_out.await.unwrap();
+    let (status, response, body, waited) = timing_out.await.unwrap();
     collecting.rollback().await.unwrap();
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response[header::RETRY_AFTER].to_str().unwrap(),
+        crate::storage::REFRESH_RETRY_AFTER_SECS.to_string()
+    );
+    assert_eq!(response[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        json_of(&body),
+        json!({"message": "the image store is being collected; retry later"})
+    );
     assert!(waited >= crate::storage::gc::SHARED_LOCK_WAIT, "{waited:?}");
     assert!(
         !s.state.storage.exist(&first_hash).await.unwrap(),
         "no blob is written before the store lock"
     );
 
-    let (status, body, _) = queued.await.unwrap();
+    let (status, _, body, _) = queued.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let body = json_of(&body);
     assert_eq!(body["currentImages"], 1);
