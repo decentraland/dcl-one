@@ -644,7 +644,7 @@
       "anchors": []
     },
     "terms-forwarded-later": {
-      "text": "POST /v1/collections/:id/tos: the node keeps the acceptance and answers 200 also while the warehouse refuses it, can't be reached or is unset; the leased builder-terms-forward job delivers it later. Upstream answers 500 {ok:false, error:\"The TOS couldn't be recorded\"} and keeps nothing, so the old builder web asks the creator to accept again.",
+      "text": "POST /v1/collections/:id/tos: the node keeps the acceptance and answers 200 also while the warehouse refuses it, can't be reached or is unset; the leased builder-terms-forward handler retries eligible deliveries when configured. Upstream answers 500 {ok:false, error:\"The TOS couldn't be recorded\"} and keeps nothing, so the old builder web asks the creator to accept again.",
       "captures": [],
       "anchors": []
     },

@@ -48,6 +48,8 @@ export type ItemData = {
   tags?: string[]
   blockVrmExport?: boolean
   outlineCompatible?: boolean
+  /** Draws the model's glTF vertex colours; absent or null is off. */
+  useVertexColor?: boolean | null
   /** Smart wearables only: the scene permissions declared in its scene.json. */
   requiredPermissions?: string[]
   /** Spring bone physics per representation GLB, keyed by content hash. */

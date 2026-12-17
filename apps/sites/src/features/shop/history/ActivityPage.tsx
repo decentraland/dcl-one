@@ -11,7 +11,6 @@ import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { shortAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
 import { manaWei } from "@shop/model/money";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -21,6 +20,7 @@ import { fetchUserActivity, fetchUserSales } from "@shop/market/activityReads";
 import { fetchAssetDisplay, fetchTradeDisplay } from "@shop/checkout/lib/api";
 import { formatAmount } from "@shop/checkout/lib/currency";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
+import { AccountName } from "../components/AccountName";
 import { creditOrderPill, fetchUserCreditOrders, fetchUserPurchases, resumeCreditOrder, type CreditOrder } from "@shop/credits/credits";
 import { buildActivityFeed, filterActivity, type ActivityEntry, type ActivityFilter, type SaleRecord } from "@shop/market/activity";
 import { foldOrderLines, purchaseOrderPill, type OrderLineItem, type PurchaseOrder } from "@shop/credits/purchases";
@@ -60,7 +60,7 @@ function assetHref(contractAddress: string | null, ids: { tokenId?: string | nul
   return null;
 }
 
-function Line({ name, thumbnail, thumb, href, meta, children, loading, testId }: { name: string; thumbnail?: string; thumb?: ReactNode; href?: string | null; meta?: string; children?: ReactNode; loading?: boolean; testId?: string }) {
+function Line({ name, thumbnail, thumb, href, meta, children, loading, testId }: { name: string; thumbnail?: string; thumb?: ReactNode; href?: string | null; meta?: ReactNode; children?: ReactNode; loading?: boolean; testId?: string }) {
   const body = (
     <>
       {loading ? (
@@ -169,7 +169,7 @@ function OrderCard({ order }: { order: PurchaseOrder }) {
   );
 }
 
-function SaleLine({ sale, meta }: { sale: { contractAddress: string; tokenId: string | null; itemId: string | null }; meta: string }) {
+function SaleLine({ sale, meta }: { sale: { contractAddress: string; tokenId: string | null; itemId: string | null }; meta: ReactNode }) {
   const { client } = useShopServices();
   const { data, isLoading } = useQuery({
     queryKey: ["shop-asset-display", sale.contractAddress, sale.tokenId, sale.itemId],
@@ -246,7 +246,7 @@ function Entry({ entry }: { entry: ActivityEntry }) {
       return (
         <Card date={entry.createdAt} label="Purchase · paid with MANA" pill="SETTLED" total={<Mana wei={entry.sale.manaWei} chainId={entry.sale.chainId} />} testId="activity-mana-purchase">
           <div className="shop-activity__lines">
-            <SaleLine sale={entry.sale} meta={`Bought from ${shortAddress(entry.sale.seller)}`} />
+            <SaleLine sale={entry.sale} meta={<>Bought from <AccountName address={entry.sale.seller} /></>} />
           </div>
         </Card>
       );
@@ -254,7 +254,7 @@ function Entry({ entry }: { entry: ActivityEntry }) {
       return (
         <Card date={entry.createdAt} label="Sale" pill="SOLD" total={<span data-kind="income">+<Mana wei={entry.sale.manaWei} chainId={entry.sale.chainId} /></span>} testId="activity-sale">
           <div className="shop-activity__lines">
-            <SaleLine sale={entry.sale} meta={`Sold to ${shortAddress(entry.sale.counterparty)}`} />
+            <SaleLine sale={entry.sale} meta={<>Sold to <AccountName address={entry.sale.counterparty} /></>} />
           </div>
         </Card>
       );
