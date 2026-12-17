@@ -151,6 +151,15 @@ async fn upload_requires_metadata_address_to_be_the_signer_in_any_case() {
 
 #[tokio::test]
 async fn publishing_an_upload_signals_photo_goals_without_sending_photo_data() {
+    check_upload_hint(false).await;
+}
+
+#[tokio::test]
+async fn a_trial_upload_with_inline_receipt_skips_the_photo_goal_hint() {
+    check_upload_hint(true).await;
+}
+
+async fn check_upload_hint(inline_receipt: bool) {
     let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
         return;
     };
@@ -158,7 +167,13 @@ async fn publishing_an_upload_signals_photo_goals_without_sending_photo_data() {
         .await
         .unwrap();
     listener.listen("catalyst_jobs").await.unwrap();
-    let (state, dir) = state(pool).await;
+    let (mut state, dir) = state(pool).await;
+    if inline_receipt {
+        Arc::get_mut(&mut state)
+            .unwrap()
+            .db
+            .attach_photo_receipt(|_, _, _, _, _| Box::pin(async { Ok(()) }));
+    }
     let address = "0x0000000000000000000000000000000000000001";
     let response = finalize_upload(
         &state,
@@ -172,13 +187,22 @@ async fn publishing_an_upload_signals_photo_goals_without_sending_photo_data() {
     .await
     .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    let hint = async {
         while listener.recv().await.unwrap().payload()
             != crate::shared::notifications::wake::PHOTO_TAKEN
         {}
-    })
-    .await
-    .unwrap();
+    };
+    if inline_receipt {
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(250), hint)
+                .await
+                .is_err()
+        );
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(3), hint)
+            .await
+            .unwrap();
+    }
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }
 

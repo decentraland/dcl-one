@@ -95,6 +95,7 @@ pub async fn store(
     .bind(occurred_at)
     .fetch_optional(&mut *tx)
     .await?;
+    let inserted = fact.is_some();
     if let Some(mut fact) = fact.filter(|fact| fact.joined) {
         let has_stay_goal: bool = sqlx::query_scalar(
             "SELECT EXISTS(
@@ -110,8 +111,14 @@ pub async fn store(
             stays::pin(&mut tx, &mut fact, mirror).await?;
         }
     }
-    tx.commit().await
+    tx.commit().await?;
+    if inserted {
+        crate::jobs::hint(&state.credits.pool, ROOM_EVENT);
+    }
+    Ok(())
 }
+
+const ROOM_EVENT: &str = "credits-room-event";
 
 // from: credits-server@d9c6a261fb7acf3beb926e10f03d1aed33e9771b:src/logic/goals-handlers/visit-location-handler/utils.ts
 pub(super) fn weekly_world(week: i32) -> Option<&'static str> {
@@ -284,9 +291,11 @@ where
     let goal_state = Arc::clone(state);
     let observe = Arc::new(observe);
     let mirror = Arc::new(mirror);
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "credits-room-goals",
-        PeriodicCfg::every(Duration::from_secs(5)),
+        PeriodicCfg::every(Duration::from_secs(5))
+            .with_wake(ROOM_EVENT)
+            .with_batched_wakes(),
         move |ctx| {
             let state = goal_state.clone();
             let observe = observe.clone();

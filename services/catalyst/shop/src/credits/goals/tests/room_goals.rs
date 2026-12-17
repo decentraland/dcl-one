@@ -777,3 +777,60 @@ async fn opting_out_after_a_join_prevents_a_due_timer_from_granting() {
     );
     assert!(notice_ids(&db.pool).await.is_empty());
 }
+
+#[tokio::test]
+async fn committed_room_events_wake_once_and_dispatch_recovers_without_the_hint() {
+    let Some(db) = OwnDatabase::create("room_goal_wake").await else {
+        return;
+    };
+    let first = seed_room_goals(&db.pool).await;
+    let state = fixture_state(db.pool.clone(), true);
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let room_hint = async |listener: &mut sqlx::postgres::PgListener| {
+        while listener.recv().await.unwrap().payload() != "credits-room-event" {}
+    };
+    enqueue(&state, world("join", "sid", WEEKLY_WORLD, first)).await;
+    tokio::time::timeout(Duration::from_secs(3), room_hint(&mut listener))
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM credits.goal_room_events").await,
+        1
+    );
+    enqueue(&state, world("join", "sid", WEEKLY_WORLD, first)).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), room_hint(&mut listener))
+            .await
+            .is_err()
+    );
+    drop(listener);
+
+    // The dispatcher starts after publication, with no listener or pending hint.
+    let jobs = Jobs::new();
+    rooms::spawn(&state, &jobs, None, |_, _, _| None);
+    assert_eq!(jobs.delivery_names(), ["credits-room-goals"]);
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|job| job.name == "credits-room-goals")
+    );
+    jobs.start_notification_dispatcher();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while count(
+            &db.pool,
+            "SELECT count(*) FROM credits.goal_room_events WHERE processed_at IS NOT NULL",
+        )
+        .await
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+}

@@ -324,9 +324,9 @@ impl Database {
 
     /// Trial publication has already recorded a terminal receipt. Other uploads
     /// can prompt a pass after commit. Lost hints are covered by the scan.
-    pub(crate) async fn wake_photo_goals(&self) {
+    pub(crate) fn wake_photo_goals(&self) {
         if self.photo_receipt.is_none() {
-            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::PHOTO_TAKEN).await;
+            crate::jobs::hint(&self.pool, crate::shared::notifications::wake::PHOTO_TAKEN);
         }
     }
 
