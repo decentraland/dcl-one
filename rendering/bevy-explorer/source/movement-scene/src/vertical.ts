@@ -128,6 +128,8 @@ var currentJumpHeight = 0;
 export var jumpStartHeight: number | undefined = undefined;
 // From an air jump's press until the landing or a glide.
 export var isDoubleJump = false;
+// A legacy impulse gave the jumps back this tick (handOver).
+export var jumpsGivenBack = false;
 // The glider prop (glide-prop.ts).
 export { GlideProp };
 export var glideProp = GlideProp.CLOSED;
@@ -510,6 +512,9 @@ export function vadvance(
     vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n, slope);
     if (s.launched) onGround = false;
   }
+  // a push that launches the avatar ends the coyote time, so no ground jump adds its speed to the push's; the steps of
+  // the tick the push arrives may still stand on the ground
+  if (pushLaunched) s.lastGroundedEnd = NEVER;
 }
 
 // On the ground, or on a steep face, the model stands where the avatar stands, at `y`, unless it rises.
@@ -546,7 +551,8 @@ function applyJumpAndGravity(noGravity: boolean) {
   // jumps given back include the air jump, as a landing gives them (vstep): a bounce off a pad that fires above the
   // ground can launch the avatar before the model counts the landing, and the air jump left in place reads as a double
   // jump to the animation, which then starts neither the bounce's jump nor the next air jump
-  if (handOver(vstate, groundDistance)) vstate.airLaunchT = NEVER;
+  jumpsGivenBack = handOver(vstate, groundDistance);
+  if (jumpsGivenBack) vstate.airLaunchT = NEVER;
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);

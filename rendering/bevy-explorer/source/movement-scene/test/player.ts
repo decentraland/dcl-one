@@ -17,7 +17,7 @@ export const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
 
 // The model standing on the ground, unless `o` says otherwise, as the scene hands it to the animation parameters.
 export const model = (o: Partial<ModelState> = {}): ModelState => ({
-  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
+  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false, jumpsGivenBack: false,
   jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: noSlope(), ...o,
 })
 
@@ -102,6 +102,7 @@ export class Player {
       grounded: held.grounded,
       jumpCount: this.s.jumpCount,
       isDoubleJump: this.s.airLaunchT !== NEVER && this.s.glideOpenT < this.s.airPressT,
+      jumpsGivenBack: false,
       jumpStartHeight: this.jumpStartHeight,
       glideProp: this.s.prop,
       stunned: held.stunned,

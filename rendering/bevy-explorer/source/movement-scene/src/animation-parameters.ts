@@ -51,6 +51,9 @@ export type ModelState = {
   grounded: boolean;
   jumpCount: number; // jumps since the ground, as the model counts them
   isDoubleJump: boolean; // from an air jump's press until the landing or a glide
+  // a bounce gave the jumps back this tick, which may come before the model counts the landing: the jumps counted so far
+  // end there, so the bounce's own jump starts a jump state
+  jumpsGivenBack: boolean;
   jumpStartHeight: number | undefined; // defined while a jump rises
   glideProp: GlideProp;
   stunned: boolean; // stunned, or the landing the model is about to count stuns
@@ -111,7 +114,7 @@ export class AnimationParameters {
     const gait = m.engineMoveSpeed === undefined ? m.gait : engineMoveGait(m.engineMoveSpeed);
     const horizontalSpeed = m.engineMoveSpeed ?? m.horizontalSpeed;
     this.updateMoveBlend(gait, horizontalSpeed, dt);
-    const { jumps, trigger } = countJumps(this.jumps, m.jumpCount, m.isDoubleJump, m.jumpStartHeight, newJump);
+    const { jumps, trigger } = countJumps(m.jumpsGivenBack ? 0 : this.jumps, m.jumpCount, m.isDoubleJump, m.jumpStartHeight, newJump);
     this.jumps = jumps;
     // drawn only for the air jump, the one state that reads it
     if (trigger && jumps > 1) this.jumpVariation = this.random() < 0.5 ? 0 : 1;
