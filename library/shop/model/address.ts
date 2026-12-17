@@ -25,16 +25,29 @@ export function shortAddress(address: string): string {
 
 type NamedProfile = { name?: string | null; claimed?: boolean | null } | null | undefined;
 
+// What draws nothing of its own. The joiners and selectors among it shape the characters beside them (an emoji of several),
+// so a name keeps those, and is read without them.
+const UNSEEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\u2800]/gu;
+const SHAPES = /[\u200c\u200d\ufe00-\ufe0f\u{e0020}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
+/** "#b0b1" at the end of a name, with whatever is unseen in it or after it. */
+const ENDING_TAG = new RegExp(String.raw`[#\uff03\ufe5f]U*(?:[0-9a-f]U*){3}[0-9a-f](?:\s|U)*$`.replaceAll("U", UNSEEN.source), "iu");
+/** An address, whole or short: "0x5a5a…b0b1". Not "0xAlice". */
+const ADDRESS_SHAPED = /^0x[0-9a-f]*(?:[\s.\u2025\u2026\u22ef\u00b7*_-]+[0-9a-f]*)*$/i;
+
+const reads = (name: string) => name.replace(UNSEEN, "").trim();
+const isSeen = (name: string) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(reads(name));
+
 /**
- * What an account is called: the name of its profile, or its short address without one. Only a claimed NAME is unique, so any
- * other comes with the end of its address as its `tag` ("#b0b1"), which a narrow place must not cut. Characters that draw
- * nothing are left out of a name, and one made only of them, or written as an address, counts as none.
+ * What an account is called: the name of its profile, or its short address without one. Only a claimed NAME is one account's,
+ * so any other comes with the end of its address as its `tag` ("#b0b1"), which a narrow place must not cut. The tag is
+ * always the address's: those a name brings at its end are dropped. A name with nothing to see, or written as an address,
+ * counts as none.
  */
 export function accountName(address: string, profile: NamedProfile): { name: string; tag: string } {
-  const name = (profile?.name ?? "").replace(/[\p{Cf}\p{Cc}]/gu, "").trim();
-  if (profile?.claimed && name) return { name, tag: "" };
-  const own = name.replace(/#[0-9a-f]{4}$/i, "").trim();
-  return !own || /^0x/i.test(own) ? { name: shortAddress(address), tag: "" } : { name: own, tag: `#${address.slice(-4)}` };
+  let name = (profile?.name ?? "").replace(UNSEEN, (unseen) => (SHAPES.test(unseen) ? unseen : "")).trim();
+  if (profile?.claimed && isSeen(name)) return { name, tag: "" };
+  for (let bare = name; (bare = name.replace(ENDING_TAG, "").trim()) !== name; ) name = bare;
+  return !isSeen(name) || ADDRESS_SHAPED.test(reads(name)) ? { name: shortAddress(address), tag: "" } : { name, tag: `#${address.slice(-4)}` };
 }
 
 /** `accountName` in one text: "Ada", "Ada#b0b1" or "0x5a5a…b0b1". */

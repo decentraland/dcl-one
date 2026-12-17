@@ -463,12 +463,12 @@ describe('ShopUserCell', () => {
     expect(screen.getByRole('link', { name: 'You' })).toBeInTheDocument()
   })
 
-  it('should end a name nobody claimed with the end of its address, so two accounts called the same read apart', () => {
+  it('should end a name nobody claimed with the end of its address, and no other account\'s', () => {
     const cell = { href: '/account', Link: routing.Link }
     render(
       <>
         <ShopUserCell {...cell} address={SELLER} profile={{ name: 'Ada', claimed: true }} />
-        <ShopUserCell {...cell} address={BUYER} profile={{ name: 'Ada', claimed: false }} />
+        <ShopUserCell {...cell} address={BUYER} profile={{ name: 'Ada#1234#aaaa', claimed: false }} />
       </>
     )
     expect(screen.getByRole('link', { name: 'Ada' })).toHaveAttribute('title', SELLER)

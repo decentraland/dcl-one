@@ -72,7 +72,7 @@ describe("the activity page", () => {
     const bought = { ...SOLD, id: "s2", txHash: "0xs2" };
     renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => ({ orders: [] }), sales: ({ query }) => ({ data: [query.get("seller") ? SOLD : bought], total: 1 }) } });
     await waitFor(() => expect(screen.getByTestId("activity-sale")).toHaveTextContent(/Sold to Ada(?!#)/));
-    expect(screen.getByTestId("activity-mana-purchase")).toHaveTextContent(`Bought from Ada#${BOOK.reseller.slice(-4)}`);
+    await waitFor(() => expect(screen.getByTestId("activity-mana-purchase")).toHaveTextContent(`Bought from Ada#${BOOK.reseller.slice(-4)}`));
   });
 
   it("a purchases read that fails leaves the others in place, says some are missing and reads only that one again", async () => {
