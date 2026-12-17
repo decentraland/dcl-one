@@ -627,7 +627,7 @@ describe("the Bevy avatar preview", () => {
     const second = URN.replace(/:0$/, ":1");
     const loaded = () => {
       fromBevy({ type: "ready" });
-      fromBevy({ type: "load", payload: { renderer: "bevy" } });
+      fromBevy({ type: "load", payload: { renderer: "bevy", canPark: true } });
     };
 
     beforeEach(() => {
@@ -787,6 +787,83 @@ describe("the Bevy avatar preview", () => {
         loaded();
         expect(frame()).toBe(next);
         expect(thumb()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("a renderer without suspension support gets only the short handoff", () => {
+      vi.useFakeTimers();
+      try {
+        const view = render(<ItemPreviewSession account={null}>{product(URN)}</ItemPreviewSession>);
+        const first = frame()!;
+        fromBevy({ type: "ready" });
+        fromBevy({ type: "started" });
+        fromBevy({ type: "load", payload: { renderer: "bevy" } });
+        view.rerender(<ItemPreviewSession account={null}>{null}</ItemPreviewSession>);
+        act(() => vi.advanceTimersByTime(501));
+        expect(first.isConnected).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("a catalog visit keeps one completed frame until a different account signs in", () => {
+      vi.useFakeTimers();
+      try {
+        const view = render(<ItemPreviewSession account={null}>{product(URN)}</ItemPreviewSession>);
+        const first = frame()!;
+        loaded();
+        const park = vi.spyOn(first.contentWindow!, "postMessage");
+        view.rerender(<ItemPreviewSession account={null}>{null}</ItemPreviewSession>);
+        expect(park).toHaveBeenCalledWith({ type: "park" }, window.location.origin);
+        act(() => vi.advanceTimersByTime(6000));
+        expect(first.isConnected).toBe(true);
+        view.rerender(<ItemPreviewSession account={null}>{product(second)}</ItemPreviewSession>);
+        expect(frame()).toBe(first);
+        loaded();
+        view.rerender(<ItemPreviewSession account={null}>{null}</ItemPreviewSession>);
+        view.rerender(<ItemPreviewSession account={ACCOUNT}>{null}</ItemPreviewSession>);
+        expect(first.isConnected).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("only the parked renderer can report its own device loss", () => {
+      const view = render(<ItemPreviewSession account={null}>{product(URN)}</ItemPreviewSession>);
+      const first = frame()!;
+      loaded();
+      view.rerender(<ItemPreviewSession account={null}>{null}</ItemPreviewSession>);
+      const lost = { type: "error", payload: { fatal: true } };
+      fromPreview(lost, window, window.location.origin);
+      fromPreview(lost, first.contentWindow, PREVIEW);
+      expect(first.isConnected).toBe(true);
+      fromPreview(lost, first.contentWindow, window.location.origin);
+      expect(first.isConnected).toBe(false);
+      view.rerender(<ItemPreviewSession account={null}>{product(second)}</ItemPreviewSession>);
+      expect(frame()).not.toBe(first);
+    });
+
+    test("the catalog releases a finished frame after 15 seconds or on tab hide", () => {
+      vi.useFakeTimers();
+      try {
+        for (const hide of [false, true]) {
+          const view = render(<ItemPreviewSession account={null}>{product(URN)}</ItemPreviewSession>);
+          const first = frame()!;
+          loaded();
+          view.rerender(<ItemPreviewSession account={null}>{null}</ItemPreviewSession>);
+          expect(first.isConnected).toBe(true);
+          if (hide) {
+            const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+            document.dispatchEvent(new Event("visibilitychange"));
+            hidden.mockRestore();
+          } else {
+            act(() => vi.advanceTimersByTime(15001));
+          }
+          expect(first.isConnected).toBe(false);
+          view.unmount();
+        }
       } finally {
         vi.useRealTimers();
       }

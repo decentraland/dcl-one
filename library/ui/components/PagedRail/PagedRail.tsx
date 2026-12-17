@@ -68,16 +68,23 @@ type HudPagination = {
   previousIcon?: ReactNode
   /** The next arrow's 15px mark. A right arrow by default. */
   nextIcon?: ReactNode
+  loop?: never
 }
 
 /**
  * Figma's `pagination-carrousel`: `dots` draws PaginationDots under the cards and a NavArrow over each edge of
  * the cards from 768px up, each disabled at its end; `controls` draws the NavArrows beside the dots in one pill
  * under the cards, each disabled at its end. `reveal` draws the dots alone (type dots) and turns them into the
- * controls (type controls) while the row is hovered or holds focus, and on a screen with no hover.
+ * controls (type controls) while the row is hovered or holds focus, and on a screen with no hover. With `loop`
+ * no arrow is ever disabled.
  */
 type FigmaPagination = {
   pagination: 'dots' | 'controls' | 'reveal'
+  /**
+   * Wraps around: both arrows stay on, the next one takes the last page to the first and the previous one the
+   * first page to the last.
+   */
+  loop?: boolean
   variant?: never
   dots?: never
   previousIcon?: never
@@ -251,6 +258,7 @@ export function PagedRail({
   pageLabel = pageName,
   children,
   keepPage = false,
+  loop = false,
   className
 }: PagedRailProps) {
   // Zero cards a page would make the pages endless: a page holds one card at least.
@@ -380,9 +388,10 @@ export function PagedRail({
     el.scrollTo({ left: pageOffset(el, target, total, cardsPerPage, gap, bleed), behavior: 'auto' })
   }, [bleed, cardsPerPage, count, countPages, gap, keepPage, setPage])
 
+  // A rail that loops takes a step past either end round to the other one.
   const pressArrow = (event: MouseEvent<HTMLButtonElement>, target: number): void => {
     pointerPress.current = pressedWith(event) === 'pointer'
-    goTo(target)
+    goTo(loop ? (target + pages) % pages : target)
   }
   const keyboardFocus = (event: ReactFocusEvent<HTMLDivElement>): void => {
     if (event.target instanceof HTMLElement && event.target.matches(':focus-visible')) pointerPress.current = false
@@ -410,7 +419,7 @@ export function PagedRail({
 
   if (pagination != null) {
     // `dots`: a NavArrow over each edge of the cards, disabled at its end so both stay in view; a disabled arrow
-    // leaves the Tab order.
+    // leaves the Tab order. A rail that loops has no end.
     const arrow = (direction: 'left' | 'right') => {
       const previous = direction === 'left'
       return (
@@ -419,7 +428,7 @@ export function PagedRail({
           direction={direction}
           className={previous ? styles.side : `${styles.side} ${styles.sideNext}`}
           aria-label={previous ? previousLabel : nextLabel}
-          disabled={previous ? page === 0 : page === pages - 1}
+          disabled={!loop && (previous ? page === 0 : page === pages - 1)}
           onClick={(event) => pressArrow(event, page + (previous ? -1 : 1))}
         />
       )
@@ -463,8 +472,8 @@ export function PagedRail({
                 nextLabel={nextLabel}
                 onPrevious={(event) => pressArrow(event, page - 1)}
                 onNext={(event) => pressArrow(event, page + 1)}
-                previousDisabled={page === 0}
-                nextDisabled={page === pages - 1}
+                previousDisabled={!loop && page === 0}
+                nextDisabled={!loop && page === pages - 1}
                 previousRef={previousArrow}
                 nextRef={nextArrow}
               />

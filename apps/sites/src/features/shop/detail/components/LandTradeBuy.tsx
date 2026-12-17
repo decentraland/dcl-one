@@ -3,6 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -19,7 +20,6 @@ import {
   DialogBody,
   DialogButton,
   DialogCtas,
-  DialogHead,
   DialogLinkButton,
   DialogNote,
   DialogShell,
@@ -27,7 +27,7 @@ import {
   ErrorBody,
   PendingBody,
   ProcessingBody,
-  useDialog,
+  useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
@@ -36,6 +36,7 @@ import { fetchTrade, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { useEstateAsShown } from "../lib/useEstateAsShown";
 
 type LandTradeBuyProps = {
   name: string;
@@ -50,6 +51,8 @@ type LandTradeBuyProps = {
    loadTrade?: (tradeId: string) => Promise<Trade>;
   /** The LAND on sale, as its page's queries key it: a purchase reads that token again, not every token. */
   land?: { contractAddress: string; tokenId: string };
+  /** An Estate's parcels as the page shows them: it is sold only with these. */
+  parcels?: readonly { x: number; y: number }[];
   /**
    * The page has moved from the order the buyer opened this on (another trade, price, network or token): Buy stays off
    * and the press's token (`@shop/model/review`) is revoked for good. Buying it takes closing and confirming again.
@@ -60,6 +63,7 @@ type LandTradeBuyProps = {
 type Phase = { kind: "review" } | { kind: "working"; step: OrderPhase } | { kind: "success"; txHash: string } | PurchaseFailure;
 
 const STEP_TEXT: Record<OrderPhase, string> = {
+  clearing: "First, clear your earlier MANA authorization in your wallet…",
   approving: "Allow the marketplace to use your MANA in your wallet…",
   confirming: "Confirm the purchase in your wallet…",
   pending: "Waiting for the transaction to confirm…",
@@ -70,7 +74,7 @@ export function tradeManaPrice(trade: Trade): ManaWei | null {
   return leg && "amount" in leg ? (BigInt(leg.amount) as ManaWei) : null;
 }
 
-export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, changed = false }: LandTradeBuyProps) {
+export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed = false }: LandTradeBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -91,6 +95,9 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     };
   }, [tradeId, loadTrade]);
 
+  // The trade carries the fingerprint its seller signed, and the contract holds it to that: here only the page is compared.
+  const estate = useEstateAsShown({ ...land, parcels });
+
   // Only the trade this dialog shows: one loaded for an earlier order (the page replaced it meanwhile) is never bought.
   const current = trade.value && trade.value.id === tradeId ? trade.value : null;
   const price = current ? tradeManaPrice(current) : null;
@@ -109,8 +116,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           ? "Connect a web3 wallet with MANA to buy this."
           : wallet.accountMismatch
             ? "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."
-            : null;
-  const ready = !changed && !blocked && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+            : estate.blocked;
+  const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   const shown = price ?? quoted;
   // The MANA that pays, on the trade's network: the head's balance.
@@ -119,7 +126,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const close = () => {
     if (!busy) onClose();
   };
-  const dialog = useDialog(busy, close);
+  useLeaveHold(busy);
 
   async function buy() {
     if (!ready || !provider || busy || !current) return;
@@ -168,18 +175,35 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
+  // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
+  if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
-    <DialogShell dialog={dialog} label={`Buy ${name}`} testId="land-trade-buy" busy={busy} onClose={close} tall={busy} phase={phase.kind} status={status}>
-      <DialogHead title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"} balance={balance} busy={busy} onClose={close} testId="land-trade-buy" />
+    <DialogShell
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
+      titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
+      subject={name}
+      balance={balance}
+      testId="land-trade-buy"
+      busy={busy}
+      onClose={close}
+      tall={busy}
+      phase={phase.kind}
+      status={status}
+    >
 
       {phase.kind === "review" ? (
         <DialogBody>
           {moved ? (
             <DialogWarning alert testId="order-price-moved">
-              <label>
-                <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />{" "}
-                The price changed from <b>{formatMana(quoted, { group: true })} MANA</b> to <b>{formatMana(price!, { group: true })} MANA</b>. Buy at the new price.
-              </label>
+              <CheckboxLabel
+                checked={accepted}
+                onCheckedChange={setAccepted}
+                label={
+                  <>
+                    The price changed from <b>{formatMana(quoted, { group: true })} MANA</b> to <b>{formatMana(price!, { group: true })} MANA</b>. Buy at the new price.
+                  </>
+                }
+              />
             </DialogWarning>
           ) : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
@@ -187,23 +211,26 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
             Paid with MANA from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
           </DialogNote>
           {changed ? (
-            <DialogWarning status testId="purchase-changed">
+            <DialogWarning testId="purchase-changed">
               This listing changed. Close and review it again.
             </DialogWarning>
           ) : null}
-          {blocked ? <DialogWarning status>{blocked}</DialogWarning> : null}
+          {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
           {!blocked && wrongNetwork ? (
-            <DialogWarning status testId="order-network">
+            <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas>
+          <DialogCtas stack={!blocked && wrongNetwork}>
+            <DialogButton variant="secondary" onClick={close}>
+              Cancel
+            </DialogButton>
             {!blocked && wrongNetwork ? (
-              <DialogButton variant="gradient" full disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
+              <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="gradient" full onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -215,12 +242,12 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
 
       {confirming ? (
         <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
-          <DialogCtas>
-            <DialogButton variant="outline" full={!txUrl} onClick={close}>
+          <DialogCtas stack={!!txUrl}>
+            <DialogButton variant="secondary" onClick={close}>
               Close
             </DialogButton>
             {txUrl ? (
-              <DialogLinkButton variant="ruby" href={txUrl} target="_blank" rel="noreferrer">
+              <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
                 View transaction
               </DialogLinkButton>
             ) : null}
@@ -234,18 +261,19 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       {phase.kind === "success" ? (
         <CompleteBody
           testId="order-complete"
+          lines={[{ key: "order", display: item, quantity: 1 }]}
           ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([item.category]))}>
-                My items
-              </DialogButton>
-              <DialogButton variant="ruby" onClick={close}>
+              <DialogButton variant="secondary" onClick={close}>
                 Continue shopping
+              </DialogButton>
+              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([item.category]))}>
+                Go to my items
               </DialogButton>
             </DialogCtas>
           }
         >
-          <b>Your purchase was successful!</b> {name} is on its way to your wallet.
+          Your purchase was successful! {name} is on its way to your wallet.
         </CompleteBody>
       ) : null}
     </DialogShell>,

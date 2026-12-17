@@ -18,6 +18,7 @@ import getANameArt from '../../assets/communities/get-a-name.png'
 import type { CommunitySave, CreateCommunityInput, UpdateCommunityInput } from '../session/useEngineSession'
 import { useSession } from '../session/SessionContext'
 import { siteUrl } from '@hud-host'
+import { useShopLinks } from '../shop/whereShopOpens'
 import { withUtm } from '@explorer-core/lib/utm'
 import styles from './CommunityCreateModal.module.css'
 
@@ -31,7 +32,6 @@ const VISIBILITY = [
   { value: 'unlisted', label: 'Unlisted' }
 ] as const
 
-const NAMES_URL = siteUrl('/marketplace/names/claim')
 /** What the NAME gate's "World" links to: the blog's guide to Worlds. */
 const worldsUrl = (): string => `${withUtm(siteUrl('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space'))}&utm_campaign=communities`
 const CONTENT_POLICY_URL = siteUrl('/content')
@@ -149,6 +149,8 @@ export function CommunityCreateModal({
   /** Announce entered details, so a stray backdrop click can't bin them. */
   onDirtyChange?: (dirty: boolean) => void
 }): React.JSX.Element {
+  // GET A NAME: the in-world Shop's Names where this HUD runs it; otherwise the claim page on the web.
+  const shop = useShopLinks()
   // the values the form opens with: the community's when editing, unity-explorer's defaults otherwise
   const initial = useRef({
     name: editing?.name ?? '',
@@ -179,28 +181,10 @@ export function CommunityCreateModal({
   // An open list shows in full. The shared Dropdown draws its list inside the field, so the scroller would cut
   // it at its edges: on opening, the scroller moves just enough to hold the whole list, and the CSS drops the
   // fade while a list is open. The list stays with its field when the form scrolls.
-  // While a list is open it is also a cancel layer, as `@hud/design`'s Dropdown makes its own: the engine's
-  // Cancel (key or gamepad) closes the list and not the form. This form's dropdowns take no `whileOpen`, so the
-  // layer follows the list's `hidden`, and closes it through its own trigger.
+  // This follows the `hidden` of the list's panel: the white panel is what opens and closes.
   useEffect(() => {
     const area = scroller.current
     if (area == null) return
-    const layers = new Map<HTMLElement, () => void>()
-    const release = (list: HTMLElement) => {
-      layers.get(list)?.()
-      layers.delete(list)
-    }
-    const track = (list: HTMLElement) => {
-      if (layers.has(list)) return
-      layers.set(
-        list,
-        registerCancelLayer(() => {
-          release(list)
-          const trigger = area.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(list.id)}"]`)
-          if (trigger?.getAttribute('aria-expanded') === 'true') trigger.click()
-        })
-      )
-    }
     const reveal = (list: HTMLElement) => {
       const box = area.getBoundingClientRect()
       const at = list.getBoundingClientRect()
@@ -211,19 +195,12 @@ export function CommunityCreateModal({
     }
     const watch = new MutationObserver((changes) => {
       for (const { target } of changes) {
-        if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'listbox') continue
-        if (target.hidden) release(target)
-        else {
-          reveal(target)
-          track(target)
-        }
+        if (!(target instanceof HTMLElement) || target.hidden) continue
+        if (target.querySelector(':scope > [role="listbox"]') != null) reveal(target)
       }
     })
     watch.observe(area, { subtree: true, attributes: true, attributeFilter: ['hidden'] })
-    return () => {
-      watch.disconnect()
-      for (const list of [...layers.keys()]) release(list)
-    }
+    return () => watch.disconnect()
   }, [loadingPlaces])
   const isEdit = editing != null
   // as unity-explorer: on edit only the owner may change the name, membership and discoverability
@@ -325,7 +302,7 @@ export function CommunityCreateModal({
         </p>
         <div className={styles.gateBtns}>
           <button type="button" className={styles.gateCancel} onClick={onClose}>CANCEL</button>
-          <button type="button" className={styles.gateGetName} onClick={() => openLink(NAMES_URL)}>
+          <button type="button" className={styles.gateGetName} onClick={shop.names}>
             <MaskIcon src={verifiedIcon} size={14} />
             GET A NAME
           </button>
@@ -446,6 +423,7 @@ export function CommunityCreateModal({
                 disabled={!ownerFields}
                 options={MEMBERSHIP.map((o) => ({ value: o.value, label: o.label, detail: o.note }))}
                 onChange={(value) => setPrivacy(value)}
+                whileOpen={registerCancelLayer}
               />
 
               <Dropdown
@@ -455,6 +433,7 @@ export function CommunityCreateModal({
                 disabled={!ownerFields}
                 options={VISIBILITY.map((o) => ({ value: o.value, label: o.label }))}
                 onChange={(value) => setVisibility(value)}
+                whileOpen={registerCancelLayer}
               />
 
               <div className={styles.counted}>
@@ -492,6 +471,7 @@ export function CommunityCreateModal({
                   disabled={linkedFailed}
                   options={owned.filter((o) => !places.some((p) => p.id === o.id)).map((o) => ({ value: o.id, label: o.label }))}
                   onChange={addPlace}
+                  whileOpen={registerCancelLayer}
                 />
                 {places.length > 0 && (
                   <ul className={styles.placeTags} aria-label="Linked places">

@@ -238,7 +238,7 @@ export function fakeSession(): EngineSession {
     cursorLocked: false,
     proximity: [],
     chat: { messages: [], send: vi.fn(), playSound: vi.fn(), react: vi.fn(), sendReaction: vi.fn(), onReaction: vi.fn(() => () => undefined), nearby: [], bubbleText: vi.fn(), channel: 'Nearby', select: vi.fn(), conversations: [], openConversation: vi.fn(), closeConversation: vi.fn(), deleteHistory: vi.fn(), communities: [], openCommunity: vi.fn(), closeCommunity: vi.fn(), open: true, toggle: vi.fn(), members: [], speaking: new Set(), mention: vi.fn(), pendingMention: null, consumeMention: vi.fn(), unread: 0, setActive: vi.fn(), nearbyUnread: 0, focusTick: 0, requestFocus: vi.fn() },
-    friends: { available: true, list: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false, open: false, toggle: vi.fn(), close: vi.fn(), act: vi.fn(), pending: new Set(), mutuals: {}, loadMutuals: vi.fn() },
+    friends: { available: true, list: [], received: [], sent: [], blocked: [], blockedUsers: [], blockedBy: [], loading: false, open: false, toggle: vi.fn(), close: vi.fn(), act: vi.fn(), pending: new Set(), mutuals: {}, loadMutuals: vi.fn(), friendCounts: {}, loadFriendCount: vi.fn() },
     settings: { list: [], open: false, toggle: vi.fn(), openOn: vi.fn(), set: vi.fn(), load: vi.fn(), refresh: vi.fn() },
     bindings: {
       list: [],
@@ -258,7 +258,7 @@ export function fakeSession(): EngineSession {
     places: { open: false, toggle: vi.fn(), close: vi.fn(), readSigned: vi.fn(async () => null), worldAccess: vi.fn(async () => 'allowed' as const) },
     events: { open: false, toggle: vi.fn(), close: vi.fn(), data: { store: emptyEventsStore(), loadCalendar: vi.fn(), loadDay: vi.fn(), loadLobby: vi.fn(), setAttending: vi.fn(), holdCommunity: vi.fn(), clear: vi.fn(), resetAll: vi.fn() }, memberOf: [] },
     shop: { open: false, toggle: vi.fn() },
-    gallery: { open: false, toggle: vi.fn(), fetchPage: vi.fn(async () => ({ ok: true, photos: [], total: 0, max: 0 })), metas: {}, loadPhoto: vi.fn(), loadWearables: vi.fn(async () => []), setPublic: vi.fn(async () => ({ ok: true })), remove: vi.fn(async () => ({ ok: true })) },
+    gallery: { open: false, toggle: vi.fn(), show: vi.fn(), fetchPage: vi.fn(async () => ({ ok: true, photos: [], total: 0, max: 0 })), metas: {}, loadPhoto: vi.fn(), loadWearables: vi.fn(async () => []), setPublic: vi.fn(async () => ({ ok: true })), remove: vi.fn(async () => ({ ok: true })) },
     photoMode: { snapshot: null, active: false, capture: null, set: vi.fn(), take: vi.fn() },
     permissions: { pending: [], visit: [], triggered: [], inForce: [], scene: 'bafkscenehash', unseenDenied: 0, markSeen: vi.fn(), rules: null, loadRules: vi.fn(), setRule: vi.fn(), clearRule: vi.fn(), resetDefaults: vi.fn(), resolve: vi.fn() },
     worldPassword: { pending: null, resolve: vi.fn() },

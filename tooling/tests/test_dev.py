@@ -1063,6 +1063,8 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('MEDIA_CONVERT_REMOTE_SOURCES', dev.runtime_env(self.config))
         self.assertEqual(env['PROFILE_IMAGES_ORIGIN_URL'], 'https://profile-images.decentraland.org')
         self.assertNotIn('PROFILE_IMAGES_ORIGIN_URL', offline)
+        self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps')
+        self.assertNotIn('SATELLITE_MAPS_UPSTREAM_URL', offline)
         # The map grid is built from the node's own indexes, not copied from api.decentraland.org.
         self.assertNotIn('EXPLORER_MAP_SOURCE_URL', env)
         self.assertEqual(env['PRICE_POLL_ENABLED'], 'true')
@@ -1074,6 +1076,7 @@ class DevTest(unittest.TestCase):
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
+        self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], mirror['SATELLITE_MAPS_UPSTREAM_URL'])
         self.assertEqual(env['VITE_SHOP_CHAIN_ID'], '80002')
         self.assertEqual(env['COLLECTIONS_CHAIN_ID'], '80002')
         self.assertEqual(env['CONTRACT_ADDRESSES_CHAIN_KEY'], 'amoy')
@@ -1155,6 +1158,13 @@ class DevTest(unittest.TestCase):
             self.assertEqual((env['VITE_SHOP_NAME_SIMULATION'], env['VITE_SHOP_CHAIN_ID']), ('true', '80002'))
             # Never on the mirror profile, which settles on Polygon, even when the shell's environment has it.
             self.assertNotIn('VITE_SHOP_NAME_SIMULATION', dev.runtime_env({**self.config, 'profile': 'mirror'}))
+
+    def test_online_profiles_leave_fleet_requirements_to_the_operator(self):
+        for profile in ('mirror', 'testnet'):
+            env = dev.runtime_env({**self.config, 'profile': profile})
+            self.assertNotIn('FLEET_JOBS_REQUIRE', env)
+            self.assertTrue(env['MARKETPLACE_SUBGRAPH_URL'])
+        self.assertNotIn('FLEET_JOBS_REQUIRE', dev.runtime_env({**self.config, 'profile': 'offline'}))
 
     def test_the_testnet_profile_settles_credits_on_amoy(self):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})

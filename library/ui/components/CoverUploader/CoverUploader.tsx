@@ -73,8 +73,12 @@ export function CoverUploader({
     if (!disabled) input.current?.click()
   }
   const over = (event: DragEvent<HTMLDivElement>) => {
-    if (disabled) return
+    // Taken over even while disabled: left to the browser, a file dropped here would open in place of the page.
     event.preventDefault()
+    if (disabled) {
+      event.dataTransfer.dropEffect = 'none'
+      return
+    }
     setDragging(true)
   }
   const drop = (event: DragEvent<HTMLDivElement>) => {

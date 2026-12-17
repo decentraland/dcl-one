@@ -104,6 +104,7 @@ describe('the browser’s Invites & Requests', () => {
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'accepted')
     await userEvent.click(screen.getByRole('button', { name: 'Reject invite' }))
     expect(screen.getByText('Are you sure you want to delete your invitation to the [Invited] Community?')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to the [Invited] Community?' }).querySelector('[data-rim] img')).not.toBeNull()
     expect(vi.mocked(c.manageRequest)).not.toHaveBeenCalledWith('c3', 'i3', 'rejected')
     await userEvent.click(screen.getByRole('button', { name: 'YES' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'rejected')

@@ -48,32 +48,6 @@
   min-width: 0;
 }
 
-/* The map view's layer checkboxes. */
-.shop-lb-square {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--lb-text);
-  font-size: 15px;
-  cursor: pointer;
-}
-.shop-lb-square input {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  margin: 0;
-  border: 2px solid #a09ba8;
-  border-radius: 4px;
-  appearance: none;
-  -webkit-appearance: none;
-  cursor: pointer;
-}
-.shop-lb-square input:checked {
-  border-color: var(--lb-primary);
-  background: var(--lb-primary) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.5l2.6 2.5L12 5.5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 14px no-repeat;
-}
-.shop-lb-square input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-
 /* Figma shop-results-bar with show-search: a 240px search, then the view switch, before Sort by. */
 .shop-lb-tools {
   display: flex;
@@ -84,32 +58,6 @@
   width: 240px;
   margin: 0;
 }
-/* Figma segmented-switch-icon: a black-40 pill, 4px around and between two 32px segments; the shown one is white. */
-.shop-lb-toggle {
-  display: flex;
-  flex: none;
-  gap: var(--dcl-space-4);
-  padding: var(--dcl-space-4);
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-transparencies-black-40);
-}
-.shop-lb-toggle button {
-  display: grid;
-  place-items: center;
-  min-width: 48px;
-  height: 32px;
-  padding: 0 var(--dcl-space-12);
-  border: 0;
-  border-radius: var(--dcl-radius-full);
-  background: transparent;
-  color: var(--dcl-neutrals-white);
-  cursor: pointer;
-}
-.shop-lb-toggle button[aria-pressed="true"] {
-  background: var(--dcl-neutrals-white);
-  color: var(--dcl-neutrals-shadow);
-}
-.shop-lb-toggle button:focus-visible { outline: 2px solid var(--dcl-neutrals-white); outline-offset: 2px; }
 .shop-lb-note { margin: 0 0 12px; }
 /* Figma `mana-notice`: 16px above the results bar, and above the map on the map view. */
 .shop-lb-mananote { margin-bottom: var(--dcl-space-16); }
@@ -162,6 +110,7 @@
   display: flex;
   gap: 20px;
 }
+.shop-lb-view { display: flex; flex: none; }
 /* The map's age, shown in this bar only on phones (below): elsewhere it sits in the map's own corner. */
 .shop-lb-maptop__age { display: none; }
 .shop-lb--map > .shop-land-note { margin-top: 16px; }
@@ -197,17 +146,6 @@
     font-size: 17px;
     font-weight: 700;
   }
-  .shop-lb__sheethead button {
-    padding: 6px 14px;
-    border: 0;
-    border-radius: 6px;
-    background: var(--lb-primary);
-    color: #fff;
-    font: inherit;
-    font-size: 14px;
-    font-weight: 600;
-    cursor: pointer;
-  }
 }
 
 @media (max-width: 768px) {
@@ -222,7 +160,6 @@
   .shop-lb-maptop__age { display: flex; flex-basis: 100%; }
   .shop-lb-maptop__age:empty { display: none; }
   .shop-lb-maptop__filters { flex-wrap: wrap; gap: 8px 14px; }
-  .shop-lb-maptop .shop-lb-square { font-size: 13px; }
   .shop-lb--map > .shop-land-note { margin: 16px; }
 }
 

@@ -189,16 +189,16 @@ pub struct Settings {
     /// `PLACES_INGESTION_WEBHOOK`: the place ingestion notices' webhook
     /// (`places::ingestion_notices`); unset, the derive job queues none and
     /// the outbox posts none on that channel. Set, it runs the
-    /// `moderation-hook` job on its own, without operator writes.
+    /// `moderation-hook` handler on its own, without operator writes.
     pub places_ingestion_webhook: Option<String>,
     /// `SNAPSHOT_SCORE_URL`: the Snapshot score API the favorite and like
     /// writes ask for the signer's voting power (`places::voting_power`);
     /// `None` asks none (every voter scores 0).
     pub snapshot_score_url: Option<String>,
-    /// `EVENTS_BASE_URL`: the events site the sitemaps point at.
+    /// `EVENTS_BASE_URL`: website base for sitemaps and Slack links.
+    /// A custom base also supplies the World-event default poster.
     pub events_base_url: String,
-    /// `JUMP_IN_SITE_URL`: the jump-in site the event notifications and the
-    /// Slack notices link to (`Notifications/index.ts:18`, `Slack/utils.ts:13`).
+    /// Effective Jump base for newly authored event targets and notifications.
     pub jump_in_site_url: String,
     /// Backend asset mount derived from the node public URL, never the events website.
     pub events_asset_base_url: String,
@@ -553,7 +553,6 @@ impl ExploreState {
                 endpoints,
                 events::hooks::Links {
                     base: self.settings.events_base_url.clone(),
-                    jump_in_site_url: self.settings.jump_in_site_url.clone(),
                     asset_base: self.settings.events_asset_base_url.clone(),
                     public_base: self.settings.configured_public_base.clone(),
                 },
@@ -570,11 +569,16 @@ impl ExploreState {
             let cfg = PeriodicCfg::every(Duration::from_secs(300))
                 .with_jitter(Duration::from_secs(30))
                 .with_error_backoff(Duration::from_secs(900));
-            jobs.spawn_periodic_leased("explore-nonce-sweep", cfg, move |_ctx| {
+            jobs.register_expiry("explore-nonce-sweep", cfg, move |ctx| {
                 let pool = pool.clone();
                 async move {
-                    catalyst_fed::sweep_nonces(&pool, fed::NONCES, chrono::Utc::now().timestamp())
-                        .await?;
+                    let deleted = catalyst_fed::sweep_nonces(
+                        &pool,
+                        fed::NONCES,
+                        chrono::Utc::now().timestamp(),
+                    )
+                    .await?;
+                    ctx.progress(format!("{deleted} expired nonces deleted"));
                     Ok(())
                 }
             });
@@ -591,7 +595,6 @@ impl ExploreState {
                 self.storage.clone(),
                 places::ingestion_notices::Notices::configured(&self.settings),
             );
-            places::poi::spawn_job(jobs, self.pool.clone());
         }
         if let Some(source) = self.settings.places_upstream.clone() {
             let (client, pool, interval) = (
@@ -757,7 +760,7 @@ impl ExploreState {
                     };
                     if out.adopted {
                         ctx.progress(
-                            "adopted: the mirror writes nothing; unset EVENTS_MIRROR_UPSTREAM",
+                            "adopted: the mirror writes nothing; set EVENTS_MIRROR_UPSTREAM=false",
                         );
                         return Ok(interval);
                     }
@@ -1179,6 +1182,9 @@ pub fn router(state: SharedState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             copies::gate,
+        ))
+        .layer(axum::middleware::from_fn(
+            places::live::population_state_header,
         ))
         .layer(axum::middleware::from_fn(created_status))
         .layer(axum::middleware::from_fn(
@@ -2117,7 +2123,7 @@ mod tests {
         );
         assert_eq!(
             h["access-control-expose-headers"],
-            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma"
+            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma,X-Population-State"
         );
         let (_, h, _) = send(
             &app,

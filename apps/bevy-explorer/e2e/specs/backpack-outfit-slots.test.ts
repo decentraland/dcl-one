@@ -13,9 +13,10 @@
 // observable from one client: the catalyst does not store Bevy's outfits (Notion A2). The outfit is
 // saved into the first empty slot of 1 to 5 and deleted again, whatever the outcome; with all five
 // full the scenario is skipped, as no slot can be saved without losing an outfit.
-// Partial, Outfits shop: SHOP opens the Marketplace in a new browser tab (window.open), which the
-// console cannot follow and which would take the window from the engine; it is checked to be there
-// and actionable, not pressed.
+// Partial, Outfits shop: on the HUD host this suite drives, which runs no in-world Shop, SHOP opens
+// the web Shop in a new browser tab (window.open), which the console cannot follow and which would
+// take the window from the engine; it is checked to be there and actionable, not pressed. Where
+// the HUD runs the in-world Shop (the `/play` host), SHOP opens that Shop instead (whereShopOpens.ts).
 // The prompt's CANCEL is not covered: in CI the throwaway outfit's delete afterwards never emptied
 // its slot (cause unknown).
 import assert from 'node:assert/strict'
@@ -89,7 +90,7 @@ scenario(
 scenario('the Wearables tab offers the SHOP button', async ({ explorer }) => {
   await openBackpack(explorer, 'outfits')
   // The top bar's Shop tab matches the name too (names match case-insensitively): it comes first,
-  // so the Wearables section's own SHOP is a second match. It is never clicked (it calls window.open).
+  // so the Wearables section's own SHOP is a second match. It is never clicked (here it calls window.open).
   const shops = (await explorer.hud.list('button')).filter((entry) => entry.name.toLowerCase() === 'shop')
   assert.ok(shops.length >= 2, `the Wearables tab should show its own SHOP button beside the top bar's Shop: ${shops.length} match(es)`)
   await explorer.hud.wait({ name: 'SHOP', role: 'button', index: shops.length - 1 }, { state: 'actionable', timeoutMs: 10_000 })

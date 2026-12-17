@@ -552,7 +552,13 @@ async fn the_managers_fork_spends_a_name_credit_through_the_route_this_node_sign
         random,
     );
     let signature = routes.co_signer.sign_external_call(&call).unwrap();
-    let answered = answer(&routes, &call, &signature, &quote);
+    let answered = answer(
+        &routes,
+        &call,
+        &signature,
+        &quote.id,
+        quote.expected_fill_time,
+    );
 
     // A NAME credit worth the price, signed by the node's credits signer.
     let credit = |salt: u8| CreditIdentity {
@@ -616,12 +622,65 @@ async fn the_managers_fork_spends_a_name_credit_through_the_route_this_node_sign
         "the periphery receives the price and the fee"
     );
 
+    // The index reads this transaction as the usage index would: the
+    // manager's and the executor's logs of the three topics, through the same
+    // decoder. The execution names the hash of the call's data that `store`
+    // records for the route, so settlement finds the route this credit paid.
+    let (manager_hex, executor_hex) = (format!("{manager:#x}"), format!("{executor:#x}"));
+    let topics = [
+        crate::credits::usage::CREDIT_USED_TOPIC,
+        crate::credits::usage::CREDITS_USED_TOPIC,
+        crate::credits::usage::EXECUTED_TOPIC,
+    ];
+    let logs: Vec<crate::credits::usage::RpcLog> = receipt["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|log| {
+            let address = log["address"].as_str().unwrap().to_ascii_lowercase();
+            (address == manager_hex || address == executor_hex)
+                && topics.contains(
+                    &log["topics"][0]
+                        .as_str()
+                        .unwrap()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                )
+        })
+        .map(|log| serde_json::from_value(log.clone()).unwrap())
+        .collect();
+    let (usages, executions) = crate::credits::usage::decode_window(
+        &logs,
+        &manager_hex,
+        std::slice::from_ref(&executor_hex),
+    )
+    .expect("the index decodes the route's transaction");
+    let stored_hash = format!("{:#x}", route::data_hash(&call.data));
+    assert_eq!(executions.len(), 1, "{logs:?}");
+    let execution = &executions[0];
+    assert_eq!(
+        execution.data_hash, stored_hash,
+        "the hash recomputed from the executor's log is the one stored for the route"
+    );
+    assert_eq!(execution.sender, format!("{buyer:#x}"));
+    assert_eq!(execution.fee_wei, checked.fee_buffer_wei.to_string());
+    assert_eq!(usages.len(), 1);
+    assert_eq!(usages[0].salt, format!("{:#x}", first.salt));
+    assert!(
+        execution.log_index < usages[0].log_index
+            && usages[0].log_index < execution.credits_used_log_index,
+        "the credit lies inside the execution's useCredits: {execution:?} {:?}",
+        usages[0]
+    );
+
     eprintln!(
-        "fork of Polygon at block {}: the manager paid {} wei, the executor {} wei (its fee buffer), the periphery received {} wei",
+        "fork of Polygon at block {}: the manager paid {} wei, the executor {} wei (its fee buffer), the periphery received {} wei; the executor's log at index {} hashes to the stored {}",
         anvil.rpc("eth_blockNumber", json!([])).await,
         before.0 - after.0,
         before.1 - after.1,
         after.2 - before.2,
+        execution.log_index,
+        stored_hash,
     );
 
     // The same route again, with a fresh credit: the manager has used the node's call hash.

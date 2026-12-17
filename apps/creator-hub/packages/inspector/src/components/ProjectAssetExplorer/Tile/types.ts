@@ -2,6 +2,14 @@ import type React from 'react';
 import type { TreeNode } from '../ProjectView';
 import type { AssetNodeItem } from '../types';
 
+/** A menu action that leaves a file out of the published scene, or brings it back. */
+export type PublishAction = {
+  /** Whether the action brings the file back (it is left out now). */
+  published: boolean;
+  label: string;
+  run: () => Promise<void>;
+};
+
 export interface Props {
   valueId: string;
   value?: TreeNode;
@@ -24,6 +32,12 @@ export interface Props {
   selected?: boolean;
   /** The scene's own files and the built-in animations: no rename, move, duplicate or delete. */
   readOnly?: boolean;
+  /** A folder that takes cards dropped on it (a fixed folder does; the scene's own does not). */
+  acceptsDrops?: boolean;
+  /** Left out when the scene is published (`.dclignore`): shown greyed, still usable. */
+  unpublished?: boolean;
+  /** The menu's "leave out / include when publishing" action for this card, when there is one. */
+  getPublishAction?: (value: string) => PublishAction | undefined;
   dndType: string;
   /** Saved thumbnail for a model, when there is one. */
   thumbnail?: Uint8Array | null;

@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, Modal, ShopOutfitItemPicker, ShopOutfitStudioList, Spinner, ChromeLink } from "@dcl/one-ui";
+import { Button, CoverUploader, EmptyState, InputWebCreatorTools, Modal, RadioLabel, ShopOutfitItemPicker, ShopOutfitStudioList, Spinner, ChromeLink } from "@dcl/one-ui";
 import { isShopApiError } from "@shop/api/client";
 import { BASE_FEMALE, BASE_MALE } from "@shop/detail/lib/bodyShape";
 import AvatarStage from "../../detail/components/AvatarStage";
@@ -327,6 +327,8 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   const [thumbLocal, setThumbLocal] = useState<string | null>(null);
   const thumbLocalRef = useRef<string | null>(null);
   const [thumbBusy, setThumbBusy] = useState(false);
+  // The upload or the save under way, from the moment it starts: each writes the draft's picture, so one waits for the other.
+  const working = useRef(false);
   const [thumbError, setThumbError] = useState<string | null>(null);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
@@ -353,7 +355,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   }
 
   async function onThumbFile(file: File | undefined) {
-    if (!file) return;
+    if (!file || working.current) return;
     setThumbError(null);
     if (!THUMB_TYPES.includes(file.type)) return setThumbError(OUTFIT_ERRORS.unsupported_type!);
     if (file.size > MAX_THUMBNAIL_BYTES) return setThumbError(OUTFIT_ERRORS.too_large!);
@@ -361,6 +363,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
     const url = URL.createObjectURL(file);
     thumbLocalRef.current = url;
     setThumbLocal(url);
+    working.current = true;
     setThumbBusy(true);
     try {
       update({ thumbnailHash: await uploadThumbnail(file, wallet.host?.identity ?? null) });
@@ -370,6 +373,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
       thumbLocalRef.current = null;
       setThumbLocal(null);
     } finally {
+      working.current = false;
       setThumbBusy(false);
     }
   }
@@ -387,7 +391,8 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
   const canPublish = !!draft && nameValid && !!draft.thumbnailHash && gradientValid && hasWearable && draft.items.length >= MIN_OUTFIT_ITEMS && draft.items.length <= MAX_OUTFIT_ITEMS;
 
   async function save(published: boolean) {
-    if (!draft || saving) return;
+    if (!draft || working.current) return;
+    working.current = true;
     setSaving(true);
     setSaveError(null);
     try {
@@ -407,6 +412,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
     } catch (e) {
       setSaveError(outfitErrorMessage(e));
     } finally {
+      working.current = false;
       setSaving(false);
     }
   }
@@ -493,11 +499,9 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
 
           <div className="shop-studio__field">
             <span className="shop-studio__label">{COPY.bodyShape}</span>
-            <div className="shop-studio__shapes" role="group" aria-label={COPY.bodyShape}>
+            <div className="shop-studio__shapes" role="radiogroup" aria-label={COPY.bodyShape}>
               {(["unisex", "male", "female"] as OutfitBodyShape[]).map((shape) => (
-                <button key={shape} type="button" className="shop-studio__shape" data-selected={draft.bodyShape === shape || undefined} aria-pressed={draft.bodyShape === shape} onClick={() => update({ bodyShape: shape })}>
-                  {COPY.shape[shape]}
-                </button>
+                <RadioLabel key={shape} name="outfit-body-shape" label={COPY.shape[shape]} checked={draft.bodyShape === shape} onChange={() => update({ bodyShape: shape })} />
               ))}
             </div>
           </div>
@@ -509,30 +513,28 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
                 const label = field === "gradientFrom" ? COPY.gradientTop : COPY.gradientBottom;
                 return (
                   <div key={field} className="shop-studio__color">
-                    <input
-                      type="color"
+                    <InputWebCreatorTools
                       className="shop-studio__swatch"
+                      type="color"
+                      label={label}
                       value={isHexColor(draft[field]) ? draft[field] : DEFAULT_OUTFIT_GRADIENT.from}
-                      aria-label={label}
                       data-testid={field === "gradientFrom" ? "outfit-studio-gradient-from" : "outfit-studio-gradient-to"}
                       onChange={(e) => update({ [field]: e.target.value.toLowerCase() })}
                     />
-                    <span className="shop-studio__colormeta">
-                      <span>{label}</span>
-                      <input
-                        className="shop-studio__hex"
-                        value={draft[field]}
-                        maxLength={7}
-                        spellCheck={false}
-                        placeholder="#000000"
-                        aria-label={`${label} color hex code`}
-                        data-invalid={!isHexColor(draft[field]) || undefined}
-                        onChange={(e) => {
-                          const next = e.target.value.trim().toLowerCase();
-                          update({ [field]: next.startsWith("#") || next === "" ? next : `#${next}` });
-                        }}
-                      />
-                    </span>
+                    <InputWebCreatorTools
+                      className="shop-studio__hex"
+                      label={`${label} color hex code`}
+                      labelHidden
+                      value={draft[field]}
+                      maxLength={7}
+                      spellCheck={false}
+                      placeholder="#000000"
+                      aria-invalid={!isHexColor(draft[field]) || undefined}
+                      onChange={(e) => {
+                        const next = e.target.value.trim().toLowerCase();
+                        update({ [field]: next.startsWith("#") || next === "" ? next : `#${next}` });
+                      }}
+                    />
                   </div>
                 );
               })}
@@ -542,21 +544,20 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
 
           <div className="shop-studio__field">
             <span className="shop-studio__label">{COPY.thumbnail}</span>
-            {thumbSrc ? (
-              <span className="shop-studio__thumbpreview" data-busy={thumbBusy || undefined} style={{ background: outfitGradient(draft) }}>
-                <img src={thumbSrc} alt="" />
-              </span>
-            ) : null}
-            <label className="shop-studio__btn" data-variant="outline" data-size="sm" data-busy={thumbBusy || undefined}>
-              {thumbBusy ? COPY.uploading : COPY.upload}
-              <input type="file" accept={THUMB_TYPES.join(",")} hidden disabled={thumbBusy} onChange={(e) => void onThumbFile(e.target.files?.[0])} data-testid="outfit-studio-thumb-input" />
-            </label>
+            <CoverUploader
+              className="shop-studio__thumb"
+              label={COPY.upload}
+              title={COPY.upload}
+              image={thumbSrc}
+              accept={THUMB_TYPES.join(",")}
+              error={thumbError ?? undefined}
+              disabled={thumbBusy || saving}
+              onSelect={(file) => void onThumbFile(file)}
+            />
+            <p className="shop-studio__hint" role="status">
+              {thumbBusy ? COPY.uploading : null}
+            </p>
             <p className="shop-studio__hint">{COPY.thumbnailHint}</p>
-            {thumbError ? (
-              <p className="shop-studio__error" data-testid="outfit-studio-thumb-error">
-                {thumbError}
-              </p>
-            ) : null}
           </div>
 
           <div className="shop-studio__field">
@@ -581,39 +582,29 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
 
         <div className="shop-studio__form">
           <div className="shop-studio__field">
-            <label className="shop-studio__label" htmlFor="outfit-import">
-              {COPY.import}
-            </label>
-            <div className="shop-studio__importrow">
-              <input
-                id="outfit-import"
-                className="shop-studio__input"
-                value={importText}
-                spellCheck={false}
-                placeholder={COPY.importPlaceholder}
-                onChange={(e) => setImportText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") applyImport();
-                }}
-                data-testid="outfit-studio-import"
-              />
-              <Button variant="outline" size="sm" onClick={applyImport} disabled={importText.trim() === ""} data-testid="outfit-studio-import-apply">
-                {COPY.importApply}
-              </Button>
-            </div>
-            <p className="shop-studio__hint">{COPY.importHint}</p>
-            {importError ? (
-              <p className="shop-studio__error" data-testid="outfit-studio-import-error">
-                {importError}
-              </p>
-            ) : null}
+            <InputWebCreatorTools
+              className="shop-studio__input"
+              label={COPY.import}
+              value={importText}
+              spellCheck={false}
+              placeholder={COPY.importPlaceholder}
+              hint={COPY.importHint}
+              error={importError ?? undefined}
+              onChange={(e) => setImportText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") applyImport();
+              }}
+              data-testid="outfit-studio-import"
+              action={
+                <Button variant="outline" size="lg" onClick={applyImport} disabled={importText.trim() === ""} data-testid="outfit-studio-import-apply">
+                  {COPY.importApply}
+                </Button>
+              }
+            />
           </div>
 
           <div className="shop-studio__field">
-            <label className="shop-studio__label" htmlFor="outfit-name">
-              {COPY.name}
-            </label>
-            <input id="outfit-name" className="shop-studio__input" value={draft.name} maxLength={60} placeholder={COPY.namePlaceholder} onChange={(e) => update({ name: e.target.value })} data-testid="outfit-studio-name" />
+            <InputWebCreatorTools className="shop-studio__input" label={COPY.name} value={draft.name} maxLength={60} placeholder={COPY.namePlaceholder} onChange={(e) => update({ name: e.target.value })} data-testid="outfit-studio-name" />
           </div>
 
           <div className="shop-studio__field">
@@ -637,9 +628,9 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
                         </span>
                       ) : null}
                       {item ? <PriceTag price={cardPrice(item, wallet.session)} /> : null}
-                      <button type="button" className="shop-studio__iconbtn" aria-label={COPY.remove} title={COPY.remove} onClick={() => update({ items: draft.items.filter((r) => outfitRefKey(r) !== key) })}>
+                      <Button variant="text" size="md" iconOnly aria-label={COPY.remove} title={COPY.remove} onClick={() => update({ items: draft.items.filter((r) => outfitRefKey(r) !== key) })}>
                         <TrashIcon size={16} />
-                      </button>
+                      </Button>
                     </li>
                   );
                 })}
@@ -679,15 +670,15 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
           </p>
         ) : null}
         <div className="shop-studio__saveactions">
-          <Button variant="outline" data-testid="outfit-studio-save" disabled={saving || !nameValid} onClick={() => void save(draft.published)}>
+          <Button variant="outline" data-testid="outfit-studio-save" disabled={saving || thumbBusy || !nameValid} onClick={() => void save(draft.published)}>
             {saving ? COPY.saving : COPY.save}
           </Button>
           {draft.published ? (
-            <Button variant="inverse" data-testid="outfit-studio-unpublish" disabled={saving} onClick={() => void save(false)}>
+            <Button variant="inverse" data-testid="outfit-studio-unpublish" disabled={saving || thumbBusy} onClick={() => void save(false)}>
               {COPY.unpublish}
             </Button>
           ) : (
-            <Button variant="inverse" data-testid="outfit-studio-publish" disabled={saving || !canPublish} onClick={() => void save(true)}>
+            <Button variant="inverse" data-testid="outfit-studio-publish" disabled={saving || thumbBusy || !canPublish} onClick={() => void save(true)}>
               {COPY.publish}
             </Button>
           )}

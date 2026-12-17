@@ -143,12 +143,12 @@ Never blind-update. A baseline refresh in a PR must be reviewed image-by-image.
   - Enrich mock `getEmotes` with an OWNED collection (some with `slot`, varied `rarity`/`count`) so
     the new owned-grid + assign-to-slot are exercised, not just the 10 base emotes.
 - **Captures are viewport-sized, hover-free.** A scrolling panel is pinned only above the fold: the
-  `passport` baseline shows About Me + the Equipped Wearables grid; Equipped Emotes, Badges, the
-  About → Equipped → Badges order, the VIEW and BUY rule and the sale lookup are tier-1
-  (`profile.passport.test.tsx`); a lifted card's panel shows on hover or keyboard focus, neither of
-  which a capture holds, so it is looked at by hand. The equipped items' sale state is a request to
-  the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that a ribbon cannot come and go
-  between runs.
+  `passport` baseline shows About, Links and the first row of Equipped Items; the other rows, the
+  About → Links → Equipped order (badges are on their tab alone), the VIEW and BUY rule and the sale lookup are tier-1
+  (`profile.passport.test.tsx`); a card's actions take the place of its rarity and price on hover or
+  keyboard focus, neither of which a capture holds, so they are looked at by hand. The equipped items'
+  sale state is a request to the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that
+  a price cannot come and go between runs.
 
 ---
 
@@ -467,9 +467,12 @@ from HUD-side key matching. The rules:
   with `pressedWith`, never a `detail` check of your own. A new tab, menu or popover follows this
   rule: the HUD's `Tabs`, `KebabMenu` and `ContextMenu` (with its `Submenu` and switch rows) already
   do, as do the Gallery's and the passport's photo options (§ Gallery) and the map's Share menu
-  (§ Map), which take the focus only when the keyboard opened them. A focus that falls to the page
+  (§ Map), which take the focus only when the keyboard opened them, and the passport's Creations:
+  VIEW ALL pressed from the keyboard puts the focus on Back, and Back pressed from the keyboard
+  returns it to that VIEW ALL. A focus that falls to the page
   this way inside a popup is still the popup's: Tab from there enters the top popup
-  (`lib/useFocusTrap.ts`).
+  (`lib/useFocusTrap.ts`). A popup opened from a control inside another popup gives the focus back
+  to that control when it closes; when that popup has gone by then, to what opened it.
 - **What counts as a text field is one rule in two places**: `isEditableTarget` (the HUD's
   `text` focus, stated in `library/ui/apps/hud/lib/bindingLabels.ts`) and the engine page's key
   forwarding (`isTextField` in `../deploy/web/engine/boot.js`). A slider (a range input) keeps
@@ -761,16 +764,21 @@ The passport's VIEW (an equipped item's, a creation's) opens the in-world Shop o
 HUD); its BUY opens the purchase dialog over the passport (`session.shop.buyItem`), and the Shop on the item only
 where that dialog won't open. Expectations:
 
-- **BUY or VIEW by sale state.** An item on primary sale wears the ON SALE ribbon and its lifted card shows its
-  Credits price (when it has one), BUY and a square link to its web page; any other listed item shows VIEW. A
-  creation's state comes with the catalogue row; the equipped items' comes from one catalogue request for the listed
-  urns (`fetchCatalogItemsByUrn`), and while it loads or when it fails every card stays on VIEW. An item with no
-  listing has no action and does not lift.
+- **BUY or VIEW by sale state.** An item on primary sale shows its Credits price (when it has one) under its rarity,
+  and on hover or keyboard focus BUY and a square link to its web page take their place inside the card; any other
+  listed item shows VIEW there. A creation's state comes with the catalogue row; the equipped items' comes from one
+  catalogue request for the listed urns (`fetchCatalogItemsByUrn`), and while it loads or when it fails every card
+  stays on VIEW. An item with no listing has no action and does not answer the pointer.
 
 - **The item travels with the Shop's state** (`session.shop.item`, a new object per ask, so the same item asked again
   is a new ask) and is cleared when the Shop closes. `openItem` opens the Shop outright (`showShop`), never as a toggle.
 - **The passport goes first.** Unsaved profile edits ask "Discard changes?" before the Shop opens; Keep editing opens
   nothing.
+- **EXPLORE THE SHOP and GO TO GALLERY open outright too.** An empty Creations tab's button opens the Shop on its
+  first page (`session.shop.show`, offered where the navigation bar's Shop button opens the Shop in place and the
+  scene editor does not hold the HUD) and otherwise the web Shop in a new tab, the passport staying; your own empty
+  Photos tab's opens the Gallery page (`session.gallery.show`). Neither is a toggle, and both go through the same
+  "Discard changes?" question.
 - **BUY buys over the passport**, which stays until the purchase's Go to backpack (asked first with unsaved edits,
   as the Shop is), and the Backpack opens. Another purchase holding the dialog opens nothing. An earlier purchase
   holding the item (alone, or as one of a cart's lines) and still settling opens nothing new: the shell shows its
@@ -884,23 +892,23 @@ Expectations:
   sentence. The first read shows the 60px `chase` `Spinner`. An empty reel shows the shared
   `EmptyState` with the picture on the page's centre and the title and the line under it.
 - **The grid** (`ReelGrid`) mounts only the rows near the viewport; it reports what is on screen only
-  once it has measured it. Gallery: 6 x 306x230 with month headers; passport: 4 columns at 272:201,
-  no headers. A thumbnail is disabled until its image has loaded. Each is the shared `Photo` with
+  once it has measured it. Gallery: 6 x 306x230 with month headers; passport: 4 columns at 272:155
+  (16:9), no headers. A thumbnail is disabled until its image has loaded. Each is the shared `Photo` with
   `appearance="hud"`: the photo fills its cell, so photos are 4px apart, and hover, keyboard focus or
-  an open menu draw a 4px orange outline over the cell's edge and show the 16x41 options button; keyboard
+  an open menu draw a 3px Cerise outline over the cell's edge and show the 32px options button; keyboard
   focus adds a white ring inside the outline. In
   selection mode a picked tile keeps that outline. The Gallery, full page and compact, fades the
   scroller's top and bottom 50px and draws the shared `ScrollThumb` 8px from the right edge in place
-  of the browser's scrollbar (`edgeFade`, `scrollThumb` of the grid's layout); the passport does
-  neither.
-- **The options menu** (`design/AnchoredMenu` around `ContextMenu`): Set as Public, Share on X, Copy
-  Link, Download, Delete, in that order (`reelActions.ts`, `useOwnReelActions.ts`), 186 wide with 20px
+  of the browser's scrollbar (`edgeFade`, `scrollThumb` of the grid's layout); the passport fades
+  nothing and draws the thumb in its dark 12px look (`scrollThumb: 'dark'`), as its other tabs do.
+- **The options menu** (`design/AnchoredMenu` around `ContextMenu`): Make public, Share on X, Copy
+  link, Download, Delete, in that order (`reelActions.ts`, `useOwnReelActions.ts`), 186 wide with 20px
   icons. The passport offers
   it only on your own passport, and making a photo private there drops it at once (back in place if
   the write fails). It is portaled with `--ui-scale`, opens below-right of the ⋮ and flips or clamps
   at the screen edges: check it visually near the edges. From the keyboard (Enter or Space on the ⋮,
-  or a screen reader's press), the focus moves to Set as Public; Up, Down, Home and End move between
-  rows, Space toggles Set as Public, Cancel gives the focus back to the ⋮ and Tab closes the menu and
+  or a screen reader's press), the focus moves to Make public; Up, Down, Home and End move between
+  rows, Space toggles Make public, Cancel gives the focus back to the ⋮ and Tab closes the menu and
   moves on from it (§7). A pointer click leaves no focus. On native, Download needs the engine's CEF
   download handler (`crates/cef_offscreen`): it saves to `Downloads` under the home folder and
   reports how each save ended, and the toast waits for that report. That toast shows the folder,
@@ -915,7 +923,9 @@ Expectations:
   storage meter stay. SELECT ALL reads DESELECT ALL once every photo is picked and none is left to
   load, and then clears the picks. The picks are photo ids, so they survive scrolling and new pages. Escape still closes the page; leaving the Gallery clears the selection.
   SELECT ALL first reads every remaining page (`useReelList.loadAll`); if a page fails nothing is
-  selected and the grid's RETRY row shows. Leaving the Gallery (or the lobby's unmounting) during it
+  selected and the grid's RETRY row shows. A full page that adds nothing with no deletion in flight
+  also shows RETRY in both Gallery and Passport. Cancelling or starting a new selection discards
+  the old Select All result. Each photo download has a 60 second fetch limit. Leaving the Gallery (or the lobby's unmounting) during it
   ends the read quietly, with no failure message; it is disabled while a batch runs, and a page
   that holds only photos a batch is deleting waits for the batch rather than being asked again. DELETE asks once (`N photos`), then the photos leave the
   grid and the storage meter at once (`removeMany`) while up to 4 deletes run through the bridge
@@ -1106,10 +1116,13 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   the Shop, read from the chain on Polygon and on Ethereum. One pill at a time: Ethereum MANA, its mark in
   the text colour like Polygon's, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands
   too while no Ethereum figure was read (a read that failed or was late). A balance under a hundredth of a MANA shows no
-  pill. It is read again with the Credits, and after a NAME registered for real (not a rehearsal).
-- **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
-  buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
-  site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
+  pill. Over the lobby, 10,000 and more is drawn short ("12.34K", never rounded up), the whole of it on hover. It is read
+  again with the Credits, and after a NAME registered for real (not a rehearsal).
+- **BUY CREDITS** (the Shop header's Credits, the lobby's Credits): the host's own dialog where this session can
+  buy there (`credits.canBuy`, asked once per account, so the press itself knows): any signed-in account, also while
+  the node has card purchases paused, which the dialog then says. Elsewhere the lobby's opens the credits page of the
+  site in a new tab (`useBuyCredits`, `openCreditsPage`) and the Shop header's is no button. The mock host cannot buy,
+  so `?mock=1` opens the page.
   The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
 - **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
   (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the
@@ -1151,6 +1164,7 @@ Expectations:
   explorer-core `gridAge` through TanStack Query), and drawn in HUD styles matching the Shop LAND
   map's label, since the HUD keeps its own styles until its move to the shared library (its build
   admits only the foundations).
+- **Unknown counts:** a place's live number is the server's `user_count`, and it shows nothing (no number, no green dot, never 0) when the answer's `X-Population-State` is `unavailable`; the bridge and the HUD's reads blank the counts through `explorer-core/features/places/population.ts`. The event panel's live badge and the place panel's stats row are pinned in `library/ui/apps/hud/test/mapEventCounts.test.tsx`; `src/test/bridgePlaces.test.ts` runs the real header reader.
 - **Ids:** the map and the Events page both send `getEvents`; their ids come from one sequence
   (`engine/requestIds.ts`), so each takes only the answers to its own requests.
 - **Nothing draws per frame:** the camera writes custom properties on the viewport; the sea is one

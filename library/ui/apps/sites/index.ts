@@ -142,10 +142,12 @@ export {
   type LegalTocEntry
 } from './legal/LegalPageLayout'
 export { ExploreBand, type ExploreBandLabels } from './places/ExploreBand'
+export { PlaceShareMenu } from './places/PlaceShareMenu'
 export { JumpInModal, type JumpInModalPlace } from './places/JumpInModal'
 export { LiveNow as PlacesLiveNow } from './places/LiveNow'
 export {
   PlaceDetail,
+  showsLiveScene,
   type PlaceDetailCreator,
   type PlaceDetailProps,
   type SceneChatView
@@ -256,3 +258,5 @@ export { default as weeklyRitualsMobileWednesdayMobileUrl } from './assets/weekl
 export { default as weeklyRitualsMondayUrl } from './assets/weekly-rituals/monday.webp'
 export { default as weeklyRitualsTuesdayUrl } from './assets/weekly-rituals/tuesday.webp'
 export { default as weeklyRitualsWednesdayUrl } from './assets/weekly-rituals/wednesday.webp'
+
+export { CreatorFund } from './creator-hub/CreatorFund'

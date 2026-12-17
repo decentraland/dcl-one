@@ -20,8 +20,8 @@
 //! filesystem, so it runs on a network mount such as S3 Files, which refuses
 //! `link(2)`. [`PublishedStore::sweep_staging`] removes staged files older
 //! than [`STAGING_MAX_AGE`] (a writer that died before its rename); the store
-//! runs it when it opens and its owner's hourly job
-//! ([`PublishedStore::spawn_staging_sweep`]) after that, and it never touches
+//! sweeps on standalone open. Servers sweep on lease acquisition and hourly
+//! ([`PublishedStore::register_staging_sweep`]). Cleanup never touches
 //! `.quarantined/`. A live writer
 //! never loses its staged file to a sweep: it renames within
 //! [`WRITER_DEADLINE`] of staging, far below that age, or gives up and
@@ -139,7 +139,7 @@ pub const STAGING_DIR: &str = ".staging";
 
 /// The age past which a staged file is a dead writer's leftover.
 pub const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
-/// How often a pod's periodic job runs [`PublishedStore::sweep_staging`].
+/// How often the lease holder runs [`PublishedStore::sweep_staging`].
 pub const STAGING_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// How long a writer may take from staging its bytes to renaming them,
@@ -854,6 +854,19 @@ impl PublishedStore {
     /// invents one). Sweeps old staged files, best effort: a read-only
     /// mount still opens.
     pub fn open(root: PathBuf, namespace: &'static str, ledger: Arc<dyn Ledger>) -> Result<Self> {
+        let store = Self::open_for_serve(root, namespace, ledger)?;
+        if let Err(e) = store.sweep_staging() {
+            tracing::warn!(root = %store.root.display(), error = %format!("{e:#}"), "sweeping the publication staging directory failed");
+        }
+        Ok(store)
+    }
+
+    /// Serving nodes defer the initial sweep until this store's lease is held.
+    pub(crate) fn open_for_serve(
+        root: PathBuf,
+        namespace: &'static str,
+        ledger: Arc<dyn Ledger>,
+    ) -> Result<Self> {
         anyhow::ensure!(
             root.is_absolute(),
             "a publication directory must be absolute: {}",
@@ -870,7 +883,7 @@ impl PublishedStore {
             "the publication directory {} is no directory",
             root.display()
         );
-        let store = Self {
+        Ok(Self {
             root: real,
             namespace,
             ledger,
@@ -879,11 +892,7 @@ impl PublishedStore {
             writer_deadline: WRITER_DEADLINE,
             #[cfg(test)]
             faults: Arc::default(),
-        };
-        if let Err(e) = store.sweep_staging() {
-            tracing::warn!(root = %store.root.display(), error = %format!("{e:#}"), "sweeping the publication staging directory failed");
-        }
-        Ok(store)
+        })
     }
 
     /// The canonical root.
@@ -1647,72 +1656,85 @@ impl PublishedStore {
 
     /// Removes the regular files directly under [`STAGING_DIR`] older than
     /// [`STAGING_MAX_AGE`], and nothing else (no link, no directory, nothing
-    /// under `.quarantined/`); returns how many it removed. A file that
-    /// cannot be removed is logged and skipped. [`Self::open`] and
-    /// [`Self::spawn_staging_sweep`] run it; no live writer's file is that old
+    /// under `.quarantined/`); returns how many it removed. [`Self::open`] and
+    /// [`Self::register_staging_sweep`] run it; no live writer's file is that old
     /// ([`WRITER_DEADLINE`]).
     pub fn sweep_staging(&self) -> Result<usize> {
-        self.sweep_staging_older_than(STAGING_MAX_AGE)
+        self.sweep_staging_until(|| false).map(|(count, _)| count)
     }
 
-    /// Runs [`Self::sweep_staging`] every [`STAGING_SWEEP_INTERVAL`] as the
-    /// periodic job `name`, on each pod.
-    pub fn spawn_staging_sweep(&self, jobs: &crate::jobs::Jobs, name: &'static str) {
+    /// Sweep on acquisition and hourly while holding this publication namespace.
+    pub(crate) fn register_staging_sweep(
+        &self,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+        name: &'static str,
+    ) {
         let store = self.clone();
-        jobs.spawn_periodic(
-            name,
-            crate::jobs::PeriodicCfg::every(STAGING_SWEEP_INTERVAL).after_first_interval(),
-            move |ctx| {
-                let store = store.clone();
-                async move {
-                    let removed = tokio::task::spawn_blocking(move || store.sweep_staging())
-                        .await
-                        .context("publication staging sweep")??;
-                    ctx.progress(format!("removed {removed} stale staged files"));
-                    Ok(())
-                }
-            },
-        );
+        files.register_shared(name, STAGING_SWEEP_INTERVAL, move |ctx| {
+            let store = store.clone();
+            async move {
+                let (removed, bytes) = tokio::task::spawn_blocking(move || {
+                    store.sweep_staging_until(|| ctx.is_cancelled())
+                })
+                .await
+                .context("publication staging sweep")??;
+                Ok(format!(
+                    "removed {removed} stale staged files, bytes_freed={bytes}"
+                ))
+            }
+        });
     }
 
-    fn sweep_staging_older_than(&self, max_age: Duration) -> Result<usize> {
+    fn sweep_staging_until(&self, cancelled: impl Fn() -> bool) -> Result<(usize, u64)> {
         let dir = self.staging_dir();
         match std::fs::symlink_metadata(&dir) {
             Ok(md) if md.file_type().is_dir() => {}
             Ok(_) => anyhow::bail!("{} is a link or a file, not a directory", dir.display()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
             Err(e) => return Err(e).with_context(|| format!("inspecting {}", dir.display())),
         }
         let now = std::time::SystemTime::now();
         let mut removed = 0;
+        let mut bytes = 0;
+        let mut failure = None;
         for entry in
             std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))?
         {
-            let Ok(entry) = entry else { continue };
+            if cancelled() {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+            }
+            let entry = entry?;
             let path = entry.path();
-            let Ok(md) = std::fs::symlink_metadata(&path) else {
-                continue;
+            let md = match std::fs::symlink_metadata(&path) {
+                Ok(md) => md,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("inspecting {}", path.display())),
             };
             if !md.file_type().is_file() {
                 continue;
             }
             let old = md
                 .modified()
-                .ok()
-                .and_then(|at| now.duration_since(at).ok())
-                .is_some_and(|age| age >= max_age);
+                .map(|at| now.duration_since(at).unwrap_or_default() >= STAGING_MAX_AGE)?;
             if !old {
                 continue;
             }
             match std::fs::remove_file(&path) {
-                Ok(()) => removed += 1,
+                Ok(()) => {
+                    removed += 1;
+                    bytes += md.len();
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
-                    tracing::warn!(path = %path.display(), error = %e, "removing a stale staged publication failed");
+                    failure
+                        .get_or_insert_with(|| anyhow::anyhow!("removing {}: {e}", path.display()));
                 }
             }
         }
-        Ok(removed)
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        Ok((removed, bytes))
     }
 
     /// Explicit retirement of the key `rel` by its publisher, in a task of

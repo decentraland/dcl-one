@@ -13,7 +13,7 @@ pub struct OpsConfig {
 }
 
 /// The read-only EVM relay.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct RpcConfig {
     // ops/rpc (the old catalyrst-rpc): the read-only EVM relay. Gateway keys
     // sit in the upstream URLs, so every one is hidden and readable from `_FILE`.
@@ -52,7 +52,7 @@ pub struct RpcConfig {
 }
 
 /// The operator console's sign-in and its abgen admin link.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct AdminConfig {
     // ops/admin (the old catalyrst-live console): SIWE sign-in into an HMAC cookie.
     /// The console's cookie and nonce HMAC key (or `_FILE`); unset disables sign-in.

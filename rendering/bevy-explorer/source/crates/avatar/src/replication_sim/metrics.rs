@@ -12,14 +12,16 @@
 //! that eases is no error of shape; the position error at the one shift `L` is kept beside them,
 //! and the lag itself is measured second by second. The velocity jumps compare each frame's change
 //! of velocity with the source's own at its playhead, and the jump peaks with the source's over
-//! the same stretch of playheads. The jerk and clip measures compare the observer at `t` with the
-//! source at `t - L`.
+//! the same stretch of playheads. The jerk measures compare the observer at `t` with the source at
+//! `t - L`.
 //!
-//! The clip measures compare the observer's clips with a reference: the shifted source's clip
-//! selections played on the observer's own frames by the same clip player stand-in ([`Crossfade`]),
-//! which is what a receiver that copied the source exactly would show. A clip starts only on a
-//! frame, so the reference keeps each frame rate's own steps out of the clip measures, as the jerk
-//! tests keep the source's own motion out of the jerks.
+//! The clip measures compare the observer's clips with a reference: the source's clip selections
+//! at each frame's playhead, played on the observer's own frames by the same clip player stand-in
+//! ([`Crossfade`]), which is what a receiver that started each clip with the body it draws would
+//! show. So a lag that eases is no error of the clips either; the clip offset against the source
+//! at the one shift `L` is kept beside it. A clip starts only on a frame, so the reference keeps
+//! each frame rate's own steps out of the clip measures, as the jerk tests keep the source's own
+//! motion out of the jerks.
 
 use std::collections::BTreeMap;
 
@@ -40,8 +42,8 @@ const MOVING: f32 = 0.5;
 const SETTLE: f64 = 0.25;
 /// A clip change of the source leaves the frames this close to it out of the clip match, seconds.
 const CHANGE_WINDOW: f64 = 0.1;
-/// A clip change of the observer matches one of the source's to the same clip, past `L`, within
-/// this; each change matches at most one, nearest pairs first.
+/// A clip change of the observer matches one of the reference's to the same clip within this;
+/// each change matches at most one, nearest pairs first.
 const CHANGE_SEARCH: f64 = 1.0;
 /// Each jerk test compares a frame of the observer with the shifted source at the same instants,
 /// so only what the source does not do itself counts: a take-off or a landing is the source's own,
@@ -114,8 +116,12 @@ pub struct Metrics {
     /// Total variation distance between the observer's clip weights and the reference's.
     pub weights_p50: f32,
     pub weights_p95: f32,
-    /// The largest gap between a clip change of the observer and the reference's, ms.
+    /// The largest gap between a clip change of the observer and the reference's, ms: how long
+    /// after the body reached the change the clip did, negative when before.
     pub anim_offset_ms: f64,
+    /// That gap with the reference taken at the one shift `L`, ms: a lag that changes over the run
+    /// counts here as an offset of the clip.
+    pub anim_offset_at_latency_ms: f64,
     /// Clip changes of the reference the observer never made.
     pub missed_changes: usize,
     /// Clip changes of the observer that match none of the reference's: a clip that flickers.
@@ -427,6 +433,43 @@ fn dominant(weights: &BTreeMap<Clip, f32>) -> Option<Clip> {
         .map(|(clip, _)| *clip)
 }
 
+/// The clip changes of `observer` against the `reference`'s, each matched one to one with a change
+/// to the same clip within [`CHANGE_SEARCH`], nearest pairs first: the largest gap of a matched
+/// pair, ms, the reference's changes the observer never made and the observer's that match none.
+fn pair_changes(reference: &[(f64, Clip)], observer: &[(f64, Clip)]) -> (f64, usize, usize) {
+    let mut pairs: Vec<(f64, usize, usize)> = reference
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (t, clip))| {
+            observer
+                .iter()
+                .enumerate()
+                .filter(move |(_, (_, o_clip))| o_clip == clip)
+                .map(move |(j, (o_t, _))| (o_t - t, i, j))
+        })
+        .filter(|(gap, _, _)| gap.abs() <= CHANGE_SEARCH)
+        .collect();
+    pairs.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+    let mut reference_matched = vec![false; reference.len()];
+    let mut observer_matched = vec![false; observer.len()];
+    let mut offset_ms: f64 = 0.0;
+    for (gap, i, j) in pairs {
+        if reference_matched[i] || observer_matched[j] {
+            continue;
+        }
+        reference_matched[i] = true;
+        observer_matched[j] = true;
+        if gap.abs() * 1000.0 > offset_ms.abs() {
+            offset_ms = gap * 1000.0;
+        }
+    }
+    (
+        offset_ms,
+        reference_matched.iter().filter(|m| !**m).count(),
+        observer_matched.iter().filter(|m| !**m).count(),
+    )
+}
+
 /// When the dominant clip changes, of frames at `times` with `weights`, and to which.
 fn changes(times: &[f64], weights: &[BTreeMap<Clip, f32>]) -> Vec<(f64, Clip)> {
     (1..times.len())
@@ -453,15 +496,21 @@ pub fn measure(recording: &Recording) -> Metrics {
     // each frame's source time: its playhead's, else the one shift's
     let at = |o: &Sample| o.t_play.unwrap_or(o.t - latency);
 
-    // the clip shares on the observer's frames, its own and the reference's, from its first frame
+    // the clip shares on the observer's frames, its own and the reference's, from its first
+    // frame: the reference's at each frame's playhead, and at the one shift for the offset there
     let all = &recording.observer;
     let observed = play(all.iter().map(|o| (o.t, o.selection)));
     let reference = play(
+        all.iter()
+            .map(|o| (o.t, source_at(source, at(o)).selection)),
+    );
+    let reference_at_latency = play(
         all.iter()
             .map(|o| (o.t, source_at(source, o.t - latency).selection)),
     );
     let times: Vec<f64> = observer.iter().map(|o| o.t).collect();
     let (observed, reference) = (&observed[settled..], &reference[settled..]);
+    let reference_at_latency = &reference_at_latency[settled..];
 
     let mut pos = Vec::new();
     let mut pos_at_latency = Vec::new();
@@ -483,36 +532,12 @@ pub fn measure(recording: &Recording) -> Metrics {
         }
     }
 
-    // each clip change of the reference, made by the observer: one to one, nearest pairs first
+    // each clip change of the reference, made by the observer
     let observer_changes = changes(&times, observed);
-    let mut pairs: Vec<(f64, usize, usize)> = source_changes
-        .iter()
-        .enumerate()
-        .flat_map(|(i, (t, clip))| {
-            observer_changes
-                .iter()
-                .enumerate()
-                .filter(move |(_, (_, o_clip))| o_clip == clip)
-                .map(move |(j, (o_t, _))| (o_t - t, i, j))
-        })
-        .filter(|(gap, _, _)| gap.abs() <= CHANGE_SEARCH)
-        .collect();
-    pairs.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
-    let mut source_matched = vec![false; source_changes.len()];
-    let mut observer_matched = vec![false; observer_changes.len()];
-    let mut anim_offset_ms: f64 = 0.0;
-    for (gap, i, j) in pairs {
-        if source_matched[i] || observer_matched[j] {
-            continue;
-        }
-        source_matched[i] = true;
-        observer_matched[j] = true;
-        if gap.abs() * 1000.0 > anim_offset_ms.abs() {
-            anim_offset_ms = gap * 1000.0;
-        }
-    }
-    let missed_changes = source_matched.iter().filter(|m| !**m).count();
-    let extra_changes = observer_matched.iter().filter(|m| !**m).count();
+    let (anim_offset_ms, missed_changes, extra_changes) =
+        pair_changes(&source_changes, &observer_changes);
+    let (anim_offset_at_latency_ms, _, _) =
+        pair_changes(&changes(&times, reference_at_latency), &observer_changes);
 
     // frames no smooth motion makes, beyond what the source does itself
     let top_speed = source
@@ -638,6 +663,7 @@ pub fn measure(recording: &Recording) -> Metrics {
         weights_p50: quantile(&mut weights, 0.5),
         weights_p95: quantile(&mut weights, 0.95),
         anim_offset_ms,
+        anim_offset_at_latency_ms,
         missed_changes,
         extra_changes,
     }
@@ -736,6 +762,34 @@ mod tests {
         assert!((windows[3] - 180.0).abs() <= 1.0, "{m:?}");
         assert!((windows[5] - 100.0).abs() <= 1.0, "{m:?}");
         assert!(windows.windows(2).all(|w| w[1] <= w[0]), "{m:?}");
+    }
+
+    /// an observer that plays the source exactly at its playhead, whose lag eases, shows a late
+    /// clip change on time against the body; the one shift over the run calls it early
+    #[test]
+    fn a_lag_that_eases_plays_its_clips_on_time() {
+        // the jog, back to `Idle` at 4 s, while the eased lag is still falling (about 140 ms)
+        let jog_then_idle = |t: f64| Sample {
+            selection: Some((if t < 4.0 { Clip::Run } else { Clip::Idle }, 0.0)),
+            ..jog_at(t)
+        };
+        let recording = Recording {
+            source: samples(60.0, 0.0, 5.5, jog_then_idle),
+            observer: samples(60.0, 0.3, 5.5, |t| {
+                let played = t - easing_lag(t);
+                Sample {
+                    t,
+                    t_play: Some(played),
+                    ..jog_then_idle(played)
+                }
+            }),
+            path_delay: 0.02,
+        };
+        let m = measure(&recording);
+        assert!(m.anim_offset_ms.abs() <= 20.0, "{m:?}");
+        assert!(m.anim_offset_at_latency_ms <= -80.0, "{m:?}");
+        assert_eq!(m.missed_changes, 0, "{m:?}");
+        assert_eq!(m.extra_changes, 0, "{m:?}");
     }
 
     /// The playhead's time off rate 1 is counted where the source moves, and its jumps by kind:

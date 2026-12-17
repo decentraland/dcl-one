@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import LandMap from "./LandMap";
 import { sampleTiles } from "./fixtures";
@@ -418,6 +418,43 @@ describe.each(SURFACES)("LandMap popup, surface %s", (surface) => {
     const { target } = renderMap({ surface, withPopup: false });
     fireEvent.pointerMove(target, { pointerId: 1, ...at(20, 20) });
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+describe("LandMap popup's owner", () => {
+  it("is their address at once, and the name of their profile once the pointer rests on their LAND", async () => {
+    stubBrowser();
+    const [ada, bo] = [`0x${"a7".repeat(20)}`, `0x${"b7".repeat(20)}`];
+    const asked: string[][] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+        asked.push(ids);
+        return new Response(JSON.stringify(ids.map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: id === ada ? "Ada" : "Bo", hasClaimedName: true, avatar: {} }] }))));
+      }),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const tiles = landGrid();
+    tiles["0,0"] = { ...tiles["0,0"]!, owner: ada };
+    tiles["3,0"] = { ...tiles["3,0"]!, owner: bo };
+    const { target } = renderMap({ tiles });
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    fireEvent.pointerMove(target, { pointerId: 1, ...parcel(3, 0) });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Owner0xb7b7…b7b7");
+    await wait(100);
+    // On to another owner before the first one was asked for, and away from that one too.
+    fireEvent.pointerMove(target, { pointerId: 1, ...parcel(0, 0) });
+    await wait(100);
+    fireEvent.pointerLeave(target, { pointerId: 1 });
+    await wait(500);
+    expect(asked).toEqual([]);
+    fireEvent.pointerMove(target, { pointerId: 1, ...parcel(0, 0) });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Owner0xa7a7…a7a7");
+    await wait(500);
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("OwnerAda"));
+    expect(asked).toEqual([[ada]]);
   });
 });
 

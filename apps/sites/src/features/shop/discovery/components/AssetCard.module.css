@@ -131,9 +131,14 @@
   font-size: 12px;
 }
 [data-rarity] :global(.shop-price)[data-kind="sold-out"] { color: rgba(255, 255, 255, 0.7); font-weight: 600; }
-/* ADD TO CART and VIEW: the design system's button, variant=secondary-light size=md (shop-card's hover
-   actions), with the shop/cart and shop/view icons: 40px high at radius/md, White/10 turning White/20 on hover,
-   button/md caps, a 20px icon 8px from the label, and 40% opacity while it cannot act. */
+/* ADD TO CART is the library's secondary button, over the card's link. */
+.add {
+  position: relative;
+  z-index: 4;
+  width: 100%;
+}
+/* VIEW is a link with that button's look (shop-card's hover actions), with the shop/view icon: 40px high at
+   radius/md, White/10 turning White/20 on hover, button/md caps and a 20px icon 8px from the label. */
 .cart {
   position: relative;
   z-index: 4;
@@ -154,27 +159,18 @@
   line-height: 1.25;
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  text-decoration: none;
   cursor: pointer;
   transition: background 0.15s ease;
 }
-.cart:hover:not(:disabled) {
+.cart:hover {
   background: var(--dcl-transparencies-white-20);
 }
-.cart:active:not(:disabled) {
+.cart:active {
   background: color-mix(in srgb, var(--dcl-neutrals-white) 5%, transparent);
 }
-.cart[data-in],
-.cart:disabled {
-  background: var(--dcl-transparencies-white-10);
-  opacity: 0.4;
-  cursor: default;
-}
-.addround { display: none; }
-/* VIEW and the round arrow are links on a card with nothing to buy (AssetCard's viewPath), VIEW with the cart
-   button's hover as upstream's ViewCtaLink. */
-.cart[data-variant="view"],
-.addround[data-variant="view"] { text-decoration: none; }
-.addround[data-variant="view"] { background: #242129; }
+.addround,
+.viewround { display: none; }
 @media (max-width: 720px) {
   .price {
     max-width: 100%;
@@ -188,25 +184,26 @@
     row-gap: 0;
     min-width: 0;
   }
-  .addround {
+  /* The + button, and the arrow that links to a card with nothing to buy. */
+  .addround,
+  .viewround {
     position: relative;
     z-index: 4;
     display: inline-flex;
     flex: none;
     align-self: center;
     justify-self: end;
+  }
+  .viewround {
     align-items: center;
     justify-content: center;
     width: 32px;
     height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.2);
-    color: #fcfcfc;
-    cursor: pointer;
+    border-radius: var(--dcl-radius-sm);
+    background: var(--dcl-transparencies-black-40);
+    color: var(--dcl-icon-default);
+    text-decoration: none;
   }
-  .addround:disabled { opacity: 0.5; cursor: default; }
 }
 /* Below 360px a compact card's row is about 114px, a hair narrower than a five-digit pair at its usual spacing:
    the pair closes up instead of breaking. */

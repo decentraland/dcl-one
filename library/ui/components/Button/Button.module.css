@@ -161,6 +161,17 @@
     outline-color: var(--dcl-text-primary);
     outline-offset: 2px;
   }
+  /* labelStyle="plain": a label someone wrote, kept as written in body/sm-strong; the design's 20px icons at md. */
+  .root[data-label-style='plain'] {
+    font-weight: 600;
+    font-size: var(--dcl-font-size-body-sm-strong);
+    line-height: 1.5;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .root[data-label-style='plain'][data-size='md'] {
+    --button-icon-size: 20px;
+  }
   .root:is(:hover, [data-force-state='hover']):not([aria-disabled='true']) {
     background: var(--button-hover);
   }
@@ -340,6 +351,14 @@
     --button-hover: var(--dcl-transparencies-white-10);
     --button-pressed: var(--dcl-transparencies-white-10);
   }
+  /* Figma's button, primary at md, as a square: the primary fill, hover and press over a 20px icon. */
+  .root[data-icon-only='true'][data-square='md'][data-variant='primary'] {
+    --button-background: var(--dcl-primary-primary);
+    --button-hover: var(--dcl-primary-primary-light-1);
+    --button-pressed: var(--dcl-primary-primary-dark-2);
+    --button-color: var(--dcl-neutrals-white);
+    --button-square-icon: 20px;
+  }
   .root[data-icon-only='true'][data-square]:is(:focus-visible, [data-force-state='focus']) {
     outline: 2px solid var(--dcl-neutrals-white);
     outline-offset: 2px;
@@ -390,6 +409,17 @@
     flex: 1 1 auto;
     min-inline-size: 0;
     text-align: start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .content[data-content-layout='center'] {
+    display: flex;
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+  .content[data-content-layout='center'] .label {
+    flex: 0 1 auto;
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -569,6 +599,17 @@
   :where(.hud)[data-size='dialog']:is(:disabled, [data-disabled]) {
     opacity: 0.4;
   }
+  /* Its see-through black is the design's secondary-dark, black at 60%, and turns black under the pointer and while
+     pressed. */
+  :where(.hud)[data-size='dialog'][data-variant='dark'] {
+    background: var(--dcl-transparencies-black-60);
+  }
+  :where(.hud)[data-size='dialog'][data-variant='dark']:is(:hover, :active):not(
+      :disabled,
+      [data-disabled]
+    ) {
+    background: var(--dcl-neutrals-black);
+  }
 
   /* a page's CTA beside a field (the Shop's CLAIM NAME): 52px, semibold caps, 24px each side */
   :where(.hud)[data-size='cta'] {
@@ -659,6 +700,41 @@
   }
   :where(.hud)[data-variant='dark']:hover:not(:disabled) {
     background: rgba(0, 0, 0, 0.5);
+  }
+
+  /* dialogConfirm and dialogCancel: the confirmation dialog's two buttons. Cancel is black at 40, 60 and 90% over
+     Brand/Purple Dark, blended in linear light; a browser blends in sRGB, where that black comes out darker, so the
+     fills are the opaque results, which have no token. */
+  :where(.hud)[data-variant='dialogConfirm'] {
+    background: var(--dcl-brand-ruby);
+  }
+  :where(.hud)[data-variant='dialogConfirm']:hover:not(:disabled) {
+    background: #f52b52;
+  }
+  :where(.hud)[data-variant='dialogConfirm']:active:not(:disabled) {
+    background: #c82343;
+  }
+  :where(.hud)[data-variant='dialogCancel'] {
+    background: #3b0d62;
+  }
+  :where(.hud)[data-variant='dialogCancel']:hover:not(:disabled) {
+    background: #2f0950;
+  }
+  :where(.hud)[data-variant='dialogCancel']:active:not(:disabled) {
+    background: #140226;
+  }
+  .hud:is([data-variant='dialogConfirm'], [data-variant='dialogCancel']) {
+    transition:
+      background-color 100ms linear,
+      transform 83ms linear;
+  }
+  .hud:is([data-variant='dialogConfirm'], [data-variant='dialogCancel']):active:not(:disabled) {
+    transform: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .hud:is([data-variant='dialogConfirm'], [data-variant='dialogCancel']):hover:not(:disabled) {
+      transform: scale(1.05);
+    }
   }
 
   /* tint: a faint white fill on a dark or purple surface (CONTINUE SHOPPING) */

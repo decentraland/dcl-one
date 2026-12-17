@@ -17,9 +17,9 @@
 //! Every scenario but two stands first, and a standing source sends nothing past its join, so
 //! the receiver starts cold once it moves. The `*_from_the_start` cells move from the first frame
 //! instead. Every cell prints its lag second by second: how the receiver starts and how far its
-//! lag moves before it settles. The lag by second, the position error at the one shift, the
-//! velocity jumps, the playback's hard resets and extrapolation and how its playhead moved are
-//! printed, not held.
+//! lag moves before it settles. The lag by second, the position error and the clip offset at the
+//! one shift, the velocity jumps, the playback's hard resets and extrapolation and how its playhead
+//! moved are printed, not held.
 
 use std::f32::consts::{PI, TAU};
 
@@ -132,15 +132,23 @@ fn worst(a: Metrics, b: Metrics) -> Metrics {
         clip_match: keep_nan(a.clip_match, b.clip_match, f32::min),
         weights_p50: keep_nan(a.weights_p50, b.weights_p50, f32::max),
         weights_p95: keep_nan(a.weights_p95, b.weights_p95, f32::max),
-        anim_offset_ms: keep_nan(a.anim_offset_ms, b.anim_offset_ms, |a, b| {
-            if a.abs() >= b.abs() {
-                a
-            } else {
-                b
-            }
-        }),
+        anim_offset_ms: keep_nan(a.anim_offset_ms, b.anim_offset_ms, further),
+        anim_offset_at_latency_ms: keep_nan(
+            a.anim_offset_at_latency_ms,
+            b.anim_offset_at_latency_ms,
+            further,
+        ),
         missed_changes: a.missed_changes.max(b.missed_changes),
         extra_changes: a.extra_changes.max(b.extra_changes),
+    }
+}
+
+/// Whichever of two clip offsets is further from zero.
+fn further(a: f64, b: f64) -> f64 {
+    if a.abs() >= b.abs() {
+        a
+    } else {
+        b
     }
 }
 
@@ -321,7 +329,8 @@ fn report(m: &Metrics) -> String {
          pos p50/p95/max {:.1}/{:.1}/{:.1} cm, pos p95 at the latency {:.1} cm, \
          yaw p95 {:.1}°, peak {:.1} cm, jerks {}, velocity jump p99/max {:.2}/{:.2} m/s, \
          hard resets {}, {playhead}, extrapolating {:.1}%, clip match {:.1}%, \
-         weights p50/p95 {:.2}/{:.2}, anim offset {:.0} ms, missed changes {}, extra changes {}",
+         weights p50/p95 {:.2}/{:.2}, anim offset {:.0} ms ({:.0} ms at the latency), \
+         missed changes {}, extra changes {}",
         m.latency_ms,
         m.latency_past_network_ms
             .map_or("-".to_owned(), |past| format!("{past:.0} ms")),
@@ -341,6 +350,7 @@ fn report(m: &Metrics) -> String {
         m.weights_p50,
         m.weights_p95,
         m.anim_offset_ms,
+        m.anim_offset_at_latency_ms,
         m.missed_changes,
         m.extra_changes,
     )
@@ -579,56 +589,56 @@ cells! {
     walk_n1: Scenario::walk(), Net::N1 => [Latency(220.0), WeightsP95(0.347), ClipOffset(200.0)];
     walk_n2: Scenario::walk(), Net::N2 => [WeightsP95(0.375), ClipOffset(200.0)];
     walk_n3: Scenario::walk(), Net::N3 => [Latency(245.0), WeightsP95(0.458), ClipOffset(183.3), MissedChanges(1.0)];
-    walk_n4: Scenario::walk(), Net::N4 => [Latency(205.0), PosP95(43.6), WeightsP95(0.375), ClipOffset(216.7)];
+    walk_n4: Scenario::walk(), Net::N4 => [Latency(205.0), PosP95(43.6), ClipOffset(173.6)];
     walk_n6: Scenario::walk(), Net::N6 => [WeightsP95(0.375), ClipOffset(200.0)];
 
     jog_clean: Scenario::jog_start_stop(false), Net::N0 => [Latency(185.0), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0)];
-    jog_n1: Scenario::jog_start_stop(false), Net::N1 => [Latency(160.0), WeightsP95(0.434), ClipOffset(291.7), MissedChanges(1.0)];
+    jog_n1: Scenario::jog_start_stop(false), Net::N1 => [Latency(160.0), WeightsP95(0.434), ClipOffset(291.7)];
     jog_n2: Scenario::jog_start_stop(false), Net::N2 => [Latency(220.0), WeightsP95(0.542), ClipOffset(333.3), MissedChanges(1.0)];
-    jog_n3: Scenario::jog_start_stop(false), Net::N3 => [Latency(205.0), WeightsP95(0.500), ClipOffset(300.0), MissedChanges(1.0)];
+    jog_n3: Scenario::jog_start_stop(false), Net::N3 => [Latency(205.0), WeightsP95(0.500), ClipOffset(305.6)];
     jog_n4: Scenario::jog_start_stop(false), Net::N4 => [Latency(220.0), PosP95(155.6), WeightsP95(0.458), ClipOffset(333.3), MissedChanges(1.0)];
     jog_n6: Scenario::jog_start_stop(false), Net::N6 => [PosP95(77.3), WeightsP95(0.458), ClipOffset(283.3)];
 
-    jog_scene_clean: Scenario::jog_start_stop(true), Net::N0 => [Latency(185.0), WeightsP95(0.340), ClipOffset(90.3)];
-    jog_scene_n1: Scenario::jog_start_stop(true), Net::N1 => [Latency(175.0), WeightsP95(0.333), ClipOffset(166.7)];
-    jog_scene_n2: Scenario::jog_start_stop(true), Net::N2 => [ClipOffset(100.0)];
+    jog_scene_clean: Scenario::jog_start_stop(true), Net::N0 => [Latency(185.0), WeightsP95(0.410), ClipOffset(145.8)];
+    jog_scene_n1: Scenario::jog_start_stop(true), Net::N1 => [Latency(175.0), WeightsP95(0.333), ClipOffset(133.3)];
+    jog_scene_n2: Scenario::jog_start_stop(true), Net::N2 => [ClipOffset(138.9)];
     jog_scene_n3: Scenario::jog_start_stop(true), Net::N3 => [Latency(200.0), WeightsP95(0.500), ClipOffset(200.0)];
     jog_scene_n4: Scenario::jog_start_stop(true), Net::N4 => [Latency(215.0), PosP95(172.8), WeightsP95(0.417), ClipOffset(116.7)];
     jog_scene_n5_livekit_late: Scenario::jog_start_stop(true), Net::N5_LIVEKIT_LATE => [Latency(160.0), ClipOffset(104.2)];
-    jog_scene_n5_pulse_late: Scenario::jog_start_stop(true), Net::N5_PULSE_LATE => [Latency(175.0), ClipMismatch(4.48), WeightsP95(0.688), ClipOffset(222.2)];
+    jog_scene_n5_pulse_late: Scenario::jog_start_stop(true), Net::N5_PULSE_LATE => [Latency(175.0), ClipMismatch(5.60), WeightsP95(0.757), ClipOffset(284.7)];
     jog_scene_n6: Scenario::jog_start_stop(true), Net::N6 => [ClipOffset(208.3)];
 
-    jog_scene_pulse_clean: Scenario::jog_start_stop(true).over_pulse(), Net::N0 => [Latency(185.0), ClipOffset(66.7)];
-    jog_scene_pulse_n1: Scenario::jog_start_stop(true).over_pulse(), Net::N1 => [Latency(160.0), ClipOffset(83.3)];
-    jog_scene_pulse_n2: Scenario::jog_start_stop(true).over_pulse(), Net::N2 => [WeightsP95(0.625), ClipOffset(83.3)];
-    jog_scene_pulse_n3: Scenario::jog_start_stop(true).over_pulse(), Net::N3 => [Latency(190.0), WeightsP95(0.417), ClipOffset(266.7)];
+    jog_scene_pulse_clean: Scenario::jog_start_stop(true).over_pulse(), Net::N0 => [Latency(185.0)];
+    jog_scene_pulse_n1: Scenario::jog_start_stop(true).over_pulse(), Net::N1 => [Latency(160.0)];
+    jog_scene_pulse_n2: Scenario::jog_start_stop(true).over_pulse(), Net::N2 => [WeightsP95(0.625), ClipOffset(283.3)];
+    jog_scene_pulse_n3: Scenario::jog_start_stop(true).over_pulse(), Net::N3 => [Latency(190.0), ClipOffset(200.0)];
     jog_scene_pulse_n4: Scenario::jog_start_stop(true).over_pulse(), Net::N4 => [Latency(200.0), PosP95(207.5)];
-    jog_scene_pulse_n5_livekit_late: Scenario::jog_start_stop(true).over_pulse(), Net::N5_LIVEKIT_LATE => [Latency(160.0), ClipOffset(83.3)];
-    jog_scene_pulse_n5_pulse_late: Scenario::jog_start_stop(true).over_pulse(), Net::N5_PULSE_LATE => [Latency(175.0), ClipOffset(66.7)];
-    jog_scene_pulse_n6: Scenario::jog_start_stop(true).over_pulse(), Net::N6 => [Latency(175.0), PosP95(75.2), ClipOffset(100.0)];
+    jog_scene_pulse_n5_livekit_late: Scenario::jog_start_stop(true).over_pulse(), Net::N5_LIVEKIT_LATE => [Latency(160.0)];
+    jog_scene_pulse_n5_pulse_late: Scenario::jog_start_stop(true).over_pulse(), Net::N5_PULSE_LATE => [Latency(175.0)];
+    jog_scene_pulse_n6: Scenario::jog_start_stop(true).over_pulse(), Net::N6 => [Latency(175.0), PosP95(75.2)];
 
     start_after_standing_clean: Scenario::start_after_standing(), Net::N0 => [Latency(185.0), WeightsP95(0.375), ClipOffset(333.3), MissedChanges(1.0)];
-    start_after_standing_n1: Scenario::start_after_standing(), Net::N1 => [Latency(160.0), WeightsP95(0.375), ClipOffset(333.3), MissedChanges(2.0)];
-    start_after_standing_n2: Scenario::start_after_standing(), Net::N2 => [Latency(180.0), ClipMismatch(10.1), WeightsP95(0.583), ClipOffset(300.0), MissedChanges(1.0)];
+    start_after_standing_n1: Scenario::start_after_standing(), Net::N1 => [Latency(160.0), WeightsP95(0.375), ClipOffset(333.3), MissedChanges(1.0)];
+    start_after_standing_n2: Scenario::start_after_standing(), Net::N2 => [Latency(180.0), ClipMismatch(11.8), WeightsP95(0.583), ClipOffset(300.0), MissedChanges(1.0)];
     start_after_standing_n3: Scenario::start_after_standing(), Net::N3 => [Latency(200.0), WeightsP95(0.444), ClipOffset(333.3), MissedChanges(1.0)];
-    start_after_standing_n6: Scenario::start_after_standing(), Net::N6 => [Latency(175.0), WeightsP95(0.375), ClipOffset(316.7), MissedChanges(2.0)];
+    start_after_standing_n6: Scenario::start_after_standing(), Net::N6 => [Latency(175.0), WeightsP95(0.389), ClipOffset(300.0), MissedChanges(1.0)];
 
     reverse_clean: Scenario::reverse(), Net::N0 => [Latency(185.0), ClipMismatch(6.47), WeightsP95(0.511), ClipOffset(333.3), MissedChanges(1.0)];
-    reverse_n1: Scenario::reverse(), Net::N1 => [Latency(160.0), ClipMismatch(6.50), WeightsP95(0.497), ClipOffset(300.0), MissedChanges(1.0)];
+    reverse_n1: Scenario::reverse(), Net::N1 => [Latency(160.0), ClipMismatch(9.27), WeightsP95(0.540), ClipOffset(300.0), ExtraChanges(2.0)];
     reverse_n2: Scenario::reverse(), Net::N2 => [ClipMismatch(10.1), WeightsP95(0.583), ClipOffset(300.0), MissedChanges(1.0)];
     reverse_n3: Scenario::reverse(), Net::N3 => [Latency(185.0), ClipMismatch(8.44), WeightsP95(0.542), ClipOffset(316.7), MissedChanges(1.0)];
-    reverse_n6: Scenario::reverse(), Net::N6 => [PosP95(118.4), ClipMismatch(10.2), WeightsP95(0.627), ClipOffset(400.0)];
+    reverse_n6: Scenario::reverse(), Net::N6 => [PosP95(118.4), ClipMismatch(8.21), WeightsP95(0.583), ClipOffset(333.3)];
 
     zigzag_clean: Scenario::zigzag(), Net::N0 => [Latency(185.0), Yaw(6.52), ClipMismatch(3.01), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0)];
-    zigzag_n1: Scenario::zigzag(), Net::N1 => [Latency(160.0), Yaw(7.94), ClipMismatch(3.16), WeightsP95(0.469), ClipOffset(300.0), MissedChanges(1.0)];
+    zigzag_n1: Scenario::zigzag(), Net::N1 => [Latency(160.0), Yaw(7.94), ClipMismatch(3.03), WeightsP95(0.462), ClipOffset(300.0)];
     zigzag_n2: Scenario::zigzag(), Net::N2 => [Yaw(16.7), WeightsP95(0.542), ClipOffset(300.0), MissedChanges(1.0)];
     zigzag_n3: Scenario::zigzag(), Net::N3 => [Latency(205.0), Yaw(22.0), WeightsP95(0.542), ClipOffset(316.7), MissedChanges(1.0)];
     zigzag_n6: Scenario::zigzag(), Net::N6 => [PosP95(73.9), Yaw(41.7), WeightsP95(0.479), ClipOffset(291.7)];
 
-    jog_from_the_start_clean: Scenario::jog_from_the_start(), Net::N0 => [Latency(185.0), ClipMismatch(4.98), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0)];
-    jog_from_the_start_n1: Scenario::jog_from_the_start(), Net::N1 => [Latency(160.0), ClipMismatch(5.39), WeightsP95(0.444), ClipOffset(305.6), MissedChanges(1.0)];
+    jog_from_the_start_clean: Scenario::jog_from_the_start(), Net::N0 => [Latency(185.0), ClipMismatch(5.85), WeightsP95(0.521), ClipOffset(333.3), MissedChanges(1.0)];
+    jog_from_the_start_n1: Scenario::jog_from_the_start(), Net::N1 => [Latency(160.0), ClipMismatch(6.01), WeightsP95(0.542), ClipOffset(291.7)];
     jog_from_the_start_n2: Scenario::jog_from_the_start(), Net::N2 => [ClipMismatch(8.13), WeightsP95(0.903), ClipOffset(466.7), MissedChanges(1.0)];
-    walk_from_the_start_clean: Scenario::walk_from_the_start(), Net::N0 => [WeightsP95(0.333), ClipOffset(183.3), MissedChanges(1.0)];
+    walk_from_the_start_clean: Scenario::walk_from_the_start(), Net::N0 => [WeightsP95(0.458), ClipOffset(183.3), MissedChanges(1.0)];
 
     walk_drifting_sender: Scenario::walk(), DRIFTING_SENDER => [WeightsP95(0.417), ClipOffset(233.3)];
     jog_drifting_sender: Scenario::jog_start_stop(false), DRIFTING_SENDER => [Latency(195.0), WeightsP95(0.417), ClipOffset(266.7)];
@@ -644,33 +654,33 @@ cells! {
     jump_standing_n6: Scenario::jump_standing(), Net::N6 => [Latency(200.0)];
 
     jump_running_clean: Scenario::jump_running(false), Net::N0 => [Latency(180.0), ClipMismatch(3.78), WeightsP95(0.521), ClipOffset(291.7)];
-    jump_running_n1: Scenario::jump_running(false), Net::N1 => [Latency(160.0), ClipMismatch(3.43), WeightsP95(0.500), ClipOffset(266.7), MissedChanges(1.0)];
+    jump_running_n1: Scenario::jump_running(false), Net::N1 => [Latency(160.0), ClipMismatch(3.62), WeightsP95(0.503), ClipOffset(270.8)];
     jump_running_n2: Scenario::jump_running(false), Net::N2 => [Latency(185.0), WeightsP95(0.583), ClipOffset(316.7), MissedChanges(1.0)];
-    jump_running_n3: Scenario::jump_running(false), Net::N3 => [Latency(185.0), Peak(11.7), ClipMismatch(7.49), WeightsP95(0.583), ClipOffset(266.7), MissedChanges(1.0)];
+    jump_running_n3: Scenario::jump_running(false), Net::N3 => [Latency(185.0), Peak(11.7), ClipMismatch(9.09), WeightsP95(0.590), ClipOffset(266.7), MissedChanges(1.0)];
     jump_running_n6: Scenario::jump_running(false), Net::N6 => [Latency(175.0), PosP95(79.9), WeightsP95(0.514), ClipOffset(270.8)];
 
-    jump_running_scene_clean: Scenario::jump_running(true), Net::N0 => [Latency(180.0), WeightsP95(0.417), ClipOffset(83.3)];
-    jump_running_scene_n1: Scenario::jump_running(true), Net::N1 => [Latency(160.0), WeightsP95(0.333), ClipOffset(66.7)];
-    jump_running_scene_n2: Scenario::jump_running(true), Net::N2 => [Peak(13.9), WeightsP95(0.479), ClipOffset(145.8)];
+    jump_running_scene_clean: Scenario::jump_running(true), Net::N0 => [Latency(180.0), WeightsP95(0.514), ClipOffset(145.8)];
+    jump_running_scene_n1: Scenario::jump_running(true), Net::N1 => [Latency(160.0), WeightsP95(0.417), ClipOffset(133.3)];
+    jump_running_scene_n2: Scenario::jump_running(true), Net::N2 => [Peak(13.9), WeightsP95(0.618), ClipOffset(138.9)];
     jump_running_scene_n5_livekit_late: Scenario::jump_running(true), Net::N5_LIVEKIT_LATE => [Latency(160.0), WeightsP95(0.500), ClipOffset(133.3)];
-    jump_running_scene_n5_pulse_late: Scenario::jump_running(true), Net::N5_PULSE_LATE => [Latency(170.0), ClipMismatch(13.2), WeightsP95(1.00), ClipOffset(233.3)];
+    jump_running_scene_n5_pulse_late: Scenario::jump_running(true), Net::N5_PULSE_LATE => [Latency(170.0), ClipMismatch(15.5), WeightsP95(1.00), ClipOffset(284.7)];
 
-    jump_running_scene_pulse_clean: Scenario::jump_running(true).over_pulse(), Net::N0 => [Latency(180.0), ClipOffset(66.7)];
-    jump_running_scene_pulse_n1: Scenario::jump_running(true).over_pulse(), Net::N1 => [Latency(160.0), ClipOffset(83.3)];
+    jump_running_scene_pulse_clean: Scenario::jump_running(true).over_pulse(), Net::N0 => [Latency(180.0)];
+    jump_running_scene_pulse_n1: Scenario::jump_running(true).over_pulse(), Net::N1 => [Latency(160.0)];
     jump_running_scene_pulse_n2: Scenario::jump_running(true).over_pulse(), Net::N2 => [Latency(175.0), WeightsP95(0.625)];
-    jump_running_scene_pulse_n5_livekit_late: Scenario::jump_running(true).over_pulse(), Net::N5_LIVEKIT_LATE => [Latency(160.0), ClipOffset(83.3)];
-    jump_running_scene_pulse_n5_pulse_late: Scenario::jump_running(true).over_pulse(), Net::N5_PULSE_LATE => [Latency(170.0), WeightsP95(0.333), ClipOffset(66.7)];
+    jump_running_scene_pulse_n5_livekit_late: Scenario::jump_running(true).over_pulse(), Net::N5_LIVEKIT_LATE => [Latency(160.0)];
+    jump_running_scene_pulse_n5_pulse_late: Scenario::jump_running(true).over_pulse(), Net::N5_PULSE_LATE => [Latency(170.0)];
 
-    double_jump_clean: Scenario::double_jump(), Net::N0 => [Latency(170.0), Peak(15.3), Jerks(1.0), WeightsP95(0.444), ClipOffset(69.4)];
-    double_jump_n1: Scenario::double_jump(), Net::N1 => [Latency(170.0), Peak(9.00), Jerks(3.0), WeightsP95(0.375), ClipOffset(66.7)];
-    double_jump_n2: Scenario::double_jump(), Net::N2 => [Jerks(3.0), ClipMismatch(12.9), WeightsP95(1.00), ClipOffset(104.2), MissedChanges(1.0)];
-    double_jump_n3: Scenario::double_jump(), Net::N3 => [Latency(225.0), Peak(15.6), WeightsP95(0.667), ClipOffset(100.0)];
+    double_jump_clean: Scenario::double_jump(), Net::N0 => [Latency(170.0), Peak(15.3), Jerks(1.0), WeightsP95(0.694), ClipOffset(145.8)];
+    double_jump_n1: Scenario::double_jump(), Net::N1 => [Latency(170.0), Peak(9.00), Jerks(3.0), WeightsP95(0.667), ClipOffset(133.3)];
+    double_jump_n2: Scenario::double_jump(), Net::N2 => [Jerks(3.0), ClipMismatch(8.82), WeightsP95(1.00), ClipOffset(138.9), MissedChanges(2.0)];
+    double_jump_n3: Scenario::double_jump(), Net::N3 => [Latency(225.0), Peak(15.6), WeightsP95(0.667), ClipOffset(166.7)];
 
-    glide_clean: Scenario::glide(), Net::N0 => [Latency(165.0), Peak(15.3), Jerks(1.0), WeightsP95(0.375), ClipOffset(66.7)];
-    glide_n1: Scenario::glide(), Net::N1 => [Latency(175.0), Peak(9.00), Jerks(2.0), WeightsP95(0.500), ClipOffset(100.0)];
-    glide_n2: Scenario::glide(), Net::N2 => [Latency(180.0), Jerks(3.0), ClipMismatch(9.09), WeightsP95(1.00), ClipOffset(150.0)];
-    glide_n3: Scenario::glide(), Net::N3 => [Latency(195.0), Peak(15.6), Jerks(2.0), WeightsP95(0.556), ClipOffset(100.0)];
-    glide_n4: Scenario::glide(), Net::N4 => [Latency(190.0), PosP95(168.4), WeightsP95(0.556), ClipOffset(104.2)];
+    glide_clean: Scenario::glide(), Net::N0 => [Latency(165.0), Peak(15.3), Jerks(1.0), WeightsP95(0.556), ClipOffset(145.8)];
+    glide_n1: Scenario::glide(), Net::N1 => [Latency(175.0), Peak(9.00), Jerks(2.0), WeightsP95(0.667), ClipOffset(133.3)];
+    glide_n2: Scenario::glide(), Net::N2 => [Latency(180.0), Jerks(3.0), WeightsP95(1.00), ClipOffset(166.7), MissedChanges(1.0)];
+    glide_n3: Scenario::glide(), Net::N3 => [Latency(195.0), Peak(15.6), Jerks(2.0), WeightsP95(0.667), ClipOffset(166.7)];
+    glide_n4: Scenario::glide(), Net::N4 => [Latency(190.0), PosP95(168.4), WeightsP95(0.667), ClipOffset(133.3)];
 }
 
 fn every_scenario() -> [Scenario; 14] {
@@ -708,7 +718,7 @@ fn jog_n1_with_frame_hiccups() {
         &[(4, HICCUPS), (5, HICCUPS)],
         &[
             (Miss::Latency, 170.0),
-            (Miss::ClipMismatch, 5.20),
+            (Miss::ClipMismatch, 4.10),
             (Miss::WeightsP95, 0.500),
             (Miss::ClipOffset, 283.3),
             (Miss::ExtraChanges, 1.0),
@@ -838,6 +848,7 @@ fn meets_the_clean_bar() -> Metrics {
         weights_p50: 0.0,
         weights_p95: 0.0,
         anim_offset_ms: 10.0,
+        anim_offset_at_latency_ms: 10.0,
         missed_changes: 0,
         extra_changes: 0,
     }

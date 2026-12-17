@@ -1,5 +1,6 @@
 // A page for test/browser/backpackEmptyState.browser.test.ts: the HUD's Backpack with no wearables to show,
-// as the modal over the lobby or the in-world page, laid out in a real browser.
+// as the modal over the lobby or the in-world page, laid out in a real browser, on a host with the in-world Shop
+// (`inWorldShop`: its Shop and claim-a-NAME links are buttons that open it) or without one (links to the web).
 import '@fontsource-variable/inter/index.css'
 import { createRoot, type Root } from 'react-dom/client'
 import { BackpackPage } from '@hud/features/backpack/BackpackPage'
@@ -24,22 +25,29 @@ const profile: ProfileState = {
   data: null, open: false, toggle: noop, ownedNames: [], saving: false, saveError: null, save: noop, saveNameColor: noop,
   requestOwnedNames: noop, dismissSaveError: noop
 }
-// The modal reads only where the engine draws the avatar preview, and this page has no engine.
-const session = { avatarPreviewRect: null, avatarPreviewReady: false } as unknown as EngineSession
+// The modal reads only where the engine draws the avatar preview, and this page has no engine; the Shop links read
+// whether the session offers the in-world Shop's openers.
+const session = (inWorldShop: boolean): EngineSession =>
+  ({
+    avatarPreviewRect: null,
+    avatarPreviewReady: false,
+    ...(inWorldShop ? { shop: { open: false, toggle: noop, openSection: noop } } : {})
+  }) as unknown as EngineSession
 
 document.documentElement.style.setProperty('--ui-scale', '1')
 // Measured where the page settles: the catalogue slides in on open.
 document.head.append(Object.assign(document.createElement('style'), { textContent: '*,*::before,*::after{animation:none!important;transition:none!important}' }))
 
 let root: Root | undefined
-// The test renders the Backpack it measures, `window.renderBackpack({ modal, failed })`, and finds its card by class.
+// The test renders the Backpack it measures, `window.renderBackpack({ modal, failed, inWorldShop })`, and finds its
+// card by class.
 Object.assign(window, {
   backpackCardClass: styles.card,
-  renderBackpack({ modal, failed }: { modal: boolean; failed: boolean }) {
+  renderBackpack({ modal, failed, inWorldShop = false }: { modal: boolean; failed: boolean; inWorldShop?: boolean }) {
     root?.unmount()
     root = createRoot(document.getElementById('root')!)
     root.render(
-      <SessionProvider value={session}>
+      <SessionProvider value={session(inWorldShop)}>
         <BackpackPage backpack={backpack(failed)} emotes={emotes} profile={profile} onNavigate={noop} setEngineViewport={noop} modal={modal} />
       </SessionProvider>
     )

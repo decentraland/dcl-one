@@ -108,6 +108,20 @@ describe('NotificationsPanel rendering', () => {
     expect(screen.getByText("You've been invited to join SheFi.")).toBeInTheDocument()
   })
 
+  it('draws the type icon for a Credits notification, which carries no picture, and the plain frame for another type', () => {
+    const list: AppNotification[] = [
+      { id: 'cg', type: 'credits_on_demand_granted', timestamp: new Date().toISOString(), read: false, metadata: { title: 'Credits added to your account' } },
+      { id: 'is', type: 'item_sold', timestamp: new Date().toISOString(), read: false, metadata: { title: 'Item sold' } }
+    ]
+    render(<NotificationsPanel notifications={panel(list)} />)
+    const picture = (title: string): Element => screen.getByText(title).parentElement!.previousElementSibling!
+    const icon = picture('Credits added to your account').children
+    expect(icon).toHaveLength(1)
+    expect(icon[0]!.tagName).toBe('svg')
+    expect(icon[0]).toHaveAttribute('width', '50')
+    expect(picture('Item sold').children).toHaveLength(2)
+  })
+
   it('draws event notifications as the shared EventEntry, unread and read', () => {
     const list: AppNotification[] = [
       { id: 'e1', type: 'events_started', timestamp: new Date().toISOString(), read: false, metadata: { title: 'The Art Bazaar is live!', description: 'The community event has started.', image: 'https://x/e.png' } },

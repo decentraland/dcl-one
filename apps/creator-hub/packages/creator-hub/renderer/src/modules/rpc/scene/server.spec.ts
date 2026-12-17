@@ -3,9 +3,11 @@ import { InMemoryTransport, RPC } from '@dcl/mini-rpc';
 
 import type { Project } from '/shared/types/projects';
 
-import { fs, pkg, recording } from '#preload';
+import { ai, fs, pkg, recording } from '#preload';
 
 import { store } from '/@/modules/store';
+import { actions as aiActions } from '/@/modules/store/ai';
+import { t } from '/@/modules/store/translation/utils';
 import { actions as workspaceActions } from '/@/modules/store/workspace';
 import { setActiveRecordingSession } from '/@/modules/recording/session';
 
@@ -242,5 +244,118 @@ describe('SceneRpcServer open_directory', () => {
     ).rejects.toThrow();
 
     expect(fs.mkdir).not.toHaveBeenCalled();
+  });
+});
+
+describe('SceneRpcServer open_project_file', () => {
+  let inspector: RPC<string, any, any>;
+
+  beforeEach(() => {
+    const host = new InMemoryTransport();
+    const iframe = new InMemoryTransport();
+    host.connect(iframe);
+    iframe.connect(host);
+    new SceneRpcServer(host, PROJECT);
+    inspector = new RPC('SceneRpcOutbound', iframe);
+  });
+
+  it('should ask main to open the file the panel picked', async () => {
+    await inspector.request('open_project_file', { path: 'design/gdd.md' });
+
+    expect(ai.openProjectFile).toHaveBeenCalledWith('design/gdd.md');
+  });
+
+  it('should ignore an empty path', async () => {
+    await inspector.request('open_project_file', { path: ' ' });
+
+    expect(ai.openProjectFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('SceneRpcServer run_ai_quick_action', () => {
+  let inspector: RPC<string, any, any>;
+  const settings = store.getState().workspace.settings;
+  const setAiAssistant = (aiAssistant: boolean) =>
+    store.dispatch(
+      workspaceActions.updateSettings.fulfilled(undefined, 'request-id', {
+        ...settings,
+        aiAssistant,
+      }),
+    );
+
+  beforeEach(() => {
+    store.dispatch(aiActions.consumeDraftPrompt());
+    const host = new InMemoryTransport();
+    const iframe = new InMemoryTransport();
+    host.connect(iframe);
+    iframe.connect(host);
+    new SceneRpcServer(host, PROJECT);
+    inspector = new RPC('SceneRpcOutbound', iframe);
+  });
+
+  afterEach(() => setAiAssistant(true));
+
+  describe('when the AI assistant is on', () => {
+    it('should seed the composer with the quick action prompt', async () => {
+      await inspector.request('run_ai_quick_action', { id: 'plan_game' });
+
+      expect(store.getState().ai.draftPrompt).toMatchObject({
+        text: t('editor.ai.quick_actions.plan_game.prompt'),
+        mode: 'quick_action',
+      });
+    });
+
+    it('should ignore an action it does not know', async () => {
+      await inspector.request('run_ai_quick_action', { id: 'delete_everything' });
+
+      expect(store.getState().ai.draftPrompt).toBeNull();
+    });
+  });
+
+  describe('when the AI assistant is off', () => {
+    beforeEach(() => setAiAssistant(false));
+
+    it('should tell the creator to turn it on instead', async () => {
+      await inspector.request('run_ai_quick_action', { id: 'social_posts' });
+
+      expect(store.getState().ai.draftPrompt).toBeNull();
+      expect(store.getState().snackbar.notifications.at(-1)).toMatchObject({
+        message: t('editor.ai.quick_actions.turn_on'),
+      });
+    });
+  });
+});
+
+describe('SceneRpcServer save_publish_rules', () => {
+  let inspector: RPC<string, any, any>;
+
+  beforeEach(() => {
+    vi.mocked(fs.resolveWithin).mockImplementation(async (base, path) => `${base}/${path}`);
+    const host = new InMemoryTransport();
+    const iframe = new InMemoryTransport();
+    host.connect(iframe);
+    iframe.connect(host);
+    new SceneRpcServer(host, PROJECT);
+    inspector = new RPC('SceneRpcOutbound', iframe);
+  });
+
+  afterEach(() => {
+    vi.mocked(fs.resolveWithin).mockReset();
+  });
+
+  it("should write the scene's .dclignore", async () => {
+    await inspector.request('save_publish_rules', { content: 'prototypes\n' });
+
+    expect(fs.resolveWithin).toHaveBeenCalledWith('/scenes/my-scene', '.dclignore');
+    expect(fs.writeFile).toHaveBeenCalledWith('/scenes/my-scene/.dclignore', 'prototypes\n');
+  });
+
+  it('should refuse content that is not a publish list', async () => {
+    await expect(
+      inspector.request('save_publish_rules', { content: 'a'.repeat(64 * 1024 + 1) }),
+    ).rejects.toThrow();
+    await expect(inspector.request('save_publish_rules', { content: 42 })).rejects.toThrow();
+
+    expect(fs.writeFile).not.toHaveBeenCalled();
   });
 });

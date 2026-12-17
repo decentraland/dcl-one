@@ -18,7 +18,9 @@
       "under_review": "Under review ({count})",
       "rejected": "Needs fixes ({count})",
       "disabled": "Paused ({count})",
-      "linked": "Linked ({count})"
+      "linked": "Linked ({count})",
+      "all_uncounted": "All",
+      "linked_uncounted": "Linked"
     },
     "view_mode": "View mode",
     "view_grid": "Grid view",
@@ -57,6 +59,10 @@
       "retry": "Try again"
     },
     "new_linked_collection": "New linked collection",
+    "linked_unavailable": {
+      "title": "Linked collections can't be loaded right now",
+      "description": "Please try again in a few minutes."
+    },
     "linked_empty": {
       "title": "Link your first NFT collection",
       "description": "Linked collections turn the tokens of an NFT contract you manage into wearables their holders can use in Decentraland.",
@@ -671,6 +677,7 @@
       "missing_external_resources": "The model references files that aren't included: {fileNames}.",
       "invalid_model_file": "We couldn't load this 3D model. Check the file and try again.",
       "preview_timeout": "We couldn't render a preview of this file in time. Check the model, or try again later.",
+      "preview_unavailable": "The preview can't run on this device or browser, so this file couldn't be processed here. Try another device or browser.",
       "invalid_representation": "This file can't be used as a body shape variant of that item.",
       "representation_category_mismatch": "This file doesn't fit the item's category. Use the same kind of file as the other body shape: a 3D model, or a texture for eyes, eyebrows or mouth.",
       "multiple_videos": "The ZIP includes more than one video. Keep only the preview video.",
@@ -2269,5 +2276,8 @@
     "mute": "Mute",
     "unmute": "Unmute",
     "move": "Move the camera up or down"
+  },
+  "avatar_preview": {
+    "unavailable": "The preview can't be shown on this device or browser."
   }
 }

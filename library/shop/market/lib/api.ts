@@ -10,7 +10,9 @@
 
 import type { Account } from "@catalyst-api/market/Account";
 import type { Bid } from "@catalyst-api/market/Bid";
+import type { BidsEnvelope } from "@catalyst-api/market/BidsEnvelope";
 import type { Collection } from "@catalyst-api/market/Collection";
+import type { Item } from "@catalyst-api/market/Item";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { Order } from "@catalyst-api/market/Order";
 import type { Owner } from "@catalyst-api/market/Owner";
@@ -18,6 +20,7 @@ import type { Sale } from "@catalyst-api/market/Sale";
 import { isShopApiError } from "../../api/client";
 import { catalogCategoryParams } from "../../discovery/lib/categories";
 import { type ShopClient } from "../../api/shop";
+import { isPolygon } from "../../model/chain";
 import { parseManaWei, type ManaWei } from "../../model/money";
 
 export type { Account, Bid, Collection, Order, Owner, Sale };
@@ -238,6 +241,45 @@ function bidsPage(body: unknown): { results: Bid[]; total: number } {
   return { results: b.results ?? [], total: b.total ?? 0 };
 }
 
+/** The most bids the server answers at once, whatever is asked. */
+const BIDS_PAGE = 100;
+/** The server reads no more than this many of an account's off-chain bids, nor counts more: a longer list may miss some. */
+const BIDS_COUNTED = 1000;
+
+/**
+ * Every open bid `bidder` made on `network`, over as many pages as they take, for a write that rests on all of them.
+ * Unlike the lists' reads it takes nothing on trust: it throws unless each page is the server's own envelope, full except
+ * the last, and the pages add up to one total, the same on all of them, of bids that don't repeat. The newest come first,
+ * so after several pages the first is read again: a bid made meanwhile shows there, even when another's end hid it from the
+ * total. `signal` stops it between pages.
+ */
+export async function fetchOpenBidsOf(client: ShopClient, bidder: string, network: "MATIC" | "ETHEREUM", signal?: AbortSignal): Promise<Bid[]> {
+  const page = async (offset: number) => {
+    const query = { bidder: bidder.toLowerCase(), network, status: "open", sortBy: "recently_offered", limit: BIDS_PAGE, offset };
+    const { ok, data } = ((await client.market.bids<unknown>(query, { signal })) ?? {}) as Partial<BidsEnvelope>;
+    if (signal?.aborted) throw new Error("Stopped while the bids were read.");
+    if (ok !== true || !Array.isArray(data?.results) || !Number.isSafeInteger(data.total) || data.total < 0) throw new Error("The list of bids can't be read.");
+    return data;
+  };
+  const made = new Map<string, Bid>();
+  let total: number | null = null;
+  do {
+    const { results, total: counted } = await page(made.size);
+    total ??= counted;
+    if (counted !== total || total >= BIDS_COUNTED || results.length !== Math.min(BIDS_PAGE, total - made.size)) throw new Error("The list of bids isn't whole.");
+    for (const bid of results) {
+      if (typeof bid?.id !== "string" || bid.id === "" || made.has(bid.id)) throw new Error("The list of bids repeats one, or doesn't name it.");
+      made.set(bid.id, bid);
+    }
+  } while (made.size < total);
+  const bids = [...made.values()];
+  if (total > BIDS_PAGE) {
+    const again = await page(0);
+    if (again.total !== total || again.results.length !== BIDS_PAGE || again.results.some((bid, i) => bid?.id !== bids[i]!.id)) throw new Error("The list of bids changed while it was read.");
+  }
+  return bids;
+}
+
 /** marketplace FETCH_BIDS_BY_ADDRESS: open bids an address received (as the owner) and made (as bidder). */
 export async function fetchBidsByAddress(client: ShopClient, address: string): Promise<{ received: Bid[]; made: Bid[] }> {
   const owner = address.toLowerCase();
@@ -248,17 +290,76 @@ export async function fetchBidsByAddress(client: ShopClient, address: string): P
   return { received: bidsPage(received).results, made: bidsPage(made).results };
 }
 
-/** marketplace FETCH_BIDS_BY_ASSET: open bids on a token, or on any token of an item. */
+/** What a bid is on, for a list: its name, its picture, its rarity (none for LAND and NAMEs) and a token's number. */
+export type BidAsset = { name: string; image: string; rarity: string | null; category: string; issuedId: string | null };
+
+type BidTarget = Pick<Bid, "chainId" | "contractAddress" | "tokenId" | "itemId">;
+
+/** A bid's asset in `fetchBidAssets`' answer. The chain is part of it: two can hold the same contract and number. */
+export const bidAssetKey = (bid: BidTarget): string => `${bid.chainId}:${bid.tokenId ? "token" : "item"}:${assetId(bid)}`;
+
+/** The id the API gives an asset, which says no chain. */
+const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()}-${bid.tokenId ?? bid.itemId ?? ""}`;
+
+/** Assets asked for at once: a token's id and its contract take up to 190 characters of the address. */
+const ASSETS_PER_READ = 40;
+
+function chunks<T>(all: readonly T[], size: number): T[][] {
+  return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => all.slice(i * size, (i + 1) * size));
+}
+
+/**
+ * The assets of a list of bids. Of each chain, the items in one read, Polygon's tokens in another and Ethereum's in one for
+ * each contract (the server answers a read that names its contracts sooner, and one of LAND or NAMEs alone). An asset is
+ * kept only under its own chain, kind, contract and number, and only if that read asked for it: one the server doesn't know,
+ * or answers for another chain, is left out.
+ */
+export async function fetchBidAssets(client: ShopClient, bids: readonly BidTarget[]): Promise<Record<string, BidAsset>> {
+  const groups = new Map<string, Map<string, BidTarget>>();
+  for (const bid of bids) {
+    const group = `${bid.chainId}:${!bid.tokenId ? "items" : isPolygon(bid.chainId) ? "tokens" : bid.contractAddress.toLowerCase()}`;
+    if (!groups.has(group)) groups.set(group, new Map());
+    groups.get(group)!.set(bidAssetKey(bid), bid);
+  }
+  const assets: Record<string, BidAsset> = {};
+  const read = async (targets: BidTarget[]) => {
+    const asked = new Set(targets.map(bidAssetKey));
+    const keep = (of: BidTarget, asset: BidAsset) => {
+      const key = bidAssetKey(of);
+      if (asked.has(key)) assets[key] = asset;
+    };
+    const id = targets.map(assetId);
+    if (!targets[0]!.tokenId) {
+      for (const item of (await client.catalog.items<{ data?: Item[] }>({ id, first: id.length })).data ?? []) {
+        keep({ chainId: item.chainId, contractAddress: item.contractAddress, itemId: item.itemId }, { name: item.name, image: item.thumbnail, rarity: item.rarity || null, category: item.category, issuedId: null });
+      }
+      return;
+    }
+    const contractAddress = [...new Set(targets.map((bid) => bid.contractAddress.toLowerCase()))];
+    for (const { nft } of (await client.market.nfts({ id, contractAddress, first: id.length })).data) {
+      const data = nft.data as { wearable?: { rarity?: string }; emote?: { rarity?: string } };
+      keep({ chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId }, { name: nft.name, image: nft.image, rarity: data.wearable?.rarity ?? data.emote?.rarity ?? null, category: nft.category, issuedId: nft.issuedId });
+    }
+  };
+  await Promise.all([...groups.values()].flatMap((targets) => chunks([...targets.values()], ASSETS_PER_READ).map(read)));
+  return assets;
+}
+
+/**
+ * marketplace FETCH_BIDS_BY_ASSET: open bids on a token, or on any token of an item. The server answers 100 at most, whatever
+ * `first` asks: `bidder` narrows it to one account's, so theirs are never past that page, and `total` counts them all.
+ */
 export async function fetchBidsByAsset(
   client: ShopClient,
   asset: { contractAddress: string } & ({ tokenId: string } | { itemId: string }),
-  opts: { status?: BidStatus; sortBy?: string; first?: number; skip?: number } = {},
+  opts: { status?: BidStatus; sortBy?: string; first?: number; skip?: number; bidder?: string } = {},
 ): Promise<{ results: Bid[]; total: number }> {
   const target = "tokenId" in asset ? { tokenId: asset.tokenId } : { itemId: asset.itemId };
   return bidsPage(
     await client.market.bids({
       contractAddress: asset.contractAddress.toLowerCase(),
       ...target,
+      bidder: opts.bidder?.toLowerCase(),
       status: opts.status ?? "open",
       sortBy: opts.sortBy,
       limit: opts.first ?? 1000,

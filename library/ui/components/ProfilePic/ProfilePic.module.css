@@ -1,7 +1,7 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
 /* Figma `ProfilePic` (Size=72|60|48|40|32|28|24|20): a round picture inside a white 60% ring on the
  * member's name colour. The ring, and the dot's size and offset, are the capture's value for each
- * size. The 56px size, the picture without a ring and the gradient fallback are not in Figma. */
+ * size. The 56px size, the picture without a ring and the gradient and blockie fallbacks are not in Figma. */
 @layer dcl.components {
   .root {
     --profile-pic-size: 72px;
@@ -128,6 +128,30 @@
     font-weight: 600;
     line-height: 1;
     user-select: none;
+  }
+
+  /* Not in Figma: the member's blockie fills the circle inside the ring. Its two colours are decentraland-ui's, so an
+   * address keeps the blockie it had in the Marketplace; no token has either (no token). */
+  .blockie {
+    display: block;
+    flex: none;
+    width: 100%;
+    height: 100%;
+  }
+
+  .blockie svg {
+    display: block;
+    flex-shrink: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .blockieBack {
+    fill: #3149de;
+  }
+
+  .blockieCells {
+    fill: #e449c2;
   }
 
   /* The dot's ring is outside the dot's size, so the offset takes it back. */

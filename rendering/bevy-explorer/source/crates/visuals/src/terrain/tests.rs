@@ -1,6 +1,8 @@
 use bevy::render::mesh::VertexAttributeValues;
 use common::terrain::Occupancy;
-use scene_runner::update_world::mesh_collider::GROUND_COLLISION_MASK;
+use scene_runner::{
+    initialize_scene::PointerResult, update_world::mesh_collider::GROUND_COLLISION_MASK,
+};
 
 use super::*;
 
@@ -268,6 +270,7 @@ fn surface_app(realm: CurrentRealm) -> App {
 fn resolve_parcels(app: &mut App, results: impl IntoIterator<Item = (IVec2, PointerResult)>) {
     let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
     pointers.set_realm(IVec2::ZERO, IVec2::X);
+    pointers.reset_terrain(false);
     for (parcel, result) in results {
         pointers.insert(parcel, result);
     }

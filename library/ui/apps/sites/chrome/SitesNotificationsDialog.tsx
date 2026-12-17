@@ -1,32 +1,21 @@
-import { useEffect, useId, useRef, type ComponentType } from 'react'
-import {
-  NotificationsFriend,
-  NotificationsDefault,
-  NotificationsCommunity,
-  NotificationsGift,
-  NotificationsReward,
-  NotificationsItemAirdropped
-} from '../../../foundations/icons/notifications'
+import { useCallback, useEffect, useId, useRef, type ComponentType } from 'react'
 import { EventEntry, eventEntryBadge } from '../../../components/EventEntry/EventEntry'
 import { NotificationsPanel } from '../../../components/NotificationsPanel/NotificationsPanel'
+import { useMobileDialogMotion } from '../../../components/Modal/useMobileDialogMotion'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import type { NavBarLinkProps } from '../../../components/NavBar/NavBar'
 import styles from './SitesNotificationsDialog.module.css'
 
 import emptyBell from '../../../assets/notifications-empty.webp'
 import defaultThumbnail from '../assets/dcl-logo.svg'
+import { notificationIcon } from './notification-media'
 
 export { notificationMedia } from './notification-media'
 
-const badges: Record<string, typeof NotificationsDefault> = {
-  friends: NotificationsFriend,
-  community: NotificationsCommunity,
-  gift: NotificationsGift,
-  badge: NotificationsReward,
-  marketplace: NotificationsItemAirdropped
-}
+// Figma's viewport=mobile layout: the popover fills the screen under the bar below this width.
+const PHONE = '(max-width: 767px)'
+
 type Row = {
-  category?: string
   type?: string
   eventImage?: string | undefined
   id: string
@@ -34,7 +23,6 @@ type Row = {
   description: string
   href?: string | undefined
   image?: string | undefined
-  badge?: string | undefined
   standalone?: boolean
   time: string
   unread: boolean
@@ -56,18 +44,54 @@ export default function SitesNotificationsDialog({
   const openerRef = useRef<HTMLElement | null>(null)
   const titleId = useId()
   const closeRef = useRef(onClose)
+  const modalRef = useRef(false)
   useEffect(() => {
     closeRef.current = onClose
   }, [onClose])
   const isPopover = presentation === 'popover'
+  // Close or Escape on the popover: a modal one is closed first, so the page it made inert can take the focus back,
+  // then the bell gets the focus and the host unmounts the panel.
+  const dismissPopover = useCallback(() => {
+    const dialog = ref.current
+    if (modalRef.current && dialog?.open) dialog.close()
+    if (openerRef.current?.isConnected) openerRef.current.focus()
+    closeRef.current()
+  }, [])
   useEffect(() => {
     const dialog = ref.current
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     openerRef.current = opener
+    if (!dialog) return
     if (isPopover) {
-      const control = dialog?.parentElement
+      const control = dialog.parentElement
+      const media = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE) : null
+      // The focus can fall to the page while the panel stays open (back from the phone layout, or after a press on a
+      // part of the panel that takes none): the bell takes it, so Escape still closes the panel.
+      const catchFocus = () => {
+        const focused = document.activeElement
+        if (dialog.open && (!focused || focused === document.body) && opener?.isConnected)
+          opener.focus()
+      }
+      // Below 768px the panel fills the screen under the bar, so it is a modal dialog there: the focus moves in, the
+      // covered page leaves keyboard navigation, and Escape or Close gives the focus back to the bell. From 768px it
+      // is a nonmodal panel under the bell that closes when the focus or a press goes elsewhere. Crossing the width
+      // while it is open opens it again the other way.
+      const place = () => {
+        const phone = media?.matches ?? false
+        if (dialog.open && modalRef.current === phone) return
+        const reopening = dialog.open
+        if (dialog.open) dialog.close()
+        modalRef.current = phone
+        // The nonmodal panel opens without taking the focus from the bell, as `show()` would.
+        if (phone && typeof dialog.showModal === 'function') dialog.showModal()
+        else {
+          dialog.setAttribute('open', '')
+          if (reopening) catchFocus()
+        }
+      }
+      place()
       const onPointerDown = (event: PointerEvent) => {
-        if (!control?.contains(event.target as Node)) closeRef.current()
+        if (!modalRef.current && !control?.contains(event.target as Node)) closeRef.current()
       }
       const onEscape = (event: KeyboardEvent) => {
         if (
@@ -77,49 +101,79 @@ export default function SitesNotificationsDialog({
         )
           return
         event.preventDefault()
-        closeRef.current()
-        opener?.focus()
+        dismissPopover()
       }
+      // After the press's own handlers, which may focus something or close the panel.
+      let frame = 0
+      const catchFocusSoon = () => {
+        cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => {
+          if (!modalRef.current) catchFocus()
+        })
+      }
+      // The new target keeps the focus: the panel only gets out of its way. With no new target, the press may have
+      // left the focus on the page, also when it ends outside the panel and no click lands on it.
+      const onFocusOut = (event: FocusEvent) => {
+        const next = event.relatedTarget
+        if (modalRef.current) return
+        if (!(next instanceof Node)) catchFocusSoon()
+        else if (!control?.contains(next)) closeRef.current()
+      }
+      media?.addEventListener?.('change', place)
+      dialog.addEventListener('click', catchFocusSoon)
       document.addEventListener('pointerdown', onPointerDown)
       control?.addEventListener('keydown', onEscape)
+      control?.addEventListener('focusout', onFocusOut)
       return () => {
+        cancelAnimationFrame(frame)
+        media?.removeEventListener?.('change', place)
+        dialog.removeEventListener('click', catchFocusSoon)
         document.removeEventListener('pointerdown', onPointerDown)
         control?.removeEventListener('keydown', onEscape)
+        control?.removeEventListener('focusout', onFocusOut)
+        if (dialog.open) dialog.close()
       }
     }
-    dialog?.showModal()
+    dialog.showModal()
     return () => {
-      if (dialog?.open) dialog.close()
+      if (dialog.open) dialog.close()
       if (opener?.isConnected) opener.focus()
     }
-  }, [isPopover])
+  }, [isPopover, dismissPopover])
+  // The modal presentation leaves with the mobile dialog's motion.
+  const leave = useMobileDialogMotion(ref, !isPopover)
+  const dismissModal = () => leave(onClose)
   return (
     <dialog
       ref={ref}
       className={styles.dialog}
-      open={isPopover || undefined}
       data-presentation={presentation}
       aria-labelledby={titleId}
       onKeyDown={(event) => {
         if (isPopover || event.key !== 'Escape' || event.defaultPrevented) return
         event.preventDefault()
         event.stopPropagation()
-        onClose()
+        dismissModal()
       }}
       onCancel={(event) => {
         event.preventDefault()
-        onClose()
+        if (isPopover) dismissPopover()
+        else dismissModal()
       }}
       onClick={(event) => {
-        if (isPopover || event.target !== event.currentTarget) return
+        // A press outside the box lands on the backdrop: the modal's, or the phone panel's see-through one over the
+        // bar, where it stands for the bell the panel made inert.
+        if (event.target !== event.currentTarget || (isPopover && !modalRef.current)) return
         const box = event.currentTarget.getBoundingClientRect()
         if (
           event.clientX < box.left ||
           event.clientX > box.right ||
           event.clientY < box.top ||
           event.clientY > box.bottom
-        )
-          onClose()
+        ) {
+          if (isPopover) dismissPopover()
+          else dismissModal()
+        }
       }}
     >
       <NotificationsPanel
@@ -128,12 +182,13 @@ export default function SitesNotificationsDialog({
         titleId={titleId}
         actions={
           <CloseButton
-            variant="plain"
+            variant="filled"
+            size="sm"
             className={styles.close}
             aria-label="Close"
             onClick={() => {
-              if (isPopover && openerRef.current?.isConnected) openerRef.current.focus()
-              onClose()
+              if (isPopover) dismissPopover()
+              else dismissModal()
             }}
           />
         }
@@ -153,8 +208,8 @@ export default function SitesNotificationsDialog({
         {state === 'ready' && rows.length === 0 ? (
           <div className={styles.empty}>
             <img src={emptyBell} width={120} height={120} alt="" />
-            <h3>No Notifications Yet</h3>
-            <p>
+            <h3 className={styles.emptyTitle}>No Notifications Yet</h3>
+            <p className={styles.emptyMessage}>
               Say hi 👋, join the{' '}
               <Link
                 href="/social/communities/e99471aa-31c4-4952-abf6-99905445f43b"
@@ -195,31 +250,35 @@ export default function SitesNotificationsDialog({
                   </li>
                 )
               }
-              const Badge = badges[row.category ?? ''] ?? NotificationsDefault
+              const Icon = notificationIcon(row.type)
               const body = (
                 <>
                   <span className={styles.media} aria-hidden="true">
-                    <img
-                      className={styles.thumbnail}
-                      src={row.image || defaultThumbnail}
-                      referrerPolicy="no-referrer"
-                      loading="lazy"
-                      alt=""
-                      onError={(event) => {
-                        if (event.currentTarget.getAttribute('src') !== defaultThumbnail)
-                          event.currentTarget.src = defaultThumbnail
-                      }}
-                    />
-                    {row.badge ? (
-                      <img className={styles.badge} src={row.badge} alt="" />
-                    ) : row.standalone ? null : (
-                      <Badge size={22} />
+                    {row.standalone || !row.image ? (
+                      <Icon className={styles.typeIcon} size={48} />
+                    ) : (
+                      <>
+                        <img
+                          className={styles.thumbnail}
+                          src={row.image}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          alt=""
+                          onError={(event) => {
+                            if (event.currentTarget.getAttribute('src') !== defaultThumbnail)
+                              event.currentTarget.src = defaultThumbnail
+                          }}
+                        />
+                        <Icon className={styles.badge} size={22} />
+                      </>
                     )}
                   </span>
                   <span className={styles.copy}>
-                    <strong>{row.title}</strong>
-                    {row.description ? <span>{row.description}</span> : null}
-                    <small>{row.time}</small>
+                    <strong className={styles.title}>{row.title}</strong>
+                    {row.description ? (
+                      <span className={styles.description}>{row.description}</span>
+                    ) : null}
+                    <small className={styles.time}>{row.time}</small>
                   </span>
                 </>
               )

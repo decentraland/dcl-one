@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::Args;
 
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ExploreConfig {
     // explore: the places, world-catalogue and events mirrors (the old
     // catalyrst-places / catalyrst-events names).
@@ -67,7 +67,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "EVENTS_MIRROR_ADOPT", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_adopt: bool,
 
-    /// Legacy website origin for sitemap URLs, world-event default posters and Slack links.
+    /// Website base for sitemap URLs and Slack links. A custom base also supplies the world-event default poster.
     #[arg(
         long,
         env = "EVENTS_BASE_URL",
@@ -75,24 +75,14 @@ pub struct ExploreConfig {
     )]
     pub events_base_url: String,
 
-    /// Public Sites origin for event notification page links.
-    #[arg(
-        long,
-        env = "EVENTS_SITE_URL",
-        default_value = "https://decentraland.org"
-    )]
-    pub events_site_url: String,
+    /// Sites base for event notification pages. Island and journey use their public gateway when unset.
+    #[arg(long, env = "EVENTS_SITE_URL")]
+    pub events_site_url: Option<String>,
 
-    /// The jump-in site the event notifications link to
-    /// (`JUMP_IN_SITE_URL/events?id=&position=&realm=`, the old service's
-    /// `Notifications/index.ts:18,30-39`); also the prefix the Slack
-    /// submission notice recognises as a generated event link.
-    #[arg(
-        long,
-        env = "JUMP_IN_SITE_URL",
-        default_value = "https://decentraland.org/jump"
-    )]
-    pub jump_in_site_url: String,
+    /// Travel link base for event notifications and authored events.
+    /// Island and journey derive it from their public gateway when unset.
+    #[arg(long, env = "JUMP_IN_SITE_URL")]
+    pub jump_in_site_url: Option<String>,
 
     /// Bearer for `GET /api/events/moderation` and the admin-only event
     /// filters; unset refuses them.
@@ -156,7 +146,7 @@ pub struct ExploreConfig {
     /// the `places-derive` job (a new place, an updated place, places
     /// overwritten by a deployment, a scene whose metadata cannot be read,
     /// repeated failed passes). Unset, the default, queues and posts none;
-    /// set, it also runs the `moderation-hook` delivery job without
+    /// set, it also runs the `moderation-hook` delivery handler without
     /// OPS_WRITES_ENABLED. Also accepts PLACES_INGESTION_WEBHOOK_FILE.
     #[arg(long, env = "PLACES_INGESTION_WEBHOOK", hide_env_values = true)]
     pub places_ingestion_webhook: Option<String>,
@@ -235,8 +225,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_store_on_request: bool,
 
-    /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
-    /// an empty one runs no mirror of it.
+    /// Base URL of the banned-name policy. Empty disables its mirror.
     #[arg(long, env = "EXPLORER_LISTS_SOURCE_URL", default_value = "")]
     pub explorer_lists_source_url: String,
 

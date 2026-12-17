@@ -331,6 +331,9 @@ export interface Ipc {
   'ai.revertTurn': (count: number) => Promise<AiRevertResult>;
   // Connection details for agents outside the Hub; null while `exposeMcpServer` is off.
   'ai.getMcpServerInfo': () => Promise<{ url: string; token: string } | null>;
+  // Open a file of the open scene that a reply linked: a page in the browser, any other file in
+  // the code editor. Rejects for a path outside the scene.
+  'ai.openProjectFile': (link: string) => Promise<void>;
   // The editor window's open scene: points the MCP server at it and, while `exposeMcpServer` is
   // on, writes its connection into the scene (`.mcp.json`) for Claude Code. sceneClosed detaches
   // the server and removes that file.

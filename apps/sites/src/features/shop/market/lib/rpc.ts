@@ -60,12 +60,14 @@ export class RpcError extends Error {
 
 let nextId = 1;
 
-export async function rpc<T = unknown>(chainId: ChainId, method: string, params: unknown[] = []): Promise<T> {
+/** One JSON-RPC call on `chainId`'s RPC. `signal` lets the request go once it is aborted (a deadline passed). */
+export async function rpc<T = unknown>(chainId: ChainId, method: string, params: unknown[] = [], signal?: AbortSignal): Promise<T> {
   if (transport) return (await transport(chainId, method, params)) as T;
   const res = await fetch(rpcUrl(chainId), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, params }),
+    signal,
   });
   if (!res.ok) {
     await res.body?.cancel().catch(() => {});

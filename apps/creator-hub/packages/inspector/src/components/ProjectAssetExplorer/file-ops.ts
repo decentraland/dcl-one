@@ -1,6 +1,6 @@
 /**
  * Pure helpers for the Local Assets tab file operations (rename / duplicate / copy-paste).
- * Paths here are relative to the `assets/` directory, e.g. `my-pack/model.glb`.
+ * Paths here are relative to the scene folder, e.g. `assets/my-pack/model.glb`.
  */
 
 import { DIRECTORY, getParentPath } from '../../lib/data-layer/host/fs-utils';
@@ -9,13 +9,47 @@ import { resolveScriptFile } from '../../lib/utils/script-files';
 export { getParentPath } from '../../lib/data-layer/host/fs-utils';
 export { joinPath, normalizePath } from '../../lib/utils/path-utils';
 
+const SCENE_FOLDER = `${DIRECTORY.ASSETS}/${DIRECTORY.SCENE}`;
+
+// Folders the build looks for by name: what is inside can change, the folder stays where it is.
+const FIXED_FOLDERS = new Set([DIRECTORY.ASSETS, 'src']);
+
+// Files the build, the preview or the package manager read from a fixed path. Creator Hub refuses
+// to write the package configuration, so the explorer must not offer to.
+const FIXED_FILES = new Set([
+  'scene.json',
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'src/index.ts',
+]);
+
+// Instructions the AI assistants read, which Creator Hub keeps the editor from changing.
+const AGENT_INSTRUCTION_FILES = new Set([
+  'agents.md',
+  'agents.override.md',
+  'claude.md',
+  'claude.local.md',
+  'gemini.md',
+]);
+
 /**
- * The scene's own folder (`assets/scene`, holding `main.composite`) is listed like any other
- * because `.composite` is a catalogued extension, but the build and the preview read it from
- * that fixed path: it must never be renamed, moved or deleted from the explorer.
+ * Paths whose contents the explorer never changes: the scene's own folder (`assets/scene`,
+ * holding `main.composite`, which the build and the preview read from that fixed path), dot files
+ * and agent instructions, which Creator Hub keeps the editor from writing.
  */
 export function isProtectedPath(path: string): boolean {
-  return path === DIRECTORY.SCENE || path.startsWith(DIRECTORY.SCENE + '/');
+  if (path === SCENE_FOLDER || path.startsWith(SCENE_FOLDER + '/')) return true;
+  if (AGENT_INSTRUCTION_FILES.has(getBaseName(path).toLowerCase())) return true;
+  return path.split('/').some(segment => segment.startsWith('.'));
+}
+
+/**
+ * Paths the explorer never renames, moves, duplicates or deletes, though what is inside a fixed
+ * folder can change: the protected ones, plus the folders and files the build expects by name.
+ */
+export function isFixedPath(path: string): boolean {
+  return isProtectedPath(path) || FIXED_FOLDERS.has(path) || FIXED_FILES.has(path);
 }
 
 export function getBaseName(path: string): string {
@@ -23,9 +57,17 @@ export function getBaseName(path: string): string {
   return idx === -1 ? path : path.slice(idx + 1);
 }
 
-/** Whether a `normalizePath` result is empty, climbs above the assets folder or names a drive. */
-export function isOutsideAssets(path: string): boolean {
-  return !path || path === '..' || path.startsWith('../') || path.includes(':');
+/**
+ * Whether a `normalizePath` result is empty, climbs above the scene folder, names a drive or
+ * reaches a hidden file (`.env`), which the explorer never lists.
+ */
+export function isOutsideScene(path: string): boolean {
+  return (
+    !path ||
+    path.startsWith('../') ||
+    path.includes(':') ||
+    path.split('/').some(segment => segment.startsWith('.'))
+  );
 }
 
 /** The names `paths` take directly inside `folder` (a file, or the first folder on the way). */

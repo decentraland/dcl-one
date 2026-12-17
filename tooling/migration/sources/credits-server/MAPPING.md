@@ -16,6 +16,8 @@ stopped.
 | `purchase` | `stripe_orders` + their `user_credits` | `credits.purchases` |
 | `card_dispute` | `stripe_payment_disputes` | `credits.imported_card_disputes` (admission), `credits.dispute_wins` |
 | `ledger` | USD `user_credits`, SETTLED `usd_purchase_intents` | `credits.ledger`, `credits.wallets` balances |
+| `iap_transaction` | `iap_credits` (transaction ids), `user_credits` (USD wallet, cents, time) | `credits.iap_transactions` |
+| `iap_account_token` | `iap_account_tokens` | `credits.iap_account_tokens` |
 | `studio` | `studios` | `credits.studios` |
 | `studio_operator` | `studio_operators` | `credits.studio_operators` |
 | `studio_budget_entry` | `studio_budget_entries` | `credits.studio_budget_entries` (each studio's balance) |
@@ -29,10 +31,44 @@ stopped.
   not part of any node balance and the node has no bucket for them: holders
   keep spending them on-chain until they expire, and the node's balance
   shows only USD credits.
-- **In-app (Apple) credits cannot be clawed back.** USD credits granted by an
-  Apple purchase import as ordinary grants; the node has no App Store
-  integration, so an Apple refund issued after cutover does not reverse
-  them.
+- **Only USD-rail in-app (Apple) credits can be clawed back.** USD credits
+  granted by an Apple purchase import as ordinary grants, and the
+  `iap_transaction` step records each upstream USD-rail transaction as an
+  `imported` row with its wallet, cents and upstream time (so the
+  per-wallet caps and the node's daily ceiling count it, and an Apple
+  refund issued after cutover charges its Credits back from the wallet as
+  for a purchase credited on the node). A USD refund before cutover
+  carries its reference, time in seconds and actual recovered cents.
+  Its ledger debit imports once. A reversal restores only the debit.
+  Wallet order history includes imported USD purchases alongside card
+  orders and uses recovered cents to distinguish partial and full refunds.
+  Wallet-less markers stay out of both the total and the page.
+  The source has no direct refund-to-debit foreign key. Match a single
+  non-card USD refund by wallet, exact recovered cents and second. Check
+  that both source credit IDs match paid ledger rows and that each debit
+  is used at most once. Reject missing or inconsistent ledger evidence
+  and a token that does not derive from its wallet. Each rescan checks the
+  transaction ID, product, owner, cents, purchase time and import debit ID.
+  Check the refund fields until the node applies a refund or reversal.
+  An empty reference list means no refund yet. A frozen refund retains
+  `refund_from_import` until reversed. A local refund adds a reference and
+  a reversal retains the references and clears that flag. Never replace
+  the resulting local settlement with the source snapshot.
+  Historical refunds require reconciliation against Apple before an
+  operator can restore the debit. Their local timestamps do not establish
+  Apple’s decision order. MANA ones are not imported: any
+  other transaction becomes a `refunded` row without a wallet, which a
+  refund does not reverse. Either way the node's App Store routes never
+  credit an upstream purchase a second time.
+- **Order of the App Store cutover.** Stop upstream's App Store routes (the
+  notification URL and `/credits/iap/*`) before freezing one consistent
+  snapshot for the ledger, transactions and token steps. Require proof
+  that all writers including support tools have stopped. Read every step
+  from the same immutable snapshot. Compare the complete upstream IDs,
+  wallet mappings, grant and debit amounts and refund decisions against
+  that snapshot again before setting `APPLE_BUNDLE_ID`. Abort activation
+  on any difference. A recent-write check alone cannot exclude writes
+  between independent copies. A late missing grant can be issued twice.
 
 ## Money
 
@@ -231,14 +267,15 @@ or money that still needs reconciliation.
 - `stripe_events`, `stripe_payment_refunds`:
   upstream endpoint's de-duplication and reconciliation state; their outcome
   is in `purchases` and the refund ledger rows.
-- `iap_credits`, `iap_account_tokens` (no IAP on the node), `seasons`,
+- `iap_credits` beyond transaction ids, wallets, products, cents, times and refund evidence
+  (their Credits are `user_credits` rows), `seasons`,
   `goals`, `season_goals`, `user_progress`, `sale_proceeds`,
   `proceeds_cursor`, `proceeds_abandoned_fills`, `shop_daily_summaries`,
   `usd_purchase_alerts`: no target; money effects are `user_credits` rows.
 - Left to the node: `packs`, `idempotency`, `captcha_challenges`, `carts`,
   `cart_items`, `checkouts`, `fulfillment_outbox`, `authorizations`,
   `authorization_lines`, `usage_settlements`, `revocations`, `usages`,
-  `usage_index_cursor`.
+  `usage_index_cursor`, `iap_notifications`, `iap_refund_decisions`.
 
 No watermarks; every run re-scans and is idempotent.
 

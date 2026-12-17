@@ -1,0 +1,21 @@
+import type { CommonProps } from './types';
+
+// Figma "editor/highlight": the selection row of the AI Assistant.
+export function HighlightIcon({ className }: CommonProps) {
+  return (
+    <svg
+      className={className}
+      width="1em"
+      height="1em"
+      viewBox="0 0 14 14"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden
+    >
+      <path
+        d="M9.91667 2.91667H8.75V1.75H9.91667V2.91667ZM11.0833 1.75V2.91667H12.25V1.75H11.0833ZM11.0833 5.25H12.25V4.08333H11.0833V5.25ZM11.0833 7.58333H12.25V6.41667H11.0833V7.58333ZM6.41667 12.25H7.58333V11.0833H6.41667V12.25ZM4.08333 2.91667H5.25V1.75H4.08333V2.91667ZM1.75 2.91667H2.91667V1.75H1.75V2.91667ZM1.75 9.91667H2.91667V8.75H1.75V9.91667ZM1.75 12.25H2.91667V11.0833H1.75V12.25ZM6.41667 2.91667H7.58333V1.75H6.41667V2.91667ZM1.75 5.25H2.91667V4.08333H1.75V5.25ZM4.08333 12.25H5.25V11.0833H4.08333V12.25ZM1.75 7.58333H2.91667V6.41667H1.75V7.58333ZM8.75 8.75V12.25L10.0858 10.9142L11.4275 12.25L12.25 11.4275L10.9142 10.0917L12.25 8.75H8.75Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}

@@ -10,7 +10,9 @@ import {
   ShopActivityOffers,
   ShopActivityOwners,
   ShopItemActivity,
+  ShopActivityRentals,
   ShopLatestSales,
+  ShopUserCell,
   type ShopActivityListingRow
 } from './ShopItemActivity'
 
@@ -127,15 +129,16 @@ describe('ShopActivityListings', () => {
     expect(screen.queryByRole('navigation')).toBeNull()
   })
 
-  it('should say no copies are on sale when there is no listing', () => {
+  it('should say there are no listings yet, with its line, when there is no listing', () => {
     listings({ rows: [], total: 0 })
-    expect(screen.getByText('No copies are on sale right now.')).toBeInTheDocument()
+    expect(screen.getByText('There are no listings yet')).toBeInTheDocument()
+    expect(screen.getByText("This item isn't listed for sale right now.")).toBeInTheDocument()
     expect(screen.queryByTestId('activity-listing')).toBeNull()
   })
 
   it('should not say no copies are on sale while its reads have not answered', () => {
     listings({ rows: [], total: 0, loaded: false })
-    expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
+    expect(screen.queryByText('There are no listings yet')).toBeNull()
   })
 
   it('should keep the rows that answered and say some may be missing when another read failed', () => {
@@ -179,7 +182,7 @@ describe('ShopActivityListings', () => {
     const onRetry = vi.fn()
     listings({ rows: [], total: 0, loaded: false, failed: { onRetry } })
     expect(screen.getByRole('alert')).toHaveTextContent('This page could not be loaded.')
-    expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
+    expect(screen.queryByText('There are no listings yet')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
@@ -202,10 +205,11 @@ describe('ShopActivityOwners', () => {
 
   it('should say no one owns the item only once the owners answered', () => {
     const view = owners({ loaded: false })
-    expect(screen.queryByText('No one owns this item yet.')).toBeNull()
+    expect(screen.queryByText('There are no owners yet')).toBeNull()
     view.unmount()
     owners({ loaded: true })
-    expect(screen.getByText('No one owns this item yet.')).toBeInTheDocument()
+    expect(screen.getByText('There are no owners yet')).toBeInTheDocument()
+    expect(screen.getByText('Nobody owns this item yet.')).toBeInTheDocument()
   })
 
   it("should say a page failed over the rows kept from the last one, with a retry", () => {
@@ -363,6 +367,44 @@ describe('ShopLatestSales', () => {
     expect(within(screen.getByTestId('sale-row')).getAllByRole('cell').length).toBeGreaterThanOrEqual(5)
   })
 
+  it("should name each price's own network for a screen reader", () => {
+    render(
+      <ShopLatestSales
+        rows={[sale, { ...sale, key: 's-2', network: 'polygon' }]}
+        total={2}
+        failed={null}
+        {...paging}
+        {...routing}
+      />
+    )
+    const [first, second] = screen.getAllByTestId('sale-row')
+    expect(first).toHaveTextContent('2 MANA on Ethereum')
+    expect(second).toHaveTextContent('2 MANA on Polygon')
+  })
+
+  it("should draw a dash for a price it can't read, and count by the page's own size", () => {
+    render(
+      <ShopLatestSales
+        rows={[{ ...sale, mana: null }]}
+        total={5}
+        failed={null}
+        pageSize={2}
+        {...paging}
+        page={1}
+        {...routing}
+      />
+    )
+    expect(screen.getByTestId('sale-row')).toHaveTextContent('—')
+    expect(screen.getByText('Showing 3-4 of 5')).toBeInTheDocument()
+  })
+
+  it('should draw what it is given in place of the table while there is nothing to list', () => {
+    render(<ShopLatestSales rows={[]} total={0} failed={null} empty={<p>No sales yet</p>} {...paging} {...routing} />)
+    expect(screen.getByRole('region', { name: 'Latest Sales' })).toHaveTextContent('No sales yet')
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByText(/^Showing/)).toBeNull()
+  })
+
   it('should say a later page failed, with a retry, instead of an empty table', () => {
     const onRetry = vi.fn()
     render(<ShopLatestSales rows={[]} page={1} total={6} onPage={() => undefined} failed={{ onRetry }} {...routing} />)
@@ -370,6 +412,55 @@ describe('ShopLatestSales', () => {
     expect(alert).toHaveTextContent('This page could not be loaded.')
     fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledOnce()
+  })
+})
+
+describe('ShopActivityRentals', () => {
+  const rental = {
+    key: 'r-1',
+    lessor: SELLER,
+    tenant: BUYER,
+    started: '3 days ago',
+    days: '30 days',
+    mana: mana(1),
+    network: 'ethereum' as const
+  }
+
+  it('should read as a table of both accounts, the start, the days and the price', () => {
+    render(<ShopActivityRentals rows={[rental]} total={1} {...paging} {...routing} />)
+    const table = screen.getByRole('table', { name: 'Latest rentals' })
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
+      'Lessor',
+      'Tenant',
+      'Started at',
+      'Days',
+      'Price'
+    ])
+    const row = screen.getByTestId('rental-row')
+    expect(within(row).getAllByRole('link', { name: 'MAMATRAX' }).length).toBeGreaterThan(0)
+    expect(within(row).getAllByRole('link', { name: 'Bob' }).length).toBeGreaterThan(0)
+    expect(row).toHaveTextContent('3 days ago · 30 days')
+    expect(row).toHaveTextContent('1 MANA on Ethereum/day')
+  })
+
+  it('should show a dash for an account or a price it was not given', () => {
+    render(<ShopActivityRentals rows={[{ ...rental, tenant: null, mana: null }]} total={1} {...paging} {...routing} />)
+    const row = screen.getByTestId('rental-row')
+    expect(within(row).queryByRole('link', { name: 'Bob' })).toBeNull()
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toContain('—')
+  })
+})
+
+describe('ShopUserCell', () => {
+  it('should link to the account by its name, its address without one, or the label it is given', () => {
+    const cell = { href: `/account/${SELLER}`, Link: routing.Link, address: SELLER }
+    const { rerender } = render(<ShopUserCell {...cell} profile={{ name: 'Ada' }} />)
+    expect(screen.getByRole('link', { name: 'Ada' })).toHaveAttribute('href', `/account/${SELLER}`)
+    rerender(<ShopUserCell {...cell} profile={null} />)
+    expect(screen.getByRole('link')).toHaveTextContent(/0x.*…/)
+    expect(screen.getByRole('link')).toHaveAttribute('title', SELLER)
+    rerender(<ShopUserCell {...cell} profile={{ name: 'Ada' }} label="You" />)
+    expect(screen.getByRole('link', { name: 'You' })).toBeInTheDocument()
   })
 })
 

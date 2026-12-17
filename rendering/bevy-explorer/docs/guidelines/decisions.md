@@ -865,6 +865,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   restart on either side. A listener refused at the handshake backs off from 10 s to one attempt a
   minute; one accepted and then refused on an update retries every 10 s, since the acceptance
   resets the backoff.
+- **A landing on a spawn point faces its `cameraTarget`, with two cases kept apart from
+  unity-explorer.** The avatar, level with the ground, and the camera turn to the target, which is
+  relative to the scene's base parcel as the spawn position is. A `--bounds` landing that gives
+  the spawn point way drops its target, where unity-explorer keeps the target of a landing it
+  moves. A target at the landing spot turns nothing, and one straight above or below it turns only
+  the camera, where unity-explorer looks north. A reload hold keeps the facing.
 - **Teleports and emotes are paced.** The client lets out 10 a second with a burst of 8, half of
   what both servers allow for them, and keeps only the latest teleport and the latest emote command
   while that is spent. Overrunning the servers' budget ends the session for good, and a scene that
@@ -1264,6 +1270,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     menu.
   - The list Invite to Community opens keeps the default menu surface.
   - The head shows no DCL Foundation mark: the card's data does not say whose wallet is official.
+  - The passport's options leave out Jump to Location, which is its header's button alone (below).
   - Which rows each list's menu offers is unchanged (a request's: View Profile, Block, Report;
     a blocked user's: View Profile), and so is where the menu opens.
 - **Where Gift is offered.** The profile card of chat names, nametags and the friend row (after
@@ -1580,12 +1587,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   faces and its smoothness) is projected along the three world axes, at the texel density of
   Unity's cliff mesh (17.08 m per repeat). The rock's per-facet grey tint is gone; the sand
   below keeps bevy's colour and shore effects rather than Unity's beach material.
-- **Jump to Location closes the passport once it has somewhere to go.** unity-explorer's passport
-  closes when its header button is clicked, whatever the jump finds, and stays open after the same
-  entry of its options menu; here both close it once the friend's parcel or World is
-  known, as a photo's teleport does. A friend found nowhere leaves it open, and
-  nothing is shown, as there. The profile card offers the jump after Gift, where
-  unity-explorer's user menu has it.
+- **Jump to Location is the passport header's button alone, and closes the passport once it has
+  somewhere to go.** unity-explorer's passport closes when its header button is clicked, whatever
+  the jump finds, and repeats the jump in its options menu, where the passport stays open; here
+  the options menu has no such entry (it lists Gift, Invite to Community, then Report and Block),
+  and the header button closes the passport once the friend's parcel or World is known, as a
+  photo's teleport does. A friend found nowhere leaves it open, and nothing is shown, as there.
+  The profile card offers the jump after Gift, where unity-explorer's user menu has it.
 - **The passport offers no Call to a blocked user.** unity-explorer's passport shows Call
   whatever the block state; here Call follows Chat, hidden for a user you blocked and for one who
   blocked you.
@@ -1603,9 +1611,37 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the Shop's or the lobby's keeps its last frame under an open passport.
 - **ACCEPT FRIEND on the passport shows its result.** As in unity-explorer, the click accepts;
   here "Accepting Friend Request" and then the result show over the passport.
-- **The passport menu's profile entry is a row with no copy buttons.** unity-explorer's entry
-  centres a large picture over the name and the wallet, each with a copy button; here it is the
-  shared menu header, the picture beside the name and wallet, and the passport header copies both.
+- **The passport menu's profile entry shows the player's presence.** As in unity-explorer the
+  options menu starts with the player's picture over the name and the wallet, each with a copy
+  button; here the picture also carries the presence dot the header draws before the name.
+- **The passport's Overview has no Badges card, and always draws About and Links.**
+  unity-explorer's Overview ends with the latest badges, and writes "No intro." and "No links."
+  where the owner wrote none. Here badges are on their tab alone, and About and Links read "No
+  description yet" and "No links yet", on another player's passport as on your own; only the
+  owner's has the pencils. The profile fields follow one order in the read view and the editor:
+  Country, Language, Pronouns, Gender, Relationship Status, Sexual Orientation, Employment Status,
+  Profession, Birth Date, Real Name, Favorite Hobby.
+- **The passport's Creations are a paged row for each kind.** unity-explorer lists every wearable
+  and every emote in two grids. Here each kind has a card of its own with one row of
+  six: a longer list pages through the row with the design system's dots, whose arrows wrap round
+  from the last page to the first and back, and VIEW ALL replaces
+  the tab's content with that kind in full, under a Back button; opening another tab returns to
+  the rows. A list is not sorted here: it keeps the catalogue's order.
+- **An empty Photos or Creations tab offers where to go next.** unity-explorer's say "No photos
+  here yet!" and "There are no creations to show yet". Here the Photos tab reads "No photos yet",
+  and on your own passport it adds that public photos show on the profile and a GO TO GALLERY
+  button, which closes the passport for the Gallery page (asking first about unsaved edits). An
+  empty Creations tab has EXPLORE THE SHOP, which goes where the HUD's other Shop buttons go: the
+  in-world Shop in the passport's place where the HUD runs it, else the web Shop in a new tab.
+- **The copy notices and a photo's menu read as the design writes them.** The notices beside the
+  passport's copy buttons read "Name Copied!" and "Address Copied!", and a photo's menu on the
+  passport and the Gallery page starts with "Make public" and has "Copy link"; the opened photo
+  keeps "Set as Public" and "Copy Link".
+- **GET A NAME replaces the passport's CLAIM NAME, and the name dialog's banner says what a
+  NAME adds.** Beside an unclaimed name and at the foot of the name dialog the button reads GET A
+  NAME. The dialog is titled "Edit username", its second tab reads NON-UNIQUE NAME, and it has no
+  close button: CANCEL and Escape dismiss it. The tabs show only to a wallet that holds a NAME,
+  and a wallet without one keeps a pitch of its own in the banner.
 - **The passport's header tips open below their buttons.** unity-explorer's open above, over the
   panel's top edge; here the panel clips at that edge, so the tips open below.
 - **The passport's badge categories come with the badges.** As in unity-explorer the Badges tab
@@ -1613,10 +1649,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   category), heads each category's cards under All, lists a category's cards in the badges
   service's order with the earned ones first, and names a tiered card with the tier reached. Two
   things differ. unity-explorer asks the service for its category list and drops a badge whose
-  category is not on it; here the five categories and their order are held in the HUD, so the tab
-  needs one request, and a badge of any other category is listed under its own heading after
-  them, and a badge that comes with no category among ones that do under Other, last. A source
-  that sends no category at all gets one grid with no pills.
+  category is not on it; here the five categories and their order (Explorer, Socializer,
+  Collector, Creator, Builder) are held in the HUD, so the tab needs one request, and a badge of
+  any other category is listed under its own heading after them, and a badge that comes with no
+  category among ones that do under Other, last. A source that sends no category at all gets one
+  grid with no pills. Beside a badge's bar the detail says how far along it is as a percentage,
+  and a tier's thumbnail shows the tier's name under the pointer or keyboard focus.
 - **The passport's badge hero is drawn in the HUD, lit by a fixed ambient, and a locked badge
   keeps the grid's locked style.** As in unity-explorer the selected badge or tier is drawn from
   its 3D textures on a plane under one point light, floats and turns in the idle loop while
@@ -1632,18 +1670,29 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   grid's locked cards. The colour is written straight out, with no tonemapping or other
   post-processing. Where no WebGL2 context can be made (the desktop app's HUD browser runs with
   the GPU off), a texture fails, or the context is lost, the hero shows the flat picture.
-- **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
-  an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
-  its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE
-  ribbon and the panel holds its Credits price, BUY and a square link to its page, else VIEW. The
-  equipped items ask the catalogue once which of them are on sale, and stay on VIEW when it does
-  not answer; a card with no listing does not lift. These differ. BUY opens the item in the
+- **The passport's header says how many friends the player has.** unity-explorer's passport
+  shows only the friends you share with the player. Here the row starts with the player's own
+  count ("34 Friends"), on another player's passport and on your own, then the shared friends.
+  The count is the total of that player's friends list, read from the social service's
+  `GET /v1/users/{address}/friend-count`, a route of this repository's `catalyst` that
+  social-service-ea does not have. It is asked when the passport opens and again when your
+  friendship with the player changes. A service without the route, or a request that fails,
+  leaves the count out and the row as unity-explorer draws it; a count is never guessed.
+- **The passport's item cards keep their actions inside the card, and BUY opens the Shop.**
+  unity-explorer's equipped item or creation is a 150x214 card that grows by a tenth under the
+  pointer, over its neighbours, into a framed panel: while the item is on primary sale it wears an
+  ON SALE ribbon and the panel holds its Credits price, BUY and a square link to its page, else
+  VIEW. Here the card is the design system's shop card at its medium size (150x254): the rarity
+  tag and, for an item on primary sale, its Credits price stand in the card, and under the pointer
+  or keyboard focus BUY and the square link, or VIEW, take their place inside it. Nothing grows or
+  covers a neighbour, and no ribbon is drawn. The equipped items ask the catalogue once which of
+  them are on sale, and stay on VIEW when it does not answer; a card with no listing offers no
+  action. These differ too. BUY opens the item in the
   in-world Shop, where the purchase is made, on a host that has it, and VIEW does too;
   unity-explorer opens a purchase dialog from BUY and the web page from VIEW. On a host without
   the in-world Shop both are the web link, and BUY and the square then lead to the same page: the
-  pair stays, so a card on sale reads the same on every host. Keyboard focus lifts a card as the
-  pointer does. The rarity colours are the design tokens, and the ribbon is the darker Primary
-  Dark 2, on which its white words read at 5.3:1 (3.6:1 on the ruby). The price is the
+  pair stays, so a card on sale reads the same on every host. The rarity is drawn by the design
+  system's rarity tag. The price is the
   catalogue's own (`priceCredits` of `/v3/catalog/items`), and the catalogue is all the passport
   reads: a sale the creator is running on the listing comes from the listings feed, which the
   in-world Shop reads, so the Shop can show a lower price than the card it was opened from.
@@ -1672,9 +1721,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The profile editor's fields are 40px tall, not unity-explorer's 36px.** They are the shared
   Dropdown control and the shared field in its size, so a field and a list in one row match and
   neither is restyled for this form.
-- **Add Link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
+- **Add link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
   passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
-  the focus trap from the popup layer rather than from code of its own.
+  the focus trap from the popup layer rather than from code of its own. It has no close button:
+  CANCEL and Escape dismiss it. In the links editor ADD stays at five links, disabled, and a line
+  names any link the passport leaves out (an address that is not http or https), kept until removed.
 - **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
   mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
   user: a typed field's border turns ruby, and a list and a button draw a ring.
@@ -1857,8 +1908,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A scene's `AvatarNametag` plate is bounded before it is laid out.** unity-explorer draws
   the label and the colours as the scene wrote them. Here the label is cut to its first 128
   characters, a control character in it reads as a space, and a colour channel is kept between
-  0 and 1 (one that is not a number reads 0), so no scene sets the cost of shaping its label or
-  draws outside the tag. Do not pass them through to match.
+  0 and 1 (one that isn't finite reads 0), so no scene sets the cost of shaping its label or
+  draws outside the tag. A system scene's tag colour reads by the same rule. Do not pass them
+  through to match.
 - **One scene entity plates an avatar.** In unity-explorer two entities can ask for a plate on
   the same avatar: the last write shows, and the plate goes when either entity does. Here a
   scene has one entity for each player id and only the scene the local player stands in plates
@@ -2428,6 +2480,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
+- **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
+  flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
   tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
   sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.

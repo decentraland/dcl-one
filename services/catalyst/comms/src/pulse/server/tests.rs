@@ -6,6 +6,7 @@
 )]
 use super::*;
 use crate::pulse::hardening::WriterStep;
+use alloy::signers::local::PrivateKeySigner;
 
 #[test]
 fn connection_limiter_precedes_admission_and_rolls_back_refused_pre_auth() {
@@ -533,24 +534,32 @@ async fn signed_handshake_request() -> (Vec<u8>, String, i64) {
 }
 
 async fn signed_handshake_request_with_expiration(expiration: &str) -> (Vec<u8>, String, i64) {
-    use crate::auth::{AuthLink, AuthLinkType};
-    use crate::pulse::handshake::build_signed_fetch_payload;
-    use alloy::signers::{Signer, local::PrivateKeySigner};
-
     let root: PrivateKeySigner = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
         .parse()
         .unwrap();
-    let root_addr = format!("{:#x}", root.address());
     let ephemeral: PrivateKeySigner =
         "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
             .parse()
             .unwrap();
+    signed_handshake_with_keys(expiration, 1_700_000_000_000, &root, &ephemeral).await
+}
+
+async fn signed_handshake_with_keys(
+    expiration: &str,
+    now_ms: i64,
+    root: &PrivateKeySigner,
+    ephemeral: &PrivateKeySigner,
+) -> (Vec<u8>, String, i64) {
+    use crate::auth::{AuthLink, AuthLinkType};
+    use crate::pulse::handshake::build_signed_fetch_payload;
+    use alloy::signers::Signer;
+
+    let root_addr = format!("{:#x}", root.address());
     let eph_addr = format!("{:#x}", ephemeral.address());
 
-    let ts = "1700000000000";
-    let now_ms: i64 = ts.parse().unwrap();
+    let ts = now_ms.to_string();
     let metadata = "{\"signer\":\"dcl:explorer\"}";
-    let connect_payload = build_signed_fetch_payload("connect", "/", ts, metadata);
+    let connect_payload = build_signed_fetch_payload("connect", "/", &ts, metadata);
 
     let eph_payload =
         format!("Decentraland Login\nEphemeral address: {eph_addr}\nExpiration: {expiration}");
@@ -590,10 +599,7 @@ async fn signed_handshake_request_with_expiration(expiration: &str) -> (Vec<u8>,
             serde_json::Value::String(serde_json::to_string(link).unwrap()),
         );
     }
-    map.insert(
-        "x-identity-timestamp".into(),
-        serde_json::Value::String(ts.into()),
-    );
+    map.insert("x-identity-timestamp".into(), serde_json::Value::String(ts));
     map.insert(
         "x-identity-metadata".into(),
         serde_json::Value::String(metadata.into()),
@@ -3010,6 +3016,17 @@ async fn envelope_rig() -> (
     rusty_enet::Host<std::net::UdpSocket>,
     u32,
 ) {
+    let (mut server, transports, client, peer) = pending_enet_rig().await;
+    authed(&mut server, peer, "0xabc");
+    (server, transports, client, peer)
+}
+
+async fn pending_enet_rig() -> (
+    PulseServer,
+    Transports,
+    rusty_enet::Host<std::net::UdpSocket>,
+    u32,
+) {
     let host = Host::bind(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         max_peers: 2,
@@ -3039,7 +3056,6 @@ async fn envelope_rig() -> (
             server
                 .connect_pending(id as u32, "127.0.0.1".into(), 0)
                 .unwrap();
-            authed(&mut server, id as u32, "0xabc");
             peer = Some(id as u32);
         }
         if let Some(rusty_enet::Event::Connect { .. }) = client.service().unwrap() {

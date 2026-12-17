@@ -6,24 +6,26 @@ import styles from './MutualFriends.module.css'
 export function MutualFriends({
   list,
   size = 24,
-  countFirst = false,
+  emphasis = false,
   className
 }: {
   list: MutualFriend[] | undefined
   size?: number
-  /** The count leads, in the passport's text, and the faces follow it. */
-  countFirst?: boolean
+  /** The passport's row: the wallet line's text, the count in semibold. */
+  emphasis?: boolean
   className?: string
 }): React.JSX.Element | null {
   if (!list || list.length === 0) return null
-  const faces = list
-    .slice(0, 3)
-    .map((m) => <Avatar key={m.address} src={m.picture} name={m.name} color={knownUserColor(m.address, m.name)} size={size} className={styles.face} />)
   return (
-    <div className={[styles.mutuals, countFirst && styles.countFirst, className].filter(Boolean).join(' ')}>
-      {!countFirst && faces}
-      <span>{list.length} Mutual</span>
-      {countFirst && faces}
+    <div className={[styles.mutuals, emphasis && styles.emphasis, className].filter(Boolean).join(' ')}>
+      <span className={styles.faces}>
+        {list.slice(0, 3).map((m) => (
+          <Avatar key={m.address} src={m.picture} name={m.name} color={knownUserColor(m.address, m.name)} size={size} className={styles.face} />
+        ))}
+      </span>
+      <span>
+        <span className={styles.count}>{list.length}</span> Mutual
+      </span>
     </div>
   )
 }

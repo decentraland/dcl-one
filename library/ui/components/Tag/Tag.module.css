@@ -170,6 +170,12 @@
     font-weight: 400;
   }
 
+  .root[data-variant='public'][data-size='lg'],
+  .root[data-variant='private'][data-size='lg'] {
+    min-height: 24px;
+    font-size: var(--dcl-font-size-body-md);
+  }
+
   .root[data-variant='role'] {
     min-height: 18px;
     padding-inline: var(--dcl-space-8);

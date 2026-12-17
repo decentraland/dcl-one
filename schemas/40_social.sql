@@ -2103,7 +2103,9 @@ CREATE TABLE social.community_seen_nonces (
     expires_at bigint NOT NULL,
     CONSTRAINT community_seen_nonces_pkey PRIMARY KEY (signer, nonce)
 );
--- The `community-nonce-sweep` job: DELETE ... WHERE expires_at < $1.
+-- The `community-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX community_seen_nonces_expires_idx ON social.community_seen_nonces (expires_at);
 
 -- The post bodies of the federation (POST /federation/communities/content):
@@ -2143,14 +2145,14 @@ CREATE INDEX community_content_uploads_unposted_idx
 -- id (communities.origin = 'upstream'). No wallet owns or moderates it here:
 -- a join or leave is a local member row, every other community-scoped write
 -- answers 409 naming the upstream, and the pass only updates 'upstream'
--- communities. members_count and thumbnail_url are the
--- upstream's (the listing, detail and search add the local members to the
--- count and prefer the upstream thumbnail);
+-- communities. The listing, detail and search add the local members to
+-- the upstream members_count. The old thumbnail_url column is retained
+-- for rollback.
 -- fetched_at is the page time of the last pass that listed it: a complete
 -- pass deactivates (active = false, never deletes) the active mirrored rows
 -- older than its start minus the grace, keeping their local members (inert
 -- while inactive, deleted with the community). No index beyond the key: every read
--- is by community_id, and the sweep and thumbnail probe scan ~150 rows.
+-- is by community_id, and the sweep scans ~150 rows.
 CREATE TABLE social.community_mirror (
     community_id uuid NOT NULL REFERENCES social.communities (id) ON DELETE CASCADE,
     source_url text NOT NULL,

@@ -6,13 +6,12 @@
 //! sweep, its fuse, and an upstream fault. The flow is one test because the sweep is scoped to
 //! every mirrored row of the (shared, per-process) scratch database.
 
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, Query, State as AxState};
-use axum::http::{Request, StatusCode, header};
+use axum::extract::{Query, State as AxState};
+use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
@@ -126,7 +125,7 @@ struct Stub {
     rows: Vec<Value>,
     offsets: Vec<i64>,
     hold: Option<(i64, Arc<HeldListing>)>,
-    thumbs: HashSet<Uuid>,
+    unexpected_requests: usize,
     fail: bool,
 }
 
@@ -165,29 +164,19 @@ fn listing(s: &mut Stub, offset: i64, limit: i64) -> Response {
         .into_response()
 }
 
-async fn thumb(AxState(s): AxState<Shared>, Path(id): Path<Uuid>) -> Response {
-    if s.lock().unwrap().thumbs.contains(&id) {
-        (
-            [(header::CONTENT_TYPE, "image/png")],
-            vec![0x89u8, b'P', b'N', b'G'],
-        )
-            .into_response()
-    } else {
-        StatusCode::NOT_FOUND.into_response()
-    }
-}
-
 async fn stub(shared: Shared) -> MirrorConfig {
     let app = Router::new()
         .route("/v1/communities", get(list))
-        .route("/social/communities/{id}/raw-thumbnail.png", get(thumb))
+        .fallback(|AxState(shared): AxState<Shared>| async move {
+            shared.lock().unwrap().unexpected_requests += 1;
+            StatusCode::SERVICE_UNAVAILABLE
+        })
         .with_state(shared);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     MirrorConfig {
         source: MirrorSource::unchecked(&base),
-        thumbnail_base: MirrorSource::unchecked(&base),
         interval: Duration::from_secs(3600),
     }
 }
@@ -331,22 +320,31 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
         s.rows.push(upstream_row(local, "upstream copy", 999));
         s.rows
             .push(json!({"id": "broken", "name": "x", "ownerAddress": "nope"}));
-        s.thumbs = ids.iter().step_by(2).copied().collect();
     }
     let cfg = stub(shared.clone()).await;
     let client = Outbound::for_tests();
     let cancel = CancellationToken::new();
     let hour = Duration::from_secs(3600);
 
+    // Verify the stub records requests to an unavailable thumbnail route.
+    let thumb_path = format!("/social/communities/{}/raw-thumbnail.png", ids[0]);
+    let response = client
+        .request(Method::HEAD, format!("{}{thumb_path}", cfg.source.base()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(shared.lock().unwrap().unexpected_requests, 1);
+
     // 1. A complete pass: 150 mirrored, the local collision left alone, the
-    // broken row skipped, the present thumbnails found.
+    // broken row skipped. The unavailable thumbnail route is never called.
     let out = run_pass(&client, &pool, &cfg, hour, &cancel).await.unwrap();
     assert!(out.complete, "{out:?}");
     assert_eq!(
         (out.upserted, out.local_conflicts, out.skipped_rows),
         (150, 1, 1)
     );
-    assert_eq!(out.thumbnails_found, 75);
+    assert_eq!(serde_json::to_value(&out).unwrap()["thumbnails_found"], 0);
     assert_eq!(shared.lock().unwrap().offsets, vec![0, 100]);
     let (name, owner): (String, String) =
         sqlx::query_as("SELECT name, owner_address FROM social.communities WHERE id = $1")
@@ -363,14 +361,23 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     let roles = "SELECT count(*) FROM social.community_members WHERE community_id = $1";
     assert_eq!(scalar_i64(&pool, roles, ids[0]).await, 0, "no local role");
 
-    // 2. The read routes: the upstream count and thumbnail.
+    // 2. The raw route misses without a local blob. The list and detail
+    // keep their public JSON shape even when a legacy probe URL is present.
+    sqlx::query("UPDATE social.community_mirror SET thumbnail_url = $2 WHERE community_id = $1")
+        .bind(ids[0])
+        .bind(format!("{}{thumb_path}", cfg.source.base()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    for path in [thumb_path.clone(), format!("/social-api{thumb_path}")] {
+        let (status, _) = call(&app, "GET", &path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
     let (status, body) = call(&app, "GET", &format!("/v2/communities/{}", ids[0])).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["membersCount"], 1000);
     assert_eq!(body["data"]["ownerAddress"], format!("0x{:040x}", 1));
     assert!(body["data"].get("thumbnailUrl").is_none());
-    let (_, body) = call(&app, "GET", &format!("/v1/communities/{}", ids[1])).await;
-    assert!(body["data"].get("thumbnailUrl").is_none(), "{body}");
     let (status, body) = call(
         &app,
         "GET",
@@ -591,12 +598,13 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
         "{out:?}"
     );
     assert!(active(&pool, ids[100]).await);
+    assert_eq!(shared.lock().unwrap().unexpected_requests, 1);
 
     let _ = std::fs::remove_dir_all(&storage_dir);
 }
 
 #[tokio::test]
-async fn a_replaced_mirror_cannot_overwrite_the_successors_page_cursor_thumbnail_or_sweep() {
+async fn a_replaced_mirror_cannot_overwrite_the_successors_page_cursor_or_sweep() {
     check_takeover(false).await;
 }
 
@@ -695,7 +703,6 @@ async fn check_takeover(failed_listing: bool) {
                 upstream_row(id, "current", i)
             })
             .collect();
-        s.thumbs.insert(expired);
     }
     let cancel = CancellationToken::new();
     let successor = run(current.fence(), cancel.clone());
@@ -712,18 +719,6 @@ async fn check_takeover(failed_listing: bool) {
     };
     assert_fenced(stale.await.unwrap().unwrap_err());
 
-    // A late image response and a pass already at its final sweep both test their own writes.
-    assert_fenced(
-        probe_thumbnails(
-            &Outbound::for_tests(),
-            pool,
-            &cfg.thumbnail_base,
-            &CancellationToken::new(),
-            Some(held.fence()),
-        )
-        .await
-        .unwrap_err(),
-    );
     let mut finished = PassOutcome {
         complete: true,
         ..Default::default()
@@ -740,16 +735,7 @@ async fn check_takeover(failed_listing: bool) {
         .await
         .unwrap_err(),
     );
-    let (active, thumbnail): (bool, Option<String>) = sqlx::query_as(
-        "SELECT c.active, m.thumbnail_url FROM social.communities c
-         JOIN social.community_mirror m ON m.community_id = c.id WHERE c.id = $1",
-    )
-    .bind(expired)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert!(active);
-    assert!(thumbnail.is_none());
+    assert!(active(pool, expired).await);
     let cursor: (Option<i64>, i64, Option<NaiveDateTime>, Option<String>) = sqlx::query_as(
         "SELECT next_offset, pass_rows, last_pass_at, last_error
          FROM social.community_mirror_state WHERE source_url = $1",
@@ -776,76 +762,9 @@ async fn check_takeover(failed_listing: bool) {
     assert!(out.fetched_all && !pass_failed(&out), "{out:?}");
     assert_eq!(out.resumed_from, Some(checkpoint));
     assert_eq!(out.upserted, listed);
-    assert_eq!(out.thumbnails_found, 1);
     current.release().await;
     drop(held);
     drop(previous);
     drop(replacement);
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn a_thumbnail_can_be_retried_after_its_fence_query_fails() {
-    use crate::db::scratch::{OwnedDatabase, Schema};
-    use crate::jobs::{LeaseSettings, Leases};
-
-    let Some(db) = OwnedDatabase::new("thumbnail_fence", Schema::Full, 4).await else {
-        return;
-    };
-    let pool = &db.pool;
-    let id = Uuid::new_v4();
-    let shared: Shared = Arc::default();
-    shared.lock().unwrap().thumbs.insert(id);
-    let cfg = stub(shared).await;
-    let leases = Arc::new(Leases::new(pool.clone(), LeaseSettings::default()));
-    let held = leases
-        .try_acquire("communities-mirror")
-        .await
-        .unwrap()
-        .unwrap();
-    upsert_page(
-        pool,
-        cfg.source.base(),
-        &[extract(&upstream_row(id, "image", 0)).unwrap()],
-        Utc::now().naive_utc(),
-    )
-    .await
-    .unwrap();
-    let client = Outbound::for_tests();
-    let cancel = CancellationToken::new();
-    let probe = || {
-        probe_thumbnails(
-            &client,
-            pool,
-            &cfg.thumbnail_base,
-            &cancel,
-            Some(held.fence()),
-        )
-    };
-
-    sqlx::query("ALTER TABLE ops.job_lease_fence RENAME TO unavailable_fence")
-        .execute(pool)
-        .await
-        .unwrap();
-    assert_eq!(probe().await.unwrap(), 0);
-    let thumbnail = || {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT thumbnail_url FROM social.community_mirror WHERE community_id = $1",
-        )
-        .bind(id)
-        .fetch_one(pool)
-    };
-    assert_eq!(thumbnail().await.unwrap(), None);
-    sqlx::query("ALTER TABLE ops.unavailable_fence RENAME TO job_lease_fence")
-        .execute(pool)
-        .await
-        .unwrap();
-    assert_eq!(probe().await.unwrap(), 1);
-    assert_eq!(
-        thumbnail().await.unwrap(),
-        Some(upstream_thumbnail(&cfg.thumbnail_base, id))
-    );
-    held.release().await;
-    drop(leases);
     db.drop().await;
 }
