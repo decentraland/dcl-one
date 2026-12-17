@@ -263,10 +263,10 @@ describe('sidebar panels', () => {
     const s = fakeSession()
     const view = await renderSettled(<Sidebar session={s} />)
     await press('Volume')
-    expect(panel('Audio Settings') ?? screen.queryByRole('dialog')).not.toBeNull()
+    expect(panel('Volume')).not.toBeNull()
     s.notifications = { ...s.notifications, open: true }
     await act(async () => view.rerender(<Sidebar session={{ ...s }} />))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(panel('Volume')).toBeNull()
     expect(barButton('Volume')).not.toHaveAttribute('aria-pressed', 'true')
   })
 

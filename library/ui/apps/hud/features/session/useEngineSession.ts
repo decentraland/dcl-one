@@ -4073,7 +4073,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [showOnly, send]
   )
   const toggleProfile = useCallback(() => exclusive(setProfileOpen, () => ensure('getProfile')), [exclusive, ensure])
-  const toggleNotifications = useCallback(() => exclusive(setNotificationsOpen, () => send('getNotifications')), [exclusive, send])
+  // Opening them brings back the UI the HideUi key hid, as a panel shortcut does: a toast clicked
+  // while the HUD is hidden shows the panel it opens.
+  const toggleNotifications = useCallback(() => {
+    if (!notificationsOpen) showUiRef.current()
+    exclusive(setNotificationsOpen, () => send('getNotifications'))
+  }, [exclusive, send, notificationsOpen])
   const closeNotifications = useCallback(() => setNotificationsOpen(false), [])
   const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
   const loadLook = useCallback(() => ensure('getWearables'), [ensure])
@@ -6409,6 +6414,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return
     }
     if (action === 'HideUi') {
+      // the in-world notifications hide with the rail, so they close with it rather than keep the
+      // UI's focus while nothing is drawn; the lobby shows them under its own bell
+      if (uiHiddenRef.current === 'none' && !lobbyOpen) setNotificationsOpen(false)
       setUiHidden(uiHiddenRef.current === 'none' ? 'explorer' : uiHiddenRef.current === 'explorer' ? 'all' : 'none')
       return
     }

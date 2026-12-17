@@ -612,7 +612,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           <SurfaceBoundary name="Profile" open={session.profile.open} onCrash={session.closeAllPanels}>
             <ProfilePanel profile={session.profile} />
           </SurfaceBoundary>
-          {/* Docked by the rail, so it hides with it (HideUi, photo mode, the editor); the in-world lobby is a page and drops it under its own bell. */}
+          {/* Docked by the rail, so it is drawn only with it; HideUi, photo mode and the editor close it first. The in-world lobby is a page and drops it under its own bell. */}
           {(chrome || session.lobbyPage.open) && (
             <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
               <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />

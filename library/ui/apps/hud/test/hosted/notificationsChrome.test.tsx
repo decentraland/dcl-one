@@ -1,45 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
-import { HudApp } from '../../App'
+import { act, screen, waitFor } from '@testing-library/react'
 import { resetPopups } from '../../design'
-import type { EngineSession } from '../../features/session/useEngineSession'
-import { enterAsGuest, FakeDriver, type Harness } from '../harness'
+import { enterAsGuest } from '../harness'
+import { forgetSession, renderHud } from '../hudApp'
 
 // the desktop client: the HUD takes the bridge's driver and boots no engine of its own
 vi.mock('@hud-host', async (importOriginal) => ({ ...(await importOriginal<object>()), isNativeHud: () => true }))
 
 // the session the real App builds, kept so a test can read it and drive its state
-const captured: { session: EngineSession | null } = { session: null }
-vi.mock('../../features/session/useEngineSession', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../features/session/useEngineSession')>()
-  return {
-    ...original,
-    useEngineSession: (...args: Parameters<typeof original.useEngineSession>) => {
-      const session = original.useEngineSession(...args)
-      captured.session = session
-      return session
-    }
-  }
-})
-
-/** The whole HUD on a fake driver; `session()` is the one the App built. */
-function renderHud(): Harness {
-  const driver = new FakeDriver()
-  driver.previousLogin = { userId: null }
-  render(<HudApp createEngineDriver={() => driver} createBridgeClient={() => driver} ShopPage={() => null} />)
-  return { driver, session: () => captured.session!, result: { current: null as never }, unmount: () => undefined }
-}
+vi.mock('../../features/session/useEngineSession', async (importOriginal) =>
+  (await import('../capturedSession')).capturingSession(await importOriginal())
+)
 
 const closeButton = (): HTMLElement | null => screen.queryByRole('button', { name: 'Close notifications' })
 
 afterEach(() => {
   act(() => resetPopups())
-  captured.session = null
+  forgetSession()
 })
 
-// DOMAIN: the in-world notifications lie beside the rail, so they hide with it.
+// DOMAIN: the in-world notifications lie beside the rail, so they are shown only with it.
 describe('notifications with the HUD chrome', () => {
-  it('hide with the HUD and come back with it, still open', async () => {
+  it('close when the HUD hides, so no hidden panel holds the UI focus', async () => {
     const h = renderHud()
     await enterAsGuest(h)
     act(() => h.session().notifications.toggle())
@@ -47,14 +29,23 @@ describe('notifications with the HUD chrome', () => {
 
     h.driver.emit({ kind: 'systemAction', action: 'HideUi', pressed: true })
     await waitFor(() => expect(h.session().hudHidden).toBe(true))
+    expect(h.session().notifications.open).toBe(false)
+    const focus = h.driver.sent.filter((m) => m.kind === 'uiFocus').at(-1)
+    expect(focus).toMatchObject({ kind: 'uiFocus', ui: false })
     expect(closeButton()).toBeNull()
-    expect(h.session().notifications.open).toBe(true)
+  })
 
-    // the key's cycle: the Explorer HUD hidden, then the scene UI too, then everything back
+  it('opening them brings the hidden HUD back, as a panel shortcut does', async () => {
+    const h = renderHud()
+    await enterAsGuest(h)
     h.driver.emit({ kind: 'systemAction', action: 'HideUi', pressed: true })
-    h.driver.emit({ kind: 'systemAction', action: 'HideUi', pressed: true })
+    await waitFor(() => expect(h.session().hudHidden).toBe(true))
+
+    // a toast clicked while the HUD is hidden opens the panel through toggle()
+    act(() => h.session().notifications.toggle())
     await waitFor(() => expect(h.session().hudHidden).toBe(false))
-    expect(closeButton()).toBeInTheDocument()
+    expect(h.session().notifications.open).toBe(true)
+    expect(await screen.findByRole('button', { name: 'Close notifications' })).toBeInTheDocument()
   })
 
   it('close() takes the panel down', async () => {
