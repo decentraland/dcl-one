@@ -27,9 +27,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 | `--force-open-backpack` | `forceOpenBackpack` | `force-open-backpack=true` | flag |
 
 - A session whose wearable or emote list names any value is a **self-preview session**, even when
-  every value is invalid. Each list keeps at most 50 entries; a malformed UUID, or a URN that does
-  not parse or holds characters outside `[A-Za-z0-9._-]` in a segment, is skipped with a warning
-  and counted (`skipped`). The lists are checked once, at launch.
+  every value is invalid. Only the first 50 values of each list are read; a malformed UUID, or a URN
+  that does not parse or holds characters outside `[A-Za-z0-9._-]` in a segment, is skipped with a
+  warning and counted (`skipped`). The lists are checked once, at launch.
 - Builder collections are checked and reported but do not make a session: their items are not
   listed yet, so a `/create` link that names only collections saves as usual.
 - In URN mode the Backpack's wearables grid and emotes list show the named items, resolved from
@@ -56,11 +56,12 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 - The HUD says so twice: a sticky, dismissible toast on landing, and a notice under the Backpack
   while it is open ("You are previewing unpublished items. Changes to your avatar and profile are
   not saved.").
-- `forceOpenBackpack` opens the Backpack once, on the first frame the world is shown with no menu
-  open and a HUD listening for system actions.
+- `forceOpenBackpack` opens the Backpack once, when a HUD that listens for system actions first
+  reports the world shown with nothing over it. It takes the route of a scene's `openExplorerUi`,
+  so the two never toggle each other's page off.
 - A running client receives no place link: on desktop the OS starts a new client for one. The
   test command `/open_deep_link` applies a link to the running client; it refuses one that names
-  other lists than the running ones ("fixed when the client starts"), routes one naming the same
+  other values than the running ones ("fixed when the client starts"), routes one naming the same
   lists, and ignores `force-open-backpack`.
 - The engine answers the session to scenes with SystemApi rights through
   `BevyExplorerApi.getSelfPreview()` (`SelfPreviewOptions`); `/self_preview_state` and the debug
