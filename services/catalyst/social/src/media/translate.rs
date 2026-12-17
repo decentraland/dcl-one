@@ -3,7 +3,7 @@
 //! probe for every text, one engine call for the distinct misses under the
 //! request deadline, and the answer in input order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::Json;
 use axum::extract::State;
@@ -192,66 +192,73 @@ async fn run(
             Vec::new()
         }
     };
-    let mut by_hash: HashMap<Vec<u8>, TranslatedItem> = cached
-        .into_iter()
-        .map(|r| {
-            (
-                r.text_sha256,
-                TranslatedItem {
-                    translated_text: r.translated_text,
-                    detected_language: r.detected_language,
-                    detected_confidence: r.detected_confidence,
-                },
-            )
-        })
-        .collect();
+    let mut by_hash = HashMap::new();
+    let mut stale = HashSet::new();
+    for row in cached {
+        if row.stale {
+            stale.insert(row.text_sha256.clone());
+        }
+        by_hash.insert(
+            row.text_sha256,
+            TranslatedItem {
+                translated_text: row.translated_text,
+                detected_language: row.detected_language,
+                detected_confidence: row.detected_confidence,
+            },
+        );
+    }
 
-    let mut miss_indices: Vec<usize> = Vec::new();
-    let mut seen_miss_hashes: HashMap<Vec<u8>, ()> = HashMap::new();
+    let mut miss_indices = Vec::new();
+    let mut seen = HashSet::new();
     for (i, h) in hashes.iter().enumerate() {
-        if !by_hash.contains_key(h) && seen_miss_hashes.insert(h.clone(), ()).is_none() {
+        if (!by_hash.contains_key(h) || stale.contains(h)) && seen.insert(h) {
             miss_indices.push(i);
         }
     }
 
     if !miss_indices.is_empty() {
         let miss_texts: Vec<String> = miss_indices.iter().map(|&i| texts[i].clone()).collect();
-        let translated = tokio::time::timeout(
+        let result = match tokio::time::timeout(
             state.settings.request_timeout,
             state
                 .backend
                 .translate(&miss_texts, source, &target, format),
         )
         .await
-        .map_err(|_| {
-            let msg = format!(
+        {
+            Ok(Ok(items)) if items.len() != miss_texts.len() => Err(format!(
+                "backend returned {} items for {} inputs",
+                items.len(),
+                miss_texts.len()
+            )),
+            Ok(result) => result,
+            Err(_) => Err(format!(
                 "translation timed out after {}s",
                 state.settings.request_timeout.as_secs()
-            );
-            tracing::error!(error = %msg, "translation backend error");
-            ApiError::http(502, "translation backend error")
-        })?
-        .map_err(|e| {
-            tracing::error!(error = %e, "translation backend error");
-            ApiError::http(502, "translation backend error")
-        })?;
-        if translated.len() != miss_texts.len() {
-            let msg = format!(
-                "backend returned {} items for {} inputs",
-                translated.len(),
-                miss_texts.len()
-            );
-            tracing::error!(error = %msg, "translation backend error");
-            return Err(ApiError::http(502, "translation backend error"));
-        }
-        let mut to_store: Vec<(Vec<u8>, &TranslatedItem)> = Vec::with_capacity(translated.len());
-        for (k, &i) in miss_indices.iter().enumerate() {
-            let h = hashes[i].clone();
-            to_store.push((h.clone(), &translated[k]));
-            by_hash.insert(h, translated[k].clone());
-        }
-        if let Err(e) = cache::store(&state.pool, backend_label, &target, &to_store).await {
-            tracing::warn!(error = %e, "translation cache store failed; result still served");
+            )),
+        };
+        match result {
+            Ok(translated) => {
+                let to_store: Vec<_> = miss_indices
+                    .iter()
+                    .zip(&translated)
+                    .map(|(&i, item)| (hashes[i].clone(), item))
+                    .collect();
+                if let Err(e) = cache::store(&state.pool, backend_label, &target, &to_store).await {
+                    tracing::warn!(error = %e, "translation cache store failed; result still served");
+                }
+                for (i, item) in miss_indices.into_iter().zip(translated) {
+                    by_hash.insert(hashes[i].clone(), item);
+                }
+            }
+            Err(error) if miss_indices.iter().all(|&i| stale.contains(&hashes[i])) => {
+                // Never renew these timestamps. The next request should retry.
+                tracing::warn!(%error, "translation refresh failed, serving cached answers");
+            }
+            Err(error) => {
+                tracing::error!(%error, "translation backend error");
+                return Err(ApiError::http(502, "translation backend error"));
+            }
         }
     }
 
@@ -460,7 +467,7 @@ mod tests {
             post(move || {
                 let seen = seen.clone();
                 async move {
-                    if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if seen.fetch_add(1, Ordering::SeqCst) < 2 {
                         (StatusCode::BAD_GATEWAY, Json(json!({ "error": "offline" })))
                     } else {
                         (StatusCode::OK, Json(json!({ "translatedText": "fresh" })))
@@ -488,17 +495,31 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let request = json!({ "q": text, "target": "en" });
-        let (status, _) = post_json(&app, request.clone()).await;
+        let current = format!("{text}-current");
+        sqlx::query(
+            "INSERT INTO social.translation_cache \
+             (backend, target_lang, text_sha256, translated_text) VALUES ('http', 'en', $1, 'current')",
+        )
+        .bind(cache::hash_text(&current))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (status, body) =
+            post_json(&app, json!({ "q": [text, current, text], "target": "en" })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["translatedText"], json!(["stale", "current", "stale"]));
+        let missing = format!("{text}-missing");
+        let (status, _) = post_json(&app, json!({ "q": [text, missing], "target": "en" })).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
+        let request = json!({ "q": text, "target": "en" });
         for _ in 0..2 {
             let (status, body) = post_json(&app, request.clone()).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body["translatedText"], "fresh");
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
         }
-        sqlx::query("DELETE FROM social.translation_cache WHERE backend='http' AND target_lang='en' AND text_sha256=$1")
-            .bind(hash)
+        sqlx::query("DELETE FROM social.translation_cache WHERE backend='http' AND target_lang='en' AND text_sha256=ANY($1)")
+            .bind(vec![hash, cache::hash_text(&current)])
             .execute(&pool)
             .await
             .unwrap();

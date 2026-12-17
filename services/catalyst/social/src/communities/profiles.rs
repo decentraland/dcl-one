@@ -652,6 +652,37 @@ pub async fn enrich_posts_with_authors(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn profile_cleanup_skips_locked_rows_and_retries_after_release() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let reader = RegistryReader::new(Some(pool.clone()));
+        sqlx::query(
+            "INSERT INTO social.registry_profile_cache(profile_key,profile,expires_at) VALUES \
+         ('locked','{}',timezone('UTC',now())-interval '2 days'), \
+         ('free','{}',timezone('UTC',now())-interval '1 day')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM social.registry_profile_cache WHERE profile_key='locked' FOR UPDATE",
+        )
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        let removed =
+            tokio::time::timeout(std::time::Duration::from_secs(5), reader.cleanup_expired())
+                .await
+                .expect("locked entries must not delay the batch")
+                .unwrap();
+        assert_eq!(removed, 1);
+        lock.rollback().await.unwrap();
+        assert_eq!(reader.cleanup_expired().await.unwrap(), 1);
+    }
+
     async fn deploy_registry_profile(
         pool: &PgPool,
         pointer: &str,

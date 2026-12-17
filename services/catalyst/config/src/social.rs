@@ -869,7 +869,7 @@ pub struct SocialConfig {
     #[arg(long, env = "TRANSLATE_REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     pub translate_request_timeout_secs: u64,
 
-    /// Expire translations on read after this many days and prune idle entries. Zero disables expiry.
+    /// Refresh and prune by days since the last successful translation. Zero disables both.
     #[arg(long, env = "TRANSLATE_CACHE_TTL_DAYS", default_value_t = 0)]
     pub translate_cache_ttl_days: u64,
 

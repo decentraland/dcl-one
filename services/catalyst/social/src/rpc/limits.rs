@@ -396,6 +396,36 @@ impl Admission {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn friendship_cleanup_skips_locked_rows_and_retries_after_release() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let limiter = FriendshipMutationLimiter::new(pool.clone());
+        sqlx::query(
+            "INSERT INTO social.friendship_mutation_limits(key,attempts,expires_at_ms) VALUES \
+         ('locked',1,1),('free',1,2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM social.friendship_mutation_limits WHERE key='locked' FOR UPDATE",
+        )
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        let removed =
+            tokio::time::timeout(std::time::Duration::from_secs(5), limiter.cleanup_expired())
+                .await
+                .expect("locked entries must not delay the batch")
+                .unwrap();
+        assert_eq!(removed, 1);
+        lock.rollback().await.unwrap();
+        assert_eq!(limiter.cleanup_expired().await.unwrap(), 1);
+    }
+
     #[test]
     fn the_ninth_socket_displaces_the_oldest() {
         let admission = Admission::default();

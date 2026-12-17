@@ -10,8 +10,9 @@
 //! answers 503 `translation backend not configured` instead of the old
 //! default, which silently echoed the source text back as its "translation"
 //! (`mock`, still selectable for tests and demos). A positive
-//! `TRANSLATE_CACHE_TTL_DAYS` expires entries on read. Periodic pruning
-//! ([`MediaState::spawn_jobs`]) reclaims idle rows. Zero disables both.
+//! `TRANSLATE_CACHE_TTL_DAYS` refreshes old answers on read. A failed refresh
+//! can use cached answers until periodic pruning ([`MediaState::spawn_jobs`])
+//! removes them. Zero disables refresh and pruning.
 //!
 //! `GET /convert` and `/media/convert` ([`convert`]) are the old crate's
 //! stand-in for `metamorph-api.decentraland.org`: a proxy-and-resize of
@@ -316,14 +317,25 @@ impl MediaState {
         let cfg = PeriodicCfg::every(CACHE_PRUNE_INTERVAL)
             .with_jitter(Duration::from_secs(60))
             .with_error_backoff(Duration::from_secs(6 * 3600));
-        jobs.register_expiry("translation-cache-prune", cfg, move |ctx| {
+        jobs.register_expiry_with_delay("translation-cache-prune", cfg, move |ctx| {
             let state = state.clone();
             async move {
-                let deleted = cache::prune_older_than(&state.pool, ttl_days, &ctx).await?;
-                if deleted > 0 {
-                    tracing::info!(deleted, ttl_days, "translation cache pruned");
+                let pass =
+                    cache::prune_older_than(&state.pool, ttl_days, &ctx, cache::PRUNE_BUDGET)
+                        .await?;
+                if pass.deleted > 0 || pass.budget_reached {
+                    tracing::info!(
+                        deleted = pass.deleted,
+                        ttl_days,
+                        budget_reached = pass.budget_reached,
+                        "translation cache pruned"
+                    );
                 }
-                Ok(())
+                Ok(if pass.budget_reached {
+                    Duration::from_secs(300)
+                } else {
+                    CACHE_PRUNE_INTERVAL
+                })
             }
         });
     }
