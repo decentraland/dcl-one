@@ -4,6 +4,7 @@
  */
 import { catalystUrl } from '../../catalyst/bases'
 import { signedFetch } from '../auth'
+import { captureError } from '../monitoring'
 
 /** Carries the HTTP status so callers can tell "no access / gone" from a transient failure. */
 export class BuilderServerError extends Error {
@@ -79,14 +80,16 @@ export const UNPUBLISHED_COLLECTION_STATUS = 409
 export const COLLECTION_LOCKED_STATUS = 423
 export const ALREADY_PUBLISHED_STATUS = 409
 
-export async function request<T>(
+type Envelope<T> = { ok?: boolean; data?: T; error?: string; third_parties_unavailable?: boolean }
+
+async function requestEnvelope<T>(
   address: string | undefined,
   method: string,
   path: string,
-  query = '',
-  body?: unknown,
-  expectData = true
-): Promise<T> {
+  query: string,
+  body: unknown,
+  expectData: boolean
+): Promise<Envelope<T>> {
   const init: RequestInit = { method }
   if (body instanceof FormData) {
     init.body = body
@@ -100,7 +103,7 @@ export async function request<T>(
       `builder-server returned a non-JSON response: ${method} ${path} (${response.status})`,
       response.status
     )
-  })) as { ok?: boolean; data?: T; error?: string }
+  })) as Envelope<T>
   if (!response.ok || parsed.ok === false || (expectData && parsed.data === undefined)) {
     throw new BuilderServerError(
       parsed.error ?? `builder-server request failed: ${method} ${path} (${response.status})`,
@@ -109,5 +112,38 @@ export async function request<T>(
       { reason: parsed.error, retryAfterSecs: retryAfterSecs(response), path }
     )
   }
-  return parsed.data as T
+  return parsed
+}
+
+export async function request<T>(
+  address: string | undefined,
+  method: string,
+  path: string,
+  query = '',
+  body?: unknown,
+  expectData = true
+): Promise<T> {
+  return (await requestEnvelope<T>(address, method, path, query, body, expectData)).data as T
+}
+
+let isOutageReported = false
+
+/**
+ * A wallet's own rows. While the node can't read the third-party registry it answers them without the linked
+ * collections' and says so; each outage is reported once.
+ */
+export async function requestOwnRows<T>(
+  address: string,
+  path: string,
+  query: string
+): Promise<{ data: T; isLinkedUnavailable: boolean }> {
+  const envelope = await requestEnvelope<T>(address, 'GET', path, query, undefined, true)
+  const isLinkedUnavailable = envelope.third_parties_unavailable === true
+  if (isLinkedUnavailable && !isOutageReported) {
+    captureError(new Error('The node answered without linked collections: the third-party registry is unavailable'), {
+      flow: 'linked-collections'
+    })
+  }
+  isOutageReported = isLinkedUnavailable
+  return { data: envelope.data as T, isLinkedUnavailable }
 }

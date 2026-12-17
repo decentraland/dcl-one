@@ -1,4 +1,5 @@
 .form {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--dcl-space-12);
@@ -60,7 +61,6 @@
 }
 
 .bar {
-  position: relative;
   width: min(480px, 38vw);
 }
 

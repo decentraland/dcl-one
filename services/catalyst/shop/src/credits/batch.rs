@@ -93,6 +93,10 @@ pub const CREDITS_CENTS_QUANTITY: &str = "\"creditsCents\" pays one unit: \"quan
 /// What refuses a Credits part beside other lines.
 pub const CREDITS_CENTS_ALONE: &str =
     "\"creditsCents\" pays part of one line alone: a request with it holds exactly one line";
+/// What refuses a NAME line beside other lines: its credit is signed only with
+/// its route, so it holds that line alone.
+pub const NAME_ALONE: &str =
+    "a NAME is authorized alone: a request with \"name\" holds exactly one line";
 /// What refuses a Credits part while this node takes none.
 pub const CREDITS_CENTS_OFF: &str = "this node takes no Credits part (\"creditsCents\"): pay the whole price with Credits or with MANA";
 
@@ -199,7 +203,12 @@ pub struct AuthorizedCreditOut {
     #[serde(rename = "expiresAt")]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub expires_at: i64,
-    pub signature: String,
+    /// The credits signer's signature. A credit holding a NAME line answers
+    /// none here: it is signed only with its route (`name_route`), which
+    /// carries this credit with its signature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub signature: Option<String>,
     pub contract: String,
 }
 
@@ -959,6 +968,16 @@ pub async fn authorize_group(
             message: CREDITS_CENTS_ALONE.to_string(),
         });
     }
+    // A NAME's credit is signed only with its route, which binds one NAME: it
+    // holds that line alone, refused here before anything is read or reserved.
+    if lines.len() > 1
+        && let Some(index) = lines.iter().position(|l| l.registered_name.is_some())
+    {
+        return Err(AuthorizeError::Line {
+            index,
+            message: NAME_ALONE.to_string(),
+        });
+    }
     let leg = lines
         .first()
         .and_then(|l| l.credits_cents)
@@ -1367,9 +1386,16 @@ fn credit_out(
     replayed: bool,
 ) -> Result<AuthorizeCreditOut, AuthorizeError> {
     let (identity, amount, usd_cents, oracle_rate) = issued;
-    let signature = wallet
-        .sign_credit(&identity)
-        .map_err(|e| ApiError::Internal(format!("credit signing failed: {e}")))?;
+    // A NAME's credit is signed only with its route: nothing spendable leaves here.
+    let signature = if super::authorize::withholds_signature(&issued_lines) {
+        None
+    } else {
+        Some(
+            wallet
+                .sign_credit(&identity)
+                .map_err(|e| ApiError::Internal(format!("credit signing failed: {e}")))?,
+        )
+    };
     tracing::info!(address = %signer, salt = %bytes32_hex(identity.salt), usd_cents, value = %amount, lines = issued_lines.len(), replayed, "authorized a credit");
     Ok(AuthorizeCreditOut {
         credit: AuthorizedCreditOut {

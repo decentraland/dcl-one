@@ -11,6 +11,13 @@ export { ShopMyItemsView } from './ShopMyItemsView'
 export { ShopOfferStock, ShopSaleTimer } from './ShopOfferStatus'
 export { ShopBrowseLayout } from './ShopBrowseLayout'
 export { ShopFilterBar, ShopOpenFilters, type ShopFilterChip } from './ShopFilterBar'
+export {
+  ShopRankingsColumnName,
+  ShopRankingsItem,
+  ShopRankingsMember,
+  ShopRankingsView,
+  type ShopRankingsFilter
+} from './ShopRankings'
 export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
 export {
@@ -61,7 +68,23 @@ export {
   ShopCollectionMosaic,
   ShopCreatorBadge
 } from './ShopCollection'
-export { ShopFavoriteLists, ShopFavoritesView, ShopSavedItems } from './ShopFavorites'
+export type { ShopCollectionMosaicCell } from './ShopCollection'
+export {
+  listsCount,
+  savedItemsCount,
+  ShopFavoriteCardActions,
+  ShopFavoriteListCard,
+  ShopFavoriteListHead,
+  ShopFavoriteListPage,
+  ShopFavoriteLists,
+  ShopFavoriteListState,
+  ShopFavoritesGrid,
+  ShopFavoritesView,
+  ShopSavedItems
+} from './ShopFavorites'
+export type { ShopFavoriteCardAction, ShopFavoriteCardCart, ShopFavoriteListCardData, ShopFavoritesTab } from './ShopFavorites'
+export { ShopDeleteListDialog, ShopListEditorDialog, ShopListFields, ShopSaveToListsDialog } from './ShopFavoriteDialogs'
+export type { ShopListDraft, ShopListFieldsProps, ShopSaveToListsRow } from './ShopFavoriteDialogs'
 export { ShopCategoryGlyph } from './ShopCategoryGlyph'
 export { ShopGlyph } from './ShopGlyph'
 export {
@@ -113,6 +136,7 @@ export {
   type ShopManaGuidanceProps,
   type GuidanceRevalidation
 } from './ShopManaGuidance'
+export { cardRarity } from './cardRarity'
 export { ShopPaymentChoice, type PaymentChoiceProps } from './ShopPaymentChoice'
 export {
   ShopPaymentMethodStep,
@@ -122,6 +146,9 @@ export {
 } from './ShopPaymentMethodStep'
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
+// The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
+// illustration slot takes the caller's artwork.
+export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
 export { HolidayLights } from './holiday/HolidayLights'
 export { HolidaySnowflake } from './holiday/HolidaySnowflake'
 export { Snowfall, type SnowArea, type SnowDepth } from './holiday/Snowfall'
@@ -136,6 +163,8 @@ export {
   ShopActivityOffers,
   ShopItemActivity,
   ShopLatestSales,
+  ShopActivityRentals,
+  type ShopRentalRow,
   type ShopActivityTab,
   type ShopListingSort,
   type ShopOwnerSort,
@@ -149,14 +178,18 @@ export {
 } from './ShopItemActivity'
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
+export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
+export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
-export { ShopEthereumReview, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
+export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoticeReason } from './ShopEthereumNotice'
+export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
 export {
   ShopEthereumSend,
   type ShopEthereumCompleteSteps,
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
   type ShopEthereumRefusal,
+  type ShopEthereumPurpose,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,
   type ShopEthereumSentStep
@@ -172,3 +205,19 @@ export {
   type ShopEthereumUsd,
   type ShopUsdRate
 } from './shopEthereumFunds'
+export {
+  ShopStoreSettingsForm,
+  ShopStoreSettingsPage,
+  type ShopStoreCover,
+  type ShopStoreLinkField,
+  type ShopStoreLinkType
+} from './ShopStoreSettings'
+export {
+  ShopSendOffer,
+  type ShopSendOfferApproval,
+  type ShopSendOfferEthereum,
+  type ShopSendOfferItem,
+  type ShopSendOfferNetwork,
+  type ShopSendOfferProps,
+  type ShopSendOfferStep
+} from './ShopSendOffer'

@@ -87,7 +87,7 @@ pub struct WorldsContentConfig {
 }
 
 /// Worlds: the write surface, world and player storage, the scene host and archipelago.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct WorldsConfig {
     // worlds: the stage-5 worlds bundle (the old catalyrst-worlds write
     // surface, catalyrst-world-storage, catalyrst-scene-state, archipelago's
