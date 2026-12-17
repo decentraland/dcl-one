@@ -7086,6 +7086,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopBids.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopBids.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopBids.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopBrowseLayout.module.css",
           "kind": "regular"
         },
@@ -19812,6 +19824,14 @@
       "sha256": "e3b8f31e318a48e986a120099402efe75786f08b263ebabb6fad2a6a4bd58ded"
     },
     {
+      "path": "library/ui/apps/shop/ShopBids.module.css",
+      "sha256": "fa8e27a7b2ebd5733bdb3dad7459d9314dfed5fda3745d5e34aa9b1941f56e20"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopBids.tsx",
+      "sha256": "46081ec624f61af7e37cf7690555df1e1308f1c61726ce3cd4509f31f78f5d35"
+    },
+    {
       "path": "library/ui/apps/shop/ShopBrowseLayout.module.css",
       "sha256": "3e8913def68cac6754dde7fbb8a0e905d8e1603e3f7f7a5565482b0019b85ea6"
     },
@@ -20433,7 +20453,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "45edb4e3bb6ae747f8df44c319e3f1a14ef849fc33fe7f0e7b90a604f9309c27"
+      "sha256": "f156f2827f37b40d13def837c0f9c7a690d6979da7dec2c2d44fb58bf79bcedf"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -68295,6 +68315,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/shop/discovery/lib/rarity.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/shop/discovery/lib/rarity.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/shop/discovery/lib/rarity.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/ui/apps/shop/ShopBids.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/ui/apps/shop/ShopBids.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/ui/apps/shop/ShopBids.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBids.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopBrowseLayout.tsx",
       "to": "library/shop/discovery/intl.ts",
       "kind": "native:runtime"
@@ -73902,6 +73967,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopApproveOffers.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopBids.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopBids.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopBids.tsx",
       "kind": "test:runtime"
     },
     {
@@ -99027,6 +99107,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopApproveOffers.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopBids.tsx",
       "kind": "type"
     },
     {

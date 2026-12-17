@@ -78,6 +78,15 @@ const nfts = (rows = OWNED_WEARABLES): FakeRoute => ({
     return { body: { data, total: data.length } };
   },
 });
+/** Tokens as a list of bids reads them, by id. */
+const tokensById = (rows: ReturnType<typeof nftRow>[]): FakeRoute => ({
+  method: "GET",
+  path: /^\/v1\/nfts$/,
+  reply: ({ url }) => {
+    const data = rows.filter((r) => url.searchParams.getAll("id").includes(`${r.nft.contractAddress.toLowerCase()}-${r.nft.tokenId}`));
+    return { body: { data, total: data.length } };
+  },
+});
 /** The profiles read answers with these names, for one test. */
 function profilesNamed(names: Record<string, string>) {
   const before = globalThis.fetch;
@@ -362,18 +371,24 @@ describe("My items", () => {
       wallet,
       routes: [
         importable(0),
+        tokensById([nftRow({ tokenId: RECEIVED_BIDS[0]!.tokenId!, name: "Neon Jacket", contract: RECEIVED_BIDS[0]!.contractAddress })]),
         { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => ({ body: { ok: true, data: { results: url.searchParams.get("bidder") ? made : received, total: 2, page: 0, pages: 1, limit: 1000 } } }) },
       ],
     });
     const rows = await screen.findAllByTestId("shop-bid-row");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]!).getByText("8")).toBeInTheDocument();
-    await waitFor(() => expect(rows[0]).toHaveTextContent("From Ada ·"));
+    // What it is on and who it is from, each a link.
+    expect(await within(rows[0]!).findByRole("link", { name: "Neon Jacket" })).toHaveAttribute("href", `/shop/token/${RECEIVED_BIDS[0]!.contractAddress}/${RECEIVED_BIDS[0]!.tokenId}`);
+    expect(await within(rows[0]!).findByRole("link", { name: "Ada" })).toBeInTheDocument();
+    expect(within(rows[0]!).getByRole("link", { name: "Review" })).toHaveAttribute("href", `/shop/token/${RECEIVED_BIDS[0]!.contractAddress}/${RECEIVED_BIDS[0]!.tokenId}/bids`);
     fireEvent.click(within(rows[0]!).getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(screen.getAllByTestId("shop-bid-row")).toHaveLength(1));
     fireEvent.click(screen.getByRole("tab", { name: "Made" }));
     expect(await screen.findByRole("button", { name: "Cancel bid" })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId("shop-bid-row")).toHaveTextContent("To Bo ·"));
+    expect(await within(screen.getByTestId("shop-bid-row")).findByRole("link", { name: "Bo" })).toBeInTheDocument();
+    // A token the server doesn't know keeps its number.
+    expect(await within(screen.getByTestId("shop-bid-row")).findByRole("link", { name: "Token #77" })).toBeInTheDocument();
   });
 });
 

@@ -24,7 +24,7 @@ const mount = (over: object = {}) =>
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
         <ul>
-          <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} viewer={ACCOUNT} />
+          <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} asset={null} viewer={ACCOUNT} />
         </ul>
       </MemoryRouter>
     </QueryClientProvider>,

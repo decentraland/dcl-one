@@ -4,11 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
-import { LISTS, MANA, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS, MADE_BIDS, SALES, list } from "../fixtures";
+import { LISTS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS, MADE_BIDS, SALES, list } from "../fixtures";
 import { setShopClient } from "@shop/api/document-client";
 import { fakeShop } from "../testing";
 import { fetchUserSales } from "@shop/market/activityReads";
-import { dataUnavailable, fetchBidsByAddress, fetchMyAssets, fetchOwnedToken, fetchVolume, fetchRankings } from "@shop/market/lib/api";
+import { bidAssetKey, dataUnavailable, fetchBidAssets, fetchBidsByAddress, fetchMyAssets, fetchOwnedToken, fetchVolume, fetchRankings } from "@shop/market/lib/api";
 import { relayLimitText } from "@shop/checkout/lib/errors";
 import { MetaTransactionError } from "./metaTx";
 import { fetchFavoriteStats } from "./favoriteStats";
@@ -176,6 +176,40 @@ describe("owned assets and sales", () => {
     const bids = await fetchBidsByAddress(shop.client, BOOK.buyer);
     expect(bids.received).toHaveLength(2);
     expect(bids.made).toHaveLength(1);
+  });
+
+  it("reads what a list of bids is on with few reads: Polygon's tokens together, Ethereum's by contract, items apart", async () => {
+    const rows = [nftRow({ tokenId: "1", name: "Neon Jacket", rarity: "epic" }), nftRow({ tokenId: "2", name: "Plaza Hat" }), nftRow({ tokenId: "9", name: "Corner", category: "parcel" }), nftRow({ tokenId: "5", name: "ada", category: "ens" })];
+    const shop = fakeShop([
+      {
+        method: "GET",
+        path: /^\/v1\/nfts$/,
+        reply: ({ url }) => {
+          const data = rows.filter((r) => url.searchParams.getAll("id").includes(`${r.nft.contractAddress.toLowerCase()}-${r.nft.tokenId}`));
+          return { body: { data, total: data.length } };
+        },
+      },
+      { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [{ contractAddress: BOOK.collection, itemId: "7", name: "Glow Visor", thumbnail: "/visor.png", rarity: "rare", category: "wearable" }], total: 1 } }) },
+    ]);
+    const on = (r: (typeof rows)[number]) => ({ chainId: r.nft.chainId, contractAddress: r.nft.contractAddress.toUpperCase().replace("0X", "0x"), tokenId: r.nft.tokenId }) as never;
+    const item = { chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, itemId: "7" } as never;
+    const unknown = { chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: "404" } as never;
+    const assets = await fetchBidAssets(shop.client, [...rows.map(on), on(rows[0]!), item, unknown]);
+
+    expect(assets[bidAssetKey(on(rows[0]!))]).toMatchObject({ name: "Neon Jacket", rarity: "epic", category: "wearable" });
+    expect(assets[bidAssetKey(on(rows[2]!))]).toMatchObject({ name: "Corner", rarity: null, category: "parcel" });
+    expect(assets[bidAssetKey(on(rows[3]!))]).toMatchObject({ name: "ada", category: "ens" });
+    expect(assets[bidAssetKey(item)]).toEqual({ name: "Glow Visor", image: "/visor.png", rarity: "rare", category: "wearable", issuedId: null });
+    expect(assets[bidAssetKey(unknown)]).toBeUndefined();
+    const reads = shop.requests.map((r) => [r.url.pathname.split("/v")[1], r.url.searchParams.getAll("id").length, r.url.searchParams.getAll("contractAddress").length]);
+    expect(reads).toHaveLength(4);
+    expect(reads).toEqual(expect.arrayContaining([["1/nfts", 3, 1], ["1/nfts", 1, 1], ["3/catalog/items", 1, 0]]));
+  });
+
+  it("splits a long list of bids, so no address grows past what a server takes", async () => {
+    const shop = fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [], total: 0 } }) }]);
+    await fetchBidAssets(shop.client, Array.from({ length: 41 }, (_, i) => ({ chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: String(i) }) as never));
+    expect(shop.requests.map((r) => r.url.searchParams.getAll("id").length)).toEqual([40, 1]);
   });
 
   it("surfaces a 503 unavailable envelope as the missing source, not as an empty page", async () => {
