@@ -559,10 +559,10 @@ describe("the other pages", () => {
 });
 
 describe("the cards of the pages people share", () => {
-  const OUTFIT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const OUTFIT = "abcdef01-2345-4678-9abc-def012345678";
   const LIST = "0f0e0d0c-0b0a-4908-8706-050403020100";
   const HASH = "6".repeat(64);
-  const CREATOR = "0x1111111111111111111111111111111111111111";
+  const CREATOR = "0xc0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
   const land = Object.values(LAND_NETWORKS)[0]!;
   const nft = (over: object) => ({ id: "x", contractAddress: C, tokenId: "1", name: "", image: "", category: "wearable", network: "ETHEREUM", chainId: 1, owner: "0x2", data: {}, ...over });
   const token = (contract: string, row: object) => {
@@ -662,7 +662,7 @@ describe("the cards of the pages people share", () => {
   const listRow = (over: object = {}) => ({
     ok: true,
     data: {
-      id: LIST, name: "Summer fits", description: "Light\n\nand bright.", userAddress: "0x3333333333333333333333333333333333333333",
+      id: LIST, name: "Summer fits", description: "Light\n\nand bright.", userAddress: "0xfeedfacefeedfacefeedfacefeedfacefeedface",
       createdAt: 1782326697937, updatedAt: 1782326700000, isPrivate: false, previewOfItemIds: [`${C}-15`], itemsCount: 4, ...over,
     },
   });
@@ -726,7 +726,9 @@ describe("the cards of the pages people share", () => {
     for (const routes of [
       [{ path: outfitPath, body: outfitRow({ published: false }) }],
       [{ path: outfitPath, body: outfitRow({ published: undefined }) }],
-      [{ path: outfitPath, body: outfitRow({ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }) }],
+      [{ path: outfitPath, body: outfitRow({ id: "fedcba98-7654-4321-8fed-cba987654321" }) }],
+      // The node keys outfits by their id as text: the same letters in another case are another outfit.
+      [{ path: outfitPath, body: outfitRow({ id: OUTFIT.toUpperCase() }) }],
       [{ path: outfitPath, body: outfitRow({ name: "   " }) }],
       [{ path: outfitPath, status: 404, body: { error: "not_found" } }],
       [{ path: outfitPath, status: 500, body: {} }],
@@ -743,6 +745,7 @@ describe("the cards of the pages people share", () => {
     const node = liveNode([{ path: outfitPath, body: outfitRow() }]);
     expect((await loadOutfit()).data.seo.title).toBe("Night Garden");
     const before = node.asked.length;
+    expect(OUTFIT.toUpperCase()).not.toBe(OUTFIT);
     for (const id of [OUTFIT.toUpperCase(), "../../v1/lists", ""]) {
       const res = await loadOutfit(id);
       expect(res.data.seo.title).toBe("Outfit");
@@ -814,6 +817,40 @@ describe("the cards of the pages people share", () => {
       }
     });
 
+    it("a creator's profile read and the flags share one read's budget when neither answers", async () => {
+      fresh();
+      vi.stubGlobal("fetch", silent);
+      const address = "0xbadc0de0badc0de0badc0de0badc0de0badc0de0";
+      const started = Date.now();
+      const res = await loadShopPage("creator", { request: request(`/shop/items/creator/${address}`), params: { address }, now, env: shared });
+      const took = Date.now() - started;
+      // One budget (1.5 s), not the flags' and then the profile's (3 s).
+      expect(took).toBeGreaterThanOrEqual(SHOP_SSR_READ_MS - 100);
+      expect(took).toBeLessThan(SHOP_SSR_READ_MS + 1_000);
+      expect(res.status).toBe(200);
+      expect(res.data.seo).toMatchObject({ title: "Creator", canonical: `https://sites.test/shop/items/creator/${address}`, noindex: false });
+    });
+
+    it("a creator's name the node answers at once is not lost to flags that never answer, and is asked for before they settle", async () => {
+      fresh();
+      const address = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+      let flagsSettled = false;
+      let profileAskedBeforeFlagsSettled = false;
+      vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+        if (pathname === `/lambdas/profile/${address}`) {
+          profileAskedBeforeFlagsSettled = !flagsSettled;
+          return Promise.resolve(Response.json({ avatars: [{ name: "Ada", hasClaimedName: true, description: "", ethAddress: address }] }));
+        }
+        return silent(input, init).finally(() => {
+          if (pathname.endsWith("/dapps.json")) flagsSettled = true;
+        });
+      });
+      const res = await loadShopPage("creator", { request: request(`/shop/items/creator/${address}`), params: { address }, now, env: shared });
+      expect(res.data.seo.title).toBe("Ada");
+      expect(profileAskedBeforeFlagsSettled).toBe(true);
+    });
+
     it("a card the node answers at once is not lost to flags that never answer", async () => {
       fresh();
       vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
@@ -864,8 +901,12 @@ describe("the cards of the pages people share", () => {
     node.answer([{ path: listPath, body: listRow({ description: null, itemsCount: 1 }) }]);
     expect((await loadList()).data.seo.description).toBe("Summer fits, a list of 1 item in the Decentraland Shop.");
     // The same list under an uppercase id (a uuid, compared without case by the node) is read by its lowercase id.
+    expect(LIST.toUpperCase()).not.toBe(LIST);
     expect((await loadList(LIST.toUpperCase())).data.seo.title).toBe("Summer fits");
     expect(node.asked.at(-1)).toBe(listPath);
+    // And an answer that spells the same uuid in another case still names this list.
+    node.answer([{ path: listPath, body: listRow({ id: LIST.toUpperCase() }) }]);
+    expect((await loadList()).data.seo.title).toBe("Summer fits");
   });
 
   it("a list made private after a document showed it is gone from the very next document", async () => {
@@ -918,6 +959,7 @@ describe("the cards of the pages people share", () => {
     const load = (readProfileName: (address: string, signal: AbortSignal) => Promise<string | null>, address = CREATOR.toUpperCase().replace("0X", "0x")) =>
       loadShopPage("creator", { request: request(`/shop/items/creator/${address}`), params: { address }, client, now, env: {}, readProfileName });
     const read = vi.fn(async () => "  Aurora  ");
+    expect(CREATOR.toUpperCase()).not.toBe(CREATOR);
     const named = await load(read);
     expect(read).toHaveBeenCalledWith(CREATOR, expect.any(AbortSignal));
     expect(named.data.seo).toMatchObject({
@@ -940,7 +982,7 @@ describe("the cards of the pages people share", () => {
   it("without a reader of its own, a creator's name comes from the node's profile, and a profile named after its address has none", async () => {
     const env = { CATALYST_URL: "http://node.test" };
     const avatar = (address: string, name: string) => ({ avatars: [{ name, hasClaimedName: true, description: "", ethAddress: address }] });
-    const other = "0x2222222222222222222222222222222222222222";
+    const other = "0xdecaf000decaf000decaf000decaf000decaf000";
     const asked: string[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
@@ -953,8 +995,14 @@ describe("the cards of the pages people share", () => {
       vi.unstubAllGlobals();
     });
     const load = (address: string) => loadShopPage("creator", { request: request(`/shop/items/creator/${address}`), params: { address }, now, env, flags: {} });
-    expect((await load(CREATOR)).data.seo.title).toBe("Ada");
-    expect(asked).toContain(`http://node.test/lambdas/profile/${CREATOR}`);
+    // An address typed in capitals is the same creator: read, and named in the canonical, by its lowercase form.
+    const typed = CREATOR.toUpperCase().replace("0X", "0x");
+    expect(typed).not.toBe(CREATOR);
+    const named = await load(typed);
+    expect(named.data.seo).toMatchObject({ title: "Ada", canonical: `https://sites.test/shop/items/creator/${CREATOR}` });
+    expect(asked).toEqual([`http://node.test/lambdas/profile/${CREATOR}`]);
+    // The profile of a wallet with no name carries its address, in whatever case, which names nothing.
+    expect(other.toUpperCase()).not.toBe(other);
     expect((await load(other)).data.seo.title).toBe("Creator");
   });
 

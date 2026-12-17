@@ -491,14 +491,17 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
     creatorSales = remoteFlagOn(answer, REMOTE_FLAG.creatorSales);
     return answer;
   });
-  // An outfit's or a list's card depends on no flag: its read starts beside the flags, so the document waits for the
-  // slower of the two under one read's budget, never for one after the other.
+  // An outfit's, a list's or a creator's card depends on no flag: its read starts beside the flags, so the document
+  // waits for the slower of the two under one read's budget, never for one after the other.
   const flagless: Promise<Collected> | null =
     page === "outfitDetail"
       ? outfitPage(request, input.client ?? serverShopClient(env), params, env)
       : page === "favoriteList"
         ? favoriteListPage(request, input.client ?? serverShopClient(env), params)
-        : null;
+        : page === "creator"
+          ? // A profile name is the same under every flag answer, so its shared read is keyed under none.
+            creatorPage({ request, now, shareTarget: input.client ? null : shopTarget(env).key, creatorSales: false }, params, env, input.readProfileName ?? (input.client ? null : profileNameFrom(env)))
+          : null;
   if (!coldDetail) await ready;
   const client = input.client ?? serverShopClient(env, coldDetail ? readBodyThenWait((...args) => fetch(...args), ready) : undefined);
   const ctx: ReadCtx = {
@@ -538,10 +541,8 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
       break;
     case "outfitDetail":
     case "favoriteList":
-      collected = await flagless!;
-      break;
     case "creator":
-      collected = await creatorPage(ctx, params, env, input.readProfileName ?? (input.client ? null : profileNameFrom(env)));
+      collected = await flagless!;
       break;
     case "names":
       collected = { queries: [], seo: { ...defaultShopSeo(page, publicPageUrl(request, pathname, env)), socialTitle: "Decentraland NAMEs" }, status: 200 };

@@ -9,7 +9,7 @@ import * as shop from "../routes/shop";
 import * as outfit from "../routes/shop.items_.outfits.$id";
 import * as list from "../routes/shop.my-favorites_.$listId";
 
-const OUTFIT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const OUTFIT = "abcdef01-2345-4678-9abc-def012345678";
 const LIST = "0f0e0d0c-0b0a-4908-8706-050403020100";
 const HASH = "6".repeat(64);
 const OUTFIT_NAME = "Night Garden";
@@ -48,7 +48,7 @@ const meta = (head: string, key: string) =>
   [...head.matchAll(/<meta\s[^>]*>/g)].map(([tag]) => tag).filter((tag) => tag.includes(`"${key}"`)).map((tag) => /content="([^"]*)"/.exec(tag)?.[1]);
 
 const publishedOutfit = { id: OUTFIT, name: OUTFIT_NAME, items: [{ contractAddress: "0x1", itemId: "0" }, { contractAddress: "0x1", itemId: "1" }], thumbnailHash: HASH, published: true };
-const publicList = { ok: true, data: { id: LIST, name: LIST_NAME, description: LIST_DESCRIPTION, userAddress: "0x3333333333333333333333333333333333333333", createdAt: 1, updatedAt: 2, isPrivate: false, previewOfItemIds: [], itemsCount: 2 } };
+const publicList = { ok: true, data: { id: LIST, name: LIST_NAME, description: LIST_DESCRIPTION, userAddress: "0xfeedfacefeedfacefeedfacefeedfacefeedface", createdAt: 1, updatedAt: 2, isPrivate: false, previewOfItemIds: [], itemsCount: 2 } };
 
 beforeEach(() => {
   vi.stubEnv("CATALYST_URL", "http://node.test");
