@@ -13,8 +13,8 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
-import { useTxWatch } from "../../market/components/useTxWatch";
-import { lookAtApproval, lookAtClearing, lookAtSale } from "../../market/purchase/lookAtPurchase";
+import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
+import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -43,7 +43,7 @@ import {
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, purchaseFailure, SALE_DROPPED, stillPending, TxRevertedError, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
@@ -75,7 +75,12 @@ export type LegacyOrderBuyProps = {
 };
 
 /** `note`: what was still confirming before the purchase did, so Buy has one step less. */
-type Phase = { kind: "review"; note?: string } | { kind: "working"; step: OrderPhase } | { kind: "success"; txHash: string } | PurchaseFailure;
+type Phase =
+  | { kind: "review"; note?: string }
+  | { kind: "working"; step: OrderPhase }
+  | { kind: "success"; txHash: string }
+  | Extract<PurchaseFailure, { kind: "error" }>
+  | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
 
 const STEP_TEXT: Record<OrderPhase, string> = {
   clearing: CLEARING_FIRST,
@@ -124,9 +129,10 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   }
 
   async function buy() {
-    if (!ready || !provider || busy) return;
+    if (!ready || !provider || busy || !wallet.account) return;
     setPhase({ kind: "working", step: "approving" });
     let sent: string | null = null;
+    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender: LEGACY_MARKETPLACE[chainId]?.address ?? null };
     try {
       const hash = await executeLegacyOrder({
         provider,
@@ -142,7 +148,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       bought(hash);
     } catch (e) {
       const failure = purchaseFailure(e, sent);
-      setPhase(failure);
+      setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, { contractAddress, tokenId });
@@ -155,23 +161,15 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const amount = `${formatMana(price, { group: true })} MANA`;
   const balance: DialogBalance = { mana: mana.data == null ? null : (mana.data as ManaWei), network: manaNetwork };
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
-  const buyer = wallet.account;
   useTxWatch(
-    confirming && buyer ? `${confirming.kind}:${confirming.txHash}:${buyer}` : null,
-    () => {
-      const { txHash } = confirming!;
-      if (confirming!.kind === "pending") return lookAtSale(chainId, txHash, { contractAddress, tokenId }, buyer!);
-      const spender = LEGACY_MARKETPLACE[chainId]!.address;
-      return confirming!.clears ? lookAtClearing(chainId, txHash, buyer!, spender) : lookAtApproval(chainId, txHash, buyer!, spender, price);
-    },
+    confirming && `${confirming.kind}:${confirming.txHash}`,
+    () => confirming!.look(),
     (end) => {
-      const { txHash } = confirming!;
-      const sale = confirming!.kind === "pending";
-      if (end === "dropped") setPhase({ kind: "error", message: sale ? SALE_DROPPED : APPROVAL_DROPPED });
-      else if (end === "reverted") setPhase(purchaseFailure(new TxRevertedError(txHash), sale ? txHash : null));
-      else if (confirming!.kind === "pending") bought(txHash);
+      if (!confirming) return;
+      if (end !== "confirmed") setPhase({ kind: "error", message: endedText(confirming.kind, end) });
+      else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed.
-      else setPhase({ kind: "review", note: confirming!.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
+      else setPhase({ kind: "review", note: confirming.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
     },
     watchMs,
   );

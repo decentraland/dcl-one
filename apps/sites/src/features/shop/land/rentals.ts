@@ -44,6 +44,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import type { ChainId } from "@shop/model/chain";
 import type { TxLook } from "../market/components/useTxWatch";
 import { lookAt } from "../market/purchase/lookAtPurchase";
+import { readContract as readMarketContract } from "../market/lib/rpc";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -61,10 +62,10 @@ export const rentalsAbi = parseAbi([
  * How a rental sent for `days` went: the Rentals contract has the tenant on that LAND until about then, which an earlier
  * rental of theirs wouldn't reach.
  */
-export const lookAtRental = (reader: ChainReader, rental: RentalListing, hash: string, tenant: string, days: number): Promise<TxLook> =>
-  lookAt(rental.chainId as ChainId, hash, async () => {
-    const args = [rental.contractAddress, BigInt(rental.tokenId)];
-    const [, current, end] = await readContract<[string, string, bigint]>(reader, landNetwork(rental.chainId).rentals, rentalsAbi, "getRental", args);
+export const lookAtRental = (rental: RentalListing, hash: string, tenant: string, days: number): Promise<TxLook> =>
+  lookAt(rental.chainId as ChainId, hash, async (block) => {
+    const args = [rental.contractAddress as Hex, BigInt(rental.tokenId)];
+    const [, current, end] = (await readMarketContract({ chainId: rental.chainId as ChainId, address: landNetwork(rental.chainId).rentals, abi: rentalsAbi, functionName: "getRental", args, block })) as [string, string, bigint];
     return sameAddress(current, tenant) && Number(end) * 1000 > Date.now() + (days - 1) * DAY_MS;
   });
 

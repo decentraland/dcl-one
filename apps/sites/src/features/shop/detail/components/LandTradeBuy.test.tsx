@@ -17,8 +17,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
-import { lookAtReceipt } from "../../market/components/useTxWatch";
-import { lookAtApproval, lookAtClearing, lookAtSale } from "../../market/purchase/lookAtPurchase";
+import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LandTradeBuy from "./LandTradeBuy";
 import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
 import { ReviewEndedError } from "@shop/model/review";
@@ -30,9 +29,7 @@ vi.mock("../../market/purchase/executeOrder", async (importOriginal) => ({
 }));
 
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
-vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtSale: vi.fn(), lookAtApproval: vi.fn(), lookAtClearing: vi.fn() }));
-vi.mock("../../market/components/useTxWatch", async (original) => ({ ...(await original<typeof import("../../market/components/useTxWatch")>()), lookAtReceipt: vi.fn() }));
-
+vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
 /** The page's query client, as the dialog's own page holds it. */
@@ -84,6 +81,7 @@ async function buy(land?: typeof LAND, listed = trade) {
   expect(screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+  return demo;
 }
 
 /** The page's invalidations since Buy's dialog opened over those queries. */
@@ -113,7 +111,7 @@ describe("LandTradeBuy", () => {
     await known(SALE);
     await known(`0x${"a".repeat(64)}`);
     vi.mocked(buyTradeWithMana).mockClear();
-    for (const look of [lookAtSale, lookAtApproval, lookAtClearing, lookAtReceipt]) vi.mocked(look).mockReset().mockResolvedValue("waiting");
+    vi.mocked(lookAtPurchase).mockReset().mockResolvedValue("waiting");
   });
 
   describe("while it is still confirming, keeps checking and moves on by itself", () => {
@@ -121,41 +119,37 @@ describe("LandTradeBuy", () => {
     const approvalStillConfirming = async () => {
       throw new TxPendingError(APPROVAL, "The MANA approval");
     };
+    const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
 
     it("a sale that confirms is a purchase completed", async () => {
-      vi.mocked(lookAtSale).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
+      vi.mocked(lookAtPurchase).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
       vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
       await buy(LAND);
       expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
-      expect(vi.mocked(lookAtSale).mock.calls[0]!.slice(1)).toEqual([SALE, LAND, expect.stringMatching(new RegExp(BOOK.buyer, "i"))]);
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: LAND, spender: null });
       // It was sent once: checking asks nothing of the wallet.
       expect(buyTradeWithMana).toHaveBeenCalledOnce();
     });
 
-    it("a token that isn't LAND is looked up by what its trade sells", async () => {
+    it("is told what the trade sells, and which marketplace takes the MANA, when the page names no LAND", async () => {
       const sold = { assetType: TRADE_ASSET.ERC721, contractAddress: BOOK.collection, tokenId: "42", extra: "" } as const;
-      vi.mocked(lookAtSale).mockResolvedValue("confirmed");
+      const contract = latestOffChainMarketplace(137).address;
       vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
-      await buy(undefined, { ...trade, sent: [sold] });
-      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
-      expect(lookAtSale).toHaveBeenCalledWith(137, SALE, sold, expect.stringMatching(new RegExp(BOOK.buyer, "i")));
+      await buy(undefined, { ...trade, contract, sent: [sold] });
+      await vi.waitFor(() => expect(lookAtPurchase).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ token: sold, spender: contract })));
     });
 
-    it("a sale that reverts says that nothing was bought", async () => {
-      vi.mocked(lookAtSale).mockResolvedValue("reverted");
-      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+    it.each([
+      ["an approval", false, APPROVAL_CONFIRMED],
+      ["a clearing, with the approval still to come,", true, ALLOWANCE_CLEARED],
+    ])("%s that confirms goes back to the review, where Buy is the buyer's to press again", async (_what, clears, note) => {
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", clears));
       await buy(LAND);
-      expect(await screen.findByText(/The purchase failed on-chain/)).toBeInTheDocument();
-    });
-
-    it("an approval that confirms goes back to the review, where Buy is the buyer's to press again", async () => {
-      vi.mocked(lookAtReceipt).mockResolvedValue("confirmed");
-      vi.mocked(buyTradeWithMana).mockImplementationOnce(approvalStillConfirming);
-      await buy(LAND);
-      expect(await screen.findByTestId("order-buy")).toBeEnabled();
-      expect(screen.getAllByText(APPROVAL_CONFIRMED).length).toBeGreaterThan(0);
+      expect((await screen.findAllByText(note)).length).toBeGreaterThan(0);
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "approval-pending", txHash: APPROVAL, clears }, expect.objectContaining({ buyer: buyerOf, price: PRICE }));
       expect(buyTradeWithMana).toHaveBeenCalledOnce();
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       expect(buyTradeWithMana).toHaveBeenCalledTimes(2);
@@ -163,25 +157,12 @@ describe("LandTradeBuy", () => {
     });
 
     it.each([
-      ["an approval", false, APPROVAL_CONFIRMED, PRICE],
-      ["a clearing, with the approval still to come,", true, ALLOWANCE_CLEARED, undefined],
-    ])("%s is asked about by what the trade's marketplace may take", async (_what, clears, note, amount) => {
-      const marketplace = latestOffChainMarketplace(137).address;
-      const look = vi.mocked(clears ? lookAtClearing : lookAtApproval).mockResolvedValue("confirmed");
-      vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", clears));
-      await buy(LAND, { ...trade, contract: marketplace });
-      expect((await screen.findAllByText(note)).length).toBeGreaterThan(0);
-      expect(screen.getByTestId("order-buy")).toBeEnabled();
-      expect(look).toHaveBeenCalledWith(137, APPROVAL, expect.stringMatching(new RegExp(BOOK.buyer, "i")), marketplace, ...(amount === undefined ? [] : [amount]));
-      expect(clears ? lookAtApproval : lookAtClearing).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      ["a sale", true, SALE_DROPPED],
-      ["an approval", false, APPROVAL_DROPPED],
-    ])("%s cancelled in the wallet ends, says that nothing was bought and can be tried again", async (_what, sale, says) => {
-      vi.mocked(lookAtSale).mockResolvedValue("dropped");
-      for (const look of [lookAtApproval, lookAtReceipt]) vi.mocked(look).mockResolvedValue("dropped");
+      ["a sale", true, "reverted", /The purchase failed on-chain/],
+      ["an approval", false, "reverted", APPROVAL_REVERTED],
+      ["a sale", true, "dropped", SALE_DROPPED],
+      ["an approval", false, "dropped", APPROVAL_DROPPED],
+    ] as const)("%s (%s) that ends %s says that nothing was bought, and can be tried again", async (_what, sale, end, says) => {
+      vi.mocked(lookAtPurchase).mockResolvedValue(end);
       vi.mocked(buyTradeWithMana).mockImplementationOnce(sale ? saleStillConfirming : approvalStillConfirming);
       await buy(LAND);
       expect(await screen.findByText(says)).toBeInTheDocument();
@@ -191,18 +172,21 @@ describe("LandTradeBuy", () => {
       expect(buyTradeWithMana).toHaveBeenCalledOnce();
     });
 
+    it("keeps looking for the buyer who sent it once the wallet moves to another account", async () => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      const demo = await buy(LAND);
+      await screen.findByTestId("order-pending");
+      await act(async () => demo.wallet.emit("accountsChanged", [`0x${"9".repeat(40)}`]));
+      vi.mocked(lookAtPurchase).mockClear().mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(lookAtPurchase).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ buyer: buyerOf }));
+    });
+
     it("one whose nonce nobody told says to reload if it was cancelled", async () => {
       resetSentForTests();
       vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
       await buy(LAND);
       expect(await within(await screen.findByTestId("order-pending")).findByText(SALE_STILL_PENDING + RELOAD_IF_CANCELLED)).toBeInTheDocument();
-    });
-
-    it("an approval that reverts says so, and that nothing was bought", async () => {
-      vi.mocked(lookAtReceipt).mockResolvedValue("reverted");
-      vi.mocked(buyTradeWithMana).mockImplementationOnce(approvalStillConfirming);
-      await buy(LAND);
-      expect(await screen.findByText(APPROVAL_REVERTED)).toBeInTheDocument();
     });
   });
 

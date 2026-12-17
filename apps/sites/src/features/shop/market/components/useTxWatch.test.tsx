@@ -34,6 +34,26 @@ describe("useTxWatch", () => {
     expect(look).toHaveBeenCalledTimes(3);
   });
 
+  it("ends as dropped only when two looks in a row say so: one alone may have read nodes at different blocks", async () => {
+    const { onEnd } = watch(["dropped", "waiting", "dropped", "dropped"]);
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(onEnd).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith("dropped");
+  });
+
+  it("looks again after one that throws before it reads anything", async () => {
+    const onEnd = vi.fn();
+    const look = vi.fn<() => Promise<TxLook>>(() => {
+      throw new Error("no such marketplace");
+    });
+    renderHook(() => useTxWatch(HASH, look, onEnd, 1_000));
+    await vi.advanceTimersByTimeAsync(1_500);
+    look.mockResolvedValue("confirmed");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith("confirmed");
+  });
+
   it("looks again after a read that failed, and never takes it for an end", async () => {
     const { onEnd } = watch([new Error("the node is down"), "confirmed"]);
     await vi.advanceTimersByTimeAsync(1_500);

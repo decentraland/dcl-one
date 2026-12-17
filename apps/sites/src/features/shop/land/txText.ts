@@ -15,6 +15,9 @@ export type TxOutcome =
   | { kind: "indexing"; text: string }
   | { kind: "failed"; text: string; retry: boolean };
 
+/** A transaction the network took and reverted. */
+export const REVERTED: Extract<TxOutcome, { kind: "failed" }> = { kind: "failed", text: "The network reverted the transaction. Nothing changed; check the details and try again.", retry: true };
+
 export function txOutcome(e: unknown): TxOutcome {
   if (isUserRejection(e)) return { kind: "declined", text: "You declined the request in your wallet. Nothing was sent." };
   if (e instanceof TxPendingError) {
@@ -26,7 +29,7 @@ export function txOutcome(e: unknown): TxOutcome {
     return { kind: "failed", text: `Your wallet is on ${chainLabel(w.current)}. Switch it to ${chainLabel(w.required)} to continue.`, retry: true };
   }
   if (e instanceof AccountChangedError) return { kind: "failed", text: e.message + " Switch back, or sign in again with the new account.", retry: true };
-  if (e instanceof TxRevertedError) return { kind: "failed", text: "The network reverted the transaction. Nothing changed; check the details and try again.", retry: true };
+  if (e instanceof TxRevertedError) return REVERTED;
   if (e instanceof RentalInputError) return { kind: "failed", text: e.message, retry: !(e instanceof RentalUnavailableError) };
   if (isShopApiError(e)) return { kind: "failed", text: e.message, retry: e.status !== 401 };
   return { kind: "failed", text: (e as { message?: string } | null)?.message || "Something went wrong. Please try again.", retry: true };

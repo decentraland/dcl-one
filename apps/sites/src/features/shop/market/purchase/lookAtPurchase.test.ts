@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { ERC20_ABI, ERC721_ABI, manaToken } from "@shop/market/lib/contracts";
-import { resetSentForTests } from "@shop/market/lib/sent";
+import { noteSent, resetSentForTests } from "@shop/market/lib/sent";
 import { BOOK } from "@shop/payment/fixtures";
+import { encodeFunctionResult } from "viem";
+import { setRpcTransport } from "../lib/rpc";
 import { fakeChain } from "../testing";
-import { lookAtApproval, lookAtClearing, lookAtSale } from "./lookAtPurchase";
+import { lookAtApproval, lookAtClearing, lookAtPurchase, lookAtSale } from "./lookAtPurchase";
 
 const HASH = `0x${"a".repeat(64)}`;
 const TOKEN = { contractAddress: BOOK.land, tokenId: "42" };
@@ -76,5 +78,49 @@ describe("lookAtApproval", () => {
   ] as const)("is %s", async (_what, receipt, state, look) => {
     chain(receipt, state);
     expect(await lookAtApproval(CHAIN.ETHEREUM, HASH, BOOK.buyer, SPENDER, 10n)).toBe(look);
+  });
+});
+
+describe("lookAt", () => {
+  /** Nodes at different blocks: the one that answers for the latest is far behind, and hasn't seen what the transaction did. */
+  const behind = (asked: unknown[][], hasBlock = true) => {
+    resetSentForTests();
+    noteSent(HASH, BOOK.buyer);
+    restore = setRpcTransport(async (_chain, method, params) => {
+      if (method === "eth_getTransactionByHash") return { hash: HASH, from: BOOK.buyer, nonce: "0x7" };
+      if (method === "eth_blockNumber") return "0x64";
+      if (method === "eth_getTransactionCount") return "0x8";
+      if (method === "eth_getTransactionReceipt") return null;
+      asked.push(params);
+      if (params[1] !== "latest" && !hasBlock) throw new Error("header not found");
+      return encodeFunctionResult({ abi: ERC20_ABI, functionName: "allowance", result: params[1] === "latest" ? 0n : 10n });
+    });
+  };
+
+  it("reads what it did at the block its nonce was counted at, so a node far behind can't make it look cancelled", async () => {
+    const asked: unknown[][] = [];
+    behind(asked);
+    expect(await lookAtApproval(CHAIN.ETHEREUM, HASH, BOOK.buyer, SPENDER, 10n)).toBe("confirmed");
+    expect(asked.map(([, block]) => block)).toEqual(["0x63"]);
+  });
+
+  it("keeps waiting when the node that answers doesn't have that block", async () => {
+    behind([], false);
+    expect(await lookAtApproval(CHAIN.ETHEREUM, HASH, BOOK.buyer, SPENDER, 10n)).toBe("waiting");
+  });
+});
+
+describe("lookAtPurchase", () => {
+  const asked = { chainId: CHAIN.ETHEREUM, buyer: BOOK.buyer, price: 10n, token: TOKEN, spender: SPENDER };
+
+  it.each([
+    ["a sale by the token's owner", { kind: "pending", txHash: HASH }, { owner: BOOK.buyer, allowed: 0n }, asked, "confirmed"],
+    ["an approval by what is allowed", { kind: "approval-pending", txHash: HASH, clears: false }, { owner: BOOK.reseller, allowed: 10n }, asked, "confirmed"],
+    ["a clearing by nothing being allowed", { kind: "approval-pending", txHash: HASH, clears: true }, { owner: BOOK.reseller, allowed: 0n }, asked, "confirmed"],
+    ["a sale of no token it can name by its receipt alone", { kind: "pending", txHash: HASH }, { owner: BOOK.buyer, allowed: 10n }, { ...asked, token: null }, "waiting"],
+    ["an approval of no marketplace it knows by its receipt alone", { kind: "approval-pending", txHash: HASH, clears: false }, { owner: BOOK.buyer, allowed: 10n }, { ...asked, spender: null }, "waiting"],
+  ] as const)("looks at %s", async (_what, still, state, sent, look) => {
+    chain("none", state);
+    expect(await lookAtPurchase(still, sent)).toBe(look);
   });
 });

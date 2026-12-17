@@ -10,7 +10,7 @@ import { U256_MAX } from "@shop/model/decimal";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { LAND_NETWORKS } from "@shop/land/contracts";
-import { ensureAllowance, erc20Abi, resetUnconfirmedAllowancesForTests, walletReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { ensureAllowance, erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
 import {
   canBeClaimed,
   canCreateANewRental,
@@ -35,6 +35,7 @@ import {
   upsertRental,
 } from "./rentals";
 import { resetSentForTests } from "@shop/market/lib/sent";
+import { DAY_MS } from "@shop/land/rentalTerms";
 import { fakeChain } from "../market/testing";
 import { fakeWallet, pollCountedWait, rentableReads, stubClient } from "./testkit";
 import { txOutcome } from "./txText";
@@ -609,11 +610,10 @@ describe("the rentals API through the one Shop client", () => {
 
 describe("lookAtRental", () => {
   const HASH = `0x${"a".repeat(64)}`;
-  const DAY_S = 86_400;
   const look = async (tenant: string, endsInDays: number, receipt: "none" | "mined" = "none") => {
-    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: rentalsAbi, name: "getRental", answer: () => [LESSOR, tenant, BigInt(Math.floor(Date.now() / 1000 + endsInDays * DAY_S))] }] });
-    const restore = fakeChain(receipt === "none" ? { pending: new Set([HASH]) } : {});
-    return lookAtRental(walletReader(wallet, 1), listing(), HASH, TENANT, 7).finally(restore);
+    const answer = () => [LESSOR, tenant, BigInt(Math.floor((Date.now() + endsInDays * DAY_MS) / 1000))];
+    const restore = fakeChain({ contracts: { [MAINNET.rentals]: { abi: rentalsAbi, answer } }, ...(receipt === "none" ? { pending: new Set([HASH]) } : {}) });
+    return lookAtRental(listing(), HASH, TENANT, 7).finally(restore);
   };
 
   it.each([

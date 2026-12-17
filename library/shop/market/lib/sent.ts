@@ -23,8 +23,15 @@ export function noteSent(hash: string, account: string): void {
 
 const quantity = (value: unknown): bigint | null => (typeof value === "string" && /^0x[0-9a-f]{1,64}$/i.test(value) ? BigInt(value) : null);
 
-/** Whether this page can tell that `hash` is over without its receipt. */
-export const nonceKnown = (hash: string): boolean => sent.has(hash.toLowerCase());
+/**
+ * Whether the node told this page about `hash`, and nothing keeps `nonceUsed` from judging it: not one that a smart wallet's
+ * bundler sent in the wallet's place. A relayed one counts as known, as there is nothing for its wallet to cancel.
+ */
+export function nonceKnown(hash: string): boolean {
+  const tx = sent.get(hash.toLowerCase());
+  const account = askedOf.get(hash.toLowerCase());
+  return !!tx && (!account || sameAddress(tx.from, account));
+}
 
 /**
  * The nonce of `hash`, if it was learnt and is `from`'s own: kept with the hash, it still tells that one is over after a
@@ -55,20 +62,25 @@ export async function learnNonce(ask: Ask, hash: string): Promise<void> {
 }
 
 /**
- * Whether `hash` can't run any more: its sender has mined a transaction with its nonce, be it this one or the one that took
- * its place. Counted one block behind the newest, so a node that is a block late shows its effects too. No when the nonce was never
- * learnt, when the count can't be read, or when another account sent it: that one may send the same again at another nonce.
+ * A block by which `hash` can't run any more, or null: by then its sender had mined a transaction with its nonce, be it this
+ * one or the one that took its place, so what either did shows in that block's state. Counted one block behind the newest, so a node that
+ * is a block late has it too. Null when the nonce was never learnt, when the count can't be read, or when another account
+ * sent it: that one may send the same again at another nonce.
  */
-export async function nonceUsed(ask: Ask, hash: string): Promise<boolean> {
+export async function overBy(ask: Ask, hash: string): Promise<bigint | null> {
   await learnNonce(ask, hash);
   const tx = sent.get(hash.toLowerCase());
-  if (!tx || !sameAddress(tx.from, askedOf.get(hash.toLowerCase()))) return false;
+  if (!tx || !sameAddress(tx.from, askedOf.get(hash.toLowerCase()))) return null;
   try {
     const newest = quantity(await ask("eth_blockNumber", []));
-    if (!newest) return false;
-    const mined = quantity(await ask("eth_getTransactionCount", [tx.from, `0x${(newest - 1n).toString(16)}`]));
-    return mined !== null && mined > tx.nonce;
+    if (!newest) return null;
+    const block = newest - 1n;
+    const mined = quantity(await ask("eth_getTransactionCount", [tx.from, `0x${block.toString(16)}`]));
+    return mined !== null && mined > tx.nonce ? block : null;
   } catch {
-    return false;
+    return null;
   }
 }
+
+/** Whether `hash` can't run any more (`overBy`). */
+export const nonceUsed = async (ask: Ask, hash: string): Promise<boolean> => (await overBy(ask, hash)) !== null;

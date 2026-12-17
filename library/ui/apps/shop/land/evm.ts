@@ -7,6 +7,7 @@
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
 import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
+import { bounded, READ_TIMEOUT_MS } from "@shop/market/lib/bounded";
 import { learnNonce, nonceUsed, noteSent, type Ask } from "@shop/market/lib/sent";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
@@ -203,8 +204,10 @@ export function resetUnconfirmedAllowancesForTests(): void {
 
 /** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
 export async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolean> {
-  const receipt = (await provider.request({ method: "eth_getTransactionReceipt", params: [hash] }).catch(() => null)) as Receipt;
-  return receipt != null || nonceUsed(asking(provider), hash);
+  // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
+  const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, READ_TIMEOUT_MS).catch(() => otherwise);
+  const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
+  return receipt != null || answered(nonceUsed(asking(provider), hash), false);
 }
 
 /**

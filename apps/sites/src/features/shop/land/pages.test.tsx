@@ -1289,6 +1289,18 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
     });
 
+    it.each([
+      ["a rental", 100n * MANA],
+      ["an approval", 0n],
+    ])("holds the period while %s confirms: another one would send a second rental behind it", async (_what, allowance) => {
+      vi.mocked(lookAt).mockResolvedValue("waiting");
+      vi.mocked(lookAtApproval).mockResolvedValue("waiting");
+      await confirm(allowance, 0);
+      await screen.findByRole("progressbar", { name: "Checking with the network" });
+      for (const period of screen.getAllByRole("radio")) expect(period).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
+    });
+
     it("an approval that confirms goes back to the rental, which is the tenant's to confirm again", async () => {
       looks("confirmed");
       const wallet = await confirm(0n, 0);

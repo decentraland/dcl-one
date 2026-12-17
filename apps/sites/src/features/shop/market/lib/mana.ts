@@ -26,9 +26,9 @@ export async function readManaBalance(chainId: ChainId, owner: string): Promise<
   return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "balanceOf", args: [owner] })) as ManaWei;
 }
 
-export async function readManaAllowance(chainId: ChainId, owner: string, spender: string): Promise<bigint> {
+export async function readManaAllowance(chainId: ChainId, owner: string, spender: string, block?: bigint): Promise<bigint> {
   const mana = manaToken(chainId);
-  return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "allowance", args: [owner, spender] })) as bigint;
+  return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "allowance", args: [owner, spender], block })) as bigint;
 }
 
 /**

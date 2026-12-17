@@ -11,11 +11,12 @@ import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
 import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { executeLegacyOrder } from "../../market/purchase/executeOrder";
+import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { readEstateAsShown, type EstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
-import { lookAtApproval, lookAtClearing, lookAtSale } from "../../market/purchase/lookAtPurchase";
+import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LegacyOrderBuy from "./LegacyOrderBuy";
 import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
 import { ReviewEndedError } from "@shop/model/review";
@@ -26,7 +27,7 @@ vi.mock("../../market/purchase/executeOrder", () => ({
 }));
 
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
-vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtSale: vi.fn(), lookAtApproval: vi.fn(), lookAtClearing: vi.fn() }));
+vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
@@ -46,6 +47,8 @@ let invalidations: MockInstance<QueryClient["invalidateQueries"]> | null = null;
  */
 const invalidated = (key: unknown[]) =>
   invalidations!.mock.calls.some(([filters]) => ((filters as { queryKey?: readonly unknown[] } | undefined)?.queryKey ?? []).every((part, i) => part === key[i]));
+/** The order's price. */
+const PRICE = 10n ** 18n;
 const SALE = `0x${"d".repeat(64)}`;
 
 /** The wallet's node knows what it sent, unless a test says otherwise. */
@@ -81,6 +84,7 @@ async function buy() {
   expect(screen.getByRole("dialog", { name: "Buy Item — Vintage Jacket" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+  return demo;
 }
 
 /** The sale went out (its hash reached `onSubmitted`) and then its wait ran out. */
@@ -95,7 +99,7 @@ describe("LegacyOrderBuy", () => {
     await known(SALE);
     await known(`0x${"a".repeat(64)}`);
     vi.mocked(executeLegacyOrder).mockClear();
-    for (const look of [lookAtSale, lookAtApproval, lookAtClearing]) vi.mocked(look).mockReset().mockResolvedValue("waiting");
+    vi.mocked(lookAtPurchase).mockReset().mockResolvedValue("waiting");
   });
 
   describe("while it is still confirming, keeps checking and moves on by itself", () => {
@@ -103,54 +107,42 @@ describe("LegacyOrderBuy", () => {
     const approvalStillConfirming = async () => {
       throw new TxPendingError(APPROVAL, "The MANA approval");
     };
+    const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
 
     it("a sale that confirms is a purchase completed", async () => {
-      vi.mocked(lookAtSale).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
+      vi.mocked(lookAtPurchase).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
       vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
       await buy();
       expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
       expect(screen.queryByTestId("order-pending")).toBeNull();
-      expect(vi.mocked(lookAtSale).mock.calls[0]!.slice(1)).toEqual([SALE, { contractAddress: BOOK.collection, tokenId: "42" }, expect.stringMatching(new RegExp(BOOK.buyer, "i"))]);
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
       // It was sent once: checking asks nothing of the wallet.
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
     });
 
-    it("a sale that reverts says that nothing was bought", async () => {
-      vi.mocked(lookAtSale).mockResolvedValue("reverted");
-      vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
+    it.each([
+      ["an approval", false, APPROVAL_CONFIRMED],
+      ["a clearing, with the approval still to come,", true, ALLOWANCE_CLEARED],
+    ])("%s that confirms goes back to the review, where Buy is the buyer's to press again", async (_what, clears, note) => {
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", clears));
       await buy();
-      expect(await screen.findByText(/The purchase failed on-chain/)).toBeInTheDocument();
-    });
-
-    it("an approval that confirms goes back to the review, where Buy is the buyer's to press again", async () => {
-      vi.mocked(lookAtApproval).mockResolvedValue("confirmed");
-      vi.mocked(executeLegacyOrder).mockImplementationOnce(approvalStillConfirming);
-      await buy();
-      expect(await screen.findByTestId("order-buy")).toBeEnabled();
-      expect(screen.getAllByText(APPROVAL_CONFIRMED).length).toBeGreaterThan(0);
+      expect((await screen.findAllByText(note)).length).toBeGreaterThan(0);
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "approval-pending", txHash: APPROVAL, clears }, expect.objectContaining({ buyer: buyerOf, price: PRICE }));
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       expect(executeLegacyOrder).toHaveBeenCalledTimes(2);
       expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
     });
 
-    it("a clearing that confirms goes back to the review, and says that the approval is still to come", async () => {
-      vi.mocked(lookAtClearing).mockResolvedValue("confirmed");
-      vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", true));
-      await buy();
-      expect((await screen.findAllByText(ALLOWANCE_CLEARED)).length).toBeGreaterThan(0);
-      expect(screen.getByTestId("order-buy")).toBeEnabled();
-      expect(screen.queryByText(APPROVAL_CONFIRMED)).toBeNull();
-      expect(lookAtApproval).not.toHaveBeenCalled();
-    });
-
     it.each([
-      ["a sale", true, SALE_DROPPED],
-      ["an approval", false, APPROVAL_DROPPED],
-    ])("%s cancelled in the wallet ends, says that nothing was bought and can be tried again", async (_what, sale, says) => {
-      vi.mocked(lookAtSale).mockResolvedValue("dropped");
-      for (const look of [lookAtApproval]) vi.mocked(look).mockResolvedValue("dropped");
+      ["a sale", true, "reverted", /The purchase failed on-chain/],
+      ["an approval", false, "reverted", APPROVAL_REVERTED],
+      ["a sale", true, "dropped", SALE_DROPPED],
+      ["an approval", false, "dropped", APPROVAL_DROPPED],
+    ] as const)("%s (%s) that ends %s says that nothing was bought, and can be tried again", async (_what, sale, end, says) => {
+      vi.mocked(lookAtPurchase).mockResolvedValue(end);
       vi.mocked(executeLegacyOrder).mockImplementationOnce(sale ? saleStillConfirming : approvalStillConfirming);
       await buy();
       expect(await screen.findByText(says)).toBeInTheDocument();
@@ -160,20 +152,24 @@ describe("LegacyOrderBuy", () => {
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
     });
 
+    it("keeps looking for the buyer who sent it once the wallet moves to another account", async () => {
+      vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
+      const demo = await buy();
+      await screen.findByTestId("order-pending");
+      await act(async () => demo.wallet.emit("accountsChanged", [`0x${"9".repeat(40)}`]));
+      vi.mocked(lookAtPurchase).mockClear().mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(lookAtPurchase).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ buyer: buyerOf }));
+    });
+
     it("one whose nonce nobody told says to reload if it was cancelled", async () => {
       resetSentForTests();
       vi.mocked(executeLegacyOrder).mockImplementationOnce(saleStillConfirming);
       await buy();
       expect(await within(await screen.findByTestId("order-pending")).findByText(SALE_STILL_PENDING + RELOAD_IF_CANCELLED)).toBeInTheDocument();
     });
-
-    it("an approval that reverts says so, and that nothing was bought", async () => {
-      vi.mocked(lookAtApproval).mockResolvedValue("reverted");
-      vi.mocked(executeLegacyOrder).mockImplementationOnce(approvalStillConfirming);
-      await buy();
-      expect(await screen.findByText(APPROVAL_REVERTED)).toBeInTheDocument();
-    });
   });
+
   it("a bought order has the page read its MANA balance again", async () => {
     await buy();
     await vi.waitFor(() => expect(invalidated(balance)).toBe(true));

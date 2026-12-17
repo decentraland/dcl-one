@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { learnNonce, nonceKnown, nonceUsed, noteSent, resetSentForTests, type Ask } from "./sent";
+import { learnNonce, nonceKnown, nonceUsed, noteSent, overBy, resetSentForTests, type Ask } from "./sent";
 
 const HASH = `0x${"aB".repeat(32)}`;
 const FROM = `0x${"1".repeat(40)}`;
@@ -22,12 +22,18 @@ describe("nonceUsed", () => {
   });
 
   it.each([
-    ["a smart wallet's bundler", () => noteSent(HASH, `0x${"2".repeat(40)}`)],
-    ["a relayer", () => resetSentForTests()],
-  ])("says no of one sent by %s, which may send the same again at another nonce", async (_who, asked) => {
+    ["a smart wallet's bundler", false, () => noteSent(HASH, `0x${"2".repeat(40)}`)],
+    // Its wallet signed it and has nothing to cancel.
+    ["a relayer", true, () => resetSentForTests()],
+  ])("says no of one sent by %s, which may send the same again at another nonce", async (_who, known, asked) => {
     asked();
     expect(await nonceUsed(node({}, () => 8), HASH)).toBe(false);
-    expect(nonceKnown(HASH)).toBe(true);
+    expect(nonceKnown(HASH)).toBe(known);
+  });
+
+  it("says by which block it was over, so that what it did is read there", async () => {
+    expect(await overBy(node({}, (block) => (block >= 99 ? 8 : 7)), HASH)).toBe(99n);
+    expect(await overBy(node(), HASH)).toBeNull();
   });
 
   it("is so once its sender mined that nonce, as of the block before the newest", async () => {

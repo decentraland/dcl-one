@@ -22,7 +22,8 @@ export async function lookAtReceipt(chainId: ChainId, hash: string): Promise<TxL
  * tells how it ended, once. `id` names what is watched: another one starts over, and null watches nothing. `look` may read
  * more than a receipt, since a transaction the wallet sent again with another fee has another hash, and the first never
  * gets one. It only reads: nothing is sent or asked of the wallet. A look that fails is `waiting`, an answer that comes
- * after the screen closed or moved on is dropped, and a hidden page looks at nothing until it is seen.
+ * after the screen closed or moved on is dropped, and a hidden page looks at nothing until it is seen. `dropped` ends it only
+ * when two looks in a row say so: what one of them read may come from nodes at different blocks.
  */
 export function useTxWatch(id: string | null, look: () => Promise<TxLook>, onEnd: (end: TxEnd) => void, pollMs: number = POLL_MS): void {
   const now = useRef({ look, onEnd });
@@ -31,12 +32,16 @@ export function useTxWatch(id: string | null, look: () => Promise<TxLook>, onEnd
     if (id === null) return;
     let open = true;
     let timer: ReturnType<typeof setTimeout>;
+    let before: TxLook = "waiting";
     const next = () => {
       timer = setTimeout(async () => {
-        const found = document.hidden ? "waiting" : await now.current.look().catch((): TxLook => "waiting");
+        // Called inside a promise, so that a look that throws at once fails as any other.
+        const found = document.hidden ? "waiting" : await Promise.resolve().then(() => now.current.look()).catch((): TxLook => "waiting");
         if (!open) return;
-        if (found === "waiting") next();
-        else now.current.onEnd(found);
+        const ended = found !== "waiting" && (found !== "dropped" || before === "dropped");
+        before = found;
+        if (ended) now.current.onEnd(found);
+        else next();
       }, pollMs);
     };
     next();

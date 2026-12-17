@@ -11,8 +11,11 @@ import { encodeFunctionData, type Abi } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import { isUserRejection, requireChain } from "@shop/checkout/chain/wallet-network";
+import { bounded, READ_TIMEOUT_MS } from "@shop/market/lib/bounded";
 import { learnNonce, nonceKnown, noteSent } from "@shop/market/lib/sent";
 import { rpc } from "./rpc";
+
+export { bounded, READ_TIMEOUT_MS, ReadTimeoutError } from "@shop/market/lib/bounded";
 
 export class TxRevertedError extends Error {
   override name = "TxRevertedError";
@@ -55,7 +58,10 @@ export const ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. P
 /** A buy dialog's answer when that approval can't confirm any more: the wallet cancelled it, or sent something else in its place. */
 export const APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was bought. Buy again to send a new one.";
 
-/** The same for the purchase itself. */
+/** A buy dialog's answer when the purchase itself reverted. */
+const SALE_REVERTED = "The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought.";
+
+/** The same when it can't confirm any more. */
 export const SALE_DROPPED = "Your purchase was cancelled or replaced in your wallet. Nothing was bought.";
 
 /** Added to a pending answer about a transaction whose end only its receipt can tell (`@shop/market/lib/sent`). */
@@ -89,26 +95,6 @@ export class ApprovalBusyError extends Error {
   }
 }
 
-/** How long one chain read may take before it counts as a failed read. */
-export const READ_TIMEOUT_MS = 15_000;
-
-/** A wallet or chain read that did not answer in time: the step waiting on it went no further. */
-export class ReadTimeoutError extends Error {
-  override name = "ReadTimeoutError";
-  constructor() {
-    super("Your wallet or the network took too long to answer, so this step was not sent. Try again in a moment.");
-  }
-}
-
-/** `read`, or a ReadTimeoutError once `ms` have passed without an answer (the read itself is left to finish). */
-export function bounded<T>(read: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new ReadTimeoutError()), ms);
-  });
-  return Promise.race([read, late]).finally(() => clearTimeout(timer));
-}
-
 export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
@@ -131,11 +117,15 @@ export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "app
 export const stillPending = (failure: { kind: "pending" | "approval-pending"; txHash: string }): string =>
   (failure.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING) + (nonceKnown(failure.txHash) ? "" : RELOAD_IF_CANCELLED);
 
+/** What it says once one of them ended without the purchase (`useTxWatch`). */
+export const endedText = (kind: "pending" | "approval-pending", end: "reverted" | "dropped"): string =>
+  end === "dropped" ? (kind === "pending" ? SALE_DROPPED : APPROVAL_DROPPED) : kind === "pending" ? SALE_REVERTED : APPROVAL_REVERTED;
+
 export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailure {
   if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash, clears: e.clears };
   if (declined(e)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was bought." };
   if (isTxReverted(e))
-    return { kind: "error", message: sent ? "The purchase failed on-chain: the listing may have been sold or cancelled. Nothing was bought." : APPROVAL_REVERTED };
+    return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };
   return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought." };
 }
