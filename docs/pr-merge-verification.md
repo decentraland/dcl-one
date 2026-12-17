@@ -29,10 +29,13 @@ checks and merge queue rules throughout.
    passed. A green summary can omit skipped jobs and checks added after the run.
    Run missing checks against the candidate before merging.
 4. **Recheck before merging.** Fetch the two SHAs again immediately before merging.
-   If the PR head changed, verify the new head. If only the target moved, assess
-   the additional changes and recheck for conflicts. Recheck current branch rules
-   and repeat step 3's check discovery if rules or relevant workflows changed.
-   Let any additional checks finish and recheck the SHAs. For a direct merge, pass
+   If the PR head changed, verify the new head. If only the target moved, apply
+   [Target branch changes](#target-branch-changes) to the additional changes.
+   Recheck branch rules and repeat step 3's check discovery if rules or relevant
+   workflows changed. If further checks are needed, let them finish and repeat
+   this step. Once all checks and reviews are satisfied, a clean merge with
+   unrelated changes can proceed without waiting for the target to settle.
+   For a direct merge, pass
    `--match-head-commit <head-sha>` with GitHub CLI and merge immediately after the
    recheck. This pins the PR head. The target can still advance during that interval.
    Enable auto-merge only when the target already requires an up-to-date branch and
@@ -53,8 +56,9 @@ conflicts without pushing. Exit 0 means a clean merge. Exit 1 with a tree ID
 and conflict details means conflicts. Investigate other failures, including
 missing commits, before proceeding.
 
-Group jobs by tested target revision. For each group, use its tested revision
-as `<previous-tip-sha>` unless the PR's review report in `.agent-work/` records
+Group jobs by the target revision they tested in step 2 (`<tested-target-sha>`).
+For each group, use `<tested-target-sha>` as `<previous-tip-sha>` unless
+the PR's review report in `.agent-work/` records
 a completed assessment for the same head, jobs and tested revision. In that
 case, use the last assessed tip and account for cumulative effects. Checks
 required by earlier assessments must still pass even if later changes are
@@ -62,10 +66,11 @@ unrelated.
 
 Run `git merge-base --is-ancestor <previous-tip-sha> <target-tip-sha>`.
 On exit 0, inspect `git diff <previous-tip-sha> <target-tip-sha>`. On exit 1,
-discard the earlier assessment and inspect `git diff <tested-target-sha> <target-tip-sha>`
-to cover both removed and added changes. On other errors, fetch missing
-commits and retry. If the saved tip is unavailable, start from the tested
-revision. If that revision is unavailable too, follow step 3 for missing evidence.
+stop using the saved tip but keep all checks the earlier assessment required.
+Inspect `git diff <tested-target-sha> <target-tip-sha>` to cover both removed
+and added changes. On other errors, fetch missing commits and retry. If the
+saved tip is unavailable, start from `<tested-target-sha>`. If that revision
+is unavailable too, follow step 3 for missing evidence.
 
 Trace how the changes affect the PR through callers, shared contracts,
 dependencies, build inputs and relevant CI workflows. File overlap alone
@@ -73,9 +78,10 @@ does not establish impact. Record the PR head, jobs, tested revisions and
 assessed tip in the review report. Explain which results still apply and
 which checks need to run again.
 
-- **Clean merge with unrelated changes.** Reuse CI and review. If branch rules
-  require an up-to-date branch, update it once and let required checks run.
-  Otherwise leave it untouched.
+- **Clean merge with unrelated changes.** Reuse CI and review. Leave the branch
+  untouched unless branch rules require it to be up to date. In that case,
+  update once per verification round, verify the new head and return to step 4.
+  If another advance blocks a manual merge, repeat step 4 against the new tip.
 - **Impact or conflict.** Identify the affected behavior and checks. Resolve
   conflicts and run fresh CI for the affected checks on the combined result.
   Prefer testing the merge candidate without pushing to the PR. Update the
