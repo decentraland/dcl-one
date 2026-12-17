@@ -1932,12 +1932,6 @@ mod bounds_tests {
     }
     #[async_trait::async_trait]
     impl crate::gatekeeper::bus::NatsBus for HeldAuthority {
-        async fn statistics_control(
-            &self,
-            payload: Vec<u8>,
-        ) -> Result<Vec<u8>, crate::gatekeeper::bus::RequestError> {
-            self.bus.statistics_control(payload).await
-        }
         fn is_enabled(&self) -> bool {
             true
         }

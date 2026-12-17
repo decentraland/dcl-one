@@ -76,6 +76,7 @@ function intent(venue: EthereumVenue, overrides: Partial<EthereumPurchaseIntent>
     venue,
     approve: { token: MANA, spender, amount, reset: false },
     fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
+    clock: venue.kind === "trade" ? { chain: BigInt(NOW / 1000), device: NOW } : null,
     ...overrides,
   };
 }
@@ -268,6 +269,40 @@ describe("checkEthereumPurchaseIntent", () => {
       const i = intent(VENUES.legacy);
       expect(reason(() => checkEthereumPurchaseIntent({ ...i, fee: { ...i.fee, gas: { approve: null, buy: 1n } } }, CHAIN_ID, NOW))).toBe("fee");
     });
+  });
+});
+
+describe("a trade's dates", () => {
+  const HOUR = 3_600_000;
+  const seconds = (ms: number) => BigInt(ms / 1000);
+  const dated = (checks: Partial<OnChainTrade["checks"]>) => ({ ...VENUES.trade, trade: trade({ checks: { ...trade().checks, ...checks } }) }) as EthereumVenue;
+  /** Checked when this device says `now`, after a review at the block of `NOW` while it said `device`. */
+  const check = (venue: EthereumVenue, device: number, now = device) => reason(() => checkEthereumPurchaseIntent(intent(venue, { clock: { chain: seconds(NOW), device } }), CHAIN_ID, now));
+
+  it.each([
+    ["a year ahead", NOW + 365 * 24 * HOUR],
+    ["a year behind", NOW - 365 * 24 * HOUR],
+  ])("should go by the chain's clock when this device's is %s", (_, device) => {
+    expect(check(dated({ expiration: seconds(NOW + HOUR), effective: seconds(NOW) }), device)).toBe("passed");
+    expect(check(dated({ expiration: seconds(NOW) }), device)).toBe("expiration");
+    expect(check(dated({ effective: seconds(NOW) + 1n }), device)).toBe("checks");
+  });
+
+  it("should count the time since the review", () => {
+    const device = NOW + 365 * 24 * HOUR;
+    const venue = dated({ expiration: seconds(NOW + HOUR) });
+    expect(check(venue, device, device + HOUR - 1)).toBe("passed");
+    expect(check(venue, device, device + HOUR)).toBe("expiration");
+    expect(check(dated({ effective: seconds(NOW + HOUR - 1000) }), device, device + HOUR - 1000)).toBe("passed");
+  });
+
+  it("should never go back before the review's block when this device's clock is set back", () => {
+    expect(check(dated({ expiration: seconds(NOW) }), NOW, NOW - HOUR)).toBe("expiration");
+  });
+
+  it("should refuse a trade without the chain's clock, and one for anything else", () => {
+    expect(reason(() => checkEthereumPurchaseIntent(intent(VENUES.trade, { clock: null }), CHAIN_ID, NOW))).toBe("intent");
+    expect(reason(() => checkEthereumPurchaseIntent(intent(VENUES.legacy, { clock: { chain: seconds(NOW), device: NOW } }), CHAIN_ID, NOW))).toBe("intent");
   });
 });
 

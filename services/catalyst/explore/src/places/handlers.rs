@@ -1656,6 +1656,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_world_without_land_or_rentals_is_listed_until_the_owner_opts_out() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("{token}.dcl.eth");
+        let owner = format!("0x{token}00000000");
+        sqlx::query(
+            "INSERT INTO explore.place (id, base_position, title, disabled, raw)
+                     VALUES ($1, '0,0', $1, false, $2)",
+        )
+        .bind(&name)
+        .bind(json!({"world": true, "world_name": name, "owner": owner, "show_in_places": true}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let urls = [
+            format!("/api/worlds?names={name}"),
+            format!("/api/destinations?only_worlds=true&world_names={name}"),
+        ];
+        for url in &urls {
+            let visible = response(state.clone(), url).await;
+            assert_eq!(visible["total"], 1, "{visible}");
+            assert_eq!(visible["data"][0]["id"], name);
+        }
+        assert!(state.places.world_names().await.unwrap().contains(&name));
+        sqlx::query("UPDATE explore.place SET raw = raw || jsonb_build_object('show_in_places', false) WHERE id = $1")
+            .bind(&name).execute(&pool).await.unwrap();
+        for url in &urls {
+            let hidden = response(state.clone(), url).await;
+            assert_eq!(hidden["total"], 0, "{hidden}");
+        }
+        assert!(!state.places.world_names().await.unwrap().contains(&name));
+    }
+
+    #[tokio::test]
     async fn owner_pointer_opt_out_and_world_names_keep_their_independent_meanings() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;

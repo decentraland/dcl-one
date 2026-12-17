@@ -36,13 +36,14 @@ import { chainLabel } from "@shop/model/chain";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
 import { shopChainEnvironment } from "@web-core/shop-chain-env";
-import { manaWeiToNumber } from "@shop/checkout/lib/mana-format";
+import { formatMana, manaWeiToNumber } from "@shop/checkout/lib/mana-format";
 import { useQuery } from "@tanstack/react-query";
 import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
 import { shopChainReader, type ChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { useWalletAccount, useWalletChain } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import {
+  type Notification,
   notificationBody,
   notificationImage,
   notificationLink,
@@ -53,8 +54,18 @@ import {
 import { useMarketplaceHere } from "@/data/lib/shop/marketplace-access";
 import { sitesNavigationLabel } from "./sites-navigation-copy";
 import { navProfileCopy } from "./nav-profile-copy";
+import { NOTIFICATION_PAGE_LIMIT } from "@/data/lib/chrome";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
+
+function inboxDescription(row: Notification) {
+  const body = notificationBody(row);
+  if (body || !["item_sold", "bid_received", "bid_accepted"].includes(row.type)) return body;
+  const { nftName, price } = row.metadata;
+  const name = typeof nftName === "string" ? nftName : "";
+  if (row.type === "item_sold" || typeof price !== "string" || !/^\d{1,78}$/.test(price)) return name;
+  return [name, `${formatMana(BigInt(price))} MANA`].filter(Boolean).join(" · ");
+}
 
 function AccountPortrait({ address, snapshot }: { address: string; snapshot: ReactNode }) {
   const [status, setStatus] = useState<AvatarStatus>("loading");
@@ -180,7 +191,6 @@ export default function SitesTopBar({
   const auth = useChromeAuth();
   const layout = useSiteLayout();
   const { pathname, search } = useLocation();
-  const landing = pathname === "/";
   const headerRef = useRef<HTMLElement>(null);
   useScrolledMark(headerRef, shadeOnScroll);
   const locale = useContext(SitesLocaleContext)?.locale ?? "en";
@@ -207,16 +217,17 @@ export default function SitesTopBar({
     identity !== null &&
     notificationOwner?.account === identity &&
     notificationOwner.pathname === pathname;
+  const profileMatches = identity !== null && auth.account.toLowerCase() === identity;
+  const ready = auth.notificationsReady !== false && profileMatches;
   const load = fetchNotifications ?? auth.fetchNotifications;
   useEffect(() => {
     setNotificationOwner(null);
   }, [identity, pathname]);
 
-  const notifications = useChromeNotifications(
+  const { inbox: notifications, read } = useChromeNotifications(
     identity,
-    notificationsOpen,
-    load,
-    landing && auth.notificationsReady !== false,
+    ready ? load : undefined,
+    ready ? auth.markNotificationsRead : undefined,
   );
   const rows = notifications.data;
   const headerManaAccount = matchingWallet ? identity : null;
@@ -301,20 +312,25 @@ export default function SitesTopBar({
     <SitesNotificationsDialog
       presentation="popover"
       onClose={() => setNotificationOwner(null)}
+      onRetry={() => void notifications.refetch()}
+      pageLimit={NOTIFICATION_PAGE_LIMIT}
+      onMarkRead={ready && auth.markNotificationsRead ? read.mutate : undefined}
+      markingRead={read.isPending}
+      readFailed={read.isError && rows?.some((row) => !row.read && read.variables.includes(row.id))}
       state={
-        notifications.isPending
-          ? "loading"
-          : notifications.isError
-            ? "error"
+        notifications.isError || notifications.isPaused || (ready && !load)
+          ? "error"
+          : notifications.isPending
+            ? "loading"
             : "ready"
       }
-      rows={(rows ?? []).slice(0, 10).map((row) => {
+      rows={(rows ?? []).map((row) => {
         const image = notificationImage(row);
         return {
           id: row.id,
           type: row.type,
           title: notificationTitle(row),
-          description: notificationBody(row),
+          description: inboxDescription(row),
           ...notificationMedia(row.type, image),
           eventImage: image && /^https:\/\//i.test(image) ? image : undefined,
           href: notificationLink(row) ?? undefined,
@@ -326,8 +342,6 @@ export default function SitesTopBar({
     />
   ) : null;
   const sections = mobileNavigation ?? layout?.sections;
-  const profileMatches =
-    identity !== null && auth.account.toLowerCase() === identity;
   const { desktop, mobile } = decentralandPublicNavSections(active, pathname, {
     search,
     marketplaceEligible,
@@ -384,7 +398,9 @@ export default function SitesTopBar({
           <ProfileNetwork provider={provider} label={walletNetwork} ethereum={ethereum} polygon={polygon} />
         ) : undefined}
         onAccountMenuOpenChange={setProfileOpen}
-        labels={labels}
+        labels={rows?.length === NOTIFICATION_PAGE_LIMIT
+          ? { ...labels, unreadNotifications: (count) => `Notifications, ${count} unread in the latest ${NOTIFICATION_PAGE_LIMIT}` }
+          : labels}
         locale={locale}
         mobileSecondaryNavigation={
           sections ? ({ closeDrawer }) => sections(closeDrawer) : undefined
@@ -401,11 +417,7 @@ export default function SitesTopBar({
                     return;
                   }
                   setNotificationOwner({ account: identity, pathname });
-                  if (
-                    landing &&
-                    notifications.isStale &&
-                    !notifications.isFetching
-                  ) {
+                  if (ready && load && !notifications.isFetching && (notifications.isStale || pathname !== "/")) {
                     void notifications.refetch();
                   }
                 },

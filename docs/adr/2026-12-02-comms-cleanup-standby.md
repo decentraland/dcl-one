@@ -15,3 +15,10 @@ The primary keeps the `comms-room-maintenance` lease for World access reconcilia
 Stop the old primary before starting its replacement, even in a fleet with no standby. Upgrade the primary before enabling a standby. Before rolling back to a primary that bundles room and place work, disable the standby. If both versions deliver the same notice, the bundled primary can lose the race to advance the recipient cursor and postpone the remaining notices. Its retry delay starts at 60 seconds and doubles to a maximum of one hour per retry. Access revocations have already committed.
 
 This decision covers work still represented in the database. A voice room can outlive its deleted expiry row, and an ambiguous island removal retains its admission barrier. Both need their own recovery evidence. [Comms deployment and cleanup](../../services/catalyst/docs/comms/comms-crate.md#services-and-how-they-talk)
+
+## Amendment on 2026-12-17
+
+The primary now watches `comms-connected-bans` on the shared listener. This
+replaces `archipelago-ban-sweep` and preserves ownership across connector lease
+terms. Operators can track passes and errors under the new name. Lost hints
+are covered by batched recovery after the configured delay.

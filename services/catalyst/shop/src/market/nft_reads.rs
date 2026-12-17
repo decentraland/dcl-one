@@ -3687,10 +3687,12 @@ pub(super) async fn list_page_at(
         let (sql, args) = build_nfts_on_sale(
             f, sources, land, first, skip, now_ms, since, last_sale, own_tokens,
         );
-        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(index_read_error)?;
+        let rows = crate::db::read_scope::named(
+            "nfts.on_sale",
+            sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_all(&mut *conn),
+        )
+        .await
+        .map_err(index_read_error)?;
         let total: i64 = rows
             .first()
             .map(|r| r.get("on_sale_capped_total"))

@@ -485,11 +485,12 @@ describe("EthereumPay", () => {
       });
 
       it("should read the Estate again too when the buyer checks again", async () => {
-        show({ review: null, send: { kind: "unconfirmed" } });
+        show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => {}) });
         const loadEstate = vi.fn().mockRejectedValue(new Error("down"));
         mount({ listing, kept, loadEstate });
-        await waitFor(() => expect(loadEstate).toHaveBeenCalledOnce());
-        await act(async () => {});
+        // Dismiss shows once the read that failed is on screen: only then does "Check again" read the Estate too.
+        await screen.findByRole("button", { name: "Dismiss" });
+        expect(loadEstate).toHaveBeenCalledOnce();
         did.refresh.mockClear();
         fireEvent.click(screen.getByRole("button", { name: "Check again" }));
         await waitFor(() => expect(loadEstate).toHaveBeenCalledTimes(2));

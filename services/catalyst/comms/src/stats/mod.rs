@@ -26,23 +26,13 @@ struct Replica {
     producer: Option<uuid::Uuid>,
     revision: u64,
     gap: bool,
-    peer_indexes: HashMap<String, usize>,
     member_indexes: HashMap<Arc<str>, usize>,
 }
 impl Replica {
-    fn index_peers(&mut self, state: &Snapshot) {
-        self.peer_indexes.clear();
-        for (index, peer) in state.peers.iter().enumerate() {
-            // Keep the same first-match behavior even for a duplicate input identifier.
-            self.peer_indexes
-                .entry(peer.address.clone())
-                .or_insert(index);
-        }
-    }
     fn index_members(&mut self, state: &Snapshot) {
         self.member_indexes.clear();
         for (index, member) in state.members.iter().enumerate() {
-            // The first record of a wallet wins, as in `index_peers`.
+            // The first record of a wallet wins.
             self.member_indexes
                 .entry(member.wallet.clone())
                 .or_insert(index);
@@ -50,7 +40,7 @@ impl Replica {
     }
     /// Removals first, then upserts; a change never names one wallet in both lists.
     /// A removal moves the last record into the freed slot, so member order is not stable:
-    /// unlike peers, whose order readers see, members are looked up by wallet only.
+    /// members are looked up by wallet only.
     fn apply_members(&mut self, state: &mut Snapshot, upserts: Vec<Member>, removes: &[String]) {
         for wallet in removes {
             let Some(index) = self.member_indexes.remove(wallet.as_str()) else {
@@ -78,8 +68,10 @@ impl Reader {
         self.population.clone()
     }
     /// A reader that feeds `population`, a view built for the node's Genesis realm name.
-    #[cfg(test)]
-    pub(crate) fn with_population(population: Arc<crate::population::View>) -> Self {
+    /// A seam for tests that move the view's clock; serve uses the reader's own view.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_population(population: Arc<crate::population::View>) -> Self {
         Self {
             population,
             ..Self::default()
@@ -126,8 +118,10 @@ impl Reader {
                 if replica.producer == Some(producer) && revision < replica.revision {
                     return;
                 }
-                replica.index_peers(&state);
                 replica.index_members(&state);
+                if replica.producer.is_some_and(|known| known != producer) {
+                    reader.population.producer_replaced();
+                }
                 reader.population.replace(&state, now);
                 *reader.visible.write() = Arc::new(state);
                 replica.producer = Some(producer);
@@ -155,34 +149,11 @@ impl Reader {
                     } => reader
                         .population
                         .apply_members(*taken_at_ms, upserts, removes, now),
-                    Change::Peer(_)
-                    | Change::Remove(_)
-                    | Change::Islands(_)
-                    | Change::Discovery(_) => reader.population.touch(now),
+                    Change::Islands(_) | Change::Discovery(_) => reader.population.touch(now),
                 }
                 let mut visible = reader.visible.write();
                 let state = Arc::make_mut(&mut visible);
                 match change {
-                    Change::Peer(peer) => {
-                        if let Some(&index) = replica.peer_indexes.get(&peer.address) {
-                            state.peers[index] = peer;
-                        } else {
-                            replica
-                                .peer_indexes
-                                .insert(peer.address.clone(), state.peers.len());
-                            state.peers.push(peer);
-                        }
-                    }
-                    Change::Remove(address) => {
-                        state.peers.retain(|p| p.address != address);
-                        replica.peer_indexes.remove(&address);
-                        for (index, peer) in state.peers.iter().enumerate() {
-                            if let Some(previous) = replica.peer_indexes.get_mut(&peer.address) {
-                                // Shift left without replacing keys; duplicates keep their first match.
-                                *previous = (*previous).min(index);
-                            }
-                        }
-                    }
                     Change::Islands(bytes) => {
                         state.islands = bytes;
                     }
@@ -207,38 +178,50 @@ impl Reader {
     }
 }
 #[cfg(test)]
+mod about_tests;
+#[cfg(test)]
 mod tests;
 
+/// `/about` reports the comms block healthy while the view was updated this recently.
+pub const ABOUT_HEALTHY_WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The `/about`, `/realms` and `/lambdas/explore/realms` answers read one state of the
+/// population view and nothing else: the total is the view's total (every wallet with a
+/// native Pulse session, in any realm) and the parcels are the Genesis realm's. While the
+/// view is `Unavailable` the count is unknown: 0 and no parcels, and the block stays
+/// healthy until the view's age passes [`ABOUT_HEALTHY_WITHIN`] (never, if nothing
+/// has arrived yet: unhealthy).
 impl crate::content::about_comms::CommsCore for Reader {
     fn core_status(&self) -> (bool, u64) {
-        let snapshot = self.snapshot();
-        let core = render::core(&snapshot, chrono::Utc::now().timestamp_millis());
-        (core.healthy, core.user_count as u64)
+        let (healthy, users, _) = self.core_probe();
+        (healthy, users)
+    }
+    fn core_probe(&self) -> (bool, u64, bool) {
+        let population = self.population.read();
+        let healthy = population
+            .received_age()
+            .is_some_and(|age| age <= ABOUT_HEALTHY_WITHIN);
+        let known = population.is_known();
+        (
+            healthy,
+            if known { population.total() as u64 } else { 0 },
+            known,
+        )
     }
     fn parcel_counts(&self) -> Vec<((i32, i32), u32)> {
         self.realm_view().1
     }
     fn realm_view(&self) -> (u64, Vec<((i32, i32), u32)>) {
-        let snapshot = self.snapshot();
-        let core = render::core(&snapshot, chrono::Utc::now().timestamp_millis());
-        let mut counts = std::collections::BTreeMap::new();
-        for peer in &snapshot.peers {
-            let [x, y] = render::parcel(peer);
-            if x.is_finite()
-                && y.is_finite()
-                && x >= i32::MIN as f64
-                && x <= i32::MAX as f64
-                && y >= i32::MIN as f64
-                && y <= i32::MAX as f64
-            {
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    reason = "x and y are finite and range-checked against i32 above"
-                )]
-                let parcel = (x as i32, y as i32);
-                *counts.entry(parcel).or_insert(0) += 1;
-            }
+        // One state for both answers, so the total and the parcels agree.
+        let population = self.population.read();
+        if !population.is_known() {
+            return (0, Vec::new());
         }
-        (core.user_count as u64, counts.into_iter().collect())
+        let counts = population
+            .parcel_counts(&crate::population::Realm::Genesis)
+            .into_iter()
+            .map(|(parcel, count)| (parcel, u32::try_from(count).unwrap_or(u32::MAX)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (population.total() as u64, counts.into_iter().collect())
     }
 }

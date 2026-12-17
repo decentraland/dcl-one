@@ -7,6 +7,7 @@
 // old signature on-chain and signing the new one. Rent is priced in MANA per day; nothing here is
 // priced in credits.
 
+import { typedManaProblem } from "@shop/model/money";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useEffect, useMemo, useState, type RefObject } from "react";
@@ -115,9 +116,9 @@ export default function RentalListingModal({
   }, [account, asset.chainId, asset.contractAddress, provider, reader, listForRentAgain, editing]);
 
   let periodsForListing: ReturnType<typeof listingPeriods> | null = null;
-  let priceError: string | null = null;
+  let priceError: string | null = typedManaProblem(price) ?? null;
   try {
-    periodsForListing = price.trim() ? listingPeriods(price, periods.length ? periods : [PERIOD_OPTIONS[0]!]) : null;
+    periodsForListing = price.trim() && !priceError ? listingPeriods(price, periods.length ? periods : [PERIOD_OPTIONS[0]!]) : null;
   } catch (e) {
     priceError = (e as Error).message;
   }
@@ -275,10 +276,9 @@ export default function RentalListingModal({
               inputMode="decimal"
               placeholder="1000"
               value={price}
-              maxLength={20}
               error={price !== "" && priceError ? priceError : undefined}
               hint={`2.5% of the price goes to the DAO. The minimum is ${RENTAL_MIN_PRICE_MANA} MANA per day.`}
-              onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
+              onChange={(e) => setPrice(e.target.value)}
             />
             <fieldset className="shop-land-periods">
               <legend>Rent periods (the days you are willing to rent your LAND for)</legend>

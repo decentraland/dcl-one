@@ -4,5 +4,6 @@
   "category": "primitives",
   "tags": ["cone", "primitive", "shape"],
   "description": "A primitive cone. You can apply any color or texture to it.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }
