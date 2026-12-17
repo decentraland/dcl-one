@@ -127,8 +127,10 @@
 }
 
 /* A long figure takes another line: it never runs over the next column nor loses a digit. */
-.price {
+.price span {
+  min-width: 0;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .cardOnly {
@@ -171,7 +173,7 @@
       'item item price'
       'account expires expires'
       'actions actions actions';
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto fit-content(50%);
     row-gap: var(--dcl-space-12);
     padding: var(--dcl-space-12);
   }
