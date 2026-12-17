@@ -69,6 +69,9 @@ pub(crate) struct SegmentQueue {
     open: Option<OpenQueue>,
     /// The hand-over of held events under way, with the write of the queue's file on the web.
     handing_over: Option<Task<()>>,
+    /// The write of the drained queue's file.
+    #[cfg(target_arch = "wasm32")]
+    writing: Option<Task<()>>,
 }
 
 impl Default for SegmentQueue {
@@ -90,6 +93,8 @@ impl SegmentQueue {
             opening: None,
             open: None,
             handing_over: None,
+            #[cfg(target_arch = "wasm32")]
+            writing: None,
         }
     }
 
@@ -143,6 +148,36 @@ impl SegmentQueue {
             .and_then(|queue| queue.count().ok());
         serde_json::json!({ "storage": storage, "batches": batches })
     }
+
+    /// Writes the queue's file once the daemon has drained it, so a delivered batch is not read
+    /// back by the next run.
+    #[cfg(target_arch = "wasm32")]
+    fn write_when_drained(&mut self) {
+        if let Some(mut writing) = self.writing.take() {
+            if writing.complete().is_none() {
+                self.writing = Some(writing);
+                return;
+            }
+        }
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let Ok(queue) = open.queue.try_lock() else {
+            return;
+        };
+        if !matches!(queue.count(), Ok(0)) {
+            return;
+        }
+        let Some(snapshot) = queue.inner.snapshot() else {
+            return;
+        };
+        drop(queue);
+        self.writing = Some(IoTaskPool::get().spawn_compat(async move {
+            if let Err(e) = snapshot.write().await {
+                warn!("can't write the analytics queue: {e}");
+            }
+        }));
+    }
 }
 
 struct Opened {
@@ -160,7 +195,8 @@ struct OpenQueue {
 
 /// Every frame once the terms are accepted: opens the queue, hands it the held events as soon as
 /// it opens and then on every [`SegmentMetricTimer`] tick (on the web, then writes the queue's
-/// file). On the web it runs on the engine worker, whose event loop runs the daemon.
+/// file, and again once the daemon has drained it). On the web it runs on the engine worker,
+/// whose event loop runs the daemon.
 pub(crate) fn queue_segment_events(
     time: Res<Time>,
     mut timer: ResMut<SegmentMetricTimer>,
@@ -178,6 +214,8 @@ pub(crate) fn queue_segment_events(
     if queue.open.is_none() {
         return;
     }
+    #[cfg(target_arch = "wasm32")]
+    queue.write_when_drained();
     if !tick && !just_opened {
         return;
     }
