@@ -184,6 +184,46 @@ describe('ShopEthereumSend for a transfer', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent(/nothing/i)
   })
 
+  describe('with an earlier one that can still go through', () => {
+    const BETO = `0x${'b8'.repeat(20)}`
+    const out = (state: object, stillOut: string[]) =>
+      render(<ShopEthereumSend purpose="transfer" stillOut={stillOut} state={{ kind: 'failed', reason: 'rejected', steps: [], ...state } as ShopEthereumSendState} onClose={noop} />)
+
+    it.each([
+      ['with no cause', {}, 'This try was stopped before it was sent.'],
+      ['with one', { cause: 'cannot-receive' }, "The contract at that address can't receive this, so this try wasn't sent."]
+    ] as const)('should say that this try stopped, %s, and who the earlier one is for', (_, state, why) => {
+      out(state, [ANA])
+      expect(screen.getByRole('status')).toHaveTextContent(`${why} What you sent before to ${ANA} can still go through.`)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/nothing/i)
+    })
+
+    it('should name each of them', () => {
+      out({}, [BETO, ANA])
+      expect(screen.getByRole('status')).toHaveTextContent(`What you sent before to ${BETO} and to ${ANA} can still go through.`)
+    })
+
+    it('should not say that it can once the token left', () => {
+      out({ cause: 'moved' }, [ANA])
+      expect(screen.getByRole('status')).toHaveTextContent("This isn't in your account anymore, so this try wasn't sent.")
+      expect(screen.getByRole('status')).not.toHaveTextContent(/nothing|can still/i)
+    })
+
+    it('should say it when the fee went up', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillOut={[ANA]}
+          state={{ kind: 'fee-moved', steps: [{ step: 'transfer', state: 'waiting' }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n }}
+          onConfirmFee={noop}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(`This try wasn't sent. What you sent before to ${ANA} can still go through.`)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/nothing/i)
+    })
+  })
+
   it('should say of a lost one that only one of the two can go through', () => {
     render(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} onTryAgain={noop} onClose={noop} />)
     expect(screen.getByRole('status')).toHaveTextContent("Ethereum doesn't have your transfer anymore")

@@ -63,6 +63,8 @@ export type EthereumPurchaseView = {
    * the account's who has it now. Null when none does: it left the account some other way.
    */
   wentTo: string | null;
+  /** A transfer that stopped before it was sent: who the account's earlier ones that can still go through are for. */
+  stillOut: readonly string[];
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -157,6 +159,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     historyBlocked: view.historyBlocked,
     waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: view.waitsForAnother.hash && explorerTxUrl(chainId, view.waitsForAnother.hash) } : null,
     wentTo: view.wentTo,
+    stillOut: view.stillOut,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

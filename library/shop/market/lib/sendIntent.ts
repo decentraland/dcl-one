@@ -32,10 +32,11 @@
 import { encodeFunctionData, type Hex } from "viem";
 
 import { CHAIN } from "../../model/chain";
-import { landNetwork } from "../../land/contracts";
+import { createShopContracts } from "../../checkout/chain/contracts";
+import { LAND_NETWORKS, landNetwork } from "../../land/contracts";
 import { controllerAbi } from "../../names/mana";
 import { NAME_PRICE_WEI, registrarAbi, validateName } from "../../names/name";
-import { deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { COLLECTION_DISCOUNT_COUPON, COUPON_MANAGERS, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MANA_TOKEN, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { ADDRESS, ASSET_TYPE, HEX, lower, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
 import { isSendable } from "./sendable";
 
@@ -265,19 +266,32 @@ function checkCancel(venue: Extract<EthereumVenue, { kind: "cancel" }>, chainId:
 /** Where a token is lost though nothing refuses it: the precompiles and other low addresses (`0x…01`, `0x…dEaD`), and `0xdead…`. */
 const isBurnAddress = (address: string) => BigInt(address) < 65_536n || address === "0xdead000000000000000000000000000000000000";
 
-/** Whether a token may be given to `to`, lowercase: never to nobody, back to the account, or to a contract of the book, a token's own included. */
-function isRecipient(to: string, chainId: EthereumChainId, account: string): boolean {
-  if (!ADDRESS.test(to) || to !== to.toLowerCase() || isBurnAddress(to)) return false;
-  const land = landNetwork(chainId);
-  const legacy = [LEGACY_MARKETPLACE[chainId], LEGACY_BID[chainId]].flatMap((c) => (c ? [c.address] : []));
-  const book = [account, land.rentals, land.nameController, manaToken(chainId).address, ...legacy, ...deployedOffChainMarketplaces(chainId).map((m) => m.address)];
-  return !isSendable(to, chainId) && !book.some((address) => address.toLowerCase() === to);
+const { chainContracts } = createShopContracts(() => null);
+
+/**
+ * Decentraland's contracts, on every chain. One that is only on another chain has no code on this one, so nothing refuses a
+ * token sent to its address here, and nobody can move it from there.
+ */
+const BOOK: ReadonlySet<string> = new Set(
+  [
+    ...Object.values(LAND_NETWORKS).flatMap((net) => [net.land, net.estate, net.rentals, net.nameRegistrar, net.nameController]),
+    ...Object.values(CHAIN).flatMap((chain) => {
+      const checkout = chainContracts(chain);
+      const here = [MANA_TOKEN[chain], LEGACY_MARKETPLACE[chain], LEGACY_BID[chain], COUPON_MANAGERS.v3[chain], COUPON_MANAGERS.v2[chain], COLLECTION_DISCOUNT_COUPON[chain], checkout?.creditsManager, checkout?.collectionStore];
+      return [...here, ...deployedOffChainMarketplaces(chain)].flatMap((found) => (found ? [found.address] : []));
+    }),
+  ].map((address) => address.toLowerCase()),
+);
+
+/** Whether a token may be given to `to`, lowercase: never to nobody, back to the account, or to a contract of the book or of a wearable. */
+function isRecipient(to: string, account: string): boolean {
+  return ADDRESS.test(to) && to === to.toLowerCase() && !isBurnAddress(to) && to !== account.toLowerCase() && !BOOK.has(to) && !isSendable(to, CHAIN.ETHEREUM);
 }
 
 function checkTransfer(venue: Extract<EthereumVenue, { kind: "transfer" }>, chainId: EthereumChainId, account: string): void {
   if (!ADDRESS.test(venue.contract) || !isSendable(venue.contract, chainId)) mismatch("contract");
   if (venue.tokenId < 0n || venue.tokenId >= 2n ** 256n) mismatch("intent");
-  if (!isRecipient(venue.to, chainId, account)) mismatch("to");
+  if (!isRecipient(venue.to, account)) mismatch("to");
   // An Estate is given away only with the parcels the account reviewed; nothing else carries a fingerprint.
   if (sameAddress(venue.contract, landNetwork(chainId).estate) !== (venue.fingerprint !== null)) mismatch("intent");
   if (venue.fingerprint !== null && !WORD.test(venue.fingerprint)) mismatch("intent");

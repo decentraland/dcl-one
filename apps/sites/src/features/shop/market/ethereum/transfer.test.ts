@@ -6,6 +6,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { ERC721_ABI, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
+import { CHAIN } from "@shop/model/chain";
 import { RpcError } from "../lib/rpc";
 import { keptPurchase, keptTransfer } from "./persisted";
 import { EthereumPurchaseStore, SETTLED_RECENT_MS, UNCONFIRMED_AFTER_MS } from "./purchase";
@@ -46,6 +47,7 @@ describe("a transfer on Ethereum", () => {
   let size: bigint;
   let sameParcels: boolean;
   let code: Map<string, string>;
+  let onPolygon: Map<string, string>;
   /** Who controls the NAME's ENS record. */
   let controller: string;
   /** What becomes of what is sent: mined at once, kept by the node, or never got there. */
@@ -124,7 +126,12 @@ describe("a transfer on Ethereum", () => {
     reads(REGISTRAR, registrarAbi, "registry", () => ENS);
     reads(REGISTRAR, registrarAbi, "domainNameHash", () => DOMAIN);
     reads(ENS, ensRegistryAbi, "owner", (data) => ((decodeFunctionData({ abi: ensRegistryAbi, data }).args[0] as Hex) === nameRecordOf(DOMAIN, 9n) ? controller : SOMEBODY));
-    chain.code = (address) => code.get(address.toLowerCase()) ?? "0x";
+    onPolygon = new Map();
+    chain.code = (address, chainId) => {
+      const found = chainId === TEST_CHAIN ? code.get(address.toLowerCase()) : onPolygon.get(address.toLowerCase());
+      if (found === "down") throw new RpcError("down", null);
+      return found ?? "0x";
+    };
     chain.estimate = () => 130_000n;
     chain.broadcast = (raw) => {
       raws.push(raw);
@@ -144,7 +151,7 @@ describe("a transfer on Ethereum", () => {
       await s.refresh();
       expect(s.snapshot()).toMatchObject({
         funds: { mana: { needed: 0n } },
-        review: { price: 0n, approve: null, steps: ["transfer"], transfer: { to: ANA, contract: false, earlier: [] }, fee: { likely: 130_000n * 11_000_000_000n, max: 156_000n * 21_000_000_000n } },
+        review: { price: 0n, approve: null, steps: ["transfer"], transfer: { to: ANA, contract: false, onPolygon: false, earlier: [] }, fee: { likely: 130_000n * 11_000_000_000n, max: 156_000n * 21_000_000_000n } },
       });
       expect(await s.confirm()).toBe(true);
       expect(s.snapshot()).toMatchObject({ done: { kind: "transferred", steps: [{ step: "transfer", state: "confirmed", fee: 130_000n }] }, send: null, busy: false, mustStayOpen: false });
@@ -191,6 +198,25 @@ describe("a transfer on Ethereum", () => {
       await borrows.refresh();
       expect(borrows.snapshot().review?.transfer?.contract).toBe(false);
     });
+  });
+
+  it("should say when the address is a contract on Polygon and nothing on Ethereum", async () => {
+    const told = async (to = ANA) => {
+      const s = store(transfer(to));
+      await s.refresh();
+      return s.snapshot().review?.transfer?.onPolygon;
+    };
+    onPolygon.set(ANA, "0x6001");
+    expect(await told()).toBe(true);
+    // A Safe's owner can have the same address on both.
+    code.set(ANA, "0x6001");
+    expect(await told()).toBe(false);
+    // An account that borrows code there, and a Polygon that doesn't answer.
+    onPolygon.set(BETO, `0xef0100${"11".repeat(20)}`);
+    expect(await told(BETO)).toBe(false);
+    onPolygon.set(BETO, "down");
+    expect(await told(BETO)).toBe(false);
+    expect(CHAIN.POLYGON).not.toBe(TEST_CHAIN);
   });
 
   describe("when the call would revert", () => {
@@ -253,7 +279,7 @@ describe("a transfer on Ethereum", () => {
       await s.refresh();
       owner = SOMEBODY;
       await s.confirm();
-      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, wentTo: null });
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, wentTo: null, stillOut: [] });
       expect(signer.signed).toEqual([]);
     });
 
@@ -379,7 +405,7 @@ describe("a transfer on Ethereum", () => {
       const lost = parseTransaction(await lose(ANA));
       const s = store(transfer(BETO));
       await s.refresh();
-      expect(s.snapshot().review?.transfer).toEqual({ to: BETO, contract: false, earlier: [ANA] });
+      expect(s.snapshot().review?.transfer).toEqual({ to: BETO, contract: false, onPolygon: false, earlier: [ANA] });
       expect(await s.confirm()).toBe(true);
       const sent = parseTransaction(raws.at(-1)!);
       expect(sent.nonce).toBe(lost.nonce);
@@ -461,6 +487,54 @@ describe("a transfer on Ethereum", () => {
       expect(await s.confirm()).toBe(true);
       expect(s.snapshot().done).toMatchObject({ kind: "transferred" });
       expect(raws).toHaveLength(1);
+    });
+
+    it("should be done when the lost one arrived and its recipient passed it on before another look", async () => {
+      const lost = await lose(ANA);
+      const s = store(transfer(ANA));
+      s.start();
+      await until(() => s.snapshot().replaceable);
+      mine(lost);
+      owner = SOMEBODY;
+      expect(await s.refresh()).toBe(true);
+      expect(s.snapshot()).toMatchObject({ done: { kind: "transferred" }, send: null });
+      const second = store(transfer(BETO));
+      await second.refresh();
+      expect(second.snapshot()).toMatchObject({ send: { cause: "moved" }, wentTo: ANA, stillOut: [] });
+    });
+
+    it.each([
+      ["the same recipient", ANA],
+      ["somebody else", BETO],
+    ])("should say that the lost one can still arrive when a new try to %s stops before it is sent", async (_, to) => {
+      await lose(ANA);
+      const s = store(transfer(to));
+      s.start();
+      await until(() => s.snapshot().replaceable || s.snapshot().review !== null);
+      await s.refresh();
+      expect(s.snapshot().stillOut).toEqual([]);
+      signer.signTransaction = async () => Promise.reject(new Error("the wallet didn't load"));
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected" }, wentTo: null, stillOut: [ANA] });
+      expect(raws).toHaveLength(1);
+    });
+
+    it("should say it too when there is nothing to review, or the fee went up", async () => {
+      await lose(ANA);
+      code.set(BETO, "0x6001");
+      const estimate = chain.estimate;
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+      const s = store(transfer(BETO));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { cause: "cannot-receive" }, stillOut: [ANA] });
+      chain.estimate = estimate;
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: null, stillOut: [] });
+      chain.baseFee = 90_000_000_000n;
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "fee-moved" }, stillOut: [ANA] });
     });
 
     it("should open on no transfer once the newest was dismissed", async () => {

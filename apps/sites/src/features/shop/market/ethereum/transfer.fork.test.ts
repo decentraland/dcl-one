@@ -140,7 +140,7 @@ describe.skipIf(!FORK)("a token given away by an email account, on a fork", () =
       const to = at ?? somebody();
       const s = store(token, to);
       await s.refresh();
-      expect(s.snapshot().review).toMatchObject({ price: 0n, approve: null, steps: ["transfer"], transfer: { to, contract, earlier: [] } });
+      expect(s.snapshot().review).toMatchObject({ price: 0n, approve: null, steps: ["transfer"], transfer: { to, contract, onPolygon: expect.any(Boolean), earlier: [] } });
       expect(await s.confirm()).toBe(true);
       expect(await ownerOf(token)).toBe(to);
       const { gasUsed } = await chain.getTransactionReceipt({ hash: records.read(account)[0]!.hash });
@@ -280,7 +280,7 @@ describe.skipIf(!FORK)("a token given away by an email account, on a fork", () =
       const lost = await loseFirst(token);
       const s = store(token, beto);
       await s.refresh();
-      expect(s.snapshot().review?.transfer).toEqual({ to: beto, contract: false, earlier: [ana] });
+      expect(s.snapshot().review?.transfer).toEqual({ to: beto, contract: false, onPolygon: false, earlier: [ana] });
       await test.setAutomine(false);
       const confirmed = s.confirm();
       for (let i = 0; i < 400 && records.read(account).length < 2; i++) await new Promise((r) => setTimeout(r, 50));

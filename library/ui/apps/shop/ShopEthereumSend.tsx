@@ -89,6 +89,8 @@ export type ShopEthereumSendProps = {
   txUrl?: string | null
   /** A transfer that didn't go through: the address an earlier transfer of the account's took the token to. */
   wentTo?: string | null
+  /** A transfer that stopped before it was sent: who the account's earlier ones that can still go through are for. */
+  stillOut?: readonly string[]
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
@@ -256,6 +258,15 @@ function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, c
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
 
+/** What an earlier try that the network lost leaves open. */
+const canStillGo = (stillOut: readonly string[]) => `What you sent before to ${stillOut.join(' and to ')} can still go through.`
+
+/** A transfer that stopped with an earlier one still out: only this try is known not to have been sent. */
+function notSentLead({ cause }: { cause?: ShopEthereumRefusal }, stillOut: readonly string[]): string {
+  const why = cause ? `${REFUSED[cause]}, so this try wasn't sent.` : 'This try was stopped before it was sent.'
+  return cause === 'moved' ? why : `${why} ${canStillGo(stillOut)}`
+}
+
 /**
  * Where the purchase stands, first in every state and the same node in each (the spinner, an icon, an illustration or
  * the item above it, if any), so a screen reader announces the new text when the state changes: the fee went up, it
@@ -292,6 +303,7 @@ function Body({
   onMyItems,
   usd,
   wentTo,
+  stillOut = [],
   purpose = 'purchase',
   onClose
 }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
@@ -330,7 +342,7 @@ function Body({
         <Status>
           {sentSome
             ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.${half && purpose !== 'purchase' ? ` ${OFFERS_LEFT}` : ''}`
-            : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. Nothing was sent and nothing was charged.`}
+            : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. ${stillOut.length > 0 ? `This try wasn't sent. ${canStillGo(stillOut)}` : 'Nothing was sent and nothing was charged.'}`}
         </Status>
         {sentSome ? <Steps steps={state.steps} /> : null}
         <dl className={dialog.box}>
@@ -398,7 +410,9 @@ function Body({
         <Status art={<Illustration src={illustrationError} />}>
           {wentTo && state.reason !== 'reverted'
             ? `Your earlier transfer already took it to ${wentTo}, so this one didn't go through.`
-            : failedLead(state, charged, purpose)}
+            : stillOut.length > 0 && state.reason === 'rejected'
+              ? notSentLead(state, stillOut)
+              : failedLead(state, charged, purpose)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>

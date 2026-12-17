@@ -25,8 +25,8 @@ export type FakeChain = {
   ethBalanceAt?: (block: bigint) => bigint;
   /** eth_call answers by `${to}:${selector}`; a function gets the call. Missing ones fail. */
   calls: Map<string, Hex | ((call: ChainCall) => Hex)>;
-  /** eth_getCode: no code anywhere unless it says so. */
-  code?: (address: string) => string;
+  /** eth_getCode: no code anywhere unless it says so. `chainId`: Polygon is asked too. */
+  code?: (address: string, chainId: number) => string;
   /** eth_estimateGas: a number, or a function that may throw (a revert). */
   estimate: (call: ChainCall) => bigint;
   /** `price`: null when the node leaves it out of the receipt. */
@@ -66,7 +66,7 @@ const hex = (value: bigint | number) => `0x${value.toString(16)}`;
 
 /** Installs `chain` as the RPC; the returned function restores the previous transport. */
 export function installChain(chain: FakeChain): () => void {
-  return setRpcTransport(async (_chainId, method, params) => {
+  return setRpcTransport(async (chainId, method, params) => {
     chain.asked.push(method);
     switch (method) {
       case "eth_blockNumber":
@@ -83,7 +83,7 @@ export function installChain(chain: FakeChain): () => void {
       case "eth_estimateGas":
         return hex(chain.estimate(params[0] as ChainCall));
       case "eth_getCode":
-        return chain.code?.(params[0] as string) ?? "0x";
+        return chain.code?.(params[0] as string, chainId) ?? "0x";
       case "eth_getBalance":
         return hex(chain.ethBalanceAt?.(BigInt(params[1] as string)) ?? chain.ethBalance);
       case "eth_feeHistory":
