@@ -52,7 +52,7 @@ import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../mar
 import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
-import { fetchOwnOrder, fetchOwnTrade, sameToken } from "../../market/purchase/ownListing";
+import { fetchOwnOrder, fetchOwnTrade, listingOf, sameListing, sameToken, type ListingRef } from "../../market/purchase/ownListing";
 import { postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
 import styles from "./TokenSell.module.css";
@@ -85,12 +85,6 @@ type Phase =
 /** The listing on screen is not the one the token has now: another was signed, or this one was taken down or sold. */
 class ListingChangedError extends Error {
   override name = "ListingChangedError";
-}
-
-/** Which listing a token has, by its kind and id; null when it has none. */
-function listingId(token: Pick<TokenRecord, "isOnSale" | "listing">): string | null {
-  if (!token.isOnSale || !token.listing) return null;
-  return token.listing.tradeId ? `trade:${token.listing.tradeId}` : `order:${token.listing.orderId}`;
 }
 
 /**
@@ -156,8 +150,8 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
   const rate = useManaRate().data;
   // The listing this sale replaces, as it was when the dialog opened: another one is never taken down for it.
   const [current] = useState(() => {
-    const id = listingId(token);
-    return id === null ? null : { id, price: token.listing?.price?.kind === "mana" ? token.listing.price.wei : null };
+    const listing = listingOf(token);
+    return listing === null ? null : { ...listing, price: token.listing?.price?.kind === "mana" ? token.listing.price.wei : null };
   });
   const [price, setPrice] = useState(() => (current?.price ? formatMana(current.price) : ""));
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
@@ -166,14 +160,14 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
   const [removed, setRemoved] = useState(false);
   const replaces = current !== null && !removed;
   /** Whether `live` has another listing than the one on screen. A list that still shows the one taken down here isn't another. */
-  const isAnother = (live: string | null, down: boolean) => (down ? live !== null && live !== current?.id : live !== (current?.id ?? null));
+  const isAnother = (live: ListingRef | null, down: boolean) => !sameListing(live, current) && !(down && live === null);
   const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "pays";
-  const changed = phase.kind === "changed" || (editing && isAnother(listingId(token), removed));
+  const changed = phase.kind === "changed" || (editing && isAnother(listingOf(token), removed));
   const moved = useKeptScreen(keep, !editing);
   const attempts = useReviewAttempts(changed || moved);
   const chainId = token.chainId as ChainId;
   // Off Polygon the wallet sends the approval, and what takes a listing down, itself; a classic order's cancellation, always.
-  const classic = replaces && current.id.startsWith("order:");
+  const classic = replaces && current.kind === "order";
   const pays = !isPolygon(chainId) || classic || phase.kind === "pays";
   const block = useSellBlock(token, pays);
   const network = manaNetworkOf(chainId);
@@ -200,20 +194,19 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
       go(replaces ? "cancel" : "approve");
       // The token as it is now, whatever this page last read.
       const live = await fetchToken(shopClient(), token.contractAddress, token.tokenId);
-      if (!live || !sameToken(live, token) || !sameAddress(live.owner, account) || isAnother(listingId(live), down)) {
+      if (!live || !sameToken(live, token) || !sameAddress(live.owner, account) || isAnother(listingOf(live), down)) {
         if (live) qc.setQueryData(["token", token.contractAddress, token.tokenId], live);
         throw new ListingChangedError();
       }
       if (replaces) {
-        const [kind, id] = [current.id.slice(0, current.id.indexOf(":")), current.id.slice(current.id.indexOf(":") + 1)];
-        if (kind === "trade") {
-          const old = await fetchOwnTrade(id, account, token);
+        if (current.kind === "trade") {
+          const old = await fetchOwnTrade(current.id, account, token);
           if (!old) throw new ListingChangedError();
           await guardStep(provider, (to) => cancelTrade({ ...to, review, trade: old, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait }));
           setRemoved((down = true));
           markListingCancelled(qc, old.id);
         } else {
-          const order = await fetchOwnOrder(shopClient(), account, token, id);
+          const order = await fetchOwnOrder(shopClient(), current.id, account, token);
           if (!order) throw new ListingChangedError();
           await guardStep(provider, (to) => cancelLegacyOrder({ provider: to.provider, review, order, wait }));
           setRemoved((down = true));

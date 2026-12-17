@@ -153,7 +153,8 @@ describe("TransferDialog", () => {
     const network = { contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } };
     const relay = (answer: () => Response | Promise<Response>) => {
       const before = globalThis.fetch;
-      globalThis.fetch = (async () => answer()) as typeof fetch;
+      // The profiles of the page are asked through fetch too.
+      globalThis.fetch = (async (url: string) => (String(url).endsWith("/transactions") ? answer() : new Response("{}", { status: 404 }))) as typeof fetch;
       onTestFinished(() => void (globalThis.fetch = before));
     };
     const refusal = () => new Response(JSON.stringify({ ok: false, message: "no", error: "quota_reached", not_sent: true }), { status: 429 });
@@ -179,6 +180,29 @@ describe("TransferDialog", () => {
       expect(blocked).toHaveTextContent("Your wallet is on Ethereum. Transferring Neon Jacket runs on Polygon.");
       expect(within(blocked).getByTestId("token-dialog-switch")).toBeEnabled();
       expect(wallet.sent).toHaveLength(0);
+    });
+
+    it.each<[string, boolean]>([
+      ["changes", false],
+      ["changes and comes back", true],
+    ])("should post nothing when the account %s while the wallet signs", async (_what, back) => {
+      const posts = vi.fn(refusal);
+      relay(posts);
+      const { wallet, signInAs } = await ready({ item: true, network });
+      let sign: (() => void) | null = null;
+      const ask = wallet.request.bind(wallet);
+      wallet.request = async (request: { method: string; params?: unknown }) => {
+        if (request.method === "eth_signTypedData_v4") await new Promise<void>((done) => (sign = done));
+        return ask(request as never);
+      };
+      await confirm(FREE);
+      await waitFor(() => expect(sign).not.toBeNull());
+      signInAs(BOOK.reseller);
+      if (back) signInAs(wallet.address);
+      expect(screen.getByRole("progressbar", { name: "Confirm the transfer in your wallet…" })).toBeInTheDocument();
+      sign!();
+      expect(await screen.findByRole("alert")).toHaveTextContent("The transfer didn't go through.");
+      expect([posts.mock.calls.length, wallet.sent.length]).toEqual([0, 0]);
     });
 
     it.each<[string, () => Response | Promise<Response>]>([

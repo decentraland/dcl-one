@@ -42,7 +42,7 @@ import { cancelTrade, TradeNotFoundError, type CancelMode } from "../../market/l
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
-import { fetchOwnOrder, fetchOwnTrade } from "../../market/purchase/ownListing";
+import { fetchOwnOrder, fetchOwnTrade, listingOf, sameListing } from "../../market/purchase/ownListing";
 import { patchManageCaches } from "../lib/manage-cache";
 
 /** The token has no such listing any more: somebody bought it, or it was removed elsewhere. */
@@ -79,8 +79,8 @@ function cancelFailure(error: unknown, token: TokenRecord): Phase {
   return { kind: "error", retry: true, message: <>{friendlyError(error, "Try again in a moment.")} {stillOnSale}</> };
 }
 
-/** Why this account can't take the token off sale now; null when it can. */
-function useRemoveBlock(token: TokenRecord, sendsItself: boolean): Block | null {
+/** Why this account can't take the token off sale now; null when it can. `changed`: its listing is not the one on screen. */
+function useRemoveBlock(token: TokenRecord, changed: boolean, sendsItself: boolean): Block | null {
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const name = <TokenNameText token={token} />;
@@ -88,6 +88,7 @@ function useRemoveBlock(token: TokenRecord, sendsItself: boolean): Block | null 
   if (!account) return signer;
   if (!token.isOnSale) return { text: <>{name} isn&apos;t for sale.</> };
   if (!owner) return { text: <>You don&apos;t own {name}, so you can&apos;t remove its listing.</> };
+  if (changed) return { text: <>The listing of {name} isn&apos;t the one you were looking at. Open it again to see how it is now.</> };
   return signer;
 }
 
@@ -98,10 +99,12 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
   const provider = useShopProvider();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const moved = useKeptScreen(keep, phase.kind !== "review" && phase.kind !== "pays");
-  const attempts = useReviewAttempts(moved);
-  const tradeId = token.listing?.tradeId ?? null;
-  const relayed = !!tradeId && isPolygon(token.chainId);
-  const block = useRemoveBlock(token, !relayed || phase.kind === "pays");
+  // The listing as it was when the dialog opened: no other one is taken down for it, here or after the fee is asked for.
+  const [listing] = useState(() => listingOf(token));
+  const changed = !sameListing(listingOf(token), listing);
+  const attempts = useReviewAttempts(moved || changed);
+  const relayed = listing?.kind === "trade" && isPolygon(token.chainId);
+  const block = useRemoveBlock(token, changed, !relayed || phase.kind === "pays");
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const network = chainLabel(token.chainId);
@@ -109,19 +112,19 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
   useLeaveHold(busy);
 
   async function remove(mode: CancelMode) {
-    if (!provider || block || busy) return;
+    if (!provider || !listing || block || busy) return;
     setPhase({ kind: "working", answered: false });
     const review = attempts.begin();
     const answered = () => setPhase({ kind: "working", answered: true });
     try {
       let txHash: string;
-      if (tradeId) {
-        const trade = await fetchOwnTrade(tradeId, token.owner, token);
+      if (listing.kind === "trade") {
+        const trade = await fetchOwnTrade(listing.id, token.owner, token);
         if (!trade) throw new ListingGoneError();
         txHash = await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode, wait }), answered);
-        markListingCancelled(qc, tradeId);
+        markListingCancelled(qc, listing.id);
       } else {
-        const order = await fetchOwnOrder(shopClient(), token.owner, token);
+        const order = await fetchOwnOrder(shopClient(), listing.id, token.owner, token);
         if (!order) throw new ListingGoneError();
         txHash = await guardStep(provider, (to) => cancelLegacyOrder({ provider: to.provider, review, order, wait }), answered);
       }
