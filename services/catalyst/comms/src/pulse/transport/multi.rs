@@ -84,12 +84,11 @@ impl Transports {
         }
     }
 
-    pub async fn send(&mut self, peer: u32, packet: Packet) -> std::io::Result<()> {
+    /// Queues `packet` for `peer`; the result is whether the transport took it (see
+    /// [`Host::send`] for ENet; for WebTransport, whether its thread accepted it).
+    pub async fn send(&mut self, peer: u32, packet: Packet) -> std::io::Result<bool> {
         if self.owns_wt(peer) {
-            if let Some(wt) = &self.wt {
-                wt.send(peer, packet);
-            }
-            Ok(())
+            Ok(self.wt.as_ref().is_some_and(|wt| wt.send(peer, packet)))
         } else {
             self.enet.send(enet_peer(peer), packet).await
         }

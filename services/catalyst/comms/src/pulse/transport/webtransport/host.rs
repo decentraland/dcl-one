@@ -223,7 +223,8 @@ impl WtHost {
         ))
     }
 
-    pub fn send(&self, peer: u32, packet: Packet) {
+    /// Hands `packet` to the WebTransport thread; `false` when the thread had stopped.
+    pub fn send(&self, peer: u32, packet: Packet) -> bool {
         if self
             .outbound_tx
             .send(Outbound::Send { peer, packet })
@@ -232,7 +233,9 @@ impl WtHost {
             self.metrics
                 .send_failures_host_stopped
                 .fetch_add(1, Ordering::Relaxed);
+            return false;
         }
+        true
     }
 
     pub fn send_application(&self, peer: u32, packet: Packet) -> std::io::Result<()> {

@@ -494,7 +494,9 @@ impl Host {
         }
     }
 
-    pub async fn send(&mut self, peer: PeerId, packet: Packet) -> std::io::Result<()> {
+    /// Queues `packet` for `peer`. Returns whether ENet took it: `false` for a slot with no
+    /// connected peer or a packet ENet refused, which is counted as a rejection.
+    pub async fn send(&mut self, peer: PeerId, packet: Packet) -> std::io::Result<bool> {
         let kind = packet_kind(&packet);
         let sent_bytes = packet.data.len();
         let raw = if packet.flags.is_unthrottled() {
@@ -503,16 +505,21 @@ impl Host {
             enet::Packet::new(packet.data.as_ref(), kind)
         };
         let Some(p) = self.inner.get_peer_mut(to_enet_peer(peer)) else {
-            return Ok(());
+            return Ok(false);
         };
         if p.state() != enet::PeerState::Connected {
-            return Ok(());
+            return Ok(false);
         }
         match p.send(packet.channel, &raw) {
-            Ok(()) => self.count_sent(sent_bytes),
-            Err(_) => self.traffic.rejected += 1,
+            Ok(()) => {
+                self.count_sent(sent_bytes);
+                Ok(true)
+            }
+            Err(_) => {
+                self.traffic.rejected += 1;
+                Ok(false)
+            }
         }
-        Ok(())
     }
 
     pub async fn send_application(&mut self, peer: PeerId, packet: Packet) -> std::io::Result<()> {

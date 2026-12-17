@@ -578,3 +578,36 @@ async fn sent_messages_are_counted_by_type_on_both_send_paths() {
         assert_eq!(sent_type(&rendered, label), want, "sent {label}");
     }
 }
+
+#[tokio::test]
+async fn a_message_is_counted_by_type_only_when_its_transport_takes_it() {
+    let (handle, _guard) = recorder();
+    let (mut transports, _client, slot) = connected_enet(enet_host(2).await, 2).await;
+    let mut server = PulseServer::new();
+    let left = |target| OutgoingMessage {
+        target,
+        message: ServerMessage {
+            message: Some(server_message::Message::PlayerLeft(PlayerLeft {
+                subject_id: 2,
+            })),
+        },
+        mode: PacketMode::Reliable,
+    };
+
+    // A slot nothing is connected to: the transport takes nothing.
+    server
+        .flush(&mut transports, vec![left(slot + 1)])
+        .await
+        .unwrap();
+    server.flush_metrics(&mut transports);
+    assert_eq!(sent_type(&handle.render(), "player_left"), 0);
+
+    server
+        .flush(&mut transports, vec![left(slot)])
+        .await
+        .unwrap();
+    server.flush_metrics(&mut transports);
+    let rendered = handle.render();
+    assert_eq!(sent_type(&rendered, "player_left"), 1);
+    assert_eq!(reading(&rendered, &on(SENT_PACKETS, "enet")), 1);
+}

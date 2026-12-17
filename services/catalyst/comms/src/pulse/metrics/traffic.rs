@@ -298,7 +298,7 @@ impl TrafficTallies {
         self.client_messages.add(client_message_index(message), 1);
     }
 
-    /// A server message handed to a transport.
+    /// A server message its transport took.
     pub fn message_sent(&mut self, message: &server_message::Message) {
         self.server_messages.add(server_message_index(message), 1);
     }
@@ -447,8 +447,10 @@ pub const FAMILIES: &[Descriptor] = &[
     ),
     Descriptor::counter(
         MESSAGES_SENT,
-        "Server messages handed to a transport, by message type. A batch is one message; the \
-         deltas inside it are counted by pulse_deltas_sent_total.",
+        "Server messages a transport took, by message type: ENet queued it to a connected peer \
+         and did not refuse it, or the WebTransport thread accepted it. A message to a peer that \
+         is gone, or that ENet refused, is not counted. A batch is one message; the deltas \
+         inside it are counted by pulse_deltas_sent_total.",
         Some(Unit::Count),
         &["type"],
     ),

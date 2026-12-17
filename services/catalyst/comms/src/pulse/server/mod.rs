@@ -2482,8 +2482,8 @@ impl PulseServer {
         } else {
             Packet::unthrottled(channel, bytes)
         };
-        transports.send(peer, packet).await?;
-        if let Some(message) = &msg.message {
+        let taken = transports.send(peer, packet).await?;
+        if taken && let Some(message) = &msg.message {
             self.traffic.message_sent(message);
         }
         Ok(())
