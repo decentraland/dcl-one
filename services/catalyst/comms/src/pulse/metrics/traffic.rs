@@ -28,97 +28,83 @@ pub(crate) const DELTA_STALENESS_BUCKETS: [f64; 14] = [
     1.024,
 ];
 
-/// The `type` label of each client message arm, in the order of [`client_message_index`].
-const CLIENT_MESSAGE_TYPES: [&str; 13] = [
-    "handshake",
-    "input",
-    "resync",
-    "profile_announcement",
-    "emote_start",
-    "emote_stop",
-    "teleport",
-    "scene_listener_handshake",
-    "scene_listener_update",
-    "application_join",
-    "application_leave",
-    "application_send",
-    "scene_content",
-];
+/// Defines the closed set of a message's arms: the enum (in arm order, so a variant is its tally
+/// slot), `ALL`, the `type` label of each, and `of`, an exhaustive match on the arms, so a new
+/// protocol arm cannot compile until it is listed here with its label.
+macro_rules! message_types {
+    ($(#[$meta:meta])* $name:ident, $module:ident { $($arm:ident => $label:literal),* $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(usize)]
+        pub enum $name {
+            $($arm),*
+        }
 
-/// The `type` label of each server message arm, in the order of [`server_message_index`].
-const SERVER_MESSAGE_TYPES: [&str; 17] = [
-    "handshake",
-    "player_state_full",
-    "player_state_delta",
-    "player_joined",
-    "player_left",
-    "player_profile_version_announced",
-    "emote_started",
-    "emote_stopped",
-    "teleported",
-    "player_state_delta_batch",
-    "player_state_delta_batch_baseline",
-    "application_join_result",
-    "application_peer_joined",
-    "application_peer_left",
-    "application_data",
-    "application_send_failed",
-    "scene_content_key",
-];
+        impl $name {
+            pub const ALL: [$name; [$($label),*].len()] = [$($name::$arm),*];
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $($name::$arm => $label),*
+                }
+            }
+
+            pub fn of(message: &$module::Message) -> Self {
+                match message {
+                    $($module::Message::$arm(_) => $name::$arm),*
+                }
+            }
+        }
+    };
+}
+
+message_types!(
+    /// The arm of a client message, the `type` label of `pulse_messages_received_total`.
+    ClientMessageType,
+    client_message {
+        Handshake => "handshake",
+        Input => "input",
+        Resync => "resync",
+        ProfileAnnouncement => "profile_announcement",
+        EmoteStart => "emote_start",
+        EmoteStop => "emote_stop",
+        Teleport => "teleport",
+        SceneListenerHandshake => "scene_listener_handshake",
+        SceneListenerUpdate => "scene_listener_update",
+        ApplicationJoin => "application_join",
+        ApplicationLeave => "application_leave",
+        ApplicationSend => "application_send",
+        SceneContent => "scene_content",
+    }
+);
+
+message_types!(
+    /// The arm of a server message, the `type` label of `pulse_messages_sent_total`.
+    ServerMessageType,
+    server_message {
+        Handshake => "handshake",
+        PlayerStateFull => "player_state_full",
+        PlayerStateDelta => "player_state_delta",
+        PlayerJoined => "player_joined",
+        PlayerLeft => "player_left",
+        PlayerProfileVersionAnnounced => "player_profile_version_announced",
+        EmoteStarted => "emote_started",
+        EmoteStopped => "emote_stopped",
+        Teleported => "teleported",
+        PlayerStateDeltaBatch => "player_state_delta_batch",
+        PlayerStateDeltaBatchBaseline => "player_state_delta_batch_baseline",
+        ApplicationJoinResult => "application_join_result",
+        ApplicationPeerJoined => "application_peer_joined",
+        ApplicationPeerLeft => "application_peer_left",
+        ApplicationData => "application_data",
+        ApplicationSendFailed => "application_send_failed",
+        SceneContentKey => "scene_content_key",
+    }
+);
 
 /// Area-of-interest tiers a delta is sent for; the `tier` label is the tier number.
 pub const DELTA_TIERS: usize = 3;
 const DELTA_TIER_LABELS: [&str; DELTA_TIERS] = ["0", "1", "2"];
-
-fn client_message_index(message: &client_message::Message) -> usize {
-    match message {
-        client_message::Message::Handshake(_) => 0,
-        client_message::Message::Input(_) => 1,
-        client_message::Message::Resync(_) => 2,
-        client_message::Message::ProfileAnnouncement(_) => 3,
-        client_message::Message::EmoteStart(_) => 4,
-        client_message::Message::EmoteStop(_) => 5,
-        client_message::Message::Teleport(_) => 6,
-        client_message::Message::SceneListenerHandshake(_) => 7,
-        client_message::Message::SceneListenerUpdate(_) => 8,
-        client_message::Message::ApplicationJoin(_) => 9,
-        client_message::Message::ApplicationLeave(_) => 10,
-        client_message::Message::ApplicationSend(_) => 11,
-        client_message::Message::SceneContent(_) => 12,
-    }
-}
-
-fn server_message_index(message: &server_message::Message) -> usize {
-    match message {
-        server_message::Message::Handshake(_) => 0,
-        server_message::Message::PlayerStateFull(_) => 1,
-        server_message::Message::PlayerStateDelta(_) => 2,
-        server_message::Message::PlayerJoined(_) => 3,
-        server_message::Message::PlayerLeft(_) => 4,
-        server_message::Message::PlayerProfileVersionAnnounced(_) => 5,
-        server_message::Message::EmoteStarted(_) => 6,
-        server_message::Message::EmoteStopped(_) => 7,
-        server_message::Message::Teleported(_) => 8,
-        server_message::Message::PlayerStateDeltaBatch(_) => 9,
-        server_message::Message::PlayerStateDeltaBatchBaseline(_) => 10,
-        server_message::Message::ApplicationJoinResult(_) => 11,
-        server_message::Message::ApplicationPeerJoined(_) => 12,
-        server_message::Message::ApplicationPeerLeft(_) => 13,
-        server_message::Message::ApplicationData(_) => 14,
-        server_message::Message::ApplicationSendFailed(_) => 15,
-        server_message::Message::SceneContentKey(_) => 16,
-    }
-}
-
-/// The `type` label of a client message.
-pub fn client_message_label(message: &client_message::Message) -> &'static str {
-    CLIENT_MESSAGE_TYPES[client_message_index(message)]
-}
-
-/// The `type` label of a server message.
-pub fn server_message_label(message: &server_message::Message) -> &'static str {
-    SERVER_MESSAGE_TYPES[server_message_index(message)]
-}
 
 /// What one simulation tick delivered, for [`record_delivery`]. The simulation keeps two of
 /// these and swaps them, so their buffers keep their capacity.
@@ -240,8 +226,8 @@ pub struct TrafficTallies {
     received_bytes: Tally<{ Transport::ALL.len() }>,
     received_packets: Tally<{ Transport::ALL.len() }>,
     failures: Tally<{ Transport::ALL.len() * FAILURE_KINDS }>,
-    client_messages: Tally<{ CLIENT_MESSAGE_TYPES.len() }>,
-    server_messages: Tally<{ SERVER_MESSAGE_TYPES.len() }>,
+    client_messages: Tally<{ ClientMessageType::ALL.len() }>,
+    server_messages: Tally<{ ServerMessageType::ALL.len() }>,
     /// Durations of the server's outbox flushes since the last record, in seconds.
     server_drains: Vec<f64>,
     /// Scratch the WebTransport thread's drain samples are swapped into; keeps its capacity.
@@ -295,12 +281,14 @@ impl TrafficTallies {
 
     /// A client message that decoded.
     pub fn message_received(&mut self, message: &client_message::Message) {
-        self.client_messages.add(client_message_index(message), 1);
+        self.client_messages
+            .add(ClientMessageType::of(message) as usize, 1);
     }
 
     /// A server message its transport took.
     pub fn message_sent(&mut self, message: &server_message::Message) {
-        self.server_messages.add(server_message_index(message), 1);
+        self.server_messages
+            .add(ServerMessageType::of(message) as usize, 1);
     }
 
     pub fn send_failed(&mut self, transport: Transport, kind: SendFailure) {
@@ -321,20 +309,20 @@ impl TrafficTallies {
         let received_bytes = self.received_bytes.take();
         let received_packets = self.received_packets.take();
         let failures = self.failures.take();
-        for (label, n) in CLIENT_MESSAGE_TYPES
+        for (kind, n) in ClientMessageType::ALL
             .into_iter()
             .zip(self.client_messages.take())
         {
             if n > 0 {
-                counter!(MESSAGES_RECEIVED, "type" => label).increment(n);
+                counter!(MESSAGES_RECEIVED, "type" => kind.label()).increment(n);
             }
         }
-        for (label, n) in SERVER_MESSAGE_TYPES
+        for (kind, n) in ServerMessageType::ALL
             .into_iter()
             .zip(self.server_messages.take())
         {
             if n > 0 {
-                counter!(MESSAGES_SENT, "type" => label).increment(n);
+                counter!(MESSAGES_SENT, "type" => kind.label()).increment(n);
             }
         }
         for transport in Transport::ALL {
@@ -485,11 +473,11 @@ pub fn register_series() {
     for drain in DrainLoop::ALL {
         let _ = histogram!(DRAIN_CYCLE, "loop" => drain.label());
     }
-    for label in CLIENT_MESSAGE_TYPES {
-        let _ = counter!(MESSAGES_RECEIVED, "type" => label);
+    for kind in ClientMessageType::ALL {
+        let _ = counter!(MESSAGES_RECEIVED, "type" => kind.label());
     }
-    for label in SERVER_MESSAGE_TYPES {
-        let _ = counter!(MESSAGES_SENT, "type" => label);
+    for kind in ServerMessageType::ALL {
+        let _ = counter!(MESSAGES_SENT, "type" => kind.label());
     }
     for label in DELTA_TIER_LABELS {
         let _ = counter!(DELTAS_SENT, "tier" => label);
@@ -541,63 +529,112 @@ mod tests {
         ));
     }
 
-    fn distinct(labels: &[&'static str], expected: &[&str]) {
-        assert_eq!(labels, expected);
+    /// Asserts that `labels` are unique snake case.
+    fn unique_snake_case(labels: &[&'static str]) {
+        assert!(
+            labels
+                .iter()
+                .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')),
+            "{labels:?}"
+        );
         let unique: std::collections::HashSet<_> = labels.iter().collect();
         assert_eq!(unique.len(), labels.len(), "labels repeat: {labels:?}");
     }
 
     #[test]
-    fn every_client_arm_has_a_distinct_label() {
+    fn message_type_variants_are_their_positions_in_all() {
+        for (position, kind) in ClientMessageType::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, position, "{kind:?}");
+        }
+        for (position, kind) in ServerMessageType::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, position, "{kind:?}");
+        }
+        unique_snake_case(&ClientMessageType::ALL.map(ClientMessageType::label));
+        unique_snake_case(&ServerMessageType::ALL.map(ServerMessageType::label));
+    }
+
+    #[test]
+    fn every_client_arm_has_its_label() {
         use client_message::Message as M;
         let arms = [
-            M::Handshake(Default::default()),
-            M::Input(Default::default()),
-            M::Resync(Default::default()),
-            M::ProfileAnnouncement(Default::default()),
-            M::EmoteStart(Default::default()),
-            M::EmoteStop(Default::default()),
-            M::Teleport(Default::default()),
-            M::SceneListenerHandshake(Default::default()),
-            M::SceneListenerUpdate(Default::default()),
-            M::ApplicationJoin(Default::default()),
-            M::ApplicationLeave(Default::default()),
-            M::ApplicationSend(Default::default()),
-            M::SceneContent(Default::default()),
+            (M::Handshake(Default::default()), "handshake"),
+            (M::Input(Default::default()), "input"),
+            (M::Resync(Default::default()), "resync"),
+            (
+                M::ProfileAnnouncement(Default::default()),
+                "profile_announcement",
+            ),
+            (M::EmoteStart(Default::default()), "emote_start"),
+            (M::EmoteStop(Default::default()), "emote_stop"),
+            (M::Teleport(Default::default()), "teleport"),
+            (
+                M::SceneListenerHandshake(Default::default()),
+                "scene_listener_handshake",
+            ),
+            (
+                M::SceneListenerUpdate(Default::default()),
+                "scene_listener_update",
+            ),
+            (M::ApplicationJoin(Default::default()), "application_join"),
+            (M::ApplicationLeave(Default::default()), "application_leave"),
+            (M::ApplicationSend(Default::default()), "application_send"),
+            (M::SceneContent(Default::default()), "scene_content"),
         ];
-        let labels: Vec<_> = arms.iter().map(client_message_label).collect();
-        distinct(&labels, &CLIENT_MESSAGE_TYPES);
-        for (position, arm) in arms.iter().enumerate() {
-            assert_eq!(client_message_index(arm), position);
+        assert_eq!(arms.len(), ClientMessageType::ALL.len());
+        for (arm, label) in &arms {
+            assert_eq!(ClientMessageType::of(arm).label(), *label);
         }
     }
 
     #[test]
-    fn every_server_arm_has_a_distinct_label() {
+    fn every_server_arm_has_its_label() {
         use server_message::Message as M;
         let arms = [
-            M::Handshake(Default::default()),
-            M::PlayerStateFull(Default::default()),
-            M::PlayerStateDelta(Default::default()),
-            M::PlayerJoined(Default::default()),
-            M::PlayerLeft(Default::default()),
-            M::PlayerProfileVersionAnnounced(Default::default()),
-            M::EmoteStarted(Default::default()),
-            M::EmoteStopped(Default::default()),
-            M::Teleported(Default::default()),
-            M::PlayerStateDeltaBatch(Default::default()),
-            M::PlayerStateDeltaBatchBaseline(Default::default()),
-            M::ApplicationJoinResult(Default::default()),
-            M::ApplicationPeerJoined(Default::default()),
-            M::ApplicationPeerLeft(Default::default()),
-            M::ApplicationData(Default::default()),
-            M::ApplicationSendFailed(Default::default()),
-            M::SceneContentKey(Default::default()),
+            (M::Handshake(Default::default()), "handshake"),
+            (M::PlayerStateFull(Default::default()), "player_state_full"),
+            (
+                M::PlayerStateDelta(Default::default()),
+                "player_state_delta",
+            ),
+            (M::PlayerJoined(Default::default()), "player_joined"),
+            (M::PlayerLeft(Default::default()), "player_left"),
+            (
+                M::PlayerProfileVersionAnnounced(Default::default()),
+                "player_profile_version_announced",
+            ),
+            (M::EmoteStarted(Default::default()), "emote_started"),
+            (M::EmoteStopped(Default::default()), "emote_stopped"),
+            (M::Teleported(Default::default()), "teleported"),
+            (
+                M::PlayerStateDeltaBatch(Default::default()),
+                "player_state_delta_batch",
+            ),
+            (
+                M::PlayerStateDeltaBatchBaseline(Default::default()),
+                "player_state_delta_batch_baseline",
+            ),
+            (
+                M::ApplicationJoinResult(Default::default()),
+                "application_join_result",
+            ),
+            (
+                M::ApplicationPeerJoined(Default::default()),
+                "application_peer_joined",
+            ),
+            (
+                M::ApplicationPeerLeft(Default::default()),
+                "application_peer_left",
+            ),
+            (M::ApplicationData(Default::default()), "application_data"),
+            (
+                M::ApplicationSendFailed(Default::default()),
+                "application_send_failed",
+            ),
+            (M::SceneContentKey(Default::default()), "scene_content_key"),
         ];
-        let labels: Vec<_> = arms.iter().map(server_message_label).collect();
-        distinct(&labels, &SERVER_MESSAGE_TYPES);
-        for (position, arm) in arms.iter().enumerate() {
-            assert_eq!(server_message_index(arm), position);
+        assert_eq!(arms.len(), ServerMessageType::ALL.len());
+        for (arm, label) in &arms {
+            assert_eq!(ServerMessageType::of(arm).label(), *label);
         }
     }
 }
