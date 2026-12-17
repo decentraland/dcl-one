@@ -4,8 +4,8 @@
 //! token (`shop.nft_order`, whatever its status, so the grid can tell a live
 //! order and date the last order event), the open off-chain listings that
 //! sell one ([`super::catalog::unified_trades_cte_of`]: Shop's own open-trade
-//! rule, so the map prices what the Shop lists), the LAND data names
-//! (`shop.land_data`, with the time of the log that wrote each) and this
+//! rule, so the map prices what the Shop lists), parcel names and Estate documents
+//! (`shop.land_data`, with the position and time of the log that wrote each) and this
 //! node's open rental listings (`signatures.*`, an empty set being the truth),
 //! and, for the parcel metadata documents, one LAND's data name and
 //! description ([`parcel_data`]).
@@ -92,6 +92,9 @@ pub struct LandData {
     pub contract_address: String,
     pub token_id: String,
     pub name: Option<String>,
+    /// Only Estate descriptions are loaded into the grid.
+    pub estate_description: Option<String>,
+    pub updated_block: i64,
     /// Unix seconds of the Update log that wrote it.
     pub updated_at: Option<i64>,
 }
@@ -179,13 +182,14 @@ fn orders_since_sql() -> String {
     )
 }
 
-/// The columns the build reads of a name (as `d`), and its time. The time
-/// stored with the row is taken while it is its position's
+/// The registries in $1 are LAND then Estate. Keep parcel descriptions out
+/// of the grid. The time stored with the row is taken while it is its position's
 /// (`updated_time_block = updated_block`) and positive. Otherwise the log that
 /// wrote the name is read by primary key (`shop.nft_event`): a row not filled
 /// yet, one an older binary folded, and one whose log had no time when it was
 /// written. Either way the value is the log's time.
-const DATA_COLUMNS: &str = "d.token_address, d.token_id::text AS token_id, d.name, \
+const DATA_COLUMNS: &str = "d.token_address, d.token_id::text AS token_id, d.name, d.updated_block, \
+    CASE WHEN d.token_address = ($1::text[])[2] THEN d.description END AS estate_description, \
     CASE WHEN d.updated_time_block = d.updated_block AND d.updated_time > 0 THEN d.updated_time \
          ELSE (SELECT e.block_time FROM shop.nft_event e \
                WHERE e.network = 'ethereum' AND e.block_number = d.updated_block AND e.log_index = d.updated_log) \
@@ -816,6 +820,8 @@ async fn read_data(
             contract_address: r.get("token_address"),
             token_id: r.get("token_id"),
             name: r.get("name"),
+            estate_description: r.get("estate_description"),
+            updated_block: r.get("updated_block"),
             updated_at: r.get::<Option<i64>, _>("block_time").filter(|t| *t > 0),
         })
         .collect())
@@ -1389,7 +1395,7 @@ mod tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) VALUES \
-             ($1, 5, 'Corner', NULL, 60, 3), ($2, 7, 'Seven', NULL, 61, 0)",
+             ($1, 5, 'Corner', 'Parcel', 60, 3), ($2, 7, 'Seven', 'Estate', 61, 0)",
         )
         .bind(LAND)
         .bind(ESTATE)
@@ -1491,12 +1497,16 @@ mod tests {
                     contract_address: LAND.into(),
                     token_id: "5".into(),
                     name: Some("Corner".into()),
+                    estate_description: None,
+                    updated_block: 60,
                     updated_at: Some(1_700_000_900),
                 },
                 LandData {
                     contract_address: ESTATE.into(),
                     token_id: "7".into(),
                     name: Some("Seven".into()),
+                    estate_description: Some("Estate".into()),
+                    updated_block: 61,
                     updated_at: None,
                 },
             ]

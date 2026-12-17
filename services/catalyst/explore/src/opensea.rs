@@ -1048,20 +1048,22 @@ mod tests {
         .unwrap();
         let tiles: std::collections::HashMap<String, crate::api::map::tiles::Tile> =
             [("1,1".to_string(), tile)].into();
-        let descriptions: std::collections::HashMap<String, String> =
-            [("500".to_string(), "Estate description".to_string())].into();
+        let documents = crate::api::map::build::EstateDocuments {
+            names: [("500".into(), "Estate name".into())].into(),
+            descriptions: [("500".into(), "Estate description".into())].into(),
+        };
         state
             .map
             .set(crate::api::map::Grid::from_tiles_with_estates(
                 tiles.clone(),
-                descriptions,
+                documents,
                 1,
                 chrono::Utc::now().naive_utc(),
             ));
         let req =
             NftRequest::parse("ethereum", &state.settings.estate_contract_address, "500").unwrap();
         let found = local(&state, &req).await.unwrap().unwrap();
-        assert_eq!(found.name, json!("Kept"));
+        assert_eq!(found.name, json!("Estate name"));
         assert_eq!(found.description, json!("Estate description"));
 
         state.map.set(crate::api::map::Grid::from_tiles(

@@ -11,9 +11,8 @@
 //! named and described by its own LAND data document, read per request
 //! through Shop's reader (`LandMarket::parcel_data`); while that read has no
 //! answer, it takes the tile's name and an empty description, uncached. A
-//! live estate's name comes from its tiles and its description from the grid's
-//! estate descriptions (empty without one). An estate the
-//! grid does not hold answers from the LAND index when that index proves it
+//! live estate's name and description come from its own document in the
+//! grid. For an estate outside the grid, the LAND index must prove it was
 //! minted and holding no LAND (a dissolved estate, size 0), named by its
 //! latest Estate data document; that answer, and the 404 of an estate
 //! neither source holds, is not validated on the grid stamp. The district
@@ -348,8 +347,8 @@ fn uncacheable(mut resp: Response) -> Response {
 }
 
 /// Owned parcels first, then every parcel carrying the estate id (the
-/// `map.png` estate selection's rule); the estate's name is the name its
-/// tiles carry and its description comes from the grid's estate descriptions.
+/// `map.png` estate selection's rule). A tile may carry a parcel's name,
+/// so only the estate document supplies the estate's name.
 pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMetadata> {
     let coords: Vec<(i32, i32)> = grid
         .estates_owned
@@ -361,14 +360,15 @@ pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMet
     if coords.is_empty() {
         return None;
     }
-    let name = coords
-        .iter()
-        .filter_map(|&(x, y)| grid.tiles.get_at(x, y))
-        .filter_map(|t| t.name.clone())
-        .find(|n| !n.is_empty())
+    let name = grid
+        .estate_documents
+        .names
+        .get(id)
+        .cloned()
         .unwrap_or_default();
     let description = grid
-        .estate_descriptions
+        .estate_documents
+        .descriptions
         .get(id)
         .cloned()
         .unwrap_or_default();
@@ -773,8 +773,12 @@ mod tests {
             "topLeft": false, "updatedAt": 0, "estateId": id, "name": "Kept"
         }))
         .unwrap();
-        Grid::from_tiles(
+        Grid::from_tiles_with_estates(
             [("1,1".to_string(), tile)].into(),
+            super::super::build::EstateDocuments {
+                names: [(id.to_owned(), "Kept".to_string())].into(),
+                ..Default::default()
+            },
             1,
             chrono::Utc::now().naive_utc(),
         )
@@ -1245,17 +1249,21 @@ mod tests {
         }))
         .unwrap();
         let tiles: HashMap<String, super::super::tiles::Tile> = [("1,1".to_string(), tile)].into();
-        let empty_body = super::super::build::canonical_body_with_estates(&tiles, &HashMap::new());
+        let empty_body =
+            super::super::build::canonical_body_with_estates(&tiles, &Default::default());
         let empty_json: Value = serde_json::from_slice(&empty_body).unwrap();
         assert!(empty_json.get("estateDescriptions").is_none());
         assert_eq!(empty_body, super::super::build::canonical_body(&tiles));
 
-        let descriptions: HashMap<String, String> = [(
-            "500".to_string(),
-            "The first estate to be ever created".to_string(),
-        )]
-        .into();
-        let body = super::super::build::canonical_body_with_estates(&tiles, &descriptions);
+        let docs = super::super::build::EstateDocuments {
+            names: [("500".to_string(), "Estate name".to_string())].into(),
+            descriptions: [(
+                "500".to_string(),
+                "The first estate to be ever created".to_string(),
+            )]
+            .into(),
+        };
+        let body = super::super::build::canonical_body_with_estates(&tiles, &docs);
         let loaded = Grid::from_json(
             &body,
             1_700_000_000_000,
@@ -1268,7 +1276,7 @@ mod tests {
         state.map.set(loaded);
         for (status, body) in estate_and_token(&state, "500").await {
             assert_eq!(status, StatusCode::OK);
-            assert_eq!(body["name"], "Kept");
+            assert_eq!(body["name"], "Estate name");
             assert_eq!(body["description"], "The first estate to be ever created");
         }
         for resp in estate_and_token_responses(&state, "500", &revalidating()).await {
@@ -1276,7 +1284,22 @@ mod tests {
             assert!(resp.headers().contains_key(header::LAST_MODIFIED));
         }
 
-        // Without an entry in estate_descriptions, description falls back to "".
+        // Old grids carry descriptions but cannot distinguish parcel names from estate names.
+        let mut legacy = empty_json;
+        legacy["estateDescriptions"] = json!({"500":"Original description"});
+        let loaded = Grid::from_json(
+            &serde_json::to_vec(&legacy).unwrap(),
+            1,
+            chrono::Utc::now().naive_utc(),
+            None,
+        )
+        .unwrap();
+        state.map.set(loaded);
+        for (status, body) in estate_and_token(&state, "500").await {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["name"], "");
+            assert_eq!(body["description"], "Original description");
+        }
         state.map.set(grid_with_estate("500"));
         for (status, body) in estate_and_token(&state, "500").await {
             assert_eq!(status, StatusCode::OK);
