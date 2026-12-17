@@ -6,7 +6,7 @@ import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/cur
 import { formatMana, type ManaWei } from '../../../shop/model/money'
 import { t } from '../../../shop/discovery/intl'
 import { ShopManaMark } from './ShopManaMark'
-import { CurrencyTip, useCurrencyTipsOn } from '../../components/CurrencyTip/CurrencyTip'
+import { CurrencyTip, useCurrencyName, useCurrencyTipsOn } from '../../components/CurrencyTip/CurrencyTip'
 import creditsCoin from '../../assets/credits-coin.svg'
 import styles from './ShopCataloguePrice.module.css'
 
@@ -97,7 +97,8 @@ export function ShopCatalogueManaAmount({
   testId,
   size,
   markSize,
-  wrap = false
+  wrap = false,
+  namesNetwork = false
 }: {
   wei: ManaWei
   network?: 'polygon' | 'ethereum'
@@ -113,10 +114,13 @@ export function ShopCatalogueManaAmount({
    * beside a `sm` figure. The figure's own size by default.
    */
   markSize?: ShopCatalogueAmountSize
+  /** Screen readers hear whose MANA it is ("MANA on Ethereum"), where rows of both networks can stand together. */
+  namesNetwork?: boolean
 }) {
   const amount = formatMana(wei, { group: true })
   const mark = markSize ?? size
   const tips = useCurrencyTipsOn()
+  const name = useCurrencyName({ network })
   const title = `${amount} MANA`
   return (
     <span
@@ -132,7 +136,7 @@ export function ShopCatalogueManaAmount({
         className={`${styles.mark} shop-price__mark`}
       />
       <span title={tips ? title : undefined}>{amount}</span>
-      <span className={`${styles.unit} shop-sr`}> MANA</span>
+      <span className={`${styles.unit} shop-sr`}> {namesNetwork ? name : 'MANA'}</span>
     </span>
   )
 }

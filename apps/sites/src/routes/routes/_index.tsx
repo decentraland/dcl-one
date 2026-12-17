@@ -26,6 +26,7 @@ import { sidLoader } from "@/core/lib/telemetry/page-loader";
 import { useAnalyticsUserId } from "@/core/lib/telemetry/page-view";
 import { track } from "@/core/lib/telemetry/track";
 
+import { includeQuietScenes } from "../lib/live-min-users";
 import { homeMeta, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/_index";
 import type { AgentMarkdownHandle } from "@/data/lib/agent/markdown";
@@ -45,8 +46,12 @@ export function meta({ matches }: Route.MetaArgs) {
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   const { sid, wrap } = sidLoader(request, context);
+  const url = new URL(request.url);
   const [{ content: loadedContent, cards, profiles }, downloads] =
-    await Promise.all([loadHomeLive(), loadDownloadCounts()]);
+    await Promise.all([
+      loadHomeLive({ includeQuiet: includeQuietScenes(url.searchParams) }),
+      loadDownloadCounts(),
+    ]);
   const locale = sitesLanguage(
     parseCookies(request.headers.get("cookie")).lang,
   ).code;
@@ -57,7 +62,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     content,
     downloads: downloads ?? DOWNLOADS_FALLBACK,
     platform: detectPlatform(request.headers.get("user-agent")),
-    googlePlay: googlePlayHref(new URL(request.url).search),
+    googlePlay: googlePlayHref(url.search),
     installers: explorerInstallersUrl() !== null,
     cards: whatsOnCards(cards, profiles),
     faces: Object.fromEntries(

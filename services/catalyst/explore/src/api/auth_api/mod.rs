@@ -403,6 +403,8 @@ pub struct LiveResponse {
 /// identities-list,identity-revoke}` calls (`ops::admin::explore`).
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/health/ready", get(health_ok))
+        .route("/health/startup", get(health_ok))
         .route("/health/live", get(health_live))
         .route("/health", get(health_live))
         .route("/accounts", delete(accounts::delete_account))
@@ -614,6 +616,12 @@ pub async fn admin_revoke_identity(state: &AppState, id: &str) -> (StatusCode, V
         status,
         json!({ "ok": removed, "identityId": id, "revoked": removed }),
     )
+}
+
+/// Readiness and startup deliberately check HTTP responsiveness only.
+/// The node's root `/health` checks database readiness.
+async fn health_ok() -> &'static str {
+    "OK"
 }
 
 async fn health_live() -> impl IntoResponse {
@@ -3273,6 +3281,30 @@ mod tests {
             );
         }
         db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn auth_health_probes_keep_their_distinct_response_formats() {
+        use tower::ServiceExt;
+        let app = crate::api::router(crate::api::tests_support::state_without_db().await);
+        for path in ["/auth-api/health/ready", "/auth-api/health/startup"] {
+            let response = app.clone().oneshot(get_req(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/plain; charset=utf-8",
+                "{path}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), b"OK", "{path}");
+        }
+        for path in ["/auth-api/health/live", "/auth-api/health"] {
+            let (status, body) = call(&app, get_req(path)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(body["timestamp"].is_i64(), "{path}");
+        }
     }
 
     #[tokio::test]

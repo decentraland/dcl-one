@@ -17430,6 +17430,13 @@ CREATE TABLE shop.coupon_state (
     CONSTRAINT coupon_state_uses_nonneg CHECK (uses >= 0)
 );
 
+-- The last unsuccessful refresh is scheduling data. A failed chain read
+-- must never advance coupon_state.checked_at or create a synthetic state.
+CREATE TABLE shop.coupon_refresh_failure (
+    coupon_id uuid PRIMARY KEY REFERENCES shop.coupons(id) ON DELETE CASCADE,
+    attempted_at timestamp(3) without time zone NOT NULL
+);
+
 -- The favorite-discount producer (shop::coupons::favorites): when it started
 -- (coupons that took effect earlier are never announced) and each coupon's
 -- announcement state. Workload: one row per coupon, written by the one leased

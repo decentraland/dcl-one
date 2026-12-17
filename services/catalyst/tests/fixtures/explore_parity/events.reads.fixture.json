@@ -6,7 +6,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length <= 500", "data.length >= 1", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -33,7 +32,7 @@
         "src/migrations/1780099200000_add-deleted-state-to-events.ts:8-35"
       ]
     },
-    "notes": "Anonymous: profile.user is '' (ProfileSettingsModel.getDefault), so the filter adds `e.approved IS TRUE`, `e.rejected IS FALSE`, both deleted flags FALSE and `next_finish_at > now()`; limit defaults to 500 (getEventList.ts:171-174). Seeded approved, attended and recurrent events qualify; pending, rejected, deleted and past do not. Key set = every column of `events` (SELECT e.*; migrations listed) minus `textsearch` (set undefined by EventModel.build so JSON drops it) minus contact/details (omitted by toPublic when the requester is not the creator), plus build()'s scene_name/coordinates and toPublic()'s attending/position/live. `previous_place_id` is a rollback column the 1772150400000 migration adds and never drops, so upstream serves it; it is optional here so dcl-one need not reproduce the artifact."
+    "notes": "Anonymous: profile.user is '' (ProfileSettingsModel.getDefault), so the filter adds `e.approved IS TRUE`, `e.rejected IS FALSE`, both deleted flags FALSE and `next_finish_at > now()`; limit defaults to 500 (getEventList.ts:171-174). Seeded approved, attended and recurrent events qualify; pending, rejected, deleted and past do not. Key set = every column of `events` (SELECT e.*; migrations listed) minus `textsearch` (set undefined by EventModel.build so JSON drops it) minus contact/details (omitted by toPublic when the requester is not the creator), plus build()'s scene_name/coordinates and toPublic()'s attending/position/live. `previous_place_id` is a rollback column the 1772150400000 migration adds and never drops, so upstream serves it even when its value is null."
   },
   {
     "id": "events.get_events.limit_not_uint", "area": "events",
@@ -96,7 +95,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length <= 500", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -196,7 +194,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -221,7 +218,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "every item.live == true", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -245,7 +241,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.live == false", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -337,7 +332,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.x == 10", "every item.y == 10", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -440,7 +434,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.x == 10", "every item.y == 10", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -538,7 +531,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": ["data.length >= 1", "every item.attending == true", "every item.approved == true"]
       }
     },
@@ -613,7 +605,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record_owner",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
           "doc: owner list spans approved, pending and rejected (model.ts:184-185 replaces the rejected filter)",
@@ -758,7 +749,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "every item.world == true", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -892,7 +882,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -959,11 +948,10 @@
           "recurrent_weekday_mask", "recurrent_month_mask", "recurrent_interval", "recurrent_count",
           "recurrent_until", "recurrent_dates", "total_attendees", "latest_attendees", "categories",
           "schedules", "approved_by", "rejected_by", "rejection_reason", "deleted_by_user",
-          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id",
+          "deleted_by_admin", "deleted_by", "deleted_at", "deleted_reason", "world", "place_id", "previous_place_id",
           "community_id", "featured_item", "scene_name", "coordinates", "attending", "position", "live",
           "connected_addresses"
         ],
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length >= 1", "every item.approved == true", "every item.rejected == false",
           "every item.deleted_by_user == false", "every item.deleted_by_admin == false",
@@ -1007,7 +995,6 @@
       "status": 201, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.length <= 500", "data.length >= 1", "every item.approved == true",
           "every item.rejected == false", "every item.deleted_by_user == false",
@@ -1146,7 +1133,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "object", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": [
           "data.id == '{event_id}'", "data.approved == true", "data.rejected == false",
           "data.attending == false"
@@ -1170,7 +1156,7 @@
         "src/migrations/1780099200000_add-deleted-state-to-events.ts:8-35"
       ]
     },
-    "notes": "getEventWithOptions returns {...toPublic(event, profile), attending}; attending is false without a user. Key set = every column of `events` (SELECT e.*; migrations listed) minus `textsearch` (set undefined by EventModel.build so JSON drops it) minus contact/details (omitted by toPublic when the requester is not the creator), plus build()'s scene_name/coordinates and toPublic()'s attending/position/live. `previous_place_id` is a rollback column the 1772150400000 migration adds and never drops, so upstream serves it; it is optional here so dcl-one need not reproduce the artifact."
+    "notes": "getEventWithOptions returns {...toPublic(event, profile), attending}; attending is false without a user. Key set = every column of `events` (SELECT e.*; migrations listed) minus `textsearch` (set undefined by EventModel.build so JSON drops it) minus contact/details (omitted by toPublic when the requester is not the creator), plus build()'s scene_name/coordinates and toPublic()'s attending/position/live. `previous_place_id` is a rollback column the 1772150400000 migration adds and never drops, so upstream serves it even when its value is null."
   },
   {
     "id": "events.get_event.pending_anonymous", "area": "events",
@@ -1223,7 +1209,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "object", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": ["data.id == '{event_id}'", "data.deleted_by_user == true", "data.approved == true"]
       }
     },
@@ -1248,7 +1233,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "object", "item_keys": "events.$defs.event_record_owner",
-        "optional_keys": ["previous_place_id"],
         "invariants": ["data.id == '{event_id}'", "data.approved == false", "data.rejected == false"]
       }
     },
@@ -1891,7 +1875,6 @@
       "status": 200, "content_type": "application/json", "body": null, "body_match": "shape",
       "shape": {
         "envelope": ["ok", "data"], "data_type": "array", "item_keys": "events.$defs.event_record",
-        "optional_keys": ["previous_place_id"],
         "invariants": ["data.length == 2", "every item.approved == false"]
       }
     },

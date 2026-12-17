@@ -76,6 +76,17 @@ struct Route {
     failures: u32,
 }
 
+impl JobContext {
+    /// Stop a cancellation-safe delivery operation on shutdown or lease loss.
+    /// Only use this for work that can be dropped and safely retried.
+    pub async fn interruptible<T>(&self, work: impl Future<Output = T>) -> std::io::Result<T> {
+        self.cancel
+            .run_until_cancelled(work)
+            .await
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Interrupted))
+    }
+}
+
 impl Jobs {
     /// Register a notification source or channel before starting the dispatcher.
     pub fn register_delivery<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, body: F)
@@ -349,6 +360,12 @@ async fn dispatch(
     Ok(())
 }
 
+fn is_interruption(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted)
+}
+
 impl Route {
     fn interrupted(&self, outcome: &anyhow::Result<Duration>) -> bool {
         let Some(guard) = &self.guard else {
@@ -459,9 +476,7 @@ impl Route {
         // releases the guard during shutdown or observes its loss on the next poll.
         if ctx.is_cancelled()
             && let Ok(Err(error)) = &result
-            && error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted)
+            && is_interruption(error)
         {
             measure.finish("interrupted", started.elapsed());
             return self;
@@ -472,7 +487,9 @@ impl Route {
         {
             // A real delivery error can coincide with cancellation. Keep its
             // details visible without changing the handler's retry history.
-            if let Err(error) = outcome {
+            if let Err(error) = outcome
+                && !is_interruption(error)
+            {
                 tracing::warn!(route = %self.name, error = %format_args!("{error:#}"),
                     "handler returned an error during lease loss");
             }
@@ -932,6 +949,44 @@ mod tests {
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
+    #[test]
+    fn cooperative_interruption_can_carry_progress_without_becoming_a_delivery_error() {
+        let interrupted = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted))
+            .context("3 rows passed before interruption");
+        assert!(is_interruption(&interrupted));
+        let failed = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert!(!is_interruption(&failed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupted_shutdown_preserves_the_last_failure() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let mut first = true;
+        jobs.register_delivery(
+            "partial",
+            PeriodicCfg::every(Duration::from_secs(1)),
+            move |ctx| {
+                let fail = std::mem::take(&mut first);
+                let tx = tx.clone();
+                async move {
+                    if fail {
+                        anyhow::bail!("previous failure");
+                    }
+                    tx.send(()).unwrap();
+                    ctx.interruptible(std::future::pending::<()>()).await?;
+                    Ok(())
+                }
+            },
+        );
+        jobs.start_notification_dispatcher();
+        rx.recv().await.unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+        let report = &jobs.delivery_reports()[0];
+        assert_eq!(report.passes, 1);
+        assert_eq!(report.last_error.as_deref(), Some("previous failure"));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn handler_panic_retains_its_own_error_and_other_handlers_keep_running() {
         let jobs = Jobs::new();
@@ -1003,6 +1058,114 @@ mod tests {
         .await
         .unwrap();
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn lease_loss_during_interruptible_work_preserves_retry_history() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        #[derive(Clone, Default)]
+        struct Logs(Arc<parking_lot::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Logs {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // This current-thread test drives both passes under the same subscriber.
+        let logs = Logs::default();
+        let sink = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || sink.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        // Prevent a callsite visited by another test from caching disabled interest.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let warning = "handler returned an error during lease loss";
+        lose_lease_while_parked(pool.clone(), true).await;
+        let quiet = String::from_utf8(std::mem::take(&mut *logs.0.lock())).unwrap();
+        assert!(!quiet.contains(warning), "{quiet}");
+        lose_lease_while_parked(pool, false).await;
+        let failed = String::from_utf8(std::mem::take(&mut *logs.0.lock())).unwrap();
+        assert!(
+            failed.contains(warning) && failed.contains("delivery failed"),
+            "{failed}"
+        );
+    }
+
+    async fn lose_lease_while_parked(pool: sqlx::PgPool, cooperative: bool) {
+        use anyhow::Context;
+        let owner = Arc::new(Leases::new(
+            pool.clone(),
+            LeaseSettings {
+                namespace: format!("interrupt-{}", uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        ));
+        let jobs = Jobs::new();
+        let started = Arc::new(Notify::new());
+        let signal = started.clone();
+        jobs.register_delivery(
+            "mail",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |ctx| {
+                let signal = signal.clone();
+                async move {
+                    signal.notify_one();
+                    let result = ctx.interruptible(std::future::pending::<()>()).await;
+                    if cooperative {
+                        result.context("3 rows passed before interruption")
+                    } else {
+                        anyhow::bail!("delivery failed")
+                    }
+                }
+            },
+        );
+        // Drive one pass so a fast reacquisition cannot hide the standby state.
+        let mut route = jobs.deliveries.lock().pending.pop().unwrap();
+        route.guard = Some(owner.try_acquire("mail").await.unwrap().unwrap());
+        route.failures = 2;
+        {
+            let mut trace = route.trace.lock();
+            trace.passes = 3;
+            trace.last_error = Some("previous failure".into());
+        }
+        let ctx = JobContext {
+            cancel: jobs.root_token().child_token(),
+            trace: Arc::default(),
+            name: Arc::from(NAME),
+            lease: None,
+        };
+        let lose_lease = async {
+            started.notified().await;
+            sqlx::query("SELECT pg_terminate_backend($1,3000)")
+                .bind(owner.backend_pid().await.unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            owner.keepalive_once().await;
+        };
+        let (route, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(route.run(ctx, Some(owner.clone())), lose_lease)
+        })
+        .await
+        .unwrap();
+        assert!(route.guard.is_none());
+        assert_eq!(route.failures, 2);
+        let report = &jobs.delivery_reports()[0];
+        assert_eq!(report.state, crate::JobState::Standby);
+        assert_eq!(report.passes, 3);
+        assert_eq!(report.last_error.as_deref(), Some("previous failure"));
     }
 
     #[tokio::test]

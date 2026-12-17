@@ -6,11 +6,11 @@ Set `PUBLIC_URL` to the externally reachable gateway URL, including its port and
 
 `EVENTS_SITE_URL` selects the Sites base for notification page links (`/events`, `/events?tab=my` and `/events/edit-event/<id>`). `JUMP_IN_SITE_URL` selects the base for reminder, start, approval and authored event travel links. Island and journey default to `PUBLIC_URL` and `PUBLIC_URL/jump` respectively when a valid public gateway URL is configured. Mirror, nodes without a selected posture and nodes without a usable public URL default to `https://decentraland.org` and `https://decentraland.org/jump`. Set either variable explicitly for a separate Sites host. Generated persisted travel links require a public HTTP(S) destination and use the legacy jump site when the configured base fails that policy.
 
-`EVENTS_BASE_URL` supplies the legacy website base for sitemaps, world-event default posters and Slack links. It defaults to `https://events.decentraland.org`.
-
 Generated travel links record their source on new events. If the gateway changes, the next edit to coordinates or realm generates a link to the current gateway. A saved custom link takes precedence, including a supplied URL that looks like the current gateway default. For an older event without a source marker, an exact match to a known legacy-generated link refreshes only when coordinates or realm change. Other edits keep the stored URL.
 
-An event created without a poster gets the old service's default (`createEvent.ts:209-224`): the parcel map `https://api.decentraland.org/v1/parcels/<x>/<y>/map.png` (the estate map `/v1/estates/<id>/map.png` once the scene's estate is known) for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event. The default is regenerated when the event moves and when a world event's poster is cleared; an organizer's own poster is never replaced. A row whose image is the local default `/assets/event-default.webp` expands it to `PUBLIC_URL/events/assets/event-default.webp` in responses and notifications.
+`EVENTS_BASE_URL` sets the website base for sitemaps and Slack links and defaults to `https://events.decentraland.org`. Both that base and `https://decentraland.org/events` use the bundled world-event poster. A custom base supplies its own default for new or regenerated world events at `/images/event-default.jpg`. A stored retired URL still displays the bundle on a node with a custom base.
+
+When a world event uses the bundled default, Catalyst stores `/assets/event-default.webp`. Event responses and newly rendered notices expand it to `PUBLIC_URL/events/assets/event-default.webp`. They also resolve the exact old HTTPS default URL under either legacy base to the bundled poster. A direct database query can still see the original URL. Submitting the displayed URL again on edit preserves poster provenance. Supplying the bundle explicitly when creating an event keeps that choice on later location edits. A save that refreshes the generated World default can replace the stored URL with the bundled path. Other historical default URLs keep their existing read behavior. Set `PUBLIC_URL` to a gateway reachable by clients on another origin and by notice recipients. Without a valid `PUBLIC_URL`, event responses use `/events/assets/event-default.webp` on the client's origin. Slack omits the bundled image, and Social sets `metadata.image` to the empty string for that image. Social keeps relative upload paths for same-origin app previews. Event emails omit the poster row when the payload has no image or only a same-origin poster path. Land events use the parcel map `https://api.decentraland.org/v1/parcels/<x>/<y>/map.png` or the estate map `/v1/estates/<id>/map.png` when the estate is known. Generated posters follow location changes, and clearing a world poster restores its default.
 
 Uploaded posters and copied event artwork use `/events-assets-099ac00/poster/<file>` or `/events-assets-099ac00/poster-vertical/<file>`. `POST /api/poster` and `POST /api/poster-vertical` return the existing `{ok,data:{filename,url,size,type}}` envelope. Upload responses and event reads of stored local poster keys use absolute URLs under `PUBLIC_URL`, including on Decentraland domains, IP addresses and localhost. Without `PUBLIC_URL` they use root-relative links for clients on the node's origin. Clients can submit either form as returned. Stored upstream poster URLs use the node mount only when the public domain qualifies for the upstream rewrite. Upload filenames use the content's SHA-256. Create stores indexed poster keys as router-local paths, including copies from the configured bucket. A changed poster on edit requires a local upload. An unchanged edit of a projected poster or jump link retains its stored value. Third-party poster URLs require a supported source or a local upload.
 
@@ -47,7 +47,7 @@ These routes answer the old events service (`decentraland/events@b60d5bbd`) for 
 - A moderator (`explore.moderators`, gatsby's `isAdmin`) or a wallet granted `edit_any_event` or `approve_any_event` gets `allow_pending` (`getEventList.ts:166-171`): pending events of every creator in lists, pending and rejected ones by id; rejected rows stay out of their lists and the `approved`/`rejected`/`deleted` query filters are not honoured for them.
 - The admin bearer (`EVENTS_ADMIN_AUTH_TOKEN`; a signed chain wins over it, a non-`Bearer` header is anonymous, a `Bearer` while the token is unset is 503, a wrong one 401) lists pending and rejected rows by default, honours `approved`, `rejected` and `deleted` (`?deleted=true` lists the soft-deleted rows), and its reads by id and its PATCH/DELETE answers carry `contact` and `details` (`adminServiceProfile`, `admin.ts:37-42`) with `attending: false`; its lists carry neither. It is not honoured on `POST /api/events`, `GET /api/events/attending` or the attendee routes (401).
 - `GET /api/events/attending` answers every event that has not finished, is not rejected and not deleted, pending events of other creators included, each with the signer's `attending` flag (`Event/model.ts:461-480`).
-- Records carry the old service's keys: `contact`/`details` only in the owner's and the bearer's views, `connected_addresses` on every item when `with_connected_users` is set (an empty array when the room is unknown), no `previous_place_id` on `/api/*` (the `/v1/*` routes keep it). `recurrent_dates` lists the next occurrences that have not ended, at most ten (`MAX_EVENT_RECURRENT`); `/v1/events?with_recurrent_dates=true` answers the stored window. `recurrent_interval` defaults to 1.
+- Records carry the old service's keys: `contact`/`details` only in the owner's and the bearer's views, `connected_addresses` on every item when `with_connected_users` is set (an empty array when the room is unknown), `previous_place_id` with the original world place identifier retained by the import or `null` when absent. Editing the event preserves that historical value. `recurrent_dates` lists the next occurrences that have not ended, at most ten (`MAX_EVENT_RECURRENT`); `/v1/events?with_recurrent_dates=true` answers the stored window. `recurrent_interval` defaults to 1.
 - `user_name` answers `Decentraland Foundation` for wallets in the enabled `events-decentraland-foundation-addresses` variant. The [shared flag publisher](../../../docs/adr/2026-12-15-shared-feature-flags.md) fetches `<EVENTS_FEATURE_FLAGS_URL>/events.json` even with Explorer mirrors off. The mirror posture sets the URL and the common site origin to ask for the Foundation variant. Only this file receives the optional `X-Address-Hash` from `EVENTS_FEATURE_FLAGS_USER_ID` or `EVENTS_FEATURE_FLAGS_USER_ID_FILE`. Leaving the URL empty disables this fetch. Event reads consult the stored `events` document at most once every five minutes. A missing row or a database error keeps the current list. A disabled or invalid variant clears it.
 - Text search weighs name `A`, creator name `B`, estate name `B`, description `C` (`Event/model.ts:35-48`).
 
@@ -149,6 +149,62 @@ SELECT (SELECT adopted_at FROM explore.mirror_state WHERE mirror = 'events') AS 
 
 After adoption, require a non-null receipt and zero remaining rows. Restart the runner with `EVENTS_MIRROR_ADOPT=false` and keep `EVENTS_MIRROR_UPSTREAM=false`. A full import without adoption requires zero remaining rows and needs no receipt.
 
+### Check attendance and notice identities
+
+Use the same frozen sources as the final import. A catalogue count cannot
+establish whether reminder recipients survived or an inbox row will be reused.
+Run the following from the repository root after the attendance reconciliation
+and any notification repair. Use a private working directory for the temporary
+keys. They include wallet addresses.
+
+```sh
+(
+  set -eu
+  check="$PWD/tooling/migration/check-event-history.sql"
+  umask 077
+  work=$(mktemp -d)
+  cd "$work"
+  trap 'rm -f events.keys attendance.keys notices.keys; cd /; rmdir "$work"' EXIT
+  psql "$EVENTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    '\copy (SELECT id::text, previous_place_id FROM events) TO events.keys'
+  psql "$EVENTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    '\copy (SELECT DISTINCT a.event_id::text, lower(a."user") FROM event_attendees a JOIN events e ON e.id = a.event_id) TO attendance.keys'
+  psql "$NOTIFICATIONS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+    "\\copy (SELECT DISTINCT lower(address), type, event_key FROM notifications WHERE lower(address) ~ '^0x[0-9a-f]{40}$' AND type IN ('events_starts_soon','events_started','event_created','event_approved','event_rejected','event_deleted')) TO notices.keys"
+  psql "$TARGET_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+    -c 'CREATE TEMP TABLE source_events(id text, previous_place_id text)' \
+    -c '\copy source_events FROM events.keys' \
+    -c 'CREATE TEMP TABLE source_attendance(event_id text, signer text); CREATE TEMP TABLE source_notices(address text, type text, event_id text)' \
+    -c '\copy source_attendance FROM attendance.keys' \
+    -c '\copy source_notices FROM notices.keys' \
+    -f "$check"
+)
+```
+
+- Require zero `missing_events` and `place_history_mismatches`. The latter
+  compares the historical place ID, including null, for every source event.
+  Reimport missing history from the frozen source where safe. The importer
+  preserves locally edited events, which may require separate reconciliation.
+- Require zero `missing_attendance`, `stale_receipts` and `unresolved_notices`.
+  The last compares both the delivery key and the event ID in the stored
+  document for each recipient and notice type. A different notification UUID
+  is valid when the import reused an existing inbox row.
+- Review `keyless_notices` separately at the source. These distinct recipient,
+  type and key combinations have a null or empty event key. The importer
+  cannot match them to an event, so they do not count as `unresolved_notices`.
+  Recover the original keys where possible and document any exclusions.
+- Investigate `review_attendance` against the signed local changes and import
+  receipts. It counts cancellations, missing receipts and changes to an
+  imported timestamp or payload. Preserve later local decisions.
+- `mirrors_outside_source` is the subset of `still_mirrored` absent from the
+  frozen export. Review these before adoption to avoid making a deleted
+  event local. Refresh the remaining matches through the event import. Stop
+  the cutover if the remaining set mixes wanted and unwanted rows because
+  the adoption job takes all of them.
+- A source export taken after deletions cannot
+  verify cancellations that predate attendance receipts. For that case,
+  follow [Activation with imported event history](#activation-with-imported-event-history).
+
 ### Events moderators
 
 The old service's admins were its `ADMIN_ADDRESSES` setting, not a table, so neither the mirror nor the import (`tooling/migration`) brings them. Until `explore.moderators` holds them, they answer 403 on schedules and other profiles' settings and see no pending events. Seed it at the cut-over, before the node takes the events traffic, with the old service's value as it was:
@@ -200,7 +256,7 @@ This list comes from the infrastructure configuration. Before the legacy service
 
 ## Conditional repair for an early staging default
 
-No automatic historical rewrite is performed. This repair applies only to a deployment whose rows store the website's absolute default. Check the affected deployment and take a database backup before any authorized maintenance.
+Repair only deployments with local rows whose generated poster was stored as `https://events.decentraland.org/assets/event-default.webp` by the early staging build. The two legacy `/images/event-default.jpg` URLs resolve to the bundle at read time. Check the affected deployment and take a database backup before any authorized maintenance.
 
 First inspect up to 100 matching local, generated images:
 

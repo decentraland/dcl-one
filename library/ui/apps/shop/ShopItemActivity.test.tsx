@@ -10,6 +10,7 @@ import {
   ShopActivityOffers,
   ShopActivityOwners,
   ShopItemActivity,
+  ShopActivityRentals,
   ShopLatestSales,
   type ShopActivityListingRow
 } from './ShopItemActivity'
@@ -365,6 +366,28 @@ describe('ShopLatestSales', () => {
     expect(within(screen.getByTestId('sale-row')).getAllByRole('cell').length).toBeGreaterThanOrEqual(5)
   })
 
+  it("should name each price's own network for a screen reader", () => {
+    render(
+      <ShopLatestSales
+        rows={[sale, { ...sale, key: 's-2', network: 'polygon' }]}
+        total={2}
+        failed={null}
+        {...paging}
+        {...routing}
+      />
+    )
+    const [first, second] = screen.getAllByTestId('sale-row')
+    expect(first).toHaveTextContent('2 MANA on Ethereum')
+    expect(second).toHaveTextContent('2 MANA on Polygon')
+  })
+
+  it('should draw what it is given in place of the table while there is nothing to list', () => {
+    render(<ShopLatestSales rows={[]} total={0} failed={null} empty={<p>No sales yet</p>} {...paging} {...routing} />)
+    expect(screen.getByRole('region', { name: 'Latest Sales' })).toHaveTextContent('No sales yet')
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByText(/^Showing/)).toBeNull()
+  })
+
   it('should say a later page failed, with a retry, instead of an empty table', () => {
     const onRetry = vi.fn()
     render(<ShopLatestSales rows={[]} page={1} total={6} onPage={() => undefined} failed={{ onRetry }} {...routing} />)
@@ -372,6 +395,42 @@ describe('ShopLatestSales', () => {
     expect(alert).toHaveTextContent('This page could not be loaded.')
     fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledOnce()
+  })
+})
+
+describe('ShopActivityRentals', () => {
+  const rental = {
+    key: 'r-1',
+    lessor: SELLER,
+    tenant: BUYER,
+    started: '3 days ago',
+    days: '30 days',
+    mana: mana(1),
+    network: 'ethereum' as const
+  }
+
+  it('should read as a table of both accounts, the start, the days and the price', () => {
+    render(<ShopActivityRentals rows={[rental]} total={1} {...paging} {...routing} />)
+    const table = screen.getByRole('table', { name: 'Latest rentals' })
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
+      'Lessor',
+      'Tenant',
+      'Started at',
+      'Days',
+      'Price'
+    ])
+    const row = screen.getByTestId('rental-row')
+    expect(within(row).getAllByRole('link', { name: 'MAMATRAX' }).length).toBeGreaterThan(0)
+    expect(within(row).getAllByRole('link', { name: 'Bob' }).length).toBeGreaterThan(0)
+    expect(row).toHaveTextContent('3 days ago · 30 days')
+    expect(row).toHaveTextContent('1 MANA on Ethereum/day')
+  })
+
+  it('should show a dash for an account or a price it was not given', () => {
+    render(<ShopActivityRentals rows={[{ ...rental, tenant: null, mana: null }]} total={1} {...paging} {...routing} />)
+    const row = screen.getByTestId('rental-row')
+    expect(within(row).queryByRole('link', { name: 'Bob' })).toBeNull()
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toContain('—')
   })
 })
 

@@ -1153,7 +1153,9 @@ async fn accept_announces_only_current_online_friends_without_topology_change() 
             .filter(|(_, online)| *online)
             .map(|(wallet, _)| wallet.clone())
             .collect();
-        rig.ctx.topology().receive(&pulse_frame(wallets)).unwrap();
+        rig.ctx
+            .topology()
+            .set_members_for_tests(pulse_members(wallets).iter().map(String::as_str));
         let generation = rig.ctx.topology().snapshot().generation;
         let mut to_a = rig.events(&a);
         let mut to_b = rig.events(&b);

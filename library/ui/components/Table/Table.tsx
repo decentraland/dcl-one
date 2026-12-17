@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react'
+import { Fragment, type CSSProperties, type ReactNode } from 'react'
 import styles from './Table.module.css'
 
 export type TableColumn<Row> = {
@@ -25,6 +25,11 @@ export type TableProps<Row> = TableName & {
    * control that does the same, such as an inline Button in its header cell.
    */
   onRowClick?: (row: Row) => void
+  /**
+   * More of a row, across every column right under it: an expanded row's own list. The row holds the button that shows
+   * it, with `aria-expanded`. A row with nothing to add returns null.
+   */
+  rowDetail?: (row: Row) => ReactNode
   /** Below the scroller, inside the frame: a pager or a rows-per-page field. */
   footer?: ReactNode
   /** Under this width (px) the table scrolls sideways instead of squeezing its columns. */
@@ -38,6 +43,7 @@ export function Table<Row>({
   rowKey,
   empty,
   onRowClick,
+  rowDetail,
   footer,
   minWidth,
   label,
@@ -67,9 +73,11 @@ export function Table<Row>({
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
+            {rows.map((row) => {
+              const detail = rowDetail?.(row)
+              return (
+                <Fragment key={rowKey(row)}>
               <tr
-                key={rowKey(row)}
                 className={styles.row}
                 data-clickable={onRowClick ? 'true' : undefined}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
@@ -86,7 +94,16 @@ export function Table<Row>({
                   )
                 )}
               </tr>
-            ))}
+                  {detail != null ? (
+                    <tr>
+                      <td colSpan={columns.length} className={styles.detail}>
+                        {detail}
+                      </td>
+                    </tr>
+                  ) : null}
+                </Fragment>
+              )
+            })}
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={columns.length} className={styles.empty}>

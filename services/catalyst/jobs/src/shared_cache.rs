@@ -674,7 +674,8 @@ mod tests {
             let pid: i32 = settings.get(1);
             let mut slow = probe_query();
             slow.push("pg_sleep(3)");
-            let result = probe(&pool, slow).await;
+            // Not through `probe`: on a slow host its own deadline can pass before the server cancels.
+            let result = sqlx::raw_sql(slow.into_sql()).fetch_all(&pool).await;
             assert_eq!(probe_outcome(&result), "timeout");
             let error = result.unwrap_err();
             assert_eq!(

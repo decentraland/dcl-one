@@ -67,7 +67,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "EVENTS_MIRROR_ADOPT", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_adopt: bool,
 
-    /// Legacy website origin for sitemap URLs, world-event default posters and Slack links.
+    /// Website base for sitemap URLs and Slack links. A custom base also supplies the world-event default poster.
     #[arg(
         long,
         env = "EVENTS_BASE_URL",

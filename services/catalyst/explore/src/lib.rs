@@ -195,7 +195,8 @@ pub struct Settings {
     /// writes ask for the signer's voting power (`places::voting_power`);
     /// `None` asks none (every voter scores 0).
     pub snapshot_score_url: Option<String>,
-    /// `EVENTS_BASE_URL`: the events site the sitemaps point at.
+    /// `EVENTS_BASE_URL`: website base for sitemaps and Slack links.
+    /// A custom base also supplies the World-event default poster.
     pub events_base_url: String,
     /// Effective Jump base for newly authored event targets and notifications.
     pub jump_in_site_url: String,
@@ -594,7 +595,6 @@ impl ExploreState {
                 self.storage.clone(),
                 places::ingestion_notices::Notices::configured(&self.settings),
             );
-            places::poi::spawn_job(jobs, self.pool.clone());
         }
         if let Some(source) = self.settings.places_upstream.clone() {
             let (client, pool, interval) = (
