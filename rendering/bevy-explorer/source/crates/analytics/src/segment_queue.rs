@@ -255,7 +255,7 @@ async fn open_queue(location: QueueLocation) -> Opened {
     }
 }
 
-/// The SQLite queue at `path`.
+/// The SQLite queue at `path`, readable by the owner only.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
     use segment::queue::event_queue::{
@@ -271,6 +271,9 @@ fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    if let Err(e) = restrict_to_owner(path) {
+        warn!("can't restrict the analytics queue to its owner: {e}");
+    }
     match CombinedAnalyticsEventQueue::new(path, Some(QUEUE_BATCHES)) {
         CombinedAnalyticsEventQueueNewResult::Persistent(queue) => queue,
         CombinedAnalyticsEventQueueNewResult::FallbackToInMemory(queue, e) => {
@@ -278,6 +281,24 @@ fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
             queue
         }
     }
+}
+
+/// Creates the file with mode 0600 when absent, and sets 0600 when present; SQLite gives its
+/// journals the database file's mode.
+#[cfg(unix)]
+fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
+fn restrict_to_owner(_path: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// The open queue with its daemon sending to `host`.
@@ -570,6 +591,23 @@ mod tests {
         assert!(app.world().resource::<SegmentQueue>().open.is_none());
         drop(app);
         assert_eq!(batches_in_file(&path), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    // The queue holds the wallet address and the auth chain: only its owner may read it.
+    #[cfg(unix)]
+    #[test]
+    fn the_queue_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let path = temp_queue_path("mode");
+        drop(open_store(Some(&path)));
+        assert_eq!(mode(&path), 0o600);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_store(Some(&path)));
+        assert_eq!(mode(&path), 0o600);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
