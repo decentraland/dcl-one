@@ -188,7 +188,13 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
     if !config.node.serve_unsynced {
         // Sync state can describe another replica, including during a lease handoff.
         let sync = routes.content.sync.clone();
-        checks.register("content", Diagnostic, move || ready(sync.is_ready()));
+        checks.register("content", Diagnostic, move || {
+            let sync = sync.clone();
+            async move {
+                sync.refresh().await;
+                sync.is_ready()
+            }
+        });
     }
     if let Some(about_comms) = routes.content.about_comms().cloned() {
         checks.register("comms", Diagnostic, move || {

@@ -146,7 +146,7 @@ mod metrics_tests {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let bind = reserved.local_addr().unwrap();
         drop(reserved);
-        super::install_metrics(&bind.to_string()).unwrap();
+        super::install_metrics(&bind.to_string(), Default::default()).unwrap();
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(2))
             .build()
@@ -181,7 +181,7 @@ mod metrics_tests {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let failed_bind = reserved.local_addr().unwrap();
         drop(reserved);
-        assert!(super::install_metrics(&failed_bind.to_string()).is_err());
+        assert!(super::install_metrics(&failed_bind.to_string(), Default::default()).is_err());
         // Duplicate rejection releases its unspawned HTTP listener. Dependency
         // upkeep lasts until this isolated child's runtime exits; no retry is supported.
         let _reused = std::net::TcpListener::bind(failed_bind).unwrap();
@@ -287,7 +287,8 @@ mod wallet_flags_tests {
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
-    install_metrics(&config.node.serve_metrics_bind)?;
+    let sync_status = Arc::new(content::SyncStatus::default());
+    install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
@@ -351,8 +352,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
-    let sync_status = Arc::new(content::SyncStatus::default());
+    sync_status.attach_fleet(pool.clone());
     let content = Arc::new(content::ContentState::with_sync(
         pool.clone(),
         content::Settings::from_config(&config),
@@ -404,10 +404,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let jobs = serve_jobs(&config, &pool)?;
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
-    // Every process mirrors the sync leader's state from the database into its
-    // own SyncStatus; the leader (the process holding the `sync` lease) writes it.
-    content::sync::status_mirror::spawn_mirror(&jobs, pool.clone(), sync_status.clone());
-
     // The snapshot generator: the time-windowed files /snapshots lists, so
     // another catalyst can name this node in its SYNC_SOURCE. With the sync
     // worker attached it waits for Syncing; SNAPSHOT_GENERATION_INTERVAL_HOURS=0

@@ -21,9 +21,21 @@ Historical posters can still load on request from `EVENTS_POSTER_UPSTREAM_URL`.
 Clear that URL to disable the fallback, including on mirror deployments
 that previously disabled the events job explicitly.
 
-`sync-status-mirror` shares the Content sync leader's health with other
-replicas. Removing it would leave those replicas without the leader's
-progress, so it remains enabled under the same conditions.
+## Read the sync leader's status on demand
+
+Remove the per-process `sync-status-mirror` timer. The leader keeps publishing
+its state and heartbeat every five seconds. A follower reads the state,
+holder, frontier and heartbeat together when a consumer needs them. Health,
+metrics, API reads, deploy checks and background consumers use the same
+five-second cache. An idle replica makes no status queries.
+
+One caller refreshes the cache while concurrent readers wait. A change of
+authority invalidates the cache and discards any earlier query in flight.
+A missing or invalid state returns the replica to bootstrapping. A query
+error or a 500 ms timeout retains the last observation for another five
+seconds without extending the heartbeat. The status endpoint still marks
+an old heartbeat down. The published format is unchanged, so old and new
+replicas can run together.
 
 ## Rollout
 
