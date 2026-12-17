@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use bevy::log::{debug, warn};
 use bevy::platform::time::Instant;
+use futures_lite::future::or;
 use futures_util::future::{select, Either};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::{Promise, Reflect, Uint8Array};
@@ -56,8 +57,8 @@ const INCOMING_DATAGRAM_QUEUE: f64 = 1024.0;
 /// The most reliable frames queued behind the network before the session counts as dead and closes,
 /// so the client reconnects. A server that keeps the connection alive but stops reading the stream
 /// never lets QUIC's idle timeout end it, and what is written meanwhile would pile up without end.
-/// A hitch on this side queues tens of frames at most; this is the outbound channel's capacity, the
-/// bound the pump kept when it waited on writes.
+/// Well above the bursts a working session queues (a hitch here, a scene registering many files at
+/// once), and minutes of the few reliable frames a second that a stalled session keeps sending.
 const MAX_QUEUED_RELIABLE: f64 = 1024.0;
 
 thread_local! {
@@ -249,29 +250,30 @@ async fn pump_outbound(
     stop: Arc<AtomicBool>,
     transport: Rc<WebTransport>,
 ) {
-    let mut sequences = DatagramSequences::default();
+    let mut writers = Writers {
+        stream: stream_writer,
+        datagram: datagram_writer,
+        sequences: DatagramSequences::default(),
+    };
     // The newest input, waiting for the datagram writer to be empty.
     let mut waiting: Option<PulseFrame> = None;
 
     while !stop.load(Ordering::Relaxed) {
         // The block ends the pending `recv` before the drain below borrows `outbound` again.
         let wake = {
-            let frame = std::pin::pin!(async { Wake::Frame(outbound.recv().await) });
-            let room = std::pin::pin!(async {
+            let frame = async { Wake::Frame(outbound.recv().await) };
+            let room = async {
                 if waiting.is_some() {
-                    Wake::Room(JsFuture::from(datagram_writer.ready()).await.is_ok())
+                    Wake::Room(JsFuture::from(writers.datagram.ready()).await.is_ok())
                 } else {
                     std::future::pending().await
                 }
-            });
-            let timer = std::pin::pin!(async {
+            };
+            let timer = async {
                 TimeoutFuture::new(STOP_POLL_MS).await;
                 Wake::Poll
-            });
-            match select(frame, select(room, timer)).await {
-                Either::Left((wake, _))
-                | Either::Right((Either::Left((wake, _)) | Either::Right((wake, _)), _)) => wake,
-            }
+            };
+            or(frame, or(room, timer)).await
         };
 
         let mut batch = Vec::new();
@@ -289,30 +291,23 @@ async fn pump_outbound(
             Wake::Room(true) | Wake::Poll => {}
         }
 
-        let writers = Writers {
-            stream: &stream_writer,
-            datagram: &datagram_writer,
-        };
         for frame in batch {
             match frame.kind {
                 // Nothing held back here to withdraw.
                 FrameKind::WithdrawTeleport => {}
                 FrameKind::Input => waiting = Some(frame),
                 kind => {
-                    if kind == FrameKind::Teleport {
-                        if let Some(input) = waiting.take() {
-                            if has_room(&datagram_writer) {
-                                writers.write(&input, &mut sequences);
-                            } else {
-                                debug!("pulse: a teleport dropped the input queued before it");
-                            }
-                        }
+                    if kind == FrameKind::Teleport
+                        && !writers.flush_input(&mut waiting)
+                        && waiting.take().is_some()
+                    {
+                        debug!("pulse: a teleport dropped the input queued before it");
                     }
-                    writers.write(&frame, &mut sequences);
+                    writers.write(&frame);
                 }
             }
         }
-        if queued_past_cap(&stream_writer) {
+        if queued_past_cap(&writers.stream) {
             warn!(
                 "pulse: over {MAX_QUEUED_RELIABLE} reliable messages queued behind the network; \
                  reconnecting"
@@ -321,11 +316,7 @@ async fn pump_outbound(
             return;
         }
 
-        if has_room(&datagram_writer) {
-            if let Some(input) = waiting.take() {
-                writers.write(&input, &mut sequences);
-            }
-        }
+        writers.flush_input(&mut waiting);
     }
 
     teardown_graceful(&stop, &transport);
@@ -338,32 +329,46 @@ struct DatagramSequences {
     unsequenced: u32,
 }
 
-/// The session's two outbound writers.
-struct Writers<'a> {
-    stream: &'a WritableStreamDefaultWriter,
-    datagram: &'a WritableStreamDefaultWriter,
+/// The session's two outbound writers, and the sequences of its datagrams.
+struct Writers {
+    stream: WritableStreamDefaultWriter,
+    datagram: WritableStreamDefaultWriter,
+    sequences: DatagramSequences,
 }
 
-impl Writers<'_> {
+impl Writers {
     /// Writes `frame` to the writer its reliability names, without waiting for it.
-    fn write(&self, frame: &PulseFrame, sequences: &mut DatagramSequences) {
+    fn write(&mut self, frame: &PulseFrame) {
         let (channel, seq) = match frame.reliability {
             PulseReliability::Reliable => {
-                send(self.stream, &frame_stream(&frame.bytes), &IGNORE_FAILURE);
+                send(&self.stream, &frame_stream(&frame.bytes), &IGNORE_FAILURE);
                 return;
             }
             PulseReliability::UnreliableSequenced => {
-                (CHANNEL_SEQUENCED, next_seq(&mut sequences.sequenced))
+                (CHANNEL_SEQUENCED, next_seq(&mut self.sequences.sequenced))
             }
-            PulseReliability::UnreliableUnsequenced => {
-                (CHANNEL_UNSEQUENCED, next_seq(&mut sequences.unsequenced))
-            }
+            PulseReliability::UnreliableUnsequenced => (
+                CHANNEL_UNSEQUENCED,
+                next_seq(&mut self.sequences.unsequenced),
+            ),
         };
         send(
-            self.datagram,
+            &self.datagram,
             &frame_datagram(channel, seq, &frame.bytes),
             &REPORT_DATAGRAM_FAILURE,
         );
+    }
+
+    /// Writes the `waiting` input if the datagram writer has room; false, leaving it waiting, if
+    /// not.
+    fn flush_input(&mut self, waiting: &mut Option<PulseFrame>) -> bool {
+        if !has_room(&self.datagram) {
+            return false;
+        }
+        if let Some(input) = waiting.take() {
+            self.write(&input);
+        }
+        true
     }
 }
 
