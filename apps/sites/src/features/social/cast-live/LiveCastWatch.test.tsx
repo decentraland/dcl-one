@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const facts = vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
-  return { identity: null as { signer: string } | null, guestIdentity: vi.fn<() => Promise<{ signer: string }>>(), lost: false, lossReason: "network" as "network" | "removed" | "ended" | "duplicate", reconnecting: null as "signal" | "all" | null, listeners: new Set<() => void>(), tracks: [] as object[], codec: null as string | null, decodes: false, canDecodeCalls: 0, room: [] as string[], join: vi.fn(), disconnect: vi.fn(async () => {}) };
+  return { roomId: "room-1", identity: null as { signer: string } | null, guestIdentity: vi.fn<() => Promise<{ signer: string }>>(), lost: false, lossReason: "network" as "network" | "removed" | "ended" | "duplicate", reconnecting: null as "signal" | "all" | null, listeners: new Set<() => void>(), tracks: [] as object[], codec: null as string | null, decodes: false, canDecodeCalls: 0, room: [] as string[], join: vi.fn(), disconnect: vi.fn(async () => {}) };
 });
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ identity: facts.identity }) }));
 vi.mock("@/data/lib/catalyst/cast-guest", () => ({ guestWatcherIdentity: () => facts.guestIdentity() }));
@@ -13,7 +13,7 @@ vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
 vi.mock("../../components/chrome/SitesLayout", () => ({ default: ({ children }: { children: import("react").ReactNode }) => <>{children}</> }));
 vi.mock("@/data/lib/catalyst/cast", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/cast")>()),
-  getWatcherToken: async () => ({ url: "wss://livekit.test", token: "jwt", roomId: "room-1", identity: "Ada", placeName: "Test Plaza" }),
+  getWatcherToken: async () => ({ url: "wss://livekit.test", token: "jwt", roomId: facts.roomId, identity: "Ada", placeName: "Test Plaza" }),
 }));
 vi.mock("./session", async (original) => ({
   ...(await original<typeof import("./session")>()),
@@ -85,6 +85,7 @@ async function lose() {
 
 afterEach(() => {
   cleanup();
+  facts.roomId = "room-1";
   facts.identity = null;
   facts.guestIdentity.mockReset();
   Object.assign(facts, { lost: false, lossReason: "network", reconnecting: null, tracks: [], codec: null, decodes: false, canDecodeCalls: 0, room: [] });
@@ -96,6 +97,16 @@ afterEach(() => {
 });
 
 describe("the Cast watcher page", () => {
+  it("hides chat and participant counts in a media-only room", async () => {
+    facts.identity = { signer: "0x" + "ab".repeat(20) };
+    facts.roomId = "cast-view:place:access";
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
+    await screen.findByRole("button", { name: "Leave" });
+    expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Participants" })).toBeNull();
+  });
+
   it("starts with the link location in the lobby and updates to the resolved place name after joining", async () => {
     facts.identity = { signer: "0x" + "ab".repeat(20) };
     open();

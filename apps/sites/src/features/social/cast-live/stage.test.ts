@@ -15,6 +15,13 @@ const t = (identity: string, source: StageCandidate["source"], extra: Partial<St
 const pickWatcherStage = (tracks: Parameters<typeof watcherStage>[0]) => watcherStage(tracks, null).shown;
 
 describe("watcherStage", () => {
+  it("switches between tracks from one relay without presenter metadata", () => {
+    const camera = { ...t("stream:cast-relay", "camera"), key: "relay/camera" };
+    const slides = { ...t("stream:cast-relay", "screen_share"), key: "relay/slides" };
+    expect(watcherStage([camera, slides], camera.key).shown).toBe(slides);
+    expect(watcherStage([camera], slides.key).shown).toBe(camera);
+  });
+
   it("prefers a Cast screen share, then any screen share, then a Cast camera, then any camera", () => {
     const wallet = "0xabc";
     const streamer = "stream:place-1:uuid";

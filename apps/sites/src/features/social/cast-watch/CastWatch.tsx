@@ -103,6 +103,7 @@ export default function CastWatch({
   const initialState: WatcherState = watch.status === "live" ? "onboarding" : "waiting";
 
   const [state, setState] = useState<WatcherState>(initialState);
+  const [isolated, setIsolated] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isTabMuted, setIsTabMuted] = useState(false);
   const [refusal, setRefusal] = useState<WatchRefusal | null>(null);
@@ -180,6 +181,7 @@ export default function CastWatch({
         if (joinGenRef.current !== gen) return;
         if (!joined) return setState("onboarding");
         if (joined.refused) return refuse(joined.refused);
+        setIsolated(joined.roomId.startsWith("cast-view:"));
         onTrack(
           "cast_watch_joined",
           { room_id: joined.roomId, place_name: placeName, stub: false },
@@ -301,6 +303,7 @@ export default function CastWatch({
           streamName={placeName}
           state={shown}
           showLive={signal === "live"}
+          isolated={!!live && isolated}
           sidebarOpen={shown === "live" && sidebarOpen}
           isTabMuted={isTabMuted}
           chatFooter={chatFooter}

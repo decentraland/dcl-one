@@ -168,6 +168,8 @@ type WatcherToast = {
 type StCastWatcherProps = {
   streamName?: string
   state?: WatcherState
+  /** Isolated audience rooms hide viewers and carry no chat. */
+  isolated?: boolean
   sidebarOpen?: boolean
   isTabMuted?: boolean
   viewerTag?: ReactNode
@@ -199,6 +201,7 @@ type StCastWatcherProps = {
 export default function StCastWatcher({
   streamName = 'Genesis Plaza',
   state = 'live',
+  isolated = false,
   sidebarOpen = true,
   isTabMuted = false,
   viewerTag = 'Viewer',
@@ -298,7 +301,7 @@ export default function StCastWatcher({
       </div>
     )
   } else {
-    const showSidebar = state === 'live' && sidebarOpen
+    const showSidebar = !isolated && state === 'live' && sidebarOpen
     body = (
       <div className={'stcastwatcher__layout' + (showSidebar ? ' stcastwatcher--sidebar' : '')}>
         <div className="stcastwatcher__main">
@@ -362,21 +365,25 @@ export default function StCastWatcher({
                 >
                   {isTabMuted ? <VolumeOffIcon /> : <VolumeUpIcon />}
                 </button>
-                <button
-                  type="button"
-                  className={'stcastwatcher__iconbtn' + (showSidebar ? ' is-active' : '')}
-                  aria-label="Chat"
-                  aria-expanded={showSidebar}
-                >
-                  <ChatIcon />
-                  {unreadCount > 0 && <span className="stcastwatcher__badge">{unreadCount}</span>}
-                </button>
-                <button type="button" className="stcastwatcher__iconbtn" aria-label="Participants">
-                  <PeopleIcon />
-                  {participantCount > 0 && (
-                    <span className="stcastwatcher__badge">{participantCount}</span>
-                  )}
-                </button>
+                {!isolated && (
+                  <>
+                    <button
+                      type="button"
+                      className={'stcastwatcher__iconbtn' + (showSidebar ? ' is-active' : '')}
+                      aria-label="Chat"
+                      aria-expanded={showSidebar}
+                    >
+                      <ChatIcon />
+                      {unreadCount > 0 && <span className="stcastwatcher__badge">{unreadCount}</span>}
+                    </button>
+                    <button type="button" className="stcastwatcher__iconbtn" aria-label="Participants">
+                      <PeopleIcon />
+                      {participantCount > 0 && (
+                        <span className="stcastwatcher__badge">{participantCount}</span>
+                      )}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>
