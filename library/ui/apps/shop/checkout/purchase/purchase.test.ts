@@ -804,6 +804,15 @@ describe("a credits group whose authorization names its purchase (operationId)",
     expect(posts().map((r) => r.body)).toEqual([body]);
   });
 
+  it("keeps the in-world origin on the recorded request and both authorization attempts", async () => {
+    const { h, deps, dispatched, posts } = await named([lost, ok], { creditSurface: "in_world" });
+    expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(posts()).toHaveLength(2);
+    expect(posts()[0]!.body).toMatchObject({ source: "client", shopSurface: "in_world", operationId: OP });
+    expect(posts().map((r) => r.body)).toEqual(dispatched.map((d) => d.body));
+    expect(posts()[1]!.body).toEqual(posts()[0]!.body);
+  });
+
   it("posts nothing when the caller couldn't keep the request", async () => {
     const { h, deps, posts } = await named([ok], { onAuthorizeDispatch: () => false });
     const result = await runGroup(deps, h.group, h.resolved);

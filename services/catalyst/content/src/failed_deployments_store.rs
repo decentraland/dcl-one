@@ -381,7 +381,8 @@ pub(crate) async fn remove_records<'e>(
     Ok(())
 }
 
-/// One pass of the daily prune: records whose latest recorded failure is older than `ttl_days`.
+/// Prune records whose latest recorded failure is older than `ttl_days`.
+/// Successful passes run daily. Failed passes retry within an hour.
 /// Undecided records stay: the retry worker gives up on them after [`crate::sync::retry_failed::UNDECIDED_GIVE_UP_MS`].
 pub async fn prune_failed_deployments(
     pool: &sqlx::PgPool,

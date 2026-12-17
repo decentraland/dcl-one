@@ -39,12 +39,11 @@ const figmaRows = [1, 2, 3].map((n) => ({
 
 // Every Credits notification dcl-one writes, with the metadata the backend stores (`#credits`), drawn the way
 // SitesTopBar maps a notification to a row.
-const CREDITS_ICON = "https://assets-cdn.decentraland.org/credits/notification-icon.png";
 const creditsRows = (
   [
-    ["credits_on_demand_granted", { creditsGranted: 10, image: CREDITS_ICON, title: "Credits added to your account", description: "You received 10 Credits. They never expire: spend them in the Shop." }],
-    ["credits_on_demand_granted", { creditsGranted: 100, studioName: "Pixel Forge", image: CREDITS_ICON, title: "A gift from Pixel Forge", description: "Pixel Forge gifted you 100 Credits. They never expire: spend them in the Shop." }],
-    ["credits_goal_completed", { goalId: "take-photo", creditsObtained: 40, image: CREDITS_ICON, title: "Weekly Goal Completed!", description: "Claim your Credits to unlock them" }],
+    ["credits_on_demand_granted", { creditsGranted: 10, title: "Credits added to your account", description: "You received 10 Credits. They never expire: spend them in the Shop." }],
+    ["credits_on_demand_granted", { creditsGranted: 100, studioName: "Pixel Forge", title: "A gift from Pixel Forge", description: "Pixel Forge gifted you 100 Credits. They never expire: spend them in the Shop." }],
+    ["credits_goal_completed", { goalId: "take-photo", creditsObtained: 40, title: "Weekly Goal Completed!", description: "Claim your Credits to unlock them" }],
     ["credits_reminder_do_not_miss_out", {}],
     ["credits_reminder_complete_goals", {}],
     ["credits_reminder_claim_credits", {}],
@@ -68,8 +67,12 @@ const creditsRows = (
 // every Sites page. `#empty` draws the panel with no notifications, `#figma` with Figma's sample list, `#closed` starts with the panel closed.
 function Fixture() {
   const [open, setOpen] = useState(location.hash !== "#closed");
+  const [failed, setFailed] = useState(location.hash === "#error");
+  const [read, setRead] = useState<string[]>([]);
   const sample =
-    location.hash === "#empty" ? [] : location.hash === "#figma" ? figmaRows : location.hash === "#credits" ? creditsRows : rows;
+    location.hash === "#long" ? Array.from({ length: 50 }, (_, i) => ({ ...rows[i % rows.length], id: String(i) })) :
+    location.hash === "#empty" || failed ? [] : location.hash === "#figma" ? figmaRows : location.hash === "#credits" ? creditsRows : rows;
+  const items = sample.map(row => ({ ...row, unread: row.unread && !read.includes(row.id) }));
   return (
     <header aria-label="Decentraland" className={styles.root}>
       <NavBar
@@ -77,15 +80,18 @@ function Fixture() {
         mobileSections={mobile}
         account={{ address: "0x0000000000000000000000000000000000000001", name: "Fixture" }}
         notifications={{
-          count: 2,
+          count: items.filter(row => row.unread).length,
           expanded: open,
           onSelect: () => setOpen((value) => !value),
           panel: open ? (
             <SitesNotificationsDialog
               presentation="popover"
               onClose={() => setOpen(false)}
-              state="ready"
-              rows={sample}
+              state={failed ? "error" : "ready"}
+              pageLimit={50}
+              rows={items}
+              onRetry={() => setFailed(false)}
+              onMarkRead={(ids) => setRead(previous => [...previous, ...ids])}
               Link={Link}
             />
           ) : null,

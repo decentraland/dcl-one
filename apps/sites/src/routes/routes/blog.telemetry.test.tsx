@@ -116,11 +116,22 @@ describe("blog telemetry", () => {
         await screen.findByRole("heading", { level: 3, name: "News 9" });
       });
 
-      it("should load the last page, leaving no Load more, and not fire lp_blog_viewed again", async () => {
+      it.each(["desktop", "mobile"])("should keep one home view after loading more and searching on %s", async (viewport) => {
         expect(screen.queryByRole("link", { name: "Load more" })).toBeNull();
 
-        const box = screen.getByRole("combobox", { name: "Search articles" });
-        await user.type(box, "news{Enter}");
+        const boxes = screen.getAllByRole("combobox", { name: "Search articles" });
+        expect(boxes).toHaveLength(2);
+        const box = boxes[viewport === "desktop" ? 0 : 1];
+        vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+          query: "news",
+          total: 1,
+          posts: [{ slug: "news-1", href: "/blog/announcements/news-1", title: "News 1", description: "", image: null }],
+        }));
+        await user.type(box, "news");
+        const list = await screen.findByRole("listbox", { name: "Article suggestions" });
+        expect(box.getAttribute("aria-controls")).toBe(list.id);
+        expect(within(list).getByRole("option").getAttribute("href")).toBe("/blog/announcements/news-1");
+        await user.keyboard("{Enter}");
         await screen.findByText("9 articles for “news”");
         expect(calls("lp_blog_viewed")).toEqual([{ post_count: 11 }]);
         // Load more keeps the home's view; the search results are a page view of their own.

@@ -359,7 +359,7 @@ describe('the purchase dialog', () => {
     expect(h.onSignIn).toHaveBeenCalled()
   })
 
-  it('draws the design’s illustration above Sign in to buy and Purchase in progress, hidden from screen readers', () => {
+  it('draws the design’s illustration above Sign in to buy, Purchase in progress and the Error modal, hidden from screen readers', () => {
     const drawn = (title: string) =>
       screen.getByRole('dialog', { name: title }).querySelector<HTMLImageElement>('[aria-hidden="true"] > img')?.getAttribute('src') ?? ''
     show({ step: 'signIn' })
@@ -367,6 +367,9 @@ describe('the purchase dialog', () => {
     cleanup()
     show({ step: 'pending' })
     expect(drawn('Purchase in progress')).toMatch(/illustration-pending\.png$/)
+    cleanup()
+    show({ step: 'failed', message: 'You declined the signature.', retry: true })
+    expect(drawn('Oops! Something went wrong')).toMatch(/illustration-error-cross\.png$/)
   })
 
   describe('Buy Item with its payment options', () => {
@@ -389,7 +392,7 @@ describe('the purchase dialog', () => {
       expect(within(screen.getByRole('group', { name: 'Golden Armor' })).queryByText('Price')).toBeNull()
       expect(screen.getByRole('radiogroup', { name: 'Payment method' })).toBeInTheDocument()
       expect(option(/^Credits/)).toBe('CreditsCredits Balance:700500')
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,0001 Credit = 10 MANA')
+      expect(option(/^MANA/)).toBe('MANAMANA Balance:7,0005,000')
       // A single item has no total under its options.
       expect(dialog.textContent).not.toContain('Total:')
       expect(box(/^Credits/).checked).toBe(true)
@@ -464,7 +467,7 @@ describe('the purchase dialog', () => {
         expect(box(/^Credits/).checked).toBe(true)
         expect(box(/^MANA/).checked).toBe(true)
         expect(option(/^Credits/)).toBe('CreditsCredits Balance:2020')
-        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,4003001 Credit = 10 MANA')
+        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,400300')
         arm()
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('split')
@@ -492,7 +495,7 @@ describe('the purchase dialog', () => {
         fireEvent.click(box(/^MANA/))
         fireEvent.click(box(/^Credits/))
         expect(box(/^MANA/).checked).toBe(true)
-        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,4005001 Credit = 10 MANA')
+        expect(option(/^MANA/)).toBe('MANAMANA Balance:3,400500')
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('mana')
       })
@@ -575,7 +578,7 @@ describe('the purchase dialog', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits, mana: { ...mana, balance: 3n * MANA, pays: false } })
       expect(box(/^MANA/).disabled).toBe(true)
-      expect(option(/^MANA/)).toBe('MANAMANA Balance:35,0001 Credit = 10 MANA')
+      expect(option(/^MANA/)).toBe('MANAMANA Balance:35,000')
       expect(box(/^Credits/).checked).toBe(true)
       arm()
       fireEvent.click(buy())

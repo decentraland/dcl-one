@@ -121,6 +121,11 @@ CREATE TABLE IF NOT EXISTS dcl_migration.world_limit_seeded (
     max_parcels integer,
     max_size_bytes bigint
 );
+-- Fingerprints avoid copying browser endpoints and push secrets into checkpoints.
+CREATE TABLE IF NOT EXISTS dcl_migration.event_subscription_loaded (
+    endpoint_hash bytea PRIMARY KEY,
+    row_hash bytea NOT NULL
+);
 -- Exact attendance rows written by the import; later local changes retain ownership.
 CREATE TABLE IF NOT EXISTS dcl_migration.event_attendance_loaded (
     event_id text NOT NULL,

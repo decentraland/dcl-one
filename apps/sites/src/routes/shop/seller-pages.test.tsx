@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -16,8 +16,9 @@ import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SellerDiscountModal, salePrice } from "@/features/shop/seller/components/CreatorSales";
 import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
+import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
-import { MyStoreView, StoreTiles } from "@/features/shop/seller/pages/MyStore";
+import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
 import { hashV1 } from "@/features/shop/seller/lib/entity";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -491,6 +492,10 @@ describe("My store", () => {
     expect(items.find((i) => i.textContent?.includes("Neon Jacket"))).toHaveTextContent(/On sale for\s*25/);
     const boots = items.find((i) => i.textContent?.includes("Cyber Boots"))!;
     expect(boots).toHaveTextContent("Not listed");
+    // What an earlier import left unlisted: the one listed here is no longer told, the other still is.
+    const left = (itemId: string) => ({ id: `old-${itemId}`, name: `Item ${itemId}`, contractAddress: BOOK.collection, itemId });
+    for (const itemId of ["8", "9"]) oldListingDown(wallet.address, left(itemId));
+    onTestFinished(() => localStorage.clear());
     fireEvent.click(within(boots).getByTestId("store-item-list"));
     fireEvent.change(await screen.findByPlaceholderText("10"), { target: { value: "15" } });
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
@@ -500,6 +505,8 @@ describe("My store", () => {
     expect(screen.getByRole("dialog", { name: "On sale" })).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
+    const { result } = renderHook(() => useMovingListings(wallet.address));
+    expect(result.current.map((m) => [m.id, m.told])).toEqual([["old-8", true], ["old-9", false]]);
   });
 
   it("the discounts tab says when the creator's discounts cannot be read, and the tab follows the URL", async () => {
@@ -510,7 +517,7 @@ describe("My store", () => {
     });
     expect(await screen.findByTestId("store-discounts-error")).toBeInTheDocument();
     expect(screen.getByTestId("store-tab-discounts")).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByTestId("store-period-trigger")?.closest("[data-hidden]")).not.toBeNull();
+    expect(screen.getByRole("group", { name: "Period", hidden: true }).closest("[data-hidden]")).not.toBeNull();
   });
 
   it("draws its skeleton while the catalogue and the sales are in flight, and the store settings say they are loading", async () => {
@@ -837,8 +844,10 @@ describe("My store", () => {
     await waitFor(() => expect(screen.getAllByTestId("store-royalty")).toHaveLength(5));
     fireEvent.click(within(document.querySelector(".store-pager-royalties")!).getByRole("button", { name: "2" }));
     await waitFor(() => expect(screen.getAllByTestId("store-royalty")).toHaveLength(1));
-    fireEvent.click(screen.getByTestId("store-period-trigger"));
-    fireEvent.click(await screen.findByTestId("store-period-7d"));
+    fireEvent.click(screen.getByRole("button", { name: "Last 30 days" }));
+    const picker = await screen.findByRole("dialog", { name: "Last 30 days" });
+    fireEvent.click(within(picker).getByRole("button", { name: "Last 7 days" }));
+    fireEvent.click(within(picker).getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(calls.some(([days]) => days === 7)).toBe(true));
     expect(calls.at(-1)).toEqual([7, 0]);
     expect(await screen.findAllByTestId("store-royalty")).toHaveLength(1);
@@ -1023,6 +1032,21 @@ describe("Discounts, issuance and the listing import", () => {
     } finally {
       setShopClient(null);
     }
+  });
+
+  it("recent sales name each buyer by their profile, and by their address without one", async () => {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const named = `0x${"ad".repeat(20)}`;
+    const unnamed = `0x${"be".repeat(20)}`;
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: () => ({ body: { data: [sale({ id: "s1", buyer: named }), sale({ id: "s2", buyer: unnamed })], total: 2 } }) }]).client);
+    onTestFinished(() => setShopClient(null));
+    const before = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).includes("/profiles") ? new Response(JSON.stringify([{ avatars: [{ ethAddress: named, userId: named, name: "Ada", hasClaimedName: true, avatar: {} }] }])) : before(url, init)) as typeof fetch;
+    await renderAlone(<SalesHistory address={BOOK.creator} />);
+    expect(await screen.findByRole("link", { name: "Ada" })).toHaveAttribute("href", `/shop/accounts/${named}`);
+    expect(screen.getByRole("link", { name: "0xbebe…bebe" })).toHaveAttribute("href", `/shop/accounts/${unnamed}`);
   });
 
   it("putting an item on sale takes whole credits, says why a price is refused, and describes the price", async () => {

@@ -280,7 +280,7 @@ impl FakeGraph {
                 let where_ = vars.get("where").cloned().unwrap_or(json!({}));
                 fn valid_filter(filter: &Value) -> bool {
                     filter.as_object().is_none_or(|fields| {
-                        (!fields.contains_key("or")
+                        (!(fields.contains_key("or") || fields.contains_key("and"))
                             || fields
                                 .keys()
                                 .all(|key| matches!(key.as_str(), "or" | "and" | "_change_block")))
@@ -297,7 +297,6 @@ impl FakeGraph {
                 if !valid_filter(&where_) {
                     return Err(());
                 }
-                let id_gt = s(&where_, "id_gt");
                 let skip = vars.get("skip").and_then(Value::as_i64).unwrap_or(0) as usize;
                 fn matches(r: &Value, where_: &Value) -> bool {
                     where_.as_object().into_iter().flatten().all(|(key, want)| {
@@ -332,6 +331,8 @@ impl FakeGraph {
                             want.as_array().is_some_and(|branches| {
                                 branches.iter().all(|branch| matches(r, branch))
                             })
+                        } else if key == "id_gt" {
+                            field("id").as_str() > want.as_str()
                         } else if let Some(name) = key.strip_suffix("_in") {
                             want.as_array()
                                 .is_some_and(|list| list.iter().any(|w| same(&field(name), w)))
@@ -352,10 +353,8 @@ impl FakeGraph {
                         }
                     })
                 }
-                let mut rows: Vec<Value> = all
-                    .into_iter()
-                    .filter(|r| (id_gt.is_empty() || s(r, "id") > id_gt) && matches(r, &where_))
-                    .collect();
+                let mut rows: Vec<Value> =
+                    all.into_iter().filter(|r| matches(r, &where_)).collect();
                 let ident = |after: &str| {
                     query.find(after).map(|i| {
                         query[i + after.len()..]
@@ -364,11 +363,7 @@ impl FakeGraph {
                             .collect::<String>()
                     })
                 };
-                let order_by = if id_gt.is_empty() {
-                    ident("orderBy: ").unwrap_or_else(|| "id".to_string())
-                } else {
-                    "id".to_string()
-                };
+                let order_by = ident("orderBy: ").unwrap_or_else(|| "id".to_string());
                 let desc = ident("orderDirection: ").is_some_and(|d| d == "desc");
                 rows.sort_by(|a, b| {
                     let (x, y) = (
@@ -2441,6 +2436,7 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
     .await
     .unwrap();
     let path = format!("/v1/picks/{item}");
+    let stats = format!("/v1/picks/{item}/stats");
     let with = |state: &mut SharedState, wallet| {
         Arc::get_mut(state).expect("an unshared state").eip1654 =
             Some(Arc::new(StubEip1654(wallet)));
@@ -2460,15 +2456,19 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body["data"]["results"][0]["userAddress"], contract,
-        "the caller (the contract) first: {body}"
+        (
+            body["data"]["count"].as_i64(),
+            body["data"]["pickedByUser"].as_bool()
+        ),
+        (Some(1), Some(true)),
+        "the caller (the contract) picked it: {body}"
     );
 
     for (wallet, code) in [
@@ -2489,8 +2489,8 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
         let (status, body) = call(
             market_router(state.clone()),
             "GET",
-            &path,
-            contract_wallet_headers(&contract, "get", &path).await,
+            &stats,
+            contract_wallet_headers(&contract, "get", &stats).await,
             None,
         )
         .await;
@@ -2572,7 +2572,7 @@ async fn contract_wallet_checks_are_budgeted_per_source_before_any_rpc_call() {
     Arc::get_mut(&mut state).expect("an unshared state").eip1654 =
         Some(Arc::new(SourceBudgeted::new(counter.clone())));
     let contract = format!("0x{:0>40}", "c0de2").to_lowercase();
-    let path = format!("/v1/picks/{}-0", contract_of(&tag(), 8));
+    let path = format!("/v1/picks/{}-0/stats", contract_of(&tag(), 8));
     let get_from = |peer: &'static str| {
         let (app, path, contract) = (
             scope_client_source(market_router(state.clone()), Vec::new()),
@@ -2709,11 +2709,12 @@ async fn writes_ask_the_contract_and_optional_reads_fail_closed() {
         StatusCode::UNAUTHORIZED,
         "a write asks the contract: {body}"
     );
+    let stats = format!("/v1/picks/{item}/stats");
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;
@@ -8693,6 +8694,53 @@ async fn open_orders_batch_preserves_each_contracts_cheapest_window() {
     own.drop().await;
 }
 
+/// The graph refuses a filter with a field beside an `and`, which the expiry
+/// filter needs: the page's keyset past what `skip` reaches and the count's
+/// past its first page go under it.
+#[tokio::test]
+async fn the_unexpired_legacy_orders_are_read_and_counted_past_the_graphs_skip() {
+    const UNEXPIRED: i64 = 7_000;
+    const EXPIRED: i64 = 500;
+    let up = FakeGraph::new();
+    up.set(
+        "orders",
+        (0..UNEXPIRED + EXPIRED)
+            .map(|i| {
+                let expires_at = match i {
+                    i if i >= UNEXPIRED => "1600000000",
+                    i if i % 2 == 0 => "4102444800",
+                    _ => "4102444800000",
+                };
+                json!({
+                    "id": format!("order-{i:05}"), "status": "open", "price": "1",
+                    "expiresAt": expires_at, "createdAt": (1_700_000_000 + i).to_string(),
+                })
+            })
+            .collect(),
+    );
+    let state = state_without_db_settings(Settings {
+        matic_collections_subgraph_url: Some(serve_graph(up.clone()).await),
+        ..Settings::for_tests()
+    });
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    for status in [Some("open".to_string()), None] {
+        let filters = super::orders::OrderFilters {
+            status,
+            network: Some(super::wire::Network::Matic),
+            ..Default::default()
+        };
+        let window = super::readers::GRAPH_MAX_SKIP + 1_500;
+        let (rows, total) = super::orders::legacy_leg(&state, &filters, window, 1_700_000_000_000)
+            .await
+            .unwrap();
+        assert_eq!(total, UNEXPIRED, "{filters:?}");
+        let ids: std::collections::HashSet<String> =
+            rows.into_iter().map(|row| row.order.id).collect();
+        assert_eq!(ids.len() as i64, window, "{filters:?}");
+        assert!(ids.contains("order-06999") && !ids.contains("order-07000"));
+    }
+}
+
 #[tokio::test]
 async fn open_orders_batch_keeps_the_newest_v3_cap_per_contract() {
     let url = serve_empty_graph().await;
@@ -8832,9 +8880,7 @@ async fn order_publication_counters_name_the_route_of_each_check() {
     .await
     .unwrap();
 
-    let recorder = crate::comms::metrics::prometheus_builder()
-        .unwrap()
-        .build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let app = market_router(state.clone());
     let uri = "/v1/orders?network=MATIC&status=sold";

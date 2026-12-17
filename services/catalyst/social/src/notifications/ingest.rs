@@ -325,8 +325,11 @@ async fn write_chunks(
 ) -> Result<(), sqlx::Error> {
     for chunk in addressed.chunks(WRITE_CHUNK) {
         let mut tx = pool.begin().await?;
-        let chunk_written = upsert_addressed(&mut tx, chunk).await?;
+        let (chunk_written, pending) = upsert_addressed(&mut tx, chunk).await?;
         tx.commit().await?;
+        if pending {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         *written += chunk_written;
         *committed += 1;
     }
@@ -343,7 +346,7 @@ async fn write_chunks(
 async fn upsert_addressed(
     tx: &mut sqlx::PgConnection,
     addressed: &[Ingested],
-) -> Result<Upserted, sqlx::Error> {
+) -> Result<(Upserted, bool), sqlx::Error> {
     let sql = format!(
         r#"
         WITH src AS (
@@ -366,9 +369,10 @@ async fn upsert_addressed(
         ),
         ins AS (SELECT id, address, type FROM ups WHERE inserted),
         delivered AS ({delivery})
-        SELECT count(*) FILTER (WHERE inserted), count(*) FILTER (WHERE NOT inserted) FROM ups
+        SELECT count(*) FILTER (WHERE inserted), count(*) FILTER (WHERE NOT inserted), {wake} FROM ups
         "#,
         delivery = *DELIVERY_ROWS_SQL,
+        wake = crate::shared::notifications::DELIVERY_PENDING_SQL,
         community_opt_out = community_opt_out("n.address", &uuid_or_null("n.scope_id")),
     );
     let ids: Vec<Uuid> = addressed.iter().map(Ingested::id).collect();
@@ -387,7 +391,7 @@ async fn upsert_addressed(
         .iter()
         .map(|n| n.opt_out.as_ref().map(|(_, id)| id.as_str()))
         .collect();
-    let (inserted, updated): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+    let (inserted, updated, pending): (i64, i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&ids)
         .bind(&addresses)
         .bind(&kinds)
@@ -397,10 +401,13 @@ async fn upsert_addressed(
         .bind(&scope_ids)
         .fetch_one(tx)
         .await?;
-    Ok(Upserted {
-        inserted: crate::casts::nonneg_u64(inserted),
-        updated: crate::casts::nonneg_u64(updated),
-    })
+    Ok((
+        Upserted {
+            inserted: crate::casts::nonneg_u64(inserted),
+            updated: crate::casts::nonneg_u64(updated),
+        },
+        pending,
+    ))
 }
 
 async fn upsert_broadcasts(

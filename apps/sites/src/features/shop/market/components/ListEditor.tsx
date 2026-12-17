@@ -5,12 +5,12 @@
 // the link). Deleting asks first. Limits are the Marketplace's.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useState } from "react";
 
-import { Button } from "@dcl/one-ui";
+import { ShopDeleteListDialog, ShopListEditorDialog, type ShopListDraft, type ShopListFieldsProps } from "@dcl/one-ui";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { createList, deleteList, LIST_DESCRIPTION_MAX, LIST_NAME_MAX, updateList, validateListDraft, type FavoriteList, type ListDraft } from "@shop/market/lib/favorites";
-import { useWrite, WriteStatus } from "./kit";
+import { createList, deleteList, LIST_DESCRIPTION_MAX, LIST_NAME_MAX, updateList, validateListDraft, type FavoriteList } from "@shop/market/lib/favorites";
+import { useWrite, writeFailureText } from "./kit";
 
 const PROBLEM_TEXT = {
   nameRequired: "Give the list a name.",
@@ -18,97 +18,83 @@ const PROBLEM_TEXT = {
   descriptionTooLong: `Descriptions are at most ${LIST_DESCRIPTION_MAX} characters.`,
 } as const;
 
-export function ListEditor({ list, onSaved, onCancel }: { list?: FavoriteList; onSaved: (list: FavoriteList) => void; onCancel: () => void }) {
-  const qc = useQueryClient();
-  const id = useId();
-  const [draft, setDraft] = useState<ListDraft>({ name: list?.name ?? "", description: list?.description ?? "", isPrivate: list?.isPrivate ?? true });
+/** A list's draft and its fields: its problems show once the reader has tried to save it. */
+export function useListDraft(list?: FavoriteList) {
+  const initial = (): ShopListDraft => ({ name: list?.name ?? "", description: list?.description ?? "", isPrivate: list?.isPrivate ?? true });
+  const [draft, setDraft] = useState<ShopListDraft>(initial);
   const [touched, setTouched] = useState(false);
-  const write = useWrite();
   const problem = validateListDraft(draft);
+  const fields: ShopListFieldsProps = {
+    draft,
+    onChange: setDraft,
+    nameMax: LIST_NAME_MAX,
+    descriptionMax: LIST_DESCRIPTION_MAX,
+    nameError: touched && problem && problem !== "descriptionTooLong" ? PROBLEM_TEXT[problem] : undefined,
+    descriptionError: touched && problem === "descriptionTooLong" ? PROBLEM_TEXT.descriptionTooLong : undefined,
+  };
+  /** Whether the draft can be saved; if not, its problems now show. */
+  const ready = () => {
+    setTouched(true);
+    return !problem;
+  };
+  /** Back to the list's own values (empty for a new one), its problems hidden again. */
+  const reset = () => {
+    setDraft(initial());
+    setTouched(false);
+  };
+  return { draft, fields, ready, reset };
+}
+
+/** Saves a draft: creates a list, or updates `list`, and refreshes what shows lists. */
+export function useSaveList(list?: FavoriteList) {
+  const qc = useQueryClient();
+  const write = useWrite();
+  const save = (draft: ShopListDraft, onSaved: (saved: FavoriteList) => void) =>
+    write.run(list ? "Saving…" : "Creating…", list ? "Saved." : "Created.", async () => {
+      const saved = list ? await updateList(shopClient(), list.id, draft) : await createList(shopClient(), draft);
+      await qc.invalidateQueries({ queryKey: ["favorite-lists"] });
+      await qc.invalidateQueries({ queryKey: ["favorite-list", saved.id] });
+      onSaved(saved);
+      return null;
+    });
+  return { save, busy: write.busy, error: write.state.kind === "failed" ? writeFailureText(write.state.error) : undefined };
+}
+
+export function ListEditor({ list, onSaved, onCancel }: { list?: FavoriteList; onSaved: (list: FavoriteList) => void; onCancel: () => void }) {
+  const { draft, fields, ready } = useListDraft(list);
+  const saving = useSaveList(list);
   return (
-    <form
-      className="mk-panel mk-form"
-      aria-label={list ? "Edit list" : "Create a list"}
-      onSubmit={(e) => {
-        e.preventDefault();
-        setTouched(true);
-        if (problem) return;
-        void write.run(list ? "Saving…" : "Creating…", list ? "Saved." : "Created.", async () => {
-          const saved = list ? await updateList(shopClient(), list.id, draft) : await createList(shopClient(), draft);
-          await qc.invalidateQueries({ queryKey: ["favorite-lists"] });
-          await qc.invalidateQueries({ queryKey: ["favorite-list", saved.id] });
-          onSaved(saved);
-          return null;
-        });
+    <ShopListEditorDialog
+      mode={list ? "edit" : "create"}
+      fields={fields}
+      busy={saving.busy}
+      error={saving.error}
+      onClose={onCancel}
+      onSubmit={() => {
+        if (ready()) void saving.save(draft, onSaved);
       }}
-    >
-      <h2 className="mk-panel__title">{list ? "Edit list" : "Create a list"}</h2>
-      <label className="mk-field" htmlFor={`${id}-name`}>
-        <span className="mk-field__label">Name</span>
-        <input id={`${id}-name`} value={draft.name} maxLength={LIST_NAME_MAX + 8} onChange={(e) => setDraft({ ...draft, name: e.target.value })} disabled={write.busy} />
-        {touched && problem && problem !== "descriptionTooLong" ? <p className="mk-field__error">{PROBLEM_TEXT[problem]}</p> : null}
-      </label>
-      <label className="mk-field" htmlFor={`${id}-description`}>
-        <span className="mk-field__label">Description (optional)</span>
-        <textarea id={`${id}-description`} rows={3} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} disabled={write.busy} />
-        {touched && problem === "descriptionTooLong" ? <p className="mk-field__error">{PROBLEM_TEXT.descriptionTooLong}</p> : null}
-      </label>
-      <fieldset className="mk-field">
-        <legend className="mk-field__label">Who can see it</legend>
-        <label className="mk-inline-check">
-          <input type="radio" name={`${id}-privacy`} checked={draft.isPrivate} onChange={() => setDraft({ ...draft, isPrivate: true })} /> Private: only you
-        </label>
-        <label className="mk-inline-check">
-          <input type="radio" name={`${id}-privacy`} checked={!draft.isPrivate} onChange={() => setDraft({ ...draft, isPrivate: false })} /> Shared: anyone with the link
-        </label>
-      </fieldset>
-      <div className="mk-actions">
-        <Button size="md" type="submit" disabled={write.busy}>
-          {list ? "Save" : "Create list"}
-        </Button>
-        <Button size="md" variant="outline" onClick={onCancel} disabled={write.busy}>
-          Cancel
-        </Button>
-      </div>
-      <WriteStatus state={write.state} />
-    </form>
+    />
   );
 }
 
-export function DeleteList({ list, onDeleted }: { list: FavoriteList; onDeleted: () => void }) {
+/** Asks before deleting a list; the items stay in the Shop. */
+export function DeleteList({ list, onDeleted, onClose }: { list: FavoriteList; onDeleted: () => void; onClose: () => void }) {
   const qc = useQueryClient();
-  const [asking, setAsking] = useState(false);
   const write = useWrite();
-  if (!asking)
-    return (
-      <Button variant="outline" tone="danger" size="sm" onClick={() => setAsking(true)}>
-        Delete list
-      </Button>
-    );
   return (
-    <div className="mk-note mk-note--warning" role="alertdialog" aria-label="Delete list">
-      <p>Delete “{list.name}”? The items stay in the Shop; only the list goes.</p>
-      <div className="mk-actions">
-        <Button
-          size="sm"
-          tone="danger"
-          disabled={write.busy}
-          onClick={() =>
-            void write.run("Deleting…", "Deleted.", async () => {
-              await deleteList(shopClient(), list.id);
-              await qc.invalidateQueries({ queryKey: ["favorite-lists"] });
-              onDeleted();
-              return null;
-            })
-          }
-        >
-          Delete
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setAsking(false)} disabled={write.busy}>
-          Keep it
-        </Button>
-      </div>
-      <WriteStatus state={write.state} />
-    </div>
+    <ShopDeleteListDialog
+      name={list.name}
+      busy={write.busy}
+      error={write.state.kind === "failed" ? writeFailureText(write.state.error) : undefined}
+      onClose={onClose}
+      onDelete={() =>
+        void write.run("Deleting…", "Deleted.", async () => {
+          await deleteList(shopClient(), list.id);
+          await qc.invalidateQueries({ queryKey: ["favorite-lists"] });
+          onDeleted();
+          return null;
+        })
+      }
+    />
   );
 }

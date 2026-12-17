@@ -15,10 +15,10 @@ import { DialogAsset, DialogAssetList, DialogShell, ErrorBody, NoFundsBody, Proc
 
 const TEXT = {
   titleBuy: "Buy Items",
-  titleNoFunds: "Buy Credits and Items",
+  titleNoFunds: "Buy Items",
   titleError: "Oops! Something went wrong",
   preparing: "Preparing your purchase…",
-  completing: "Completing your purchase…",
+  completing: "Completing transaction...",
 } as const;
 
 /** A cart line as the dialog lists it: what it shows, its whole-credit price per unit and how many units. */
@@ -55,18 +55,18 @@ export default function CartCheckoutModal(props: {
   if (typeof document === "undefined") return null;
   const title = phase.kind === "error" ? TEXT.titleError : phase.kind === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const units = props.lines.reduce((n, l) => n + l.quantity, 0);
+  const processingText = phase.kind === "processing" ? (phase.stage === "preparing" ? TEXT.preparing : TEXT.completing) : "";
   return createPortal(
-    <DialogShell title={title} balance={{ credits: props.balance }} testId="cart-checkout" busy={busy} onClose={close} tall={busy} wide={phase.kind === "nofunds"} phase={phase.kind}>
+    <DialogShell title={title} balance={{ credits: props.balance }} testId="cart-checkout" busy={busy} onClose={close} tall={busy} wide={phase.kind === "nofunds"} phase={phase.kind} status={processingText}>
       {phase.kind === "nofunds" ? (
         <NoFundsBody
           testId="cart-checkout"
           shortfall={phase.shortfall}
           units={units}
-          learnMoreBelow
           items={
             <DialogAssetList>
               {props.lines.map((l) => (
-                <DialogAsset key={l.id} display={l.display} priceCredits={l.priceCredits} quantity={l.quantity} flapTestId="cart-checkout-flap" />
+                <DialogAsset key={l.id} display={l.display} priceCredits={l.priceCredits} quantity={l.quantity} />
               ))}
             </DialogAssetList>
           }
@@ -82,7 +82,7 @@ export default function CartCheckoutModal(props: {
         />
       ) : null}
       {phase.kind === "processing" ? (
-        <ProcessingBody text={phase.stage === "preparing" ? TEXT.preparing : TEXT.completing} />
+        <ProcessingBody text={processingText} />
       ) : null}
       {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={props.onRetry} /> : null}
     </DialogShell>,

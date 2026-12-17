@@ -115,6 +115,22 @@ pub(crate) async fn fold_in(tx: &mut sqlx::PgConnection) -> Result<i64, sqlx::Er
     sqlx::query_scalar(FOLD_SQL).fetch_one(&mut *tx).await
 }
 
+/// Avoid the fold transaction and advisory lock while the journal contains
+/// only the summary. This probe cannot authorize a write. A later commit
+/// remains visible in the exact totals and the next scheduled pass.
+async fn fold_if_needed(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    let dirty: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM shop.trades_count_deltas OFFSET 1)")
+            .fetch_one(pool)
+            .await?;
+    if dirty {
+        fold(pool).await
+    } else {
+        dcl_metrics::counter!("catalyst_shop_trades_count_folded_deltas_total").increment(0);
+        Ok(0)
+    }
+}
+
 /// Folds the deltas into one row; returns the rows folded.
 /// `catalyst_shop_trades_count_folded_deltas_total` counts the counting
 /// statements' rows among them ([`deltas_folded`]).
@@ -189,7 +205,7 @@ pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
         move |_ctx| {
             let pool = pool.clone();
             async move {
-                fold(&pool).await?;
+                fold_if_needed(&pool).await?;
                 Ok(())
             }
         },
@@ -616,6 +632,37 @@ mod tests {
             exact(pool, isolation).await;
             iso.close().await;
         }
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn idle_fold_skips_a_busy_lock_and_catches_late_commits() {
+        let Some(db) = crate::test_db::OwnDatabase::create("idle_trade_fold").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let mut owner = pool.begin().await.unwrap();
+        sqlx::query(LOCK_SQL).execute(&mut *owner).await.unwrap();
+        run(&mut *owner, insert_trades("pending_", 3, true)).await;
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        assert_eq!(
+            promptly("idle preflight", fold_if_needed(pool))
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            handle
+                .render()
+                .contains("catalyst_shop_trades_count_folded_deltas_total 0")
+        );
+        owner.commit().await.unwrap();
+        let before = exact(pool, "late commit").await;
+        assert_eq!(fold_if_needed(pool).await.unwrap(), 2);
+        assert_eq!(exact(pool, "compacted").await, before);
+        assert_eq!(fold_if_needed(pool).await.unwrap(), 0);
         db.drop().await;
     }
 

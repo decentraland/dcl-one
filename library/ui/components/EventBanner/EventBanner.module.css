@@ -1,0 +1,275 @@
+/* Figma `event-banner` (default and live), the highlighted event beside the Events calendar: 358 × 907 in a
+   1920 window; here it fills its container. */
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+@layer dcl.components {
+  .root {
+    /* the design's feedback/live red; no token */
+    --event-banner-live: #f00;
+
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    box-sizing: border-box;
+    flex-direction: column;
+    justify-content: flex-end;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: var(--dcl-radius-xl);
+    background: var(--dcl-neutrals-shadow);
+    color: var(--dcl-neutrals-snow);
+  }
+
+  .root:has(.link:focus-visible) {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
+
+  /* The artwork and the scrim paint under the text, which is not positioned: the title's hit area then
+     resolves against the banner and covers it whole. */
+  .image {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+  }
+
+  /* The design's Image Scrim Bottom: clear at 10% of its height, 90% black at 90%, from 7px under the top.
+     No foundations token. */
+  .scrim {
+    position: absolute;
+    z-index: -1;
+    inset: 7px 0 0;
+    background: linear-gradient(180deg, transparent 10%, rgb(0 0 0 / 0.9) 90%);
+    pointer-events: none;
+  }
+
+  /* The design's 5px LiveIndex on the leading edge. */
+  .root[data-live]::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 2;
+    width: 5px;
+    background: var(--event-banner-live);
+    pointer-events: none;
+  }
+
+  /* MainData: 20px from each side and 10px from the bottom, the info over the dots. */
+  .content {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+    margin: 0 20px 10px; /* the design's insets; no spacing token for 20px or 10px */
+    min-width: 0;
+  }
+
+  /* Info: the tag, the title, the organizer and the actions, 10px apart. */
+  .info {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px; /* the design's space/10; no token */
+    padding: var(--dcl-space-4) 0;
+    min-width: 0;
+  }
+
+  .title {
+    display: -webkit-box;
+    margin: 0;
+    overflow: hidden;
+    /* the design's explorer/title: Inter 36px semibold at its normal leading; no type token */
+    font-family: 'Inter', sans-serif;
+    font-size: 36px;
+    font-weight: 600;
+    line-height: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
+  /* The title link or button covers the banner, so the whole banner opens the event. */
+  .link {
+    color: inherit;
+    text-decoration: none;
+    outline: none;
+  }
+
+  .link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  .openButton {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  /* A button is one box in the heading's lines, so its own text takes the three-line clamp. */
+  .openButtonText {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
+  .host {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--dcl-text-secondary-on-brand);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hostName {
+    font-weight: 600;
+  }
+
+  /* CTAs: 10px apart, 10px under the organizer (on top of the info's gap). Above the title's hit area. */
+  .actions {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px; /* the design's space/10; no token */
+    width: 100%;
+    padding-top: 10px;
+  }
+
+  /* REMIND ME and JUMP IN take the rest of the row. */
+  .fill {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  /* The design draws the reminder's bell at 24px; the large button leaves its icon at the text's size. */
+  .remind {
+    --button-icon-size: 24px;
+  }
+
+  .dots {
+    position: relative;
+    z-index: 1;
+    padding: 10px 0; /* the design's Index padding; no token */
+  }
+
+  .date {
+    max-width: 100%;
+  }
+
+  /* The design's scene-tag: LIVE, the count and the friends' faces, 26px tall, 4px apart. */
+  .sceneTag {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dcl-space-4);
+  }
+
+  .live,
+  .players {
+    display: inline-flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    height: 26px; /* the design's desktop tag; no token */
+    padding: 0 var(--dcl-space-8);
+    border-radius: var(--dcl-radius-sm);
+    white-space: nowrap;
+  }
+
+  .live {
+    composes: text6c6162656c2f736d2d63617073 from '../../foundations/typography/text-styles.module.css';
+    background: var(--event-banner-live);
+    color: var(--dcl-neutrals-white);
+  }
+
+  .liveIcon,
+  .playersIcon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+
+  .players {
+    composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    background: var(--dcl-neutrals-shadow);
+  }
+
+  .dot {
+    flex: none;
+    width: var(--dcl-space-8);
+    height: var(--dcl-space-8);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-system-green);
+  }
+
+  /* Overlapping 24px faces, then "+N" on a 24px dark disc. Above the title's hit area, so a face's name
+     shows on hover. */
+  .faces {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .faces > * + * {
+    margin-inline-start: calc(-1 * var(--dcl-space-8));
+  }
+
+  .moreFaces {
+    composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    box-sizing: border-box;
+    min-width: var(--dcl-space-24);
+    height: var(--dcl-space-24);
+    padding-inline: var(--dcl-space-4);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-neutrals-shadow);
+    color: var(--dcl-neutrals-snow);
+  }
+
+  /* A face's name: the design's toast (TextOnly), set on the tip (in a portal) through the tooltip's own
+     custom properties. */
+  .toast {
+    --tooltip-pad: var(--dcl-space-12) var(--dcl-space-16);
+    --tooltip-radius: var(--dcl-radius-md);
+    --tooltip-bg: var(--dcl-neutrals-shadow);
+    --tooltip-text: var(--dcl-neutrals-snow);
+    --tooltip-size: var(--dcl-font-size-body-sm-strong);
+    --tooltip-weight: 600;
+    --tooltip-line-height: 1.5;
+    --tooltip-shadow: inset 0 0 0 1px var(--dcl-neutrals-pale-black), 0 4px 16px rgb(0 0 0 / 0.5);
+  }
+
+  .visuallyHidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Forced colours drop the banner's picture fill behind the text, so it takes a system-colour boundary. */
+  @media (forced-colors: active) {
+    .root {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+  }
+}

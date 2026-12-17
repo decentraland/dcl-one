@@ -1,6 +1,6 @@
 // from: catalyrst/crates/catalyrst-archipelago/tests/ban_reaches_v4_sockets.rs
 //! A ban ends a wallet's v4 sockets as it ends its legacy ones. A v4 socket is registered beside
-//! the legacy sessions and enters the peer directory only with its first position, so the sweep
+//! the legacy sessions and enters the peer directory only with its first position, so the ban check
 //! has to find it in the registry and the kick has to reach it there. The ban authority is the
 //! local policy over a scratch database (skips without `CATALYST_TEST_DATABASE_URL`).
 
@@ -40,7 +40,7 @@ fn directory(policy: Arc<Policy>, registry: &Arc<PeersRegistry>) -> Arc<Enforcem
 }
 
 #[tokio::test]
-async fn the_ban_sweep_ends_a_v4_socket_that_has_sent_no_position() {
+async fn the_ban_check_ends_a_v4_socket_that_has_sent_no_position() {
     let Some(scratch) = db::scratch_database().await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
@@ -50,7 +50,7 @@ async fn the_ban_sweep_ends_a_v4_socket_that_has_sent_no_position() {
     let (_banned, mut banned_events) = registry.on_v4_peer_connected(BANNED, "0xs1", "conn-1");
     let (_clean, mut clean_events) = registry.on_v4_peer_connected(CLEAN, "0xs2", "conn-2");
 
-    peers.ban_sweep_once().await;
+    peers.check_connected_bans().await.unwrap();
 
     assert!(matches!(banned_events.try_recv(), Ok(SocketEvent::Kicked)));
     assert!(
@@ -61,7 +61,7 @@ async fn the_ban_sweep_ends_a_v4_socket_that_has_sent_no_position() {
 }
 
 #[tokio::test]
-async fn the_ban_sweep_ends_both_listeners_sockets_of_a_wallet_in_the_directory() {
+async fn the_ban_check_ends_both_listeners_sockets_of_a_wallet_in_the_directory() {
     let Some(scratch) = db::scratch_database().await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
         return;
@@ -72,7 +72,7 @@ async fn the_ban_sweep_ends_both_listeners_sockets_of_a_wallet_in_the_directory(
     let (_v4, mut v4_events) = registry.on_v4_peer_connected(BANNED, "0xs2", "conn-1");
     peers.set_island(BANNED, "island-test");
 
-    peers.ban_sweep_once().await;
+    peers.check_connected_bans().await.unwrap();
 
     assert!(matches!(legacy_events.try_recv(), Ok(SocketEvent::Kicked)));
     assert!(matches!(v4_events.try_recv(), Ok(SocketEvent::Kicked)));

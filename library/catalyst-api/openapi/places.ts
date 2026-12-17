@@ -760,7 +760,10 @@ export interface components {
                     image?: string | null;
                     realms_detail?: unknown[] | null;
                     title?: string | null;
-                    /** Format: int32 */
+                    /**
+                     * Format: int32
+                     * @description The players standing there now; 0 while the population is unknown, as the pinned Explorer clients parse an integer.
+                     */
                     user_count: number;
                     user_dislike: boolean;
                     user_favorite: boolean;
@@ -832,7 +835,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -907,7 +913,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1004,7 +1013,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1087,7 +1099,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1199,7 +1214,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1318,7 +1336,10 @@ export interface components {
                 title?: string | null;
                 /** Format: date-time */
                 updated_at?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+                 */
                 user_count?: number | null;
                 user_dislike: boolean;
                 user_favorite: boolean;
@@ -1418,7 +1439,10 @@ export interface components {
             title?: string | null;
             /** Format: date-time */
             updated_at?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+             */
             user_count?: number | null;
             user_dislike: boolean;
             user_favorite: boolean;
@@ -1471,7 +1495,10 @@ export interface components {
             image?: string | null;
             realms_detail?: unknown[] | null;
             title?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The players standing there now; 0 while the population is unknown, as the pinned Explorer clients parse an integer.
+             */
             user_count: number;
             user_dislike: boolean;
             user_favorite: boolean;
@@ -1542,7 +1569,10 @@ export interface components {
             title?: string | null;
             /** Format: date-time */
             updated_at?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+             */
             user_count?: number | null;
             user_dislike: boolean;
             user_favorite: boolean;
@@ -1653,7 +1683,10 @@ export interface components {
             title?: string | null;
             /** Format: date-time */
             updated_at?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null.
+             */
             user_count?: number | null;
             user_dislike: boolean;
             user_favorite: boolean;
@@ -1859,6 +1892,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -1900,6 +1935,8 @@ export interface operations {
             /** @description HTTP response for Created */
             201: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2003,6 +2040,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2039,6 +2078,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2094,6 +2135,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2135,6 +2178,8 @@ export interface operations {
             /** @description HTTP response for Created */
             201: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2176,6 +2221,8 @@ export interface operations {
             /** @description HTTP response for Created */
             201: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -2342,6 +2389,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3528,6 +3577,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3566,6 +3617,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -4374,6 +4427,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -4445,6 +4500,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -4489,6 +4546,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {

@@ -5,7 +5,7 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
+import { Button, ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
 import { CardLink, DetailItem } from "./CardLink";
 import { shopCartDrawer } from "@shop/cart/drawer";
@@ -50,7 +50,11 @@ export type AssetCardProps = {
   note?: ReactNode;
 };
 
-export function assetOf(item: CatalogItem): AssetId | null {
+/** What the cart reads of an item: its asset, its listing and how the cart shows it. */
+export type CartSource = Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "name" | "thumbnail" | "category" | "rarity" | "creator" | "priceCredits"> &
+  Partial<Pick<CatalogItem, "tokenId" | "tradeId" | "acquisition" | "wearableCategory" | "urn" | "available">>;
+
+export function assetOf(item: Pick<CatalogItem, "contractAddress" | "chainId" | "itemId" | "tokenId">): AssetId | null {
   const contract = parseEvmAddress(item.contractAddress);
   if (!contract) return null;
   try {
@@ -62,7 +66,7 @@ export function assetOf(item: CatalogItem): AssetId | null {
   return null;
 }
 
-export function cartInputFor(item: CatalogItem, source?: string) {
+export function cartInputFor(item: CartSource, source?: string) {
   const asset = assetOf(item);
   if (!asset) return null;
   const listing = { ...(item.tradeId ? { tradeId: item.tradeId } : {}), ...(item.acquisition ? { acquisition: item.acquisition } : {}) };
@@ -312,21 +316,21 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         price={priceNode}
         compactAction={
           buyable ? (
-            <button
-              type="button"
+            <Button
               className={styles.addround}
+              variant="translucent"
+              iconOnly
+              square="sm"
               data-testid="card-add-round"
-              data-in={cartFull || undefined}
               onClick={add}
               disabled={cartFull}
               aria-label={cartFull ? `${t("itemDetail.inCart")}: ${item.name}` : `${t("itemDetail.addToCart")}: ${item.name}`}
             >
               <Icon name="plus" size={18} />
-            </button>
+            </Button>
           ) : viewPath ? (
             <Link
-              className={styles.addround}
-              data-variant="view"
+              className={styles.viewround}
               data-testid="card-view-round"
               to={viewPath}
               state={{ item }}
@@ -340,18 +344,19 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         }
         actions={
           buyable ? (
-            <button
-              type="button"
-              className={styles.cart}
+            <Button
+              className={styles.add}
+              variant="secondaryLight"
+              size="md"
+              contentLayout="center"
+              startIcon={<ShopCart size={20} />}
               data-testid="card-cart"
-              data-in={cartFull || undefined}
               onClick={add}
               disabled={cartFull}
               aria-label={cartFull ? `${t("itemDetail.inCart")}: ${item.name}` : `${t("itemDetail.addToCart")}: ${item.name}`}
             >
-              <ShopCart size={20} aria-hidden="true" />
-              <span>{cartFull ? t("itemDetail.inCart") : t("itemDetail.addToCart")}</span>
-            </button>
+              {cartFull ? t("itemDetail.inCart") : t("itemDetail.addToCart")}
+            </Button>
           ) : viewPath ? (
             <CardViewLink to={viewPath} state={{ item }} />
           ) : null

@@ -199,36 +199,38 @@ impl ManaPayments for MockPayments {
     }
 }
 
-fn lazy_pool() -> PgPool {
+pub(super) fn lazy_pool() -> PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://nobody:nowhere@127.0.0.1:1/never")
         .expect("lazy pool")
 }
 
-async fn pool() -> Option<PgPool> {
+pub(super) async fn pool() -> Option<PgPool> {
     crate::db::scratch::pool(8).await
 }
 
 pub(super) use crate::test_db::OwnDatabase;
 
-struct StateCfg {
-    mock_card: bool,
-    fulfillment_mode: &'static str,
-    stripe_webhook_secret: Option<&'static str>,
-    stripe_secret_key: Option<&'static str>,
-    onchain_authorize_enabled: bool,
-    admin_token: Option<&'static str>,
-    writes_enabled: bool,
-    daily_studio_deposit_limit_cents: Option<i64>,
-    studio_grant_max_cents: Option<i64>,
-    revenue_events: Option<Arc<dyn super::events::RevenueEvents>>,
-    eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
-    require_bound_body: bool,
+pub(super) struct StateCfg {
+    pub(super) iap: Option<Arc<super::iap::Iap>>,
+    pub(super) mock_card: bool,
+    pub(super) fulfillment_mode: &'static str,
+    pub(super) stripe_webhook_secret: Option<&'static str>,
+    pub(super) stripe_secret_key: Option<&'static str>,
+    pub(super) onchain_authorize_enabled: bool,
+    pub(super) admin_token: Option<&'static str>,
+    pub(super) writes_enabled: bool,
+    pub(super) daily_studio_deposit_limit_cents: Option<i64>,
+    pub(super) studio_grant_max_cents: Option<i64>,
+    pub(super) revenue_events: Option<Arc<dyn super::events::RevenueEvents>>,
+    pub(super) eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
+    pub(super) require_bound_body: bool,
 }
 
 impl Default for StateCfg {
     fn default() -> Self {
         Self {
+            iap: None,
             mock_card: false,
             fulfillment_mode: "secondary",
             stripe_webhook_secret: None,
@@ -251,7 +253,7 @@ fn state_with(
     market: FakeMarket,
     payments: MockPayments,
 ) -> SharedState {
-    let settings = Settings::parse(RawSettings {
+    let mut settings = Settings::parse(RawSettings {
         writes_enabled: cfg.writes_enabled,
         mock_card: cfg.mock_card,
         // The mock card runs only on Amoy (Settings::parse); the HTTP routes under test do not read the chain.
@@ -273,6 +275,7 @@ fn state_with(
         ..RawSettings::default()
     })
     .unwrap();
+    settings.iap = cfg.iap;
     // Card purchases open, as a node with `dapps-shop-credits-card` on: a test of the switch itself sets its own.
     let state = Arc::new(
         State::with_sources(
@@ -294,13 +297,13 @@ fn state_with(
     state
 }
 
-fn test_state(pool: PgPool, cfg: StateCfg) -> SharedState {
+pub(super) fn test_state(pool: PgPool, cfg: StateCfg) -> SharedState {
     state_with(pool, cfg, FakeMarket::default(), MockPayments::default())
 }
 
 #[derive(Clone)]
 pub(super) struct Wallet {
-    signer: PrivateKeySigner,
+    pub(super) signer: PrivateKeySigner,
     pub(super) address: String,
 }
 
@@ -1678,9 +1681,7 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
     let Some(pool) = pool().await else { return };
     let addr = scratch_wallet().address;
     let idem = unique("grant");
-    let credits = Credits::new(pool.clone())
-        .with_shop_base_url("https://example.org/shop/")
-        .with_notifications_cdn_url("https://cdn.example.org/");
+    let credits = Credits::new(pool.clone()).with_shop_base_url("https://example.org/shop/");
     let detail = json!({});
     let grant = |amount: &'static str, kind: &'static str, keyed: bool| GrantRequest {
         address: &addr,
@@ -1734,7 +1735,6 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
         vec![
             json!({
                 "creditsGranted": 1250, "denomination": "USD", "usdCents": 12500,
-                "image": "https://cdn.example.org/credits/notification-icon.png",
                 "title": "Credits added to your account",
                 "description": "You received 1,250 Credits. They never expire: spend them in the Shop.",
                 "link": "https://example.org/shop",
@@ -1742,14 +1742,12 @@ async fn an_operator_grant_notifies_once_and_a_purchase_never() {
             json!({
                 "creditsGranted": 30, "denomination": "USD", "usdCents": 300,
                 "studioName": "Acme Studio",
-                "image": "https://cdn.example.org/credits/notification-icon.png",
                 "title": "A gift from Acme Studio",
                 "description": "Acme Studio gifted you 30 Credits. They never expire: spend them in the Shop.",
                 "link": "https://example.org/shop",
             }),
             json!({
                 "creditsGranted": 2.5, "denomination": "USD", "usdCents": 25,
-                "image": "https://cdn.example.org/credits/notification-icon.png",
                 "title": "Credits added to your account",
                 "description": "You received 2.5 Credits. They never expire: spend them in the Shop.",
                 "link": "https://example.org/shop",
@@ -6541,6 +6539,287 @@ async fn a_multi_accounting_flag_blocks_the_claim_but_not_the_spend_or_the_reser
     db.drop().await;
 }
 
+fn flag_headers(key: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test-admin"),
+    );
+    headers.insert("Idempotency-Key", HeaderValue::from_str(key).unwrap());
+    headers
+}
+
+#[tokio::test]
+async fn wallet_decision_waits_for_an_inflight_key_then_replays_or_takes_over() {
+    let Some(db) = OwnDatabase::create("flag_inflight").await else {
+        return;
+    };
+    let options = (*db.pool.connect_options()).clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.options([("default_transaction_isolation", "repeatable read")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "repeatable read"
+    );
+    let app = app(test_state(
+        pool,
+        StateCfg {
+            admin_token: Some("test-admin"),
+            ..StateCfg::default()
+        },
+    ));
+    let who = scratch_wallet().address;
+    let path = format!("/credits/admin/flags/{who}");
+    for (key, commit) in [("first:commit", true), ("first:rollback", false)] {
+        // Model an uncommitted unflag receipt from a previous writer.
+        // No flag remains, so executing the decision again would return false.
+        let mut tx = db.pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "INSERT INTO credits.wallet_flag_receipts (key_hash, decision_hash, deleted) \
+             VALUES (sha256($1), sha256($2), true) RETURNING pg_backend_pid()",
+        )
+        .bind(key.as_bytes())
+        .bind(json!(["unflag", who]).to_string().into_bytes())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let release = async {
+            wait_until_blocked_by(&db.pool, pid).await;
+            if commit {
+                tx.commit().await.unwrap();
+            } else {
+                tx.rollback().await.unwrap();
+            }
+        };
+        let retry = send(&app, "DELETE", &path, flag_headers(key), None);
+        let ((), (status, _, result)) = tokio::join!(release, retry);
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(
+            result,
+            json!({"address":who, "deleted":commit, "replayed":commit})
+        );
+    }
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action = 'user.unflag'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1, "only the retry after rollback mutates state");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn wallet_decision_replay_preserves_later_changes_across_replicas() {
+    let Some(db) = OwnDatabase::create("flag_replay").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let replica = |pool| {
+        test_state(
+            pool,
+            StateCfg {
+                admin_token: Some("test-admin"),
+                ..StateCfg::default()
+            },
+        )
+    };
+    let state = replica(pool.clone());
+    let a = app(state.clone());
+    let b = Router::new().nest(
+        "/shop-api",
+        super::shop_router(replica(db.another_pool(2).await)),
+    );
+    let who = scratch_wallet().address;
+    let other = scratch_wallet().address;
+    let body = json!({"addresses":[who, other], "source":"detector"});
+    let flags = "/credits/admin/flags";
+    let alias = "/shop-api/admin/flags";
+    let one = format!("{flags}/{who}");
+    let first = flag_headers("detector:1");
+    let second = flag_headers("detector:2");
+    let (left, right) = tokio::join!(
+        send(&a, "POST", flags, first.clone(), Some(body.clone())),
+        send(
+            &b,
+            "POST",
+            alias,
+            first.clone(),
+            Some(json!({"addresses":[other,who,who], "source":" detector "}))
+        )
+    );
+    assert_eq!((left.0, right.0), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(left.2["flagged"], right.2["flagged"]);
+    assert_ne!(
+        left.2["replayed"].as_bool().unwrap(),
+        right.2["replayed"].as_bool().unwrap()
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
+    assert_eq!(flag_count(pool, &other).await, 1);
+    let changed = json!({"addresses":[who,other],"source":"different"});
+    assert_eq!(
+        send(&a, "POST", flags, first.clone(), Some(changed))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(&a, "DELETE", &one, first.clone(), None).await.0,
+        StatusCode::CONFLICT
+    );
+
+    // An operator unblocks one member after the producer loses its response.
+    state
+        .credits
+        .admin_set_blocked(&who, false, None, None, &json!({}))
+        .await
+        .unwrap();
+    let (status, _, result) = send(&b, "POST", alias, first, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["replayed"], true);
+    assert_eq!(flag_count(pool, &who).await, 0);
+    let absent = flag_headers("detector:absent");
+    let (status, _, result) = send(&a, "DELETE", &one, absent.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": who, "deleted": false, "replayed": false})
+    );
+    let linked = format!("{flags}/{other}");
+    let (status, _, result) = send(&a, "DELETE", &linked, second.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": other, "deleted": true, "replayed": false})
+    );
+    assert_eq!(flag_count(pool, &other).await, 0);
+    let (status, _, _) = send(&a, "POST", flags, flag_headers("detector:3"), Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(flag_count(pool, &who).await, 1);
+    let (status, _, result) = send(&b, "DELETE", &format!("{alias}/{who}"), absent, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": who, "deleted": false, "replayed": true})
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
+    let (status, _, result) = send(&b, "DELETE", &format!("{alias}/{other}"), second, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address": other, "deleted": true, "replayed": true})
+    );
+    assert_eq!(flag_count(pool, &other).await, 1);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action IN ('user.flag', 'user.unflag') AND detail ? 'idempotencyKeyHash'",
+    ).fetch_one(pool).await.unwrap();
+    assert_eq!(audited, 6, "two linked pairs and two unflag decisions");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
+    let Some(db) = OwnDatabase::create("flag_retry").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let app = app(test_state(
+        pool.clone(),
+        StateCfg {
+            admin_token: Some("test-admin"),
+            ..StateCfg::default()
+        },
+    ));
+    let who = scratch_wallet().address;
+    let body = json!({"addresses":[who],"source":"detector"});
+    let flags = "/credits/admin/flags";
+    let headers = flag_headers(&"a".repeat(200));
+    let mut unauthenticated = headers.clone();
+    unauthenticated.remove(header::AUTHORIZATION);
+    assert_eq!(
+        send(&app, "POST", flags, unauthenticated, Some(body.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut duplicate = headers.clone();
+    duplicate.append("Idempotency-Key", HeaderValue::from_static("retry-2"));
+    let mut non_ascii = headers.clone();
+    non_ascii.insert(
+        "Idempotency-Key",
+        HeaderValue::from_bytes(b"retry-\x80").unwrap(),
+    );
+    for invalid in [
+        duplicate,
+        non_ascii,
+        flag_headers(""),
+        flag_headers("a,b"),
+        flag_headers(&"a".repeat(201)),
+    ] {
+        assert_eq!(
+            send(&app, "POST", flags, invalid, Some(body.clone()))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    sqlx::query(
+        "ALTER TABLE ops.admin_audit ADD CONSTRAINT reject_flag CHECK (action <> 'user.flag')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(&app, "POST", flags, headers.clone(), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(flag_count(pool, &who).await, 0);
+    sqlx::query("ALTER TABLE ops.admin_audit DROP CONSTRAINT reject_flag")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, _, result) = send(&app, "POST", flags, headers, Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result, json!({"flagged":[who],"replayed":false}));
+    assert_eq!(flag_count(pool, &who).await, 1);
+
+    // The audit is written after the receipt's deleted field changes.
+    // A failure must undo both the deletion and the receipt update.
+    let path = format!("{flags}/{who}");
+    let key = flag_headers("retry-unflag");
+    sqlx::query(
+        "ALTER TABLE ops.admin_audit ADD CONSTRAINT reject_unflag CHECK (action <> 'user.unflag')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(&app, "DELETE", &path, key.clone(), None).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(flag_count(pool, &who).await, 1);
+    sqlx::query("ALTER TABLE ops.admin_audit DROP CONSTRAINT reject_unflag")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, _, result) = send(&app, "DELETE", &path, key, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({"address":who,"deleted":true,"replayed":false})
+    );
+    assert_eq!(flag_count(pool, &who).await, 0);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
     let Some(db) = OwnDatabase::create("admin_flag_goals").await else {
@@ -6576,6 +6855,7 @@ async fn the_admin_flag_blocks_the_claim_until_the_unblock_or_the_unflag() {
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["flagged"].as_array().unwrap().len(), 3);
+    assert!(v.get("replayed").is_none());
     assert!(
         v["flagged"].as_array().unwrap().contains(&json!(addr)),
         "lower-cased: {v}"
@@ -6846,6 +7126,26 @@ async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing() {
 }
 
 #[tokio::test]
+async fn wallet_flags_listener_registers_only_for_writers_accepting_notifications() {
+    let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+    for (writes_enabled, api_only) in [(true, false), (true, true), (false, false), (false, true)] {
+        let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        let mut state = webhook_state(&pool);
+        let settings = &mut Arc::get_mut(&mut state).unwrap().settings;
+        settings.writes_enabled = writes_enabled;
+        settings.wallet_flags_api_only = api_only;
+        state.spawn_jobs(&jobs).await;
+        assert_eq!(
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "credits-wallet-flags"),
+            writes_enabled && !api_only
+        );
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
 async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_write() {
     use crate::db::scratch::{OwnedDatabase, Schema};
     use crate::jobs::{JobState, Jobs, LeaseSettings, Leases};
@@ -6862,7 +7162,7 @@ async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_
         ..Default::default()
     };
     let jobs = Jobs::with_leases(db.pool.clone(), settings.clone());
-    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true);
+    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true, false);
 
     let addr = scratch_wallet().address;
     let flag = json!({"action": "flag", "addresses": [addr], "source": "test"}).to_string();

@@ -488,10 +488,14 @@ impl Referral {
                 .map_err(login_database_error)?;
         }
         let notification = self.notification(&referrer, invited.as_str(), total, None)?;
-        crate::notifications::insert_notifications(&mut *tx, &[notification])
+        crate::notifications::insert_notifications_without_wake(&mut *tx, &[notification])
             .await
             .map_err(login_database_error)?;
         tx.commit().await.map_err(login_database_error)?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        if tier {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::REFERRAL).await;
+        }
         if total == TIERS_IRL_SWAG {
             self.slack.send_milestone(&referrer);
         }
@@ -717,13 +721,14 @@ impl Referral {
             .bind(referrer).bind(image).bind(tier).execute(&mut *tx).await.map_err(database_error)?;
         if !paid.as_ref().is_some_and(|paid| paid["notified"] == true) {
             let notification = self.notification(referrer, invited, total, Some(&reward))?;
-            crate::notifications::insert_notifications(&mut *tx, &[notification])
+            crate::notifications::insert_notifications_without_wake(&mut *tx, &[notification])
                 .await
                 .map_err(database_error)?;
         }
         sqlx::query("UPDATE social.referral_progress SET reward_tier=NULL,reward_paid=NULL,reward_retry_at=NULL WHERE invited_user=$1 AND reward_tier=$2")
             .bind(invited).bind(tier).execute(&mut *tx).await.map_err(database_error)?;
         tx.commit().await.map_err(database_error)?;
+        crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(RewardAttempt::Settled)
     }
     #[cfg(test)]

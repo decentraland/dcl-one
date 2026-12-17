@@ -29,6 +29,12 @@ const REFUSALS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
 );
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[SENDS.descriptor, REFUSALS.descriptor];
 
+/// Count rejected log coverage separately from transport failures. The
+/// response reached the caller, which alone knows the accepted range.
+pub fn invalid_land_log_coverage() {
+    REFUSALS.handle(["land_log_coverage"]).increment(1);
+}
+
 /// One supervisor's holds on its configured endpoints. No request sleeps
 /// here. The supervisor delays new passes while current reads finish.
 #[derive(Default)]

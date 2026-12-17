@@ -736,6 +736,7 @@ where
             if short { " (complete)" } else { "" }
         ));
         if short {
+            crate::jobs::notify(pool, crate::shared::notifications::wake::CATALOGUE).await;
             tracing::info!(
                 mirror = mirror.name(),
                 network = network.db_name(),

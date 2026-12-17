@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isDestination, isGenesisTerrainParcel, isWorldName, isWorldParcel, parseGotoTarget, randomParcel, worldName, worldOfRealm } from '../features/lobby/goto'
+import { isDestination, isGenesisTerrainParcel, isWorldName, isWorldParcel, parseGotoTarget, randomParcel, worldName, worldOfRealm, worldOfRealmReport } from '../features/lobby/goto'
 
 describe('lobby go to', () => {
   it.each(['3,-5', '3, -5', 'mana.dcl.eth/3,-5', 'eax', '3', 'random', 'crowd', 'crowd.dcl.eth', 'name.eth', 'my-world.eth', 'a-b-c.eth', 'mana.dcl.eth/140,0', 'mana.dcl.eth/-150,150', '152,0', '-151,0', 'Name.DCL.ETH', 'My-World.ETH'])('accepts %s', (text) => {
@@ -50,6 +50,16 @@ describe('lobby go to', () => {
     expect(worldOfRealm('https://worlds.example/world/name.eth/')).toBe('name.eth')
     // Genesis City's realm, a preview's, and a short name any realm may have
     for (const realm of ['main', 'https://realm.example/main', 'http://localhost:8000', 'LocalPreview', '']) expect(worldOfRealm(realm)).toBeNull()
+  })
+
+  it("reads the world of a realm report from the realm's address before its name", () => {
+    expect(worldOfRealmReport('https://worlds.example/worlds-content-server/world/arca.dcl.eth', 'arca')).toBe('arca.dcl.eth')
+    expect(worldOfRealmReport('https://worlds.example/world', 'arca.dcl.eth')).toBe('arca.dcl.eth')
+    expect(worldOfRealmReport('https://worlds.example/world/arca.dcl.eth', 'keep.dcl.eth')).toBe('arca.dcl.eth')
+    expect(worldOfRealmReport('', 'Arca.dcl.eth')).toBe('arca.dcl.eth')
+    expect(worldOfRealmReport('https://realm.example', 'main')).toBeNull()
+    expect(worldOfRealmReport('http://localhost:8000', 'LocalPreview')).toBeNull()
+    expect(worldOfRealmReport('', 'arca')).toBeNull()
   })
 
   it('picks random parcels inside the square city', () => {

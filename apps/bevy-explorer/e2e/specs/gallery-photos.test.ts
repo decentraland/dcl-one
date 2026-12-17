@@ -4,14 +4,14 @@
 // default bindings in photo mode (crates/common/src/inputs.rs, crates/camera_reel/src/mode.rs):
 // W/S/A/D move the camera, R/F raise and lower it, Q/E tilt it, U hides the HUD. The Gallery
 // (library/ui/apps/hud/features/gallery) shows each photo as `Open photo`, with a `Photo options`
-// button that opens the `Photo options` menu: `Set as Public` (a toggle, `menuitemcheckbox`),
-// `Share on X`, `Copy Link`, `Download` and `Delete`; the opened photo (`Photo` dialog, PhotoDetail.tsx)
+// button that opens the `Photo options` menu: `Make public` (a toggle, `menuitemcheckbox`),
+// `Share on X`, `Copy link`, `Download` and `Delete`; the opened photo (`Photo` dialog, PhotoDetail.tsx)
 // offers the same Share on X, Copy Link, Download and Delete, and its Close (Escape closes it too). A public photo shows in the own passport's PHOTOS tab.
 //
 // | QA case            | Here                                                                       | Class   |
 // | Camera Shortcuts   | in photo mode W moves the camera, R raises and F lowers it, Q tilts it, U hides and shows the HUD | Partial |
-// | Photo Properties   | a photo's options menu lists Set as Public, Share on X, Copy Link, Download and Delete; the opened photo offers Share on X, Copy Link, Download and Delete | Partial |
-// | Publish Photos     | Set as Public on a new photo, then the own passport's PHOTOS tab shows it  | Port    |
+// | Photo Properties   | a photo's options menu lists Make public, Share on X, Copy link, Download and Delete; the opened photo offers Share on X, Copy Link, Download and Delete | Partial |
+// | Publish Photos     | Make public on a new photo, then the own passport's PHOTOS tab shows it  | Port    |
 //
 // Partial: Camera Shortcuts does not check the drag to move, the wheel's zoom, Shift's speed or N's
 // names (no state reports them); Photo Properties lists the actions without running Share, Copy
@@ -35,15 +35,15 @@ const SHOOT: Selector = { name: 'Shoot', role: 'button' }
 const OPEN_PHOTO: Selector = { name: 'Open photo', role: 'button', index: 0 }
 const OPTIONS: Selector = { name: 'Photo options', role: 'button', index: 0 }
 const OPTIONS_MENU: Selector = { name: 'Photo options', role: 'menu' }
-const SET_PUBLIC: Selector = { name: 'Set as Public', role: 'menuitemcheckbox' }
-const MENU_ACTIONS = ['Share on X', 'Copy Link', 'Download', 'Delete']
+const SET_PUBLIC: Selector = { name: 'Make public', role: 'menuitemcheckbox' }
+const MENU_ACTIONS = ['Share on X', 'Copy link', 'Download', 'Delete']
 const VIEWER: Selector = { name: 'Photo', role: 'dialog' }
 const VIEWER_ACTIONS = ['Share on X', 'Copy Link', 'Download', 'Delete']
 const PASSPORT: Selector = { name: 'Passport sections', role: 'tablist' }
 const PHOTOS_TAB: Selector = { name: 'PHOTOS', role: 'tab' }
 /** The passport's photos load behind this spinner (PassportPhotos.tsx), with no `aria-busy`. */
 const LOADING: Selector = { name: 'Loading', role: 'status' }
-const NO_PHOTOS: Selector = { name: 'No photos here yet!', exact: false }
+const NO_PHOTOS: Selector = { name: 'No photos yet', exact: false }
 
 /** The id of `address`'s newest public photo, as the passport reads it: the camera reel's unsigned
  *  list (publicReels.ts), which holds only public photos, newest first. Null when there is none. */
@@ -208,7 +208,7 @@ scenario('a photo set as public shows in the own passport PHOTOS tab', async ({ 
   await openOptions(explorer)
   assert.equal((await explorer.hud.get(SET_PUBLIC)).checked, false, 'a new photo should not be public')
   await explorer.hud.click(SET_PUBLIC)
-  await until(() => explorer.hud.find(SET_PUBLIC), (item) => item === undefined || item.checked === true, { timeoutMs: TEXT_TIMEOUT_MS, what: 'Set as Public to switch on' })
+  await until(() => explorer.hud.find(SET_PUBLIC), (item) => item === undefined || item.checked === true, { timeoutMs: TEXT_TIMEOUT_MS, what: 'Make public to switch on' })
   if (await explorer.hud.isVisible(OPTIONS_MENU)) {
     await explorer.escape()
     await explorer.hud.waitHidden(OPTIONS_MENU, TEXT_TIMEOUT_MS)
@@ -237,6 +237,6 @@ scenario('a photo set as public shows in the own passport PHOTOS tab', async ({ 
     intervalMs: 1000,
     what: `photo ${photoId} to head the account's public photos`
   })
-  assert.ok(await passportShowsAPhoto(explorer), 'the passport PHOTOS tab should show the public photo, not "No photos here yet!"')
+  assert.ok(await passportShowsAPhoto(explorer), 'the passport PHOTOS tab should show the public photo, not "No photos yet"')
   t.diagnostic(`photo ${photoId} is public and first in the passport`)
 })

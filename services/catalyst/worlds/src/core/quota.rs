@@ -418,6 +418,7 @@ impl CoreState {
                 .send(&mut tx, std::slice::from_ref(&notice))
                 .await?;
             tx.commit().await?;
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
             Ok::<_, sqlx::Error>(Some(created_at))
         };
         let Some(created_at) = write.await.map_err(|e| e.to_string())? else {
@@ -466,6 +467,7 @@ impl CoreState {
                 .await
                 .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
             Ok::<_, String>(true)
         }
         .await;
@@ -510,18 +512,29 @@ impl CoreState {
             .collect();
         self.notices.send(&mut tx, &notices).await?;
         tx.commit().await?;
+        if !notices.is_empty() {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         if !rows.is_empty() {
             tracing::info!(lifted = rows.len(), "stale quota blocks lifted");
         }
         Ok(rows.len() as u64)
     }
 
-    /// The 12-hourly quota pass (the old update-owner job's second step):
-    /// every stored owner and live holder of a local DCL world with a scene is blocked when over
-    /// its allowance; blocks this pass did not refresh are lifted, except
-    /// those of owners it failed to evaluate.
+    /// With unlimited allowances and no existing blocks, the twelve-hourly pass
+    /// ends after one existence check. Otherwise it checks stored owners and live
+    /// holders of local DCL worlds with scenes, blocking those over their allowance.
+    /// It lifts stale blocks except for owners it could not evaluate.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
+        if !self.allowance.is_limited()
+            && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM worlds.quota_blocks)")
+                .fetch_one(&self.pool)
+                .await?
+        {
+            tracing::debug!("skipping quota scan with unlimited allowances and no blocks");
+            return Ok(());
+        }
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(
             "SELECT w.name, w.owner FROM worlds.worlds w \
               WHERE w.mirror_source IS NULL \

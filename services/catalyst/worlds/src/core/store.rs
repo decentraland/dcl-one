@@ -290,7 +290,7 @@ pub struct WorldSettingsUpdate {
     pub preview_wearable_urns_provided: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WorldManifest {
     pub parcels: Vec<String>,
     pub spawn_coordinates: Option<String>,
@@ -328,9 +328,6 @@ pub struct SceneDeployment<'a> {
     pub parcels: &'a ParcelSet,
     pub size: i64,
     pub replacement: &'a Deploy,
-    /// The upstream this publish is forwarded to (`WORLDS_FORWARD_UPSTREAM_URL`):
-    /// its `worlds.forward_outbox` row commits with the scene.
-    pub forward_to: Option<&'a str>,
     /// The storage allowance the publish is charged to, re-checked before commit.
     pub quota: Option<&'a super::quota::QuotaCharge>,
     /// The NAME authorization the publish was validated under, re-checked

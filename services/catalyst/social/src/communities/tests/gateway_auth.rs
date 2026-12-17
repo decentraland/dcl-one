@@ -25,7 +25,9 @@ async fn gateway_real_http_auth_precedes_sniff_and_client_json_uses_http_cap() {
         .filter(|case| case["name"] != "signed-join-json-header-only" && case["fault"] != true)
     {
         compared += 1;
-        rig.state.pass_markers.insert(None, None);
+        rig.state
+            .pass_markers
+            .insert(None, crate::shared::as_of::Freshness::Live);
         let source_path = case["path"]
             .as_str()
             .unwrap()

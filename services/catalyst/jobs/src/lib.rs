@@ -14,9 +14,15 @@
 //! polling for the lock while another process holds it, and is cancelled and
 //! sent back to standby when the lease connection is lost. A process built
 //! with [`Jobs::with_fleet_jobs`] false stands fleet-wide jobs down unless
-//! [`Jobs::with_standby_jobs`] explicitly enables their leases. One built
-//! with [`Jobs::new`] and no leases (tests, a node
-//! that never runs a second process) runs them unconditionally.
+//! [`Jobs::with_standby_jobs`] explicitly enables their leases or the
+//! operation allows every configured replica to contend. With leases
+//! disabled, fleet-enabled processes run their shared jobs without a
+//! fence. Database-only work explicitly open to every configured replica
+//! runs on each of them, including API-only processes.
+//!
+//! Separate notification and expiry dispatchers run handlers registered with
+//! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
+//! rules as an independent periodic job.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
 //! cancellation point. Every lease statement and the keeper's wait for the
@@ -33,8 +39,13 @@
 //! call, a blob) cannot be made atomic with the check and keep their own
 //! guard (a durable claim on the row, a compare against a value read).
 
+mod dispatch;
+pub mod file_maintenance;
 mod instrumentation;
+pub mod shared_cache;
+mod wake;
 pub use instrumentation::FAMILIES;
+pub use wake::notify;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -74,6 +85,11 @@ pub struct JobReport {
 
 #[derive(Default)]
 struct Trace {
+    // A healthy standby poll clears a lease error independently of pass errors.
+    lease_error: Option<String>,
+    // An operation keeps its history across ownership changes. The parent
+    // only reports pass errors from the current lease.
+    awaiting_first_pass: bool,
     progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,
@@ -320,9 +336,15 @@ pub struct Jobs {
     leases: Option<Arc<Leases>>,
     /// The lease names this process spawned jobs under.
     leased: Mutex<Vec<String>>,
+    nested_parents: Mutex<HashMap<String, String>>,
     fleet_jobs: bool,
     standby_jobs: &'static [&'static str],
     first_pass_now: bool,
+    wakes: wake::Wakes,
+    caches: Mutex<shared_cache::Caches>,
+    deliveries: Mutex<dispatch::Deliveries>,
+    files: Mutex<dispatch::FileOperations>,
+    expiries: Mutex<dispatch::Expiries>,
 }
 
 impl Default for Jobs {
@@ -338,10 +360,16 @@ impl Jobs {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: None,
             fleet_jobs: true,
             standby_jobs: &[],
             first_pass_now: false,
+            wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
+            deliveries: Mutex::default(),
+            files: Mutex::default(),
+            expiries: Mutex::default(),
         }
     }
 
@@ -349,16 +377,23 @@ impl Jobs {
     /// `pool`'s database. Spawns the lease keeper as the job `job-leases`,
     /// so it must be called on the runtime.
     pub fn with_leases(pool: PgPool, settings: LeaseSettings) -> Self {
-        let leases = Arc::new(Leases::new(pool, settings));
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
         let jobs = Self {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: Some(leases.clone()),
             fleet_jobs: true,
             standby_jobs: &[],
             first_pass_now: false,
-        };
+            wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
+            deliveries: Mutex::default(),
+            files: Mutex::default(),
+            expiries: Mutex::default(),
+        }
+        .with_wake_pool(pool);
         let keepalive = leases.settings.keepalive;
         jobs.spawn("job-leases", move |ctx| async move {
             loop {
@@ -421,6 +456,22 @@ impl Jobs {
 
     pub fn leases(&self) -> Option<&Arc<Leases>> {
         self.leases.as_ref()
+    }
+
+    /// Include a lease taken inside a job in startup collision checks without
+    /// registering another task. Only replicas eligible for the parent use it.
+    pub fn register_nested_lease(&self, parent: &str, name: &str) {
+        if self.leases.is_some() && self.eligible_for_lease(parent) {
+            self.leased.lock().push(name.to_owned());
+            self.nested_parents
+                .lock()
+                .insert(name.to_owned(), parent.to_owned());
+        }
+    }
+
+    /// The owning job of a lease acquired for one operation inside that job.
+    pub fn nested_lease_parent(&self, name: &str) -> Option<String> {
+        self.nested_parents.lock().get(name).cloned()
     }
 
     /// Fails when two leased jobs spawned so far have one lock key: they
@@ -554,11 +605,14 @@ impl Jobs {
         self.spawn_leased_boxed(name.into(), boxed_body(body))
     }
 
+    fn eligible_for_lease(&self, name: &str) -> bool {
+        self.fleet_jobs || (self.leases.is_some() && self.standby_jobs.contains(&name))
+    }
+
     fn spawn_leased_boxed(&self, name: String, mut body: JobBody) -> CancellationToken {
         let lease_name = name.clone();
         let leases = self.leases.clone();
-        let eligible =
-            self.fleet_jobs || (leases.is_some() && self.standby_jobs.contains(&name.as_str()));
+        let eligible = self.eligible_for_lease(&name);
         if eligible && leases.is_some() {
             self.leased.lock().push(name.clone());
         }
@@ -662,6 +716,30 @@ impl Jobs {
         self.spawn_periodic_boxed(name.into(), cfg, task, None)
     }
 
+    /// Run a local pass with an adaptive delay. A permit posted during the
+    /// pass or the idle wait ends that wait once `interval` has elapsed since
+    /// the pass finished. Both waits stay outside the measured pass and
+    /// failures retain the active retry interval.
+    pub fn spawn_periodic_with_local_wake<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        interval: Duration,
+        wake: Arc<tokio::sync::Notify>,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        let name = name.into();
+        let mut cfg = PeriodicCfg::every(interval);
+        cfg.wake_min_gap = interval;
+        let task = Arc::new(tokio::sync::Mutex::new(boxed_body(task)));
+        self.spawn(name.clone(), move |ctx| {
+            run_periodic(ctx, name, cfg, task, None, Some(wake))
+        })
+    }
+
     /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
     pub fn spawn_periodic_at<F, Fut>(
         &self,
@@ -693,9 +771,10 @@ impl Jobs {
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
+        let wake = self.subscribe(&cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
         self.spawn(name, move |ctx| {
-            run_periodic(ctx, log_name, cfg, task, ticks)
+            run_periodic(ctx, log_name, cfg, task, ticks, wake)
         })
     }
 
@@ -724,9 +803,10 @@ impl Jobs {
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
+        let wake = self.subscribe(&cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
         self.spawn_with_token(name, parent.cancel.child_token(), false, move |ctx| {
-            run_periodic(ctx, log_name, cfg, task, None)
+            run_periodic(ctx, log_name, cfg, task, None, wake)
         })
     }
 
@@ -771,10 +851,22 @@ impl Jobs {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
+        let wake = if self.eligible_for_lease(&name) {
+            self.subscribe(&cfg)
+        } else {
+            None
+        };
         self.spawn_leased_boxed(
             name,
             boxed_body(move |ctx| {
-                run_periodic(ctx, log_name.clone(), cfg.clone(), task.clone(), None)
+                run_periodic(
+                    ctx,
+                    log_name.clone(),
+                    cfg.clone(),
+                    task.clone(),
+                    None,
+                    wake.clone(),
+                )
             }),
         )
     }
@@ -838,6 +930,23 @@ impl Jobs {
 type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
 type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
 
+/// Record an independently timed operation inside another job without
+/// replacing the parent job's progress or error report.
+pub async fn measure_pass<T, E>(
+    name: &'static str,
+    pass: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let metrics = instrumentation::PeriodicJob::new(name);
+    let observation = metrics.begin();
+    let started = tokio::time::Instant::now();
+    let result = pass.await;
+    observation.finish(
+        if result.is_ok() { "success" } else { "error" },
+        started.elapsed(),
+    );
+    result
+}
+
 /// Erases a job body so the job machinery is compiled once, not per caller.
 fn boxed_body<F, Fut, T>(mut body: F) -> JobBody<T>
 where
@@ -864,6 +973,7 @@ async fn run_periodic(
     cfg: PeriodicCfg,
     task: Arc<tokio::sync::Mutex<JobBody<Duration>>>,
     mut ticks: Option<tokio::time::Interval>,
+    wake: Option<Arc<tokio::sync::Notify>>,
 ) -> anyhow::Result<()> {
     let metrics = instrumentation::PeriodicJob::new(&log_name);
     let first_delay = cfg.first_delay(&log_name);
@@ -885,6 +995,11 @@ async fn run_periodic(
     loop {
         if let Some(ticks) = ticks.as_mut() {
             tokio::select! { biased; _ = ctx.cancel.cancelled() => return Ok(()), _ = ticks.tick() => {} }
+        }
+        // This pass covers all hints received through its start, including
+        // those received in standby, during startup jitter or during backoff.
+        if let Some(signal) = &wake {
+            let _ = signal.notified().now_or_never();
         }
         pass += 1;
         let started = tokio::time::Instant::now();
@@ -940,7 +1055,8 @@ async fn run_periodic(
             }
         };
         ctx.pass_done();
-        if ticks.is_none() && !sleep_or_cancel(&ctx.cancel, wait).await {
+        let signal = wake.as_deref().filter(|_| failures == 0);
+        if ticks.is_none() && !wake::wait(&ctx.cancel, wait, signal, cfg.wake_min_gap).await {
             return Ok(());
         }
     }
@@ -1875,6 +1991,8 @@ pub struct PeriodicCfg {
     /// After a failed pass wait `interval`, then double per consecutive
     /// failure up to this cap; `None` keeps the plain interval.
     pub error_backoff_max: Option<Duration>,
+    wake_topics: Vec<&'static str>,
+    wake_min_gap: Duration,
 }
 
 impl PeriodicCfg {
@@ -1884,7 +2002,26 @@ impl PeriodicCfg {
             jitter: Duration::ZERO,
             run_on_start: true,
             error_backoff_max: None,
+            wake_topics: Vec::new(),
+            wake_min_gap: Duration::from_secs(1),
         }
+    }
+
+    /// After a successful pass, also run when a producer signals this topic.
+    /// Chain to subscribe to several topics. Bursts coalesce and the normal
+    /// startup, recovery timer and failure backoff remain in force.
+    pub fn with_wake(mut self, topic: &'static str) -> Self {
+        if !self.wake_topics.contains(&topic) {
+            self.wake_topics.push(topic);
+        }
+        self
+    }
+
+    /// Batch high-rate source changes. Limit early passes to four per
+    /// recovery interval. Low-volume queues keep the one-second default.
+    pub fn with_batched_wakes(mut self) -> Self {
+        self.wake_min_gap = (self.interval / 4).max(Duration::from_secs(1));
+        self
     }
 
     pub fn with_jitter(mut self, jitter: Duration) -> Self {
@@ -2011,6 +2148,21 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    #[tokio::test]
+    async fn nested_lease_uses_parent_eligibility_for_the_startup_check() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool, LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["parent"]);
+        jobs.register_nested_lease("other", "skipped");
+        jobs.register_nested_lease("parent", "nested");
+        assert_eq!(*jobs.leased.lock(), ["nested"]);
+        jobs.verify_lease_names().await.unwrap();
+        jobs.shutdown(Duration::from_secs(5)).await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn jobs_report_progress_and_stop_under_one_deadline() {
@@ -2155,6 +2307,28 @@ mod tests {
         aligned.sort_unstable();
         assert_eq!(aligned, ["fast", "slow"]);
         jobs.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_wake_keeps_idle_time_outside_completed_passes() {
+        let jobs = Jobs::new();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let idle = Duration::from_secs(60);
+        let active = Duration::from_millis(500);
+        let (tx, mut rx) = unbounded_channel();
+        jobs.spawn_periodic_with_local_wake("socket", active, wake.clone(), move |_| {
+            tx.send(tokio::time::Instant::now()).unwrap();
+            std::future::ready(Ok(idle))
+        });
+        let first = rx.recv().await.unwrap();
+        assert_eq!(jobs.report()[0].passes, 1);
+        let second = rx.recv().await.unwrap();
+        assert_eq!(second - first, idle);
+        wake.notify_one();
+        let third = rx.recv().await.unwrap();
+        assert_eq!(third - second, active);
+        assert_eq!(jobs.report()[0].passes, 3);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -2515,6 +2689,50 @@ mod lease_tests {
         assert_eq!(b.leases().unwrap().held(), vec!["tick".to_string()]);
         let aborted = b.shutdown(Duration::from_secs(5)).await;
         assert!(aborted.is_empty(), "{aborted:?}");
+    }
+
+    #[tokio::test]
+    async fn only_the_lease_owner_responds_to_wakes_and_takeover_checks_for_missed_work() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let settings = unhurried("wake");
+        let owner = Jobs::with_leases(pool.clone(), settings.clone());
+        let standby = Jobs::with_leases(pool.clone(), settings);
+        let cfg = PeriodicCfg::every(Duration::from_secs(600)).with_wake("test_committed");
+        // Complete LISTEN and its initial catch-up before measuring passes.
+        for jobs in [&owner, &standby] {
+            let ready = jobs.subscribe(&cfg).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), ready.notified())
+                .await
+                .expect("listener registration");
+        }
+        let published = Arc::new(AtomicUsize::new(1));
+        let start = |jobs: &Jobs| {
+            let seen = Arc::new(AtomicUsize::new(0));
+            let saved = seen.clone();
+            let published = published.clone();
+            jobs.spawn_periodic_leased("consumer", cfg.clone(), move |_| {
+                saved.store(published.load(Ordering::SeqCst), Ordering::SeqCst);
+                std::future::ready(Ok(()))
+            });
+            seen
+        };
+        let a = start(&owner);
+        wait_until("initial pass", || a.load(Ordering::SeqCst) == 1).await;
+        let b = start(&standby);
+        wait_until("standby", || {
+            state_of(&standby, "consumer") == Some(JobState::Standby)
+        })
+        .await;
+        published.store(2, Ordering::SeqCst);
+        notify(&pool, "test_committed").await;
+        wait_until("owner woke", || a.load(Ordering::SeqCst) == 2).await;
+        assert_eq!(b.load(Ordering::SeqCst), 0);
+        published.store(3, Ordering::SeqCst);
+        assert!(owner.shutdown(Duration::from_secs(5)).await.is_empty());
+        wait_until("catch-up after handoff", || b.load(Ordering::SeqCst) == 3).await;
+        assert!(standby.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]

@@ -1224,7 +1224,6 @@ pub(super) async fn persist_publish_on(
             parcels,
             size: *size,
             replacement,
-            forward_to: state.forwarder.as_deref().map(|f| f.target()),
             quota: charge.as_ref(),
             name_check: Some(&name_check),
         },
@@ -1281,6 +1280,7 @@ pub(super) async fn finish_publish(
     } = validated;
     let replacement = replacement.as_ref().expect("persisted authorization");
     let name_owner = name_owner.as_ref().expect("persisted owner");
+    crate::jobs::shared_cache::hint(&state.pool, "world-index-reload");
     // A new holder's publish moved worlds.owner: re-decide the previous one now.
     if let Some(previous) = &deployed.previous_owner {
         state.policy.note_owner(world, Some(name_owner));
@@ -1295,7 +1295,6 @@ pub(super) async fn finish_publish(
         partial,
         content_size = size,
         user_agent = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("unknown"),
-        forwarded = state.forwarder.is_some(),
         "POST /entities - deployed (validated + authorized + persisted)"
     );
     worlds_metrics::world_deployed(world.key());
@@ -1306,9 +1305,6 @@ pub(super) async fn finish_publish(
             .unblock_if_under_quota(&owner, chrono::Utc::now().naive_utc())
             .await
     });
-    if let Some(forwarder) = &state.forwarder {
-        forwarder.kick();
-    }
     deployed.created_at_ms
 }
 

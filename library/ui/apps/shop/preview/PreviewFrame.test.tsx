@@ -523,6 +523,17 @@ describe("the Bevy avatar preview", () => {
     expect(onLoad).toHaveBeenCalledWith("bevy");
   });
 
+  test("an error tells whether its iframe had answered before: a boot failure, or a scene's", () => {
+    const first = mount({ urns: [HOODIE], bevy: true });
+    fromBevy({ type: "error", payload: { message: "no start" } });
+    expect(first.onError).toHaveBeenLastCalledWith("no start");
+    cleanup();
+    const second = mount({ urns: [HOODIE], bevy: true });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    fromBevy({ type: "error", payload: { message: "no wearable" } });
+    expect(second.onError).toHaveBeenLastCalledWith("no wearable", { drawn: true });
+  });
+
   test("an update goes whole, and scenes go one at a time: the answer for one the page left is not passed on", () => {
     const { onLoad, change } = mount({ urns: [HOODIE], disableFadeEffect: true, bevy: true });
     const win = frame().contentWindow!;
@@ -546,6 +557,15 @@ describe("the Bevy avatar preview", () => {
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     expect(onLoad).toHaveBeenCalledTimes(1);
     expect(frame().contentWindow).toBe(win);
+  });
+
+  test("an error after a load is reported to the page as one before it is", () => {
+    const { onLoad, onError } = mount({ urns: [HOODIE], bevy: true });
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    expect(onLoad).toHaveBeenCalledWith("bevy");
+    fromBevy({ type: "error", payload: { message: "the renderer panicked" } });
+    expect(onError).toHaveBeenCalledWith("the renderer panicked", { drawn: true });
   });
 
   test("a start that fails is reported whatever the page changed meanwhile, and nothing more is sent to it", () => {
@@ -636,7 +656,7 @@ describe("the Bevy avatar preview", () => {
       fromBevy({ type: "load", payload: { renderer: "bevy" } });
       change({ urns: [HAT], bevy: true });
       fromBevy({ type: "error", payload: { message: "could not load body" } });
-      expect(onError.mock.calls).toEqual([["could not load body"]]);
+      expect(onError.mock.calls).toEqual([["could not load body", { drawn: true }]]);
     });
 
     test("changes nothing after a load or when repeated, and is ignored from another window or origin", () => {
@@ -646,7 +666,7 @@ describe("the Bevy avatar preview", () => {
       fromBevy({ type: "started" });
       late.change({ urns: [HAT], bevy: true });
       fromBevy({ type: "error", payload: { message: "late" } });
-      expect(late.onError.mock.calls).toEqual([["late"]]);
+      expect(late.onError.mock.calls).toEqual([["late", { drawn: true }]]);
       cleanup();
 
       const twice = mount({ urns: [HOODIE], bevy: true });
@@ -678,14 +698,14 @@ describe("the Bevy avatar preview", () => {
       expect(posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update")).toEqual([]);
     });
 
-    test("a fatal error after a load is reported as before", () => {
+    test("a fatal error after a load is reported as one after a draw, marked fatal", () => {
       const { onError, change } = mount({ urns: [HOODIE], bevy: true });
       fromBevy({ type: "ready" });
       fromBevy({ type: "started" });
       fromBevy({ type: "load", payload: { renderer: "bevy" } });
       change({ urns: [HAT], bevy: true });
       fromBevy({ type: "error", payload: { message: "panicked", fatal: true } });
-      expect(onError.mock.calls).toEqual([["panicked"]]);
+      expect(onError.mock.calls).toEqual([["panicked", { drawn: true, fatal: true }]]);
     });
 
     test("a stale one from the iframe a remount retired does not count for the new iframe", () => {

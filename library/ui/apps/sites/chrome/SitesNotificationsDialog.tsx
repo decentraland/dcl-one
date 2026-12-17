@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useRef, type ComponentType } from 'react
 import { EventEntry, eventEntryBadge } from '../../../components/EventEntry/EventEntry'
 import { NotificationsPanel } from '../../../components/NotificationsPanel/NotificationsPanel'
 import { useMobileDialogMotion } from '../../../components/Modal/useMobileDialogMotion'
+import { Button } from '../../../components/Button/Button'
+import { GeneralCheck } from '../../../foundations/icons'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import type { NavBarLinkProps } from '../../../components/NavBar/NavBar'
 import styles from './SitesNotificationsDialog.module.css'
@@ -29,17 +31,29 @@ type Row = {
 }
 export default function SitesNotificationsDialog({
   onClose,
+  onRetry,
+  onMarkRead,
+  markingRead,
+  readFailed,
+  pageLimit,
   presentation = 'modal',
   state,
   rows,
   Link
 }: {
   onClose: () => void
+  onRetry?: () => void
+  onMarkRead?: ((ids: string[]) => void) | undefined
+  markingRead?: boolean
+  readFailed?: boolean
+  pageLimit?: number
   presentation?: 'modal' | 'popover'
   state: 'loading' | 'error' | 'ready'
   rows: Row[]
   Link: ComponentType<NavBarLinkProps>
 }) {
+  const atLimit = pageLimit !== undefined && rows.length === pageLimit
+  const unread = rows.filter((row) => row.unread)
   const ref = useRef<HTMLDialogElement>(null)
   const openerRef = useRef<HTMLElement | null>(null)
   const titleId = useId()
@@ -65,6 +79,13 @@ export default function SitesNotificationsDialog({
     if (isPopover) {
       const control = dialog.parentElement
       const media = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE) : null
+      // The focus can fall to the page while the panel stays open (back from the phone layout, or after a press on a
+      // part of the panel that takes none): the bell takes it, so Escape still closes the panel.
+      const catchFocus = () => {
+        const focused = document.activeElement
+        if (dialog.open && (!focused || focused === document.body) && opener?.isConnected)
+          opener.focus()
+      }
       // Below 768px the panel fills the screen under the bar, so it is a modal dialog there: the focus moves in, the
       // covered page leaves keyboard navigation, and Escape or Close gives the focus back to the bell. From 768px it
       // is a nonmodal panel under the bell that closes when the focus or a press goes elsewhere. Crossing the width
@@ -79,10 +100,7 @@ export default function SitesNotificationsDialog({
         if (phone && typeof dialog.showModal === 'function') dialog.showModal()
         else {
           dialog.setAttribute('open', '')
-          // Back from the phone layout, the focus can fall to the page: the bell takes it, so Escape still closes.
-          const focused = document.activeElement
-          if (reopening && (!focused || focused === document.body) && opener?.isConnected)
-            opener.focus()
+          if (reopening) catchFocus()
         }
       }
       place()
@@ -99,18 +117,31 @@ export default function SitesNotificationsDialog({
         event.preventDefault()
         dismissPopover()
       }
-      // The new target keeps the focus: the panel only gets out of its way.
+      // After the press's own handlers, which may focus something or close the panel.
+      let frame = 0
+      const catchFocusSoon = () => {
+        cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => {
+          if (!modalRef.current) catchFocus()
+        })
+      }
+      // The new target keeps the focus: the panel only gets out of its way. With no new target, the press may have
+      // left the focus on the page, also when it ends outside the panel and no click lands on it.
       const onFocusOut = (event: FocusEvent) => {
         const next = event.relatedTarget
-        if (modalRef.current || !(next instanceof Node) || control?.contains(next)) return
-        closeRef.current()
+        if (modalRef.current) return
+        if (!(next instanceof Node)) catchFocusSoon()
+        else if (!control?.contains(next)) closeRef.current()
       }
       media?.addEventListener?.('change', place)
+      dialog.addEventListener('click', catchFocusSoon)
       document.addEventListener('pointerdown', onPointerDown)
       control?.addEventListener('keydown', onEscape)
       control?.addEventListener('focusout', onFocusOut)
       return () => {
+        cancelAnimationFrame(frame)
         media?.removeEventListener?.('change', place)
+        dialog.removeEventListener('click', catchFocusSoon)
         document.removeEventListener('pointerdown', onPointerDown)
         control?.removeEventListener('keydown', onEscape)
         control?.removeEventListener('focusout', onFocusOut)
@@ -144,15 +175,19 @@ export default function SitesNotificationsDialog({
         else dismissModal()
       }}
       onClick={(event) => {
-        if (isPopover || event.target !== event.currentTarget) return
+        // A press outside the box lands on the backdrop: the modal's, or the phone panel's see-through one over the
+        // bar, where it stands for the bell the panel made inert.
+        if (event.target !== event.currentTarget || (isPopover && !modalRef.current)) return
         const box = event.currentTarget.getBoundingClientRect()
         if (
           event.clientX < box.left ||
           event.clientX > box.right ||
           event.clientY < box.top ||
           event.clientY > box.bottom
-        )
-          dismissModal()
+        ) {
+          if (isPopover) dismissPopover()
+          else dismissModal()
+        }
       }}
     >
       <NotificationsPanel
@@ -160,29 +195,54 @@ export default function SitesNotificationsDialog({
         title="Notifications"
         titleId={titleId}
         actions={
-          <CloseButton
-            variant="filled"
-            size="sm"
-            className={styles.close}
-            aria-label="Close"
-            onClick={() => {
-              if (isPopover) dismissPopover()
-              else dismissModal()
-            }}
-          />
+          <>
+            {onMarkRead && unread.length > 0 && (
+              <Button
+                variant="inline"
+                className={styles.action}
+                disabled={markingRead}
+                onClick={() => onMarkRead(unread.map((row) => row.id))}
+              >
+                {atLimit ? `Mark ${unread.length} read` : 'Mark all read'}
+              </Button>
+            )}
+            <CloseButton
+              variant="filled"
+              size="sm"
+              className={styles.close}
+              aria-label="Close"
+              onClick={() => {
+                if (isPopover) dismissPopover()
+                else dismissModal()
+              }}
+            />
+          </>
         }
       >
+        {readFailed && state !== 'error' && (
+          <p role="alert" className={styles.status}>
+            Couldn’t mark notifications as read. Try again.
+          </p>
+        )}
         {state === 'loading' ? (
           <p className={styles.status} role="status">
             Loading notifications…
           </p>
         ) : null}
         {state === 'error' ? (
-          <p className={styles.status} role="alert">
-            {rows.length > 0
-              ? 'Couldn’t refresh notifications. Showing previous notifications.'
-              : 'Couldn’t load notifications.'}
-          </p>
+          <div className={styles.status}>
+            <span role="alert">
+              {readFailed && 'Couldn’t mark notifications as read. '}
+              {rows.length > 0
+                ? 'Couldn’t refresh notifications. Showing previous notifications.'
+                : 'Couldn’t load notifications.'}
+            </span>
+            {onRetry && (
+              <Button variant="inline" className={styles.action} onClick={onRetry}>
+                Retry
+              </Button>
+            )}
+          </div>
         ) : null}
         {state === 'ready' && rows.length === 0 ? (
           <div className={styles.empty}>
@@ -203,6 +263,26 @@ export default function SitesNotificationsDialog({
         {state !== 'loading' && rows.length > 0 ? (
           <ul className={styles.list}>
             {rows.map((row) => {
+              const openRow = () => {
+                if (row.unread && !markingRead) onMarkRead?.([row.id])
+                onClose()
+              }
+              const readAction =
+                row.unread && onMarkRead ? (
+                  <Button
+                    variant="text"
+                    size="md"
+                    iconOnly
+                    className={styles.read}
+                    disabled={markingRead}
+                    aria-label={`Mark as read: ${row.title}`}
+                    title="Mark as read"
+                    onClick={() => onMarkRead([row.id])}
+                  >
+                    <span className={styles.readIndicator} aria-hidden="true" />
+                    <GeneralCheck className={styles.readCheck} size={16} aria-hidden="true" />
+                  </Button>
+                ) : null
               const eventBadge = eventEntryBadge(row.type)
               if (eventBadge) {
                 const { href } = row
@@ -215,17 +295,18 @@ export default function SitesNotificationsDialog({
                       description={row.description}
                       time={row.time}
                       image={row.eventImage}
-                      unread={row.unread}
+                      unread={row.unread && !readAction}
                       renderLink={
                         href
                           ? ({ className, children }) => (
-                              <Link className={className} href={href} onClick={onClose}>
+                              <Link className={className} href={href} onClick={openRow}>
                                 {children}
                               </Link>
                             )
                           : undefined
                       }
                     />
+                    {readAction}
                   </li>
                 )
               }
@@ -264,17 +345,19 @@ export default function SitesNotificationsDialog({
               return (
                 <li key={row.id} data-unread={row.unread || undefined}>
                   {row.href ? (
-                    <Link className={styles.row} href={row.href} onClick={onClose}>
+                    <Link className={styles.row} href={row.href} onClick={openRow}>
                       {body}
                     </Link>
                   ) : (
                     <div className={styles.row}>{body}</div>
                   )}
+                  {readAction}
                 </li>
               )
             })}
           </ul>
         ) : null}
+        {atLimit && <p className={styles.limit}>Showing your latest {pageLimit} notifications</p>}
       </NotificationsPanel>
     </dialog>
   )

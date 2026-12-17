@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 
+import type { CardActionProps } from '../ProjectCard';
+
 export type RowProps = {
   title: string;
   description?: string;
@@ -14,6 +16,10 @@ export type HomeCardProps = {
   videoUrl?: string;
   icon?: ReactNode;
   meta?: ReactNode;
+  /** An icon button shown on hover beside the title (the template card's code button). */
+  action?: CardActionProps;
+  /** Marks a card that opens an external page with the open-in-new icon. */
+  external?: boolean;
   onClick?: () => void;
 };
 

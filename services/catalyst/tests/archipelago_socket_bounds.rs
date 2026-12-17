@@ -1,6 +1,5 @@
 //! Runtime socket limits over real local WebSockets. No external database/broker required.
 use crate::archipelago;
-use crate::nats_broker;
 use alloy::signers::{SignerSync, local::PrivateKeySigner};
 use catalyst::comms::archipelago::{AppState, config::Settings};
 use catalyst::comms::protocol::archipelago::{
@@ -328,12 +327,6 @@ struct PolicyBus {
 }
 #[async_trait::async_trait]
 impl catalyst::comms::gatekeeper::bus::NatsBus for PolicyBus {
-    async fn statistics_control(
-        &self,
-        payload: Vec<u8>,
-    ) -> Result<Vec<u8>, catalyst::comms::gatekeeper::bus::RequestError> {
-        self.bus.statistics_control(payload).await
-    }
     fn is_enabled(&self) -> bool {
         self.enabled.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -1089,8 +1082,7 @@ async fn every_fallback_rpc_phase_cancels_without_admission_or_a_following_reque
             }));
             assert!(!bus.published().iter().any(|(subject, payload)| subject
                 == &format!("peer.{principal}.connect")
-                || (subject == catalyst::comms::protocol::bus::statistics::OBSERVATIONS_SUBJECT
-                    && String::from_utf8_lossy(payload).contains(&principal))));
+                || String::from_utf8_lossy(payload).contains(&principal)));
             if cancellation != "close" {
                 while let Ok(Some(Ok(message))) =
                     tokio::time::timeout(Duration::from_secs(1), socket.next()).await
@@ -1238,10 +1230,11 @@ async fn verified_principal_overrides_claim_for_direct_and_delegated_contract() 
         assert!(state.registry.peer_link(&address, &session).is_some());
         assert!(!state.registry.has_any_peer(&claim));
         socket.send(heartbeat(4.)).await.unwrap();
-        wait(|| bus.published().iter().any(|(subject, payload)| subject == catalyst::comms::protocol::bus::statistics::OBSERVATIONS_SUBJECT && catalyst::comms::protocol::bus::statistics::Observation::decode(payload).is_some_and(|observation| matches!(observation.event, catalyst::comms::protocol::bus::statistics::Event::Heartbeat { address: ref observed, .. } if observed == &address)))).await;
+        // A Ping/Pong gives a processing boundary after the heartbeat.
+        socket.send(Message::Ping(vec![1].into())).await.unwrap();
+        while !matches!(socket.next().await.unwrap().unwrap(), Message::Pong(_)) {}
         socket.close(None).await.unwrap();
         wait(|| !state.registry.has_any_peer(&address)).await;
-        wait(|| bus.published().iter().any(|(subject, payload)| subject == catalyst::comms::protocol::bus::statistics::OBSERVATIONS_SUBJECT && catalyst::comms::protocol::bus::statistics::Observation::decode(payload).is_some_and(|observation| matches!(observation.event, catalyst::comms::protocol::bus::statistics::Event::Disconnect { address: ref observed } if observed == &address)))).await;
         assert!(
             !bus.published()
                 .iter()
@@ -1456,8 +1449,7 @@ async fn pending_contract_auth_is_cancelled_by_deadline_restart_close_and_invali
         }));
         assert!(!bus.published().iter().any(|(subject, payload)| subject
             == &format!("peer.{address}.connect")
-            || (subject == catalyst::comms::protocol::bus::statistics::OBSERVATIONS_SUBJECT
-                && String::from_utf8_lossy(payload).contains(&address))));
+            || String::from_utf8_lossy(payload).contains(&address)));
         if cancellation != "close" {
             while let Some(Ok(message)) =
                 tokio::time::timeout(Duration::from_secs(2), socket.next())
@@ -1488,121 +1480,6 @@ fn heartbeat(x: f32) -> Message {
 }
 
 #[tokio::test]
-#[ignore = "requires PULSE_NATS_SERVER_BIN; real broker and Pulse statistics publisher"]
-async fn orderly_shutdown_drains_authenticated_disconnect_to_live_pulse() {
-    use catalyst::comms::gatekeeper::bus::{BrokerBus, NatsBus};
-    use catalyst::comms::protocol::bus::statistics::{ProducerReply, ProducerRequest};
-    use catalyst::comms::pulse::cluster::nats::{NatsClusterFeed, NatsFeedOptions};
-    use std::sync::Arc;
-    let broker = nats_broker::Broker::start(&std::env::var("PULSE_NATS_SERVER_BIN").unwrap(), None);
-    let bus = Arc::new(BrokerBus::new(
-        Some(broker.url()),
-        "statistics-shutdown-test",
-    ));
-    let jobs = catalyst::jobs::Jobs::new();
-    let state = catalyst::comms::archipelago::build_state(
-        Settings::for_tests(),
-        archipelago::gatekeeper(Some(bus.clone())),
-        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
-        &jobs,
-    )
-    .await
-    .unwrap();
-    let pulse = NatsClusterFeed::spawn(NatsFeedOptions {
-        url: broker.url(),
-        ..Default::default()
-    });
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while !bus.is_ready() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    // The connector drops an observation when Pulse does not answer its producer Status request,
-    // and Pulse subscribes asynchronously after spawn. A Status reply proves the producer subject
-    // (installed after the observation subject) is live before the only heartbeat is sent.
-    tokio::time::timeout(Duration::from_secs(15), async {
-        let status = ProducerRequest::Status.encode().unwrap();
-        while !matches!(
-            bus.statistics_control(status.clone())
-                .await
-                .ok()
-                .and_then(|reply| ProducerReply::decode(&reply)),
-            Some(ProducerReply::Status { .. })
-        ) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("Pulse never answered the producer Status request");
-    let port = archipelago::serve(state.clone()).await;
-    let (mut socket, address) = authenticated(port).await;
-    socket.send(heartbeat(42.)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while !state
-            .statistics
-            .snapshot()
-            .peers
-            .iter()
-            .any(|p| p.address == address)
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    catalyst::comms::archipelago::shutdown(&state).await;
-    assert_eq!(
-        state.handlers.available_permits(),
-        state.settings.server.max_sockets as usize
-    );
-    assert_eq!(
-        state.sockets.available_permits(),
-        state.settings.server.max_sockets as usize
-    );
-    assert_eq!(state.observations.dropped(), 0);
-    assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while !state.statistics.snapshot().peers.is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("routine restart left a no-TTL peer behind");
-    drop(socket);
-    drop(pulse);
-}
-
-#[tokio::test]
-async fn repeated_and_unknown_wire_fields_reach_the_socket_statistics_boundary() {
-    let (port, state) = server(2).await;
-    let (mut socket, address) = authenticated(port).await;
-    socket.send(heartbeat(9.)).await.unwrap();
-    wait(|| archipelago::peer(&state, &address).is_some()).await;
-    let first = state.statistics.snapshot();
-    socket
-        .send(Message::Binary(
-            vec![26, 7, 10, 5, 13, 0, 0, 128, 63, 26, 0].into(),
-        ))
-        .await
-        .unwrap();
-    // A following Ping/Pong gives a transport processing boundary after the ignored heartbeat.
-    socket.send(Message::Ping(vec![1].into())).await.unwrap();
-    while !matches!(socket.next().await.unwrap().unwrap(), Message::Pong(_)) {}
-    assert_eq!(*state.statistics.snapshot(), *first);
-    socket
-        .send(Message::Binary(
-            vec![26, 9, 10, 5, 13, 0, 0, 128, 63, 10, 0, 34, 0, 0].into(),
-        ))
-        .await
-        .unwrap();
-    wait(|| archipelago::peer(&state, &address).is_some_and(|p| p.position == [0.; 3])).await;
-    socket.close(None).await.unwrap();
-    wait(|| state.statistics.snapshot().peers.is_empty()).await;
-}
-
-#[tokio::test]
 #[ignore = "95-second authenticated transport liveness capture"]
 async fn idle_transport_retires_no_pong_but_preserves_pong_and_data_activity() {
     let (port, state) = server(3).await;
@@ -1612,7 +1489,7 @@ async fn idle_transport_retires_no_pong_but_preserves_pong_and_data_activity() {
     silent.send(heartbeat(1.)).await.unwrap();
     responsive.send(heartbeat(2.)).await.unwrap();
     active.send(heartbeat(3.)).await.unwrap();
-    wait(|| state.statistics.snapshot().peers.len() == 3).await;
+    wait(|| state.registry.peer_count() == 3).await;
     let pong = tokio::spawn(async move {
         while let Some(Ok(message)) = responsive.next().await {
             if matches!(message, Message::Ping(_)) {
@@ -1630,14 +1507,6 @@ async fn idle_transport_retires_no_pong_but_preserves_pong_and_data_activity() {
     assert!(state.registry.has_any_peer(&responsive_address));
     assert!(state.registry.has_any_peer(&active_address));
     assert_eq!(state.sockets.available_permits(), 1);
-    assert!(
-        !state
-            .statistics
-            .snapshot()
-            .peers
-            .iter()
-            .any(|p| p.address == silent_address)
-    );
     assert!(state.enforcement.island_of(&silent_address).is_none());
     catalyst::comms::archipelago::shutdown(&state).await;
     pong.await.unwrap();
@@ -1874,17 +1743,6 @@ async fn restart_closes_a_pending_handshake_with_1012_and_refuses_new_upgrades()
     assert_eq!(response.headers()["retry-after"], "5");
 }
 #[tokio::test]
-async fn statistics_observe_heartbeats_without_ownership_coalescing() {
-    let (port, state) = server(1).await;
-    let (mut socket, address) = authenticated(port).await;
-    socket.send(heartbeat(1.0)).await.unwrap();
-    wait(|| archipelago::peer(&state, &address).is_some()).await;
-    socket.send(heartbeat(2.0)).await.unwrap();
-    wait(|| archipelago::peer(&state, &address).unwrap().position[0] == 2.0).await;
-    socket.send(heartbeat(3.0)).await.unwrap();
-    wait(|| archipelago::peer(&state, &address).unwrap().position[0] == 3.0).await;
-}
-#[tokio::test]
 async fn sustained_excess_heartbeats_close_the_real_socket_with_1008() {
     let (port, state) = server(1).await;
     for suffix in [None, Some(0), Some(36)] {
@@ -1924,7 +1782,6 @@ async fn sustained_excess_heartbeats_close_the_real_socket_with_1008() {
         .await
         .unwrap();
         assert_eq!(u16::from(frame.unwrap().code), 1008);
-        wait(|| archipelago::peer(&state, &address).is_none()).await;
         wait(|| !state.registry.has_any_peer(&address)).await;
         wait(|| state.sockets.available_permits() == 1).await;
     }

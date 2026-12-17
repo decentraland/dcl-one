@@ -111,3 +111,13 @@ node.
 The workload, invariants and operator view are in `DATABASE.md`, "World
 manifest workload", and `services/catalyst/docs/places.md`, "Genesis City
 world manifest".
+
+## Default source policy, 2026-12-15
+
+The defaults above describe the original catalogue-following configuration.
+[#4708](https://github.com/decentraland/dcl-one/pull/4708) leaves
+`WORLD_MANIFEST_UPSTREAM_URL` unset in every posture and development profile.
+The mirror posture now publishes the manifest it computes from its own
+active scenes and roads. Operators restore wanted parcels by publishing
+their scenes locally. An explicit copy source still serves the held copy
+and reports differences against the computed manifest.

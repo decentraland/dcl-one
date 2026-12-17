@@ -15,5 +15,6 @@
     "ai"
   ],
   "description": "An invisible box or sphere you place and resize. Choose what activates it, then describe in the AI assistant what should happen when something enters or leaves.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

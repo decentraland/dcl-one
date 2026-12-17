@@ -8,6 +8,7 @@ import { useExternalAgentAccess } from '/@/hooks/useExternalAgentAccess';
 import { MissingScenes } from './MissingScenes';
 import { Generic } from './Generic';
 import { NewDependencyVersion } from './DependencyVersion';
+import { OutdatedSmartItems } from './OutdatedSmartItems';
 import { SdkSkills } from './SdkSkills';
 import { Deploy } from './Deploy';
 import { ExternalAgentAccess } from './ExternalAgentAccess';
@@ -43,6 +44,13 @@ export function SnackbarComponent() {
             onClose={close(notification.id)}
             project={notification.project}
             installed={notification.installed}
+          />
+        );
+      case 'outdated-smart-items':
+        return (
+          <OutdatedSmartItems
+            onClose={close(notification.id)}
+            count={notification.count}
           />
         );
       case 'deploy':

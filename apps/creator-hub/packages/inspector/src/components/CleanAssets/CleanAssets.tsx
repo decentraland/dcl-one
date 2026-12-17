@@ -1,6 +1,7 @@
-import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import { IoClose } from 'react-icons/io5';
-import { FiAlertTriangle } from 'react-icons/fi';
+import { FiAlertTriangle, FiCheckCircle } from 'react-icons/fi';
+import Spinner from '@atoms/Spinner';
 import { cx } from '../../lib/utils/cx';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { getStorage } from '../../lib/data-layer/client/storage';
@@ -9,11 +10,11 @@ import { DEFAULT_UNDO_MAX_SIZE } from '../../lib/data-layer/host/utils/undo-redo
 import { setRemovedFiles } from '../../redux/clean-assets';
 import { getAssetCatalog, getDataLayerInterface } from '../../redux/data-layer';
 import { useAppDispatch } from '../../redux/hooks';
-import { Loading } from '../Loading';
 import { Modal } from '../Modal';
 import { Button } from '../Button';
 import CleanupIcon from '../Icons/Cleanup';
 import { Alert, CheckboxField } from '../ui';
+import { MIXED_VALUE } from '../ui/utils';
 import { normalizeBytes } from '../ImportAsset/utils';
 import type { Props } from './types';
 
@@ -34,6 +35,15 @@ export function getCodeNote(usedFileSelected: boolean, codeScanned: boolean): st
   return [selection, limits].filter(Boolean).join(' ');
 }
 
+/** The path with a line-break opportunity after each slash, so a long path wraps between folders. */
+export function withPathBreaks(path: string): React.ReactNode[] {
+  return path
+    .split('/')
+    .flatMap((part, index, parts) =>
+      index < parts.length - 1 ? [part, '/', <wbr key={index} />] : [part],
+    );
+}
+
 const CleanAssets: React.FC<Props> = ({
   isOpen,
   onClose,
@@ -41,6 +51,7 @@ const CleanAssets: React.FC<Props> = ({
   assets,
   codeScanned,
   isScanning,
+  scanFailed = false,
   selectedAssets,
   onSelect,
   onSelectAll,
@@ -49,7 +60,6 @@ const CleanAssets: React.FC<Props> = ({
   const [isRemoving, setIsRemoving] = useState(false);
   const [showConfirmation, setShowConfirmation] = useState(false);
   const { pushNotification } = useSnackbar();
-  const selectAllRef = useRef<HTMLInputElement>(null);
 
   const unusedAssets = useMemo(() => assets.filter(a => a.unused).map(a => a.path), [assets]);
   const totalSize = useMemo(() => assets.reduce((sum, a) => sum + a.size, 0), [assets]);
@@ -94,12 +104,6 @@ const CleanAssets: React.FC<Props> = ({
       onSelectAll(true);
     }
   }, [selectedAssets.size, allSelected, onlyUnusedSelected, unusedAssets, onSelect, onSelectAll]);
-
-  useEffect(() => {
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = isIndeterminate;
-    }
-  }, [isIndeterminate]);
 
   const handleRemoveSelected = useCallback(async () => {
     if (selectedAssets.size === 0) return;
@@ -160,6 +164,10 @@ const CleanAssets: React.FC<Props> = ({
     else handleRemoveSelected();
   }, [selectedAssets, usedFileSelected, handleRemoveSelected]);
 
+  const isBusy = isScanning || isRemoving;
+  const hasFailed = !isBusy && scanFailed;
+  const isEmpty = !isBusy && !scanFailed && unusedAssets.length === 0;
+
   return (
     <Modal
       isOpen={isOpen}
@@ -169,148 +177,193 @@ const CleanAssets: React.FC<Props> = ({
       <header className="CleanAssetsHeader">
         <h2>Remove Unused Assets</h2>
         <button
+          type="button"
           className="CloseButton"
+          aria-label="Close"
           onClick={onClose}
         >
-          <IoClose size={24} />
+          <IoClose size={22} />
         </button>
       </header>
 
       <div className="CleanAssets">
         <div className="LeftPanel">
-          <p>
+          <p className="Intro">
             This tool helps you clean up leftover files that are no longer in use by your scene.
           </p>
-          <p>Some considerations:</p>
-          <div className="considerations">
-            <Alert
-              severity="warning"
-              role="note"
-            >
-              All unused files will be permanently deleted. Please back up your scene before
-              removing any files.
-            </Alert>
-            <Alert
-              severity="warning"
-              role="note"
-            >
-              {getCodeNote(usedFileSelected, codeScanned)}
-            </Alert>
-          </div>
+          <Alert
+            severity="warning"
+            role="note"
+          >
+            All unused files will be permanently deleted. Please back up your scene before removing
+            any files.
+          </Alert>
+          <Alert
+            severity="warning"
+            role="note"
+          >
+            {getCodeNote(usedFileSelected, codeScanned)}
+          </Alert>
         </div>
 
+        <div
+          className="Divider"
+          aria-hidden
+        />
+
         <div className="RightPanel">
-          {isScanning || isRemoving ? (
-            <div className="LoadingContainer">
-              <div className="SpinnerContainer">
-                <Loading dimmer={false} />
-              </div>
-              <p>{isScanning ? 'SCANNING SCENE ASSETS...' : 'REMOVING SELECTED ASSETS...'}</p>
+          {isBusy ? (
+            <div className="Status">
+              <Spinner size={34} />
+              <p className="StatusTitle">
+                {isScanning ? 'Scanning scene assets…' : 'Removing selected assets…'}
+              </p>
+            </div>
+          ) : hasFailed ? (
+            <div
+              className="Status Failed"
+              role="alert"
+            >
+              <span
+                className="EmptyIcon"
+                aria-hidden
+              >
+                <FiAlertTriangle />
+              </span>
+              <p className="StatusTitle">Scan failed</p>
+              <p className="StatusText">
+                The scene's files could not be read, so nothing is listed. Scan again to retry.
+              </p>
+            </div>
+          ) : isEmpty ? (
+            <div className="Status Empty">
+              <span
+                className="EmptyIcon"
+                aria-hidden
+              >
+                <FiCheckCircle />
+              </span>
+              <p className="StatusTitle">No unused assets</p>
+              <p className="StatusText">
+                Every file in your scene is in use, so there is nothing to remove.
+              </p>
             </div>
           ) : (
             <>
               <div className="stats">
                 <CheckboxField
-                  ref={selectAllRef}
                   type="checkbox"
+                  aria-label="Select all files"
                   checked={allSelected}
+                  value={isIndeterminate ? MIXED_VALUE : undefined}
                   onChange={handleSelectAll}
                   className="checkbox"
                 />
-                <p className="FilesCounter">{assets.length} FILES</p>
-                <p className="TotalSize">All assets: {normalizeBytes(totalSize)}</p>
-                <p className="ReducedSize">
-                  After deleting selected: {normalizeBytes(reducedSize)}
-                </p>
+                <p className="FilesCounter">{assets.length} files</p>
+                <p className="TotalSize">Total size: {normalizeBytes(totalSize)}</p>
+                <p className="ReducedSize">Reduced size: {normalizeBytes(reducedSize)}</p>
               </div>
 
               <div className="FileList">
-                {unusedAssets.length === 0 ? (
-                  <p className="EmptyFiles">
-                    No unused assets <br /> were found
-                  </p>
-                ) : (
-                  assets.map(asset => (
-                    <label
-                      key={asset.path}
-                      className={cx('FileItem', { selected: selectedAssets.has(asset.path) })}
-                    >
-                      <CheckboxField
-                        type="checkbox"
-                        checked={selectedAssets.has(asset.path)}
-                        onChange={() => onSelect(asset.path)}
-                        className="checkbox"
-                      />
-                      <span>{asset.path}</span>
-                      {asset.unused && <CleanupIcon />}
-                      {!asset.unused && selectedAssets.has(asset.path) && (
-                        <span
-                          className="InUse"
-                          title={
-                            asset.usedByCode
-                              ? 'Your code uses this file'
-                              : 'Your scene uses this file'
-                          }
-                        >
-                          <FiAlertTriangle />
-                        </span>
-                      )}
-                      <span className="size">{normalizeBytes(asset.size)}</span>
-                    </label>
-                  ))
-                )}
-              </div>
-
-              <div className="footer">
-                <Button
-                  variant="ghost"
-                  size="md"
-                  onClick={onScan}
-                  className="ScanButton"
-                >
-                  SCAN AGAIN
-                </Button>
-                <Button
-                  variant="primary"
-                  size="md"
-                  onClick={validateRemove}
-                  disabled={selectedAssets.size === 0}
-                >
-                  <CleanupIcon />
-                  REMOVE SELECTED
-                </Button>
+                {assets.map(asset => (
+                  <label
+                    key={asset.path}
+                    className={cx('FileItem', { selected: selectedAssets.has(asset.path) })}
+                  >
+                    <CheckboxField
+                      type="checkbox"
+                      checked={selectedAssets.has(asset.path)}
+                      onChange={() => onSelect(asset.path)}
+                      className="checkbox"
+                    />
+                    <span className="path">{withPathBreaks(asset.path)}</span>
+                    {asset.unused && (
+                      <span
+                        className="Unused"
+                        aria-hidden
+                      >
+                        <CleanupIcon />
+                      </span>
+                    )}
+                    {!asset.unused && selectedAssets.has(asset.path) && (
+                      <span
+                        className="InUse"
+                        title={
+                          asset.usedByCode
+                            ? 'Your code uses this file'
+                            : 'Your scene uses this file'
+                        }
+                      >
+                        <FiAlertTriangle />
+                      </span>
+                    )}
+                    <span className="size">{normalizeBytes(asset.size)}</span>
+                  </label>
+                ))}
               </div>
             </>
           )}
+
+          <div className="footer">
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={onScan}
+              disabled={isBusy}
+              className="ScanButton"
+            >
+              Scan again
+            </Button>
+            {isEmpty ? (
+              <Button
+                variant="primary"
+                size="lg"
+                onClick={onClose}
+                className="OkButton"
+              >
+                OK
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="lg"
+                onClick={validateRemove}
+                disabled={isBusy || selectedAssets.size === 0}
+                className="RemoveButton"
+                startIcon={<CleanupIcon />}
+              >
+                Remove selected
+              </Button>
+            )}
+          </div>
         </div>
       </div>
       {showConfirmation && (
         <Modal
           isOpen={showConfirmation}
           onRequestClose={() => setShowConfirmation(false)}
-          className="ConfirmationModal"
+          className="CleanAssetsConfirm"
+          overlayClassName="CleanAssetsConfirmOverlay"
         >
-          <div className="content">
-            <h2 className="title">Remove selected?</h2>
-            <div className="warning">
-              Some selected files might be in use. <br />
-              Removing them from the scene could cause the scene to stop working.
-            </div>
-          </div>
+          <h2 className="title">Remove selected?</h2>
+          <p className="warning">
+            Some selected files might be in use. Removing them from the scene could cause the scene
+            to stop working.
+          </p>
           <div className="actions">
             <Button
-              variant="primary"
-              size="md"
-              onClick={handleRemoveSelected}
-            >
-              Remove
-            </Button>
-            <Button
               variant="secondary"
-              size="md"
+              size="lg"
               onClick={() => setShowConfirmation(false)}
             >
               Back
+            </Button>
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={handleRemoveSelected}
+            >
+              Remove
             </Button>
           </div>
         </Modal>

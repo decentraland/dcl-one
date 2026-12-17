@@ -27,7 +27,6 @@ export {
   StoreCurrencySwitch,
   StoreMasthead,
   StorePerfHead,
-  StorePeriodTrigger,
   StoreTabsBar,
   type StoreLinkType,
   type StoreTab

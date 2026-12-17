@@ -52,6 +52,22 @@ describe('notificationIcon', () => {
     expect(notificationIcon(type)).toBe(icon)
   })
 
+  it.each([
+    ['community_post_added', 'NotificationsCommunity'],
+    ['referral_new_tier_reached', 'NotificationsReferralFriend'],
+    ['reward_in_progress', 'NotificationsReward']
+  ] as const)('should give the %s family its icon', (type, name) => {
+    expect(notificationIcon(type).name).toBe(name)
+  })
+
+  it.each(['streaming_key_reset', 'governance_announcement', 'worlds_missing_resources'])(
+    'should give %s, which the design system draws no icon for, the bell and no image',
+    (type) => {
+      expect(notificationIcon(type)).toBe(NotificationsDefault)
+      expect(notificationMedia(type, image)).toEqual({ standalone: true })
+    }
+  )
+
   it('should give an unknown type the bell', () => {
     expect(notificationIcon('unrecognized')).toBe(NotificationsDefault)
     expect(notificationIcon(undefined)).toBe(NotificationsDefault)
