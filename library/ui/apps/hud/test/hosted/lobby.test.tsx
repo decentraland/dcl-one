@@ -1191,3 +1191,43 @@ describe('lobby profile pictures', () => {
     }
   })
 })
+
+// The bell's panel is one of the lobby's: what the lobby opens next takes its place, and it takes theirs.
+describe('lobby notifications', () => {
+  const withNotifications = (): ReturnType<typeof fakeSession> => {
+    const session = fakeSession()
+    session.notifications = { ...session.notifications, open: true }
+    return session
+  }
+
+  it('closes the notifications when the profile menu opens', async () => {
+    const session = withNotifications()
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
+    expect(screen.getByRole('menu', { name: 'Profile menu' })).toBeInTheDocument()
+    expect(session.notifications.close).toHaveBeenCalledOnce()
+  })
+
+  it("closes the notifications when an event's detail or share menu opens", async () => {
+    const session = withNotifications()
+    lobbyRead(session, [eventAt('u', new Date(Date.now() + 3_600_000), { name: 'Tower Smash', x: 3, y: 4 })])
+    await renderSettled(lobbyWithPopups(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }))
+    expect(session.notifications.close).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tower Smash' }))
+    expect(screen.getByRole('dialog', { name: 'Tower Smash' })).toBeInTheDocument()
+    expect(session.notifications.close).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the profile menu when the bell opens the notifications', async () => {
+    const session = fakeSession()
+    await renderSettled(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
+    expect(screen.getByRole('menu', { name: 'Profile menu' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    expect(screen.queryByRole('menu', { name: 'Profile menu' })).toBeNull()
+    expect(session.notifications.toggle).toHaveBeenCalledOnce()
+    // only the menu's opening asked them to close
+    expect(session.notifications.close).toHaveBeenCalledOnce()
+  })
+})
