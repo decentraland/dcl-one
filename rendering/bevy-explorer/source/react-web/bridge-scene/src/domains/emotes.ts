@@ -142,7 +142,7 @@ export function registerEmotes(ctx: Ctx): void {
   ctx.on('equipEmote', async (msg) => {
     const me = getPlayer()
     if (me == null) return
-    const previewing = (await previewEmoteUrns()) != null
+    const previewing = (await previewEmoteUrns().catch(() => null)) != null
     if (!previewing && !isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
     const look = currentLook()
     if (look == null) return
@@ -174,17 +174,18 @@ export function registerEmotes(ctx: Ctx): void {
       slot: slotByItem.get(itemUrn(urn))
     }))
 
-    const previewUrns = await previewEmoteUrns()
+    // an unanswered read lists the base emotes alone, never the owned ones a preview replaces
+    const previewUrns = await previewEmoteUrns().catch((): string[] => [])
     if (previewUrns != null) {
-      const items = [...new Set(previewUrns.map(itemUrn))]
+      const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
+      const items = [...new Set(previewUrns.map(itemUrn))].filter((urn) => !seen.has(urn))
       const defs = await resolveDefsByUrn('emotes', base, items)
       const previewed = items.flatMap((urn): Emote[] => {
         const def = defs.get(urn)
         if (def == null) return []
         return [{ urn, name: def.name ?? baseEmoteName(urn), rarity: def.rarity ?? 'base', thumbnail: thumbnailUrl(base, urn), slot: slotByItem.get(urn) }]
       })
-      const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
-      ctx.send({ kind: 'emotes', emotes: [...baseEmotes, ...previewed.filter((e) => !seen.has(e.urn))] })
+      ctx.send({ kind: 'emotes', emotes: [...baseEmotes, ...previewed] })
       return
     }
 

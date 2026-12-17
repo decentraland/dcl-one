@@ -545,12 +545,15 @@ does not own and saves nothing; `selfPreviewBuilderCollections` alone starts no 
 
 - **Grid**: with a wearables list the grid lists those URNs, resolved from the catalyst, filtered by
   the category and search and paged locally; smart-only shows none. With an emotes list the Emotes
-  tab lists the base emotes and those URNs; no owned fetch runs in either.
+  tab lists the base emotes and those URNs. Neither runs an owned fetch; only the randomizer still
+  reads the owned and base catalogs (`ownedOnly`). While the engine can't answer `getSelfPreview`,
+  the grid fails with Retry and the Emotes tab lists the base emotes alone.
 - **Notices**: a sticky, dismissible toast on landing (once per session), and a `status` notice
   named `Preview session` under the Backpack card while it is open.
 - **Outfits**: a failed save while previewing shows the session's refusal, not the generic error.
 - Mock: `?mock=1&mockSelfPreview=on` (`failed` adds a failure). Tests:
   `src/test/bridgeSelfPreview.test.ts`, `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.
+- Not yet baselined: the toast and the Backpack's notice.
 
 ## Reactions
 

@@ -72,6 +72,8 @@ export type CatalogPageParams = {
   direction?: 'asc' | 'desc'
   collectiblesOnly?: boolean
   smartOnly?: boolean
+  /** Reads the owned and base catalogs even in a self-preview session. */
+  ownedOnly?: boolean
   /** Overrides the collection types `collectiblesOnly` picks. */
   collectionTypes?: string[]
   /** Several categories at once; `category` narrows to one. */
@@ -82,13 +84,13 @@ export type CatalogPageParams = {
 
 // Server-side-paginated owned-wearables fetch (one page). Filters/sort are applied by the catalyst
 // so multi-thousand inventories never load at once. `equipped` per item reflects the live avatar.
-// `failed` is set when the request failed; the page is then empty.
+// `failed` is set when the request failed; the page is then empty. Rejects when the engine can't say
+// whether the session previews items, so a preview never lists the owned ones.
 export async function fetchWearablesPage(
   address: string,
   p: CatalogPageParams
 ): Promise<{ items: Wearable[]; total: number; failed: boolean }> {
-  // The randomizer asks for collection types and keeps reading the owned and base catalogs.
-  const previewUrns = p.collectionTypes == null ? await previewWearableUrns() : null
+  const previewUrns = p.ownedOnly === true ? null : await previewWearableUrns()
   if (previewUrns != null) return await fetchPreviewWearablesPage(previewUrns, p)
   const requestedFor = account
   const baseUrl = await catalystBase()
