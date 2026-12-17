@@ -20146,11 +20146,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "595b8111c9b28ab2a65ea413f15908f801b514803f450d8e00c7e8874da83dc2"
+      "sha256": "fc4e62f767b372c32c013a74bfd845abbc2f47332255e2e44a35a87289839569"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "353b4cea1fb6e19f18c632e2006c6165ad972100e42c3ccf5a15f3db21e9db59"
+      "sha256": "2b2d9391882030a24f9bc91186cd5ee11673a0c76c532e9440edce2808b9e0f5"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",

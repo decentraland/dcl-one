@@ -18,7 +18,8 @@
 //
 // And one that gives a token away, for good: a transfer, the token's own `safeTransferFrom(account, to, tokenId)` with no
 // data. The plain `transferFrom` is never sent: it also goes to a contract that can't hold the token, where it is lost. It
-// takes no MANA and no approve.
+// takes no MANA and no approve. A NAME has an ENS record, which a transfer leaves with the sender, so the registrar hands it
+// over first (`reclaim(tokenId, to)`), unless the recipient already controls it.
 //
 // What is checked does not rest on the intent alone. The allowance is the venue's own amount (the order's price, the
 // trade's MANA leg or the cap shown for a USD-pegged one, the NAME's price; for offers, the sum the screen showed, which
@@ -33,7 +34,7 @@ import { encodeFunctionData, type Hex } from "viem";
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
 import { controllerAbi } from "../../names/mana";
-import { NAME_PRICE_WEI, validateName } from "../../names/name";
+import { NAME_PRICE_WEI, registrarAbi, validateName } from "../../names/name";
 import { deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { ADDRESS, ASSET_TYPE, HEX, lower, mismatch, WORD, ZERO_ADDRESS } from "./intentParts";
 import { isSendable } from "./sendable";
@@ -88,8 +89,15 @@ export type EthereumVenue =
   | { kind: "offer"; marketplace: string; open: bigint; price: bigint }
   /** An offer of the account's, cancelled on the marketplace it was signed for. */
   | { kind: "cancel"; marketplace: string; trade: OnChainTrade }
-  /** A token of the account's, given to `to`. `fingerprint`: an Estate's, as its screen showed it; null for anything else. */
-  | { kind: "transfer"; contract: string; tokenId: bigint; to: string; fingerprint: Hex | null };
+  /**
+   * A token of the account's, given to `to`. `fingerprint`: an Estate's, as its screen showed it; null for anything else.
+   * `record`: a NAME's ENS record goes to `to` first, in a step of its own; false for anything else, and for a NAME whose
+   * record is theirs already.
+   */
+  | { kind: "transfer"; contract: string; tokenId: bigint; to: string; fingerprint: Hex | null; record: boolean };
+
+/** Whether `venue` hands a NAME's ENS record over before the NAME. */
+export const handsRecord = (venue: EthereumVenue): venue is Extract<EthereumVenue, { kind: "transfer" }> => venue.kind === "transfer" && venue.record;
 
 /** Whether `venue` ends in a call of its own (the step `buy`): all but the approval alone. */
 export const hasCall = (venue: EthereumVenue): boolean => venue.kind !== "offer";
@@ -106,7 +114,8 @@ export type EthereumPurchaseIntent = {
    */
   approve: { token: string; spender: string; amount: bigint; reset: boolean } | null;
   /**
-   * The most the account confirmed paying the network: per gas, and the gas of each step (the reset's is the approve's).
+   * The most the account confirmed paying the network: per gas, and the gas of each step (the reset's is the approve's, and
+   * `approve` is a NAME's record's).
    * `buy`: the venue's call, 0n when it has none.
    */
   fee: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; gas: { approve: bigint | null; buy: bigint } };
@@ -123,7 +132,11 @@ export type ChainClock = { chain: bigint; device: number };
  */
 export const chainTime = ({ chain, device }: ChainClock, nowMs: number): bigint => chain + BigInt(Math.max(0, Math.floor((nowMs - device) / 1000)));
 
-/** `buy`: the venue's own call: a purchase, a cancel or a transfer. */
+/**
+ * `buy`: the venue's own call: a purchase, a cancel or a transfer. `approve`: what has to be done before it, the MANA's
+ * approve or, for a NAME given away, handing over its record. The names are the records' (`records.ts`), which an older
+ * page reads too.
+ */
 export type SendStep = "reset" | "approve" | "buy";
 
 /** An `eth_sendTransaction` request as a step makes it, read into numbers. The nonce is the sender's to choose. */
@@ -252,22 +265,23 @@ function checkCancel(venue: Extract<EthereumVenue, { kind: "cancel" }>, chainId:
 /** Where a token is lost though nothing refuses it: the precompiles and other low addresses (`0x…01`, `0x…dEaD`), and `0xdead…`. */
 const isBurnAddress = (address: string) => BigInt(address) < 65_536n || address === "0xdead000000000000000000000000000000000000";
 
-/** Whether a token may be given to `to`, lowercase: never to nobody, back to the account, or to a contract of the book. */
-function isRecipient(to: string, venue: { contract: string }, chainId: EthereumChainId, account: string): boolean {
+/** Whether a token may be given to `to`, lowercase: never to nobody, back to the account, or to a contract of the book, a token's own included. */
+function isRecipient(to: string, chainId: EthereumChainId, account: string): boolean {
   if (!ADDRESS.test(to) || to !== to.toLowerCase() || isBurnAddress(to)) return false;
   const land = landNetwork(chainId);
   const legacy = [LEGACY_MARKETPLACE[chainId], LEGACY_BID[chainId]].flatMap((c) => (c ? [c.address] : []));
-  const book = [account, venue.contract, land.land, land.estate, land.rentals, land.nameRegistrar, land.nameController, manaToken(chainId).address, ...legacy, ...deployedOffChainMarketplaces(chainId).map((m) => m.address)];
+  const book = [account, land.rentals, land.nameController, manaToken(chainId).address, ...legacy, ...deployedOffChainMarketplaces(chainId).map((m) => m.address)];
   return !isSendable(to, chainId) && !book.some((address) => address.toLowerCase() === to);
 }
 
 function checkTransfer(venue: Extract<EthereumVenue, { kind: "transfer" }>, chainId: EthereumChainId, account: string): void {
   if (!ADDRESS.test(venue.contract) || !isSendable(venue.contract, chainId)) mismatch("contract");
   if (venue.tokenId < 0n || venue.tokenId >= 2n ** 256n) mismatch("intent");
-  if (!isRecipient(venue.to, venue, chainId, account)) mismatch("to");
+  if (!isRecipient(venue.to, chainId, account)) mismatch("to");
   // An Estate is given away only with the parcels the account reviewed; nothing else carries a fingerprint.
   if (sameAddress(venue.contract, landNetwork(chainId).estate) !== (venue.fingerprint !== null)) mismatch("intent");
   if (venue.fingerprint !== null && !WORD.test(venue.fingerprint)) mismatch("intent");
+  if (typeof venue.record !== "boolean" || (venue.record && !sameAddress(venue.contract, landNetwork(chainId).nameRegistrar))) mismatch("intent");
 }
 
 function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId: EthereumChainId, account: string): void {
@@ -346,7 +360,7 @@ export function checkEthereumPurchaseIntent(intent: EthereumPurchaseIntent, buil
   if (fee.maxPriorityFeePerGas > (venue.kind === "transfer" ? MAX_TRANSFER_PRIORITY_FEE_PER_GAS : MAX_PRIORITY_FEE_PER_GAS)) mismatch("fee");
   if (venue.kind === "transfer" && fee.gas.buy > TRANSFER_GAS_CEILING) mismatch("fee");
   if (hasCall(venue) ? fee.gas.buy <= 0n : fee.gas.buy !== 0n) mismatch("fee");
-  if ((approve === null) !== (fee.gas.approve === null) || (fee.gas.approve !== null && fee.gas.approve <= 0n)) mismatch("fee");
+  if ((approve === null && !handsRecord(venue)) !== (fee.gas.approve === null) || (fee.gas.approve !== null && fee.gas.approve <= 0n)) mismatch("fee");
 }
 
 /** The one call of the venue's own step, encoded; refused for a venue that has none. */
@@ -382,15 +396,29 @@ export function resetCallData(intent: EthereumPurchaseIntent): Hex | null {
   return encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [intent.approve.spender as Hex, 0n] });
 }
 
+/** The one call that hands a NAME's ENS record to the NAME's recipient, encoded; null when the intent hands none. */
+export function recordCallData({ venue }: Pick<EthereumPurchaseIntent, "venue">): Hex | null {
+  return handsRecord(venue) ? encodeFunctionData({ abi: registrarAbi, functionName: "reclaim", args: [venue.tokenId, venue.to as Hex] }) : null;
+}
+
 /** The steps an intent takes, in order. */
 export function stepsOf({ approve, venue }: Pick<EthereumPurchaseIntent, "approve" | "venue">): SendStep[] {
-  return [...(approve?.reset ? ["reset" as const] : []), ...(approve ? ["approve" as const] : []), ...(hasCall(venue) ? ["buy" as const] : [])];
+  return [...(approve?.reset ? ["reset" as const] : []), ...(approve || handsRecord(venue) ? ["approve" as const] : []), ...(hasCall(venue) ? ["buy" as const] : [])];
+}
+
+/** The contract and the one call of a step of `intent`; null for a step it doesn't take. */
+export function stepCall(intent: EthereumPurchaseIntent, step: SendStep): { to: string; data: Hex } | null {
+  if (step === "buy") return hasCall(intent.venue) ? { to: venueContract(intent), data: venueCallData(intent) } : null;
+  const record = step === "approve" ? recordCallData(intent) : null;
+  if (record !== null) return { to: venueContract(intent), data: record };
+  const data = step === "reset" ? resetCallData(intent) : approveCallData(intent);
+  return data === null ? null : { to: intent.approve!.token.toLowerCase(), data };
 }
 
 /**
  * The step `tx` is, once it is exactly that step's one call under `intent`: from the account, on its chain, to the
  * step's contract with no value, its calldata byte for byte, and gas and fees within what was confirmed for it. The
- * steps go in order, each once: the reset when the intent takes one, the approve, the purchase. `spent` holds the steps
+ * steps go in order, each once: the reset when the intent takes one, the approve or a NAME's record, the purchase. `spent` holds the steps
  * already sent. Throws `IntentMismatchError` otherwise.
  */
 export function checkSendIntent(intent: EthereumPurchaseIntent, tx: SendRequest, spent: ReadonlySet<SendStep>, buildChainId: number, nowMs: number): SendStep {
@@ -408,9 +436,10 @@ export function checkSendIntent(intent: EthereumPurchaseIntent, tx: SendRequest,
     expected = step === "reset" ? resetCallData(intent) : approveCallData(intent);
     gas = intent.fee.gas.approve;
   } else if (hasCall(intent.venue) && to === venueContract(intent)) {
-    step = "buy";
-    expected = venueCallData(intent);
-    gas = intent.fee.gas.buy;
+    // A NAME's record goes to the same contract as the NAME, so it is the one before.
+    step = handsRecord(intent.venue) && !spent.has("approve") ? "approve" : "buy";
+    expected = stepCall(intent, step)?.data ?? null;
+    gas = step === "buy" ? intent.fee.gas.buy : intent.fee.gas.approve;
   } else {
     mismatch("to");
   }

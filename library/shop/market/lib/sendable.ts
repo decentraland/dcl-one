@@ -50,12 +50,11 @@ const WEARABLES: readonly string[] = [
 ];
 
 /**
- * Whether a token of `contract` may be given away from an account: LAND, an Estate or a wearable. A list of what is known,
- * since a wrong answer about the token on screen could name any other one the account holds. A NAME isn't in it: its ENS
- * record would stay with the sender.
+ * Whether a token of `contract` may be given away from an account: LAND, an Estate, a NAME or a wearable. A list of what is
+ * known, since a wrong answer about the token on screen could name any other one the account holds.
  */
 export function isSendable(contract: string, chainId: number): boolean {
-  const { land, estate } = landNetwork(chainId);
+  const { land, estate, nameRegistrar } = landNetwork(chainId);
   const address = contract.toLowerCase();
-  return address === land.toLowerCase() || address === estate.toLowerCase() || (chainId === CHAIN.ETHEREUM && WEARABLES.includes(address));
+  return [land, estate, nameRegistrar].some((known) => known.toLowerCase() === address) || (chainId === CHAIN.ETHEREUM && WEARABLES.includes(address));
 }

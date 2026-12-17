@@ -10,7 +10,7 @@ import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
 import { ASSET_TYPE } from "@shop/market/lib/intentParts";
 import { ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
-import { registrarAbi } from "@shop/names/name";
+import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
 import { OFFERS_CEILING, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
 import { OFFCHAIN_MARKETPLACE_TYPES, onChainTrade, TRADE_ASSET, tradeDomain, type Trade } from "../lib/trades";
 import { blockTime, callAt, codeAt, isRevert, onceBlockIsThere, type Sleep } from "./chain";
@@ -159,9 +159,9 @@ export function decimalTokenId(id: string): string {
   return /^\d+$/.test(id) ? BigInt(id).toString() : id;
 }
 
-/** The step names the screens use: a NAME's own step is its registration, a cancel's the cancel, a transfer's the transfer. */
+/** The step names the screens use: a NAME's own step is its registration, a cancel's the cancel, a transfer's the transfer, after a NAME's record. */
 export function screenStep(purchase: EthereumPurchase, step: "approve" | "buy"): ShopEthereumStep {
-  if (step === "approve") return "approve";
+  if (step === "approve") return purchase.kind === "transfer" ? "record" : "approve";
   return purchase.kind === "name" ? "register" : purchase.kind === "cancel" || purchase.kind === "transfer" ? purchase.kind : "buy";
 }
 
@@ -216,7 +216,9 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
       const estate = contract === landNetwork(chainId).estate.toLowerCase();
       const fingerprint = estate ? (purchase.fingerprint ?? null) : null;
       if (estate && fingerprint === null) return null;
-      return { kind: "transfer", contract, tokenId: BigInt(purchase.tokenId), to: purchase.to.toLowerCase(), fingerprint };
+      // Whether the recipient has a NAME's record already is the chain's to say (`venueState`).
+      const record = contract === landNetwork(chainId).nameRegistrar.toLowerCase();
+      return { kind: "transfer", contract, tokenId: BigInt(purchase.tokenId), to: purchase.to.toLowerCase(), fingerprint, record };
     }
   }
 }
@@ -315,9 +317,10 @@ export function tradeSignatureKeys(trade: OnChainTrade, marketplace: string, cha
  * `over`: an offer that can't be accepted any more as it is (cancelled already, or run out), so there is nothing to cancel,
  * or a token its recipient already has. What runs out does by
  * the time of `block`, never by this device's clock: one that runs ahead would end a listing that still sells, or call over
- * an offer that can still be accepted. `time`: that time, for a live trade's intent (`ChainClock`).
+ * an offer that can still be accepted. `time`: that time, for a live trade's intent (`ChainClock`). `given`: for a NAME's
+ * transfer, whether its recipient already controls its ENS record.
  */
-export type VenueState = { kind: "live"; time?: bigint } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown" };
+export type VenueState = { kind: "live"; time?: bigint; given?: boolean } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown" };
 
 export async function venueState(venue: EthereumVenue, account: string, chainId: EthereumChainId, block: bigint, sleep: Sleep): Promise<VenueState> {
   // Any of the nodes behind the RPC may answer, and one that lags doesn't have the block yet.
@@ -392,6 +395,14 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
         const owner = ((await at({ address: venue.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.tokenId] })) as string).toLowerCase();
         if (owner === venue.to) return { kind: "over" };
         if (owner !== account.toLowerCase()) return { kind: "ended", cause: "moved" };
+        if (venue.contract === landNetwork(chainId).nameRegistrar.toLowerCase()) {
+          const registrar = (functionName: "registry" | "domainNameHash") => at({ address: venue.contract, abi: registrarAbi, functionName, args: [] });
+          const [registry, domain] = (await Promise.all([registrar("registry"), registrar("domainNameHash")])) as readonly [Hex, Hex];
+          const controller = (await at({ address: registry, abi: ensRegistryAbi, functionName: "owner", args: [nameRecordOf(domain, venue.tokenId)] })) as string;
+          const given = controller.toLowerCase() === venue.to;
+          // Reviewed with the record given, and it isn't any more: it would stay behind.
+          return given || venue.record ? { kind: "live", given } : { kind: "ended", cause: null };
+        }
         if (venue.fingerprint === null) return { kind: "live" };
         const estate = (functionName: "getEstateSize" | "verifyFingerprint", args: readonly unknown[]) => at({ address: venue.contract, abi: ESTATE_REGISTRY_ABI, functionName, args });
         const [size, same] = (await Promise.all([estate("getEstateSize", [venue.tokenId]), estate("verifyFingerprint", [venue.tokenId, venue.fingerprint])])) as readonly [bigint, boolean];

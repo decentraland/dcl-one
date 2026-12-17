@@ -19,7 +19,7 @@ import styles from './ShopEthereumPay.module.css'
  * A transaction a purchase sends: allowing the contract to take the MANA, then the purchase or the registration. `cancel`:
  * an offer of the account's is cancelled.
  */
-export type ShopEthereumStep = 'approve' | 'buy' | 'register' | 'cancel' | 'transfer'
+export type ShopEthereumStep = 'approve' | 'buy' | 'register' | 'cancel' | 'transfer' | 'record'
 
 /** What is being bought, as the confirmation and the purchase complete show it. */
 export type ShopEthereumItem = {
@@ -75,7 +75,7 @@ const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }> = {
   changed: { title: 'This listing changed', text: 'Close this and review it again.' }
 }
 
-const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer' } as const
+const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record' } as const
 
 function stepText(
   step: ShopEthereumStep,
@@ -89,6 +89,7 @@ function stepText(
   if (step === 'register') return `Register: the ${kind} comes to your account.`
   if (step === 'cancel') return "Cancel offer: it can't be accepted any more."
   if (step === 'transfer') return `Transfer: the ${kind} goes to the other account, for good.`
+  if (step === 'record') return `Hand over its ENS record: the other account decides where the ${kind} points.`
   return `Buy: the ${kind} comes to your account.`
 }
 

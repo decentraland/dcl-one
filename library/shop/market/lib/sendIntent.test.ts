@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
-import { NAME_PRICE_WEI } from "../../names/name";
+import { NAME_PRICE_WEI, registrarAbi } from "../../names/name";
 import { deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { IntentMismatchError, type MismatchReason } from "./intentParts";
 import {
@@ -563,7 +563,7 @@ describe("a transfer", () => {
   type Transfer = Extract<EthereumVenue, { kind: "transfer" }>;
   const transfer = (over: Partial<Transfer> = {}, intentOver: Partial<EthereumPurchaseIntent> = {}): EthereumPurchaseIntent =>
     intent(
-      { kind: "transfer", contract: LAND, tokenId: 7n, to: TO, fingerprint: null, ...over },
+      { kind: "transfer", contract: LAND, tokenId: 7n, to: TO, fingerprint: null, record: false, ...over },
       { approve: null, fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: null, buy: 180_000n } }, ...intentOver },
     );
   const check = (i: EthereumPurchaseIntent, chainId: 1 | 11155111 = CHAIN_ID) => reason(() => checkEthereumPurchaseIntent(i, chainId, NOW));
@@ -606,7 +606,6 @@ describe("a transfer", () => {
 
   it.each<[string, string]>([
     ["MANA", MANA],
-    ["the NAMEs", NET.nameRegistrar],
     ["the NAMEs' controller", CONTROLLER],
     ["a marketplace", TRADES],
     ["Rentals", NET.rentals],
@@ -664,5 +663,60 @@ describe("a transfer", () => {
   it("should take its two ceilings themselves, and leave the others' tip where it was", () => {
     expect(check(transfer({}, gas(TRANSFER_GAS_CEILING, MAX_TRANSFER_PRIORITY_FEE_PER_GAS)))).toBe("passed");
     expect(check(intent(VENUES.legacy, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 3_000_000_001n, gas: { approve: 60_000n, buy: 300_000n } } }))).toBe("fee");
+  });
+
+  describe("of a NAME", () => {
+    const REGISTRAR = NET.nameRegistrar.toLowerCase();
+    const name = (over: Partial<Transfer> = {}, intentOver: Partial<EthereumPurchaseIntent> = {}) =>
+      transfer({ contract: REGISTRAR, record: true, ...over }, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1n, gas: { approve: 60_000n, buy: 180_000n } }, ...intentOver });
+    const reclaim = (to: string, tokenId = 7n) => encodeFunctionData({ abi: registrarAbi, functionName: "reclaim", args: [tokenId, to as Hex] });
+    const record = (i: EthereumPurchaseIntent, over: Partial<SendRequest> = {}) => ({ ...request(i, "buy"), data: reclaim(TO), gas: 60_000n, ...over });
+    const step = (i: EthereumPurchaseIntent, tx: SendRequest, spent: SendStep[] = []) => {
+      try {
+        return checkSendIntent(i, tx, new Set(spent), CHAIN_ID, NOW);
+      } catch (e) {
+        return (e as IntentMismatchError).reason;
+      }
+    };
+
+    it("should hand its record to the recipient, then give the NAME, in that order and once each", () => {
+      const i = name();
+      expect(check(i)).toBe("passed");
+      expect(stepsOf(i)).toEqual(["approve", "buy"]);
+      expect(step(i, record(i))).toBe("approve");
+      expect(step(i, request(i, "buy"), ["approve"])).toBe("buy");
+      // The NAME before its record, or either twice.
+      expect(step(i, request(i, "buy"))).toBe("call");
+      expect(step(i, record(i), ["approve"])).toBe("call");
+      expect(step(i, request(i, "buy"), ["approve", "buy"])).toBe("step");
+    });
+
+    it("should give it in one step once the record is theirs", () => {
+      const i = name({ record: false }, { fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1n, gas: { approve: null, buy: 180_000n } } });
+      expect(check(i)).toBe("passed");
+      expect(stepsOf(i)).toEqual(["buy"]);
+      expect(step(i, request(i, "buy"))).toBe("buy");
+      expect(step(i, record(i))).toBe("call");
+    });
+
+    it.each<[string, Partial<SendRequest>, MismatchReason]>([
+      ["to somebody else", { data: reclaim(OTHER) }, "call"],
+      ["to the account", { data: reclaim(ACCOUNT) }, "call"],
+      ["of another NAME", { data: reclaim(TO, 8n) }, "call"],
+      ["with more gas than confirmed", { gas: 60_001n }, "fee"],
+      ["at another contract", { to: CONTROLLER }, "to"],
+    ])("should refuse to hand over a record %s", (_, over, expected) => {
+      const i = name();
+      expect(step(i, record(i, over))).toBe(expected);
+    });
+
+    it.each<[string, EthereumPurchaseIntent, MismatchReason]>([
+      ["a record of LAND", name({ contract: LAND }), "intent"],
+      ["a record that is neither given nor not", name({ record: undefined as never }), "intent"],
+      ["a record with no gas confirmed for it", name({}, { fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } } }), "fee"],
+      ["gas for a record it doesn't give", name({ record: false }), "fee"],
+    ])("should refuse %s", (_, i, expected) => {
+      expect(check(i)).toBe(expected);
+    });
   });
 });

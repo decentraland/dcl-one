@@ -189,4 +189,38 @@ describe('ShopEthereumSend for a transfer', () => {
     expect(screen.getByRole('status')).toHaveTextContent("Ethereum doesn't have your transfer anymore")
     expect(screen.getByRole('status')).toHaveTextContent('only one of the two can go through.')
   })
+
+  describe('of a NAME whose record went first', () => {
+    const given = { step: 'record', state: 'confirmed', fee: 10n ** 14n } as const
+    const LEFT = 'The NAME is still yours, but the other account already decides where it points. Trying again takes one step.'
+
+    it.each([
+      ['turned down', { reason: 'reverted', steps: [given, { step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, "The network turned the transfer down, so it didn't go to that address."],
+      ['stopped', { steps: [given, { step: 'transfer', state: 'waiting' }] }, 'The transfer was stopped before it was sent.']
+    ] as const)('should say that it is still theirs and what is left when the NAME is %s', (_, state, why) => {
+      failed(state as never)
+      expect(screen.getByRole('status')).toHaveTextContent(`${why} ${LEFT}`)
+      expect(screen.getByText('ENS record handed over')).toBeInTheDocument()
+    })
+
+    it.each([
+      ['it moved', { cause: 'moved', steps: [given, { step: 'transfer', state: 'waiting' }] }],
+      ['another transaction took its place', { reason: 'dropped', steps: [given, { step: 'transfer', state: 'waiting' }] }]
+    ] as const)('should not say whose it is when %s', (_, state) => {
+      failed(state as never)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/still yours/)
+    })
+
+    it('should say it too before the new fee is turned away', () => {
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          state={{ kind: 'fee-moved', steps: [given, { step: 'transfer', state: 'waiting' }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n }}
+          onConfirmFee={noop}
+          onClose={noop}
+        />
+      )
+      expect(screen.getByRole('dialog')).toHaveTextContent('If you cancel: the NAME is still yours, but the other account already decides where it points. Trying again takes one step.')
+    })
+  })
 })

@@ -23,7 +23,7 @@ import { keccak256, parseTransaction, recoverTransactionAddress, type Hex } from
 
 import type { ShopEthereumRefusal } from "@dcl/one-ui";
 import type { ConfirmedIntent } from "@shop/market/lib/intentProvider";
-import { approveCallData, chainTime, checkSendIntent, resetCallData, stepsOf, venueCallData, venueContract, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
+import { chainTime, checkSendIntent, stepCall, stepsOf, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
 import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
@@ -173,7 +173,7 @@ export function createEthereumSender(deps: SenderDeps) {
       try {
         estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
       } catch (e) {
-        const state = await whyItFailed(e, intent.venue, self, chainId, block, deps.sleep);
+        const state = await (step === "buy" ? whyItFailed(e, intent.venue, self, chainId, block, deps.sleep) : venueState(intent.venue, self, chainId, block, deps.sleep));
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         // Only a revert says the step wouldn't go through: a node that didn't answer says nothing of it.
         throw new SendRefusedError(isRevert(e) ? "simulation" : "unreadable");
@@ -188,9 +188,8 @@ export function createEthereumSender(deps: SenderDeps) {
         const floor = feeFloor(lost);
         if (floor && (tx.maxFeePerGas < floor.maxFeePerGas || tx.maxPriorityFeePerGas < floor.maxPriorityFeePerGas)) throw new SendRefusedError("fee");
       }
-      const expected = step === "reset" ? resetCallData(intent) : step === "approve" ? approveCallData(intent) : venueCallData(intent);
-      const to = (step === "buy" ? venueContract(intent) : intent.approve?.token) as Hex | undefined;
-      if (!expected || !to || expected.toLowerCase() !== tx.data.toLowerCase() || to.toLowerCase() !== tx.to) throw new SendRefusedError("intent");
+      const expected = stepCall(intent, step);
+      if (!expected || expected.data.toLowerCase() !== tx.data.toLowerCase() || expected.to !== tx.to) throw new SendRefusedError("intent");
       const signable = { chainId, nonce, to: tx.to as Hex, data: tx.data, value: 0n, gas: tx.gas, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas };
 
       let raw: Hex;

@@ -165,9 +165,9 @@ const TITLE = {
 /** What is sent, inside a sentence. */
 const THING = { purchase: 'your purchase', offer: 'the authorization', approval: 'the authorization', cancel: 'the cancellation', transfer: 'your transfer' } as const
 
-const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred' } as const
-const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down' } as const
+const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over' } as const
+const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent
@@ -238,13 +238,20 @@ function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, ch
       : // "for it": the transaction that was dropped. A step before it may have cost its fee.
         'Another transaction from your account took its place. Nothing was charged for it.'
   if (!charged) return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
-  const rest = purpose === 'purchase' ? 'the rest of your purchase' : 'the rest of the authorization'
+  const rest = purpose === 'purchase' ? 'the rest of your purchase' : purpose === 'transfer' ? 'the transfer' : 'the rest of the authorization'
   if (state.cause) return `${REFUSED[state.cause]}, so ${rest} wasn't sent.`
   return `T${rest.slice(1)} was stopped before it was sent${purpose === 'offer' ? ', and so was your offer' : ''}.`
 }
 
-/** Why it stopped, and what that leaves the account's other offers without. */
+/** What a NAME's transfer that stopped halfway leaves: its ENS record went first, and the NAME didn't. */
+const RECORD_LEFT = 'The NAME is still yours, but the other account already decides where it points. Trying again takes one step.'
+const isRecordGiven = ({ step, state }: ShopEthereumSentStep) => step === 'record' && state === 'confirmed'
+
+/** Why it stopped, and what that leaves the account's other offers, or a NAME, with. */
 function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
+  // Refused because it moved, or another transaction took its place: whose it is now isn't known here.
+  const stillTheirs = state.reason === 'reverted' || (state.reason === 'rejected' && state.cause !== 'moved')
+  if (stillTheirs && state.steps.some(isRecordGiven)) return `${whyFailed(state, charged, purpose)} ${RECORD_LEFT}`
   const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
@@ -374,6 +381,7 @@ function Body({
             Cancel
           </Button>
           {approved ? <p className={dialog.footnote}>If you cancel, the approval stays: a new try skips it.</p> : null}
+          {state.steps.some(isRecordGiven) ? <p className={dialog.footnote}>If you cancel: {RECORD_LEFT.replace('The NAME', 'the NAME')}</p> : null}
         </div>
       </>
     )

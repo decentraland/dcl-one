@@ -143,7 +143,7 @@ describe("the Ethereum purchase sender", () => {
     const TO = `0x${"d4".repeat(20)}`;
     const FIRST = { maxFeePerGas: 20_000_000_000n, maxPriorityFeePerGas: 1_000_000_001n };
     const give = (to = TO): EthereumPurchaseIntent => ({
-      ...intentFor(signer.address, { kind: "transfer", contract: LAND, tokenId: 7n, to, fingerprint: null }, 0n),
+      ...intentFor(signer.address, { kind: "transfer", contract: LAND, tokenId: 7n, to, fingerprint: null, record: false }, 0n),
       approve: null,
       fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 2_000_000_000n, gas: { approve: null, buy: 300_000n } },
     });

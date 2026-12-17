@@ -1,9 +1,9 @@
 // The whole way of a token an email account gives away on Ethereum, on a fork of mainnet (ETH_FORK_RPC_URL, an anvil started
 // with --fork-url on mainnet): the real store, sender and signer with a key made for the run, against the deployed LAND,
-// Estates and wearables. Each kind goes to an account and to a Safe, and to no contract that can't hold it; every
+// Estates, wearables and NAMEs. Each kind goes to an account and to a Safe, and to no contract that can't hold it; every
 // collection the guard lists sends one of its tokens, and it lists every one with tokens that the public Marketplace API
-// knows; an Estate goes only with the parcels reviewed; and of two transfers of one token, the one that is mined is the one
-// that is told. Skipped unless ETH_FORK_RPC_URL is set: it needs a fork and the network, so a person runs it.
+// knows; an Estate goes only with the parcels reviewed; a NAME goes after its ENS record, and a page that closes between
+// the two leaves one step; and of two transfers of one token, the one that is mined is the one that is told. Skipped unless ETH_FORK_RPC_URL is set: it needs a fork and the network, so a person runs it.
 import { createPublicClient, createTestClient, encodeFunctionData, http, parseAbi, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { mainnet } from "viem/chains";
@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { landNetwork } from "@shop/land/contracts";
 import { isSendable } from "@shop/market/lib/sendable";
+import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setShopRpc } from "../lib/rpc";
 import { EthereumPurchaseStore } from "./purchase";
@@ -94,8 +95,8 @@ describe.skipIf(!FORK)("a token given away by an email account, on a fork", () =
   type Nfts = { data?: { nft: { tokenId: string } }[] };
   const json = async <T>(url: string) => (await (await fetch(url)).json()) as T;
   /** A token of a collection that somebody has on the fork; null when the API knows none. */
-  const aWearable = async (contract: string): Promise<Token | null> => {
-    const found = await json<Nfts>(`${API}/nfts?first=20&contractAddress=${contract}&network=ETHEREUM&sortBy=newest`);
+  const aWearable = async (contract: string, more = ""): Promise<Token | null> => {
+    const found = await json<Nfts>(`${API}/nfts?first=20&contractAddress=${contract}&network=ETHEREUM&sortBy=newest${more}`);
     for (const { nft } of found.data ?? []) {
       const token: Token = { contract: contract as Hex, tokenId: BigInt(nft.tokenId), fingerprint: null };
       if (await ownerOf(token).then((owner) => BigInt(owner) !== 0n, () => false)) if (await handOver(token)) return token;
@@ -117,6 +118,14 @@ describe.skipIf(!FORK)("a token given away by an email account, on a fork", () =
     await test.setAutomine(true);
     await test.revert({ id: before });
   });
+
+  /** A NAME, whose record stays with who had it there. */
+  const aName = async (): Promise<Token> => (await aWearable(net.nameRegistrar.toLowerCase(), "&category=ens"))!;
+  const controllerOf = async ({ tokenId }: Token) => {
+    const registrar = (functionName: "registry" | "domainNameHash") => chain.readContract({ address: net.nameRegistrar as Hex, abi: registrarAbi, functionName });
+    const [registry, domain] = (await Promise.all([registrar("registry"), registrar("domainNameHash")])) as [Hex, Hex];
+    return ((await chain.readContract({ address: registry, abi: ensRegistryAbi, functionName: "owner", args: [nameRecordOf(domain, tokenId)] })) as string).toLowerCase();
+  };
 
   describe.each<[string, () => Promise<Token | null>]>([
     ["LAND", aParcel],
@@ -147,6 +156,53 @@ describe.skipIf(!FORK)("a token given away by an email account, on a fork", () =
       expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "cannot-receive" } });
       expect(records.read(account)).toEqual([]);
       expect(await ownerOf(token)).toBe(account);
+    });
+  });
+
+  describe("a NAME", () => {
+    it.each([
+      ["an account", null],
+      ["a Safe", SAFE],
+    ])("should go to %s after its record", { timeout: 300_000 }, async (_name, at) => {
+      const token = await aName();
+      const to = at ?? somebody();
+      expect(await controllerOf(token)).not.toBe(to);
+      const s = store(token, to);
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ steps: ["record", "transfer"], transfer: { to, contract: at !== null } });
+      expect(await s.confirm()).toBe(true);
+      expect([await ownerOf(token), await controllerOf(token)]).toEqual([to, to]);
+      const gas = await Promise.all(records.read(account).map(async ({ hash }) => (await chain.getTransactionReceipt({ hash })).gasUsed));
+      console.info(`a NAME to ${_name}: ${gas.join(" + ")} gas`);
+    });
+
+    it("should go in one step when the page closed after its record", { timeout: 300_000 }, async () => {
+      const token = await aName();
+      const to = somebody();
+      const first = store(token, to);
+      await first.refresh();
+      await test.setAutomine(false);
+      void first.confirm();
+      for (let i = 0; i < 400 && records.read(account).length < 1; i++) await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => setTimeout(r, 500));
+      first.end();
+      await test.mine({ blocks: 1 });
+      await test.setAutomine(true);
+      expect([await ownerOf(token), await controllerOf(token)]).toEqual([account, to]);
+      const again = store(token, to);
+      await again.refresh();
+      expect(again.snapshot().review?.steps).toEqual(["transfer"]);
+      expect(await again.confirm()).toBe(true);
+      expect(await ownerOf(token)).toBe(to);
+    });
+
+    it("should keep its record when the recipient can't hold it", { timeout: 300_000 }, async () => {
+      const token = await aName();
+      const before = await controllerOf(token);
+      const s = store(token, NO_RECEIVER);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { cause: "cannot-receive" } });
+      expect([await ownerOf(token), await controllerOf(token)]).toEqual([account, before]);
     });
   });
 

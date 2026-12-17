@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { landNetwork } from "@shop/land/contracts";
 import { ERC721_ABI, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
+import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
 import { RpcError } from "../lib/rpc";
 import { keptPurchase, keptTransfer } from "./persisted";
 import { EthereumPurchaseStore, SETTLED_RECENT_MS, UNCONFIRMED_AFTER_MS } from "./purchase";
@@ -17,6 +18,9 @@ const NOW = 1_800_000_000_000;
 const net = landNetwork(TEST_CHAIN);
 const LAND = net.land.toLowerCase();
 const ESTATE = net.estate.toLowerCase();
+const REGISTRAR = net.nameRegistrar.toLowerCase();
+const ENS = `0x${"e5".repeat(20)}`;
+const DOMAIN = `0x${"d0".repeat(32)}` as Hex;
 const MANA = manaToken(TEST_CHAIN).address.toLowerCase();
 const ANA = `0x${"a7".repeat(20)}`;
 const BETO = `0x${"b8".repeat(20)}`;
@@ -42,6 +46,8 @@ describe("a transfer on Ethereum", () => {
   let size: bigint;
   let sameParcels: boolean;
   let code: Map<string, string>;
+  /** Who controls the NAME's ENS record. */
+  let controller: string;
   /** What becomes of what is sent: mined at once, kept by the node, or never got there. */
   let fate: "mined" | "kept" | "lost";
   let status: 0 | 1;
@@ -66,10 +72,12 @@ describe("a transfer on Ethereum", () => {
     expect(done()).toBe(true);
   };
   const sentTo = (raw: Hex) => (decodeFunctionData({ abi: ERC721_ABI, data: parseTransaction(raw).data! }).args as readonly unknown[])[1]!.toString().toLowerCase();
-  /** Mines a raw transaction: the token goes to who it names. */
+  const isRecord = (raw: Hex) => parseTransaction(raw).data!.startsWith(toFunctionSelector("reclaim(uint256,address)"));
+  /** Mines a raw transaction: the token, or its record, goes to who it names. */
   const mine = (raw: Hex) => {
     const tx = parseTransaction(raw);
-    if (status === 1) owner = sentTo(raw);
+    if (status === 1 && isRecord(raw)) controller = (decodeFunctionData({ abi: registrarAbi, data: tx.data! }).args![1] as string).toLowerCase();
+    else if (status === 1) owner = sentTo(raw);
     chain.receipts.set(keccak256(raw), { status, gasUsed: 130_000n, price: 1n, block: chain.block });
     chain.minedNonce = BigInt(tx.nonce!) + 1n;
     chain.pendingNonce = tx.nonce! + 1;
@@ -96,6 +104,7 @@ describe("a transfer on Ethereum", () => {
     size = 2n;
     sameParcels = true;
     code = new Map();
+    controller = account;
     fate = "mined";
     status = 1;
     raws = [];
@@ -103,13 +112,18 @@ describe("a transfer on Ethereum", () => {
     const answer = (to: string, functionName: string, result: () => unknown) =>
       chain.calls.set(`${to}:${toFunctionSelector(READS.find((f) => f.name === functionName)!)}`, () => encodeFunctionResult({ abi: READS, functionName, result: result() } as never));
     answer(MANA, "balanceOf", () => 0n);
-    for (const contract of [LAND, ESTATE]) {
+    for (const contract of [LAND, ESTATE, REGISTRAR]) {
       answer(MANA, "allowance", () => 0n);
       answer(contract, "allowance", () => 0n);
       answer(contract, "ownerOf", () => owner);
     }
     answer(ESTATE, "getEstateSize", () => size);
     answer(ESTATE, "verifyFingerprint", () => sameParcels);
+    const reads = (to: string, abi: typeof registrarAbi | typeof ensRegistryAbi, functionName: string, result: (data: Hex) => unknown) =>
+      chain.calls.set(`${to}:${toFunctionSelector((abi as readonly { name: string }[]).find((f) => f.name === functionName) as never)}`, ({ data }) => encodeFunctionResult({ abi, functionName, result: result(data) } as never));
+    reads(REGISTRAR, registrarAbi, "registry", () => ENS);
+    reads(REGISTRAR, registrarAbi, "domainNameHash", () => DOMAIN);
+    reads(ENS, ensRegistryAbi, "owner", (data) => ((decodeFunctionData({ abi: ensRegistryAbi, data }).args[0] as Hex) === nameRecordOf(DOMAIN, 9n) ? controller : SOMEBODY));
     chain.code = (address) => code.get(address.toLowerCase()) ?? "0x";
     chain.estimate = () => 130_000n;
     chain.broadcast = (raw) => {
@@ -467,5 +481,152 @@ describe("a transfer on Ethereum", () => {
     expect(s.snapshot().send).toMatchObject({ kind: "unconfirmed" });
     expect(clock - NOW).toBeGreaterThanOrEqual(UNCONFIRMED_AFTER_MS);
     expect(s.snapshot().replaceable).toBe(false);
+  });
+
+  describe("when it is a NAME", () => {
+    const name = (to = ANA) => transfer(to, { contractAddress: REGISTRAR, tokenId: "9", item: { name: "pepin.dcl.eth", kind: "NAME" } });
+    const RECORD_GAS = 44_000n;
+    beforeEach(() => {
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 130_000n);
+    });
+
+    it("should say both steps and the fee of both, then hand over the record and give the NAME", async () => {
+      const s = store(name());
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ approve: null, steps: ["record", "transfer"], transfer: { to: ANA }, fee: { likely: (RECORD_GAS + 130_000n) * 11_000_000_000n, max: (52_800n + 156_000n) * 21_000_000_000n } });
+      expect(await s.confirm()).toBe(true);
+      expect(raws.map(isRecord)).toEqual([true, false]);
+      expect([controller, owner]).toEqual([ANA, ANA]);
+      expect(s.snapshot().done).toMatchObject({ kind: "transferred", steps: [{ step: "record", state: "confirmed", fee: 130_000n }, { step: "transfer", state: "confirmed", fee: 130_000n }] });
+      // An older page reads the step by the name it knows.
+      expect(records.show(account).map((r) => r.step)).toEqual(["approve", "buy"]);
+    });
+
+    it("should leave the NAME theirs when the second one is turned down, and take one step to try again", async () => {
+      const s = store(name());
+      await s.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        status = isRecord(raw) ? 1 : 0;
+        return broadcast(raw);
+      };
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "failed" }] });
+      expect(owner).toBe(account);
+      chain.broadcast = broadcast;
+      status = 1;
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ steps: ["transfer"], fee: { max: 156_000n * 21_000_000_000n } });
+      expect(await s.confirm()).toBe(true);
+      expect(raws.map(isRecord)).toEqual([true, false, false]);
+      expect(owner).toBe(ANA);
+    });
+
+    it("should say after a reload that only the record went, and go on from there", async () => {
+      const first = store(name());
+      await first.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        // The page goes away between the two.
+        first.end();
+        return broadcast(raw);
+      };
+      await first.confirm();
+      chain.broadcast = broadcast;
+      expect(raws.map(isRecord)).toEqual([true]);
+      const again = store(name());
+      again.start();
+      await until(() => again.snapshot().send !== null);
+      expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, wentTo: null });
+      await again.refresh();
+      expect(again.snapshot().review?.steps).toEqual(["transfer"]);
+    });
+
+    it("should hand the record over again for somebody else, and say that no NAME may arrive at the first", async () => {
+      fate = "lost";
+      const first = store(name());
+      await first.refresh();
+      await first.confirm();
+      clock += LOST_AFTER_MS;
+      fate = "mined";
+      const s = store(name(BETO));
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ steps: ["record", "transfer"], transfer: { to: BETO, earlier: [] } });
+      const lost = parseTransaction(raws[0]!);
+      expect(await s.confirm()).toBe(true);
+      expect(parseTransaction(raws[1]!).nonce).toBe(lost.nonce);
+      expect(parseTransaction(raws[1]!).maxFeePerGas! * 8n).toBeGreaterThanOrEqual(lost.maxFeePerGas! * 9n);
+      expect([controller, owner]).toEqual([BETO, BETO]);
+    });
+
+    it("should not take a record that went to somebody for the NAME", async () => {
+      const first = store(name());
+      await first.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        first.end();
+        return broadcast(raw);
+      };
+      await first.confirm();
+      chain.broadcast = broadcast;
+      // Sold from elsewhere before the NAME went.
+      owner = SOMEBODY;
+      const s = store(name(BETO));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { cause: "moved" }, wentTo: null });
+      owner = ANA;
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { cause: "moved" }, wentTo: null });
+    });
+
+    it("should take one step when its record is already theirs, and stop if it isn't by then", async () => {
+      controller = ANA;
+      const s = store(name());
+      await s.refresh();
+      expect(s.snapshot().review?.steps).toEqual(["transfer"]);
+      controller = SOMEBODY;
+      expect(await s.confirm()).toBe(false);
+      expect(signer.signed).toEqual([]);
+      await s.refresh();
+      expect(s.snapshot().review?.steps).toEqual(["record", "transfer"]);
+    });
+
+    it("should hand over no record to a contract that can't receive the NAME", async () => {
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => {
+        if (data.startsWith(toFunctionSelector("reclaim(uint256,address)"))) return RECORD_GAS;
+        throw new RpcError("execution reverted", 3);
+      };
+      const s = store(name());
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { cause: "cannot-receive" } });
+    });
+
+    it("should not blame the recipient for a record that can't be handed over", async () => {
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => {
+        if (data.startsWith(toFunctionSelector("reclaim(uint256,address)"))) throw new RpcError("execution reverted", 3);
+        return 130_000n;
+      };
+      const s = store(name());
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: null });
+    });
+
+    it("should confirm only what is left when the fee goes up between the two", async () => {
+      const s = store(name());
+      await s.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        chain.baseFee = 60_000_000_000n;
+        return broadcast(raw);
+      };
+      expect(await s.confirm()).toBe(false);
+      chain.broadcast = broadcast;
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }], confirmedMax: 156_000n * 21_000_000_000n });
+      expect(await s.confirmFee()).toBe(true);
+      expect(raws.map(isRecord)).toEqual([true, false]);
+      expect(owner).toBe(ANA);
+    });
   });
 });

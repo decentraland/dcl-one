@@ -93,10 +93,14 @@ Nobody can undo that, so who it is for is part of what is confirmed.
 
 - The only call is the token's own `safeTransferFrom`. The plain transfer also
   goes to a contract that can't hold the token, where it is lost.
-- What can be given is a list: LAND, Estates and the wearable collections with
-  tokens on Ethereum
-  ([`sendable.ts`](../../library/shop/market/lib/sendable.ts)). NAMEs aren't in
-  it, since their ENS record would stay with the sender.
+- What can be given is a list: LAND, Estates, NAMEs and the wearable
+  collections with tokens on Ethereum
+  ([`sendable.ts`](../../library/shop/market/lib/sendable.ts)).
+- A NAME takes two transactions. A transfer alone leaves its ENS record with the
+  sender, who would keep deciding where the NAME points, so the registrar hands
+  the record over first. If the second one fails, the NAME is still the
+  sender's, and a new try skips the first. The record keeps pointing where it
+  did until the recipient changes it.
 - Each recipient has a review of its own, which shows the address as it will be
   sent. Addresses where a token is known to be lost are refused.
 - An Estate goes only with the parcels its page showed. Its registry would give
