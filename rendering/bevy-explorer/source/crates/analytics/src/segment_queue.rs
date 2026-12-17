@@ -225,7 +225,7 @@ fn enque_all(queue: &mut HorizonQueue<StoreQueue>, batches: Vec<Message>) {
 }
 
 /// The queue in its file; in memory, with one warning, when the file can't be opened (another
-/// instance holds it, it is damaged, the storage is unavailable).
+/// instance holds it, the storage is unavailable).
 async fn open_queue(location: QueueLocation) -> Opened {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -255,7 +255,8 @@ async fn open_queue(location: QueueLocation) -> Opened {
     }
 }
 
-/// The SQLite queue at `path`, readable by the owner only.
+/// The SQLite queue at `path`, readable by the owner only. A file SQLite reports as damaged is
+/// moved to `<path>.corrupt` (replacing an earlier one) and a new one is opened in its place.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
     use segment::queue::event_queue::{
@@ -274,11 +275,28 @@ fn open_store(path: Option<&std::path::Path>) -> StoreQueue {
     if let Err(e) = restrict_to_owner(path) {
         warn!("can't restrict the analytics queue to its owner: {e}");
     }
-    match CombinedAnalyticsEventQueue::new(path, Some(QUEUE_BATCHES)) {
-        CombinedAnalyticsEventQueueNewResult::Persistent(queue) => queue,
-        CombinedAnalyticsEventQueueNewResult::FallbackToInMemory(queue, e) => {
-            warn!("analytics queue kept in memory: {e}");
-            queue
+    let mut set_aside = false;
+    loop {
+        match CombinedAnalyticsEventQueue::new(path, Some(QUEUE_BATCHES)) {
+            CombinedAnalyticsEventQueueNewResult::Persistent(queue) => return queue,
+            CombinedAnalyticsEventQueueNewResult::FallbackToInMemory(queue, e) => {
+                let damaged = matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+                );
+                if damaged && !set_aside {
+                    set_aside = true;
+                    match set_aside_damaged(path) {
+                        Ok(()) => {
+                            warn!("analytics queue file damaged ({e}); moved aside, starting a new one");
+                            continue;
+                        }
+                        Err(io) => warn!("can't move the damaged analytics queue aside: {io}"),
+                    }
+                }
+                warn!("analytics queue kept in memory: {e}");
+                return queue;
+            }
         }
     }
 }
@@ -299,6 +317,27 @@ fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn restrict_to_owner(_path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
+}
+
+/// Moves the database to `<path>.corrupt`, replacing an earlier one, and removes its journals.
+#[cfg(not(target_arch = "wasm32"))]
+fn set_aside_damaged(path: &std::path::Path) -> std::io::Result<()> {
+    let with_suffix = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        std::path::PathBuf::from(name)
+    };
+    let corrupt = with_suffix(".corrupt");
+    let ignore_missing = |result: std::io::Result<()>| match result {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    ignore_missing(std::fs::remove_file(&corrupt))?;
+    std::fs::rename(path, &corrupt)?;
+    for journal in ["-journal", "-wal", "-shm"] {
+        ignore_missing(std::fs::remove_file(with_suffix(journal)))?;
+    }
+    restrict_to_owner(path)
 }
 
 /// The open queue with its daemon sending to `host`.
@@ -591,6 +630,25 @@ mod tests {
         assert!(app.world().resource::<SegmentQueue>().open.is_none());
         drop(app);
         assert_eq!(batches_in_file(&path), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    // A file SQLite can't read as a database is moved aside and a new queue opens on disk.
+    #[test]
+    fn a_damaged_queue_file_is_set_aside_and_replaced() {
+        let path = temp_queue_path("damaged");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let garbage = b"this is not a sqlite database at all, just some garbage bytes";
+        std::fs::write(&path, garbage).unwrap();
+
+        let mut queue = open_store(Some(&path));
+        queue.enque(Message::Batch(Default::default())).unwrap();
+        drop(queue);
+
+        assert_eq!(batches_in_file(&path), 1);
+        let mut corrupt = path.as_os_str().to_owned();
+        corrupt.push(".corrupt");
+        assert_eq!(std::fs::read(corrupt).unwrap(), garbage);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
