@@ -58,9 +58,10 @@ to keep a new version to themselves until it was ready couldn't.
   creator's changes stay private, the curator sees the approved version, and
   `/create` refuses the approval before any signature while there is any unsent
   change. Later saves don't send them either. The node refuses an item's
-  approval too, since it attests the item's latest content hash. It records a
-  standard collection's approval, which the chain has already made. An approval
-  pins a smart wearable's new video only once it was sent.
+  approval too, and the data a linked collection's approval signs, since both
+  attest the item's latest content hash. It records a standard collection's
+  approval, which the chain has already made. An approval pins a smart
+  wearable's new video only once it was sent.
 - **The validator reviews only what was sent.** A claim leaves out an item
   changed since and not sent. A request left with none settles as superseded.
 
@@ -84,8 +85,10 @@ to keep a new version to themselves until it was ready couldn't.
   behind, or misses an approved entity, the item reads as never approved.
 - `/create` offers no Preview in World to a curator while an item of the
   collection is withheld, since the desktop client loads every item.
-- The approval data of a linked collection, and an item's curation, still give
-  a curator the latest content hash: a digest that opens no file.
+- Minters get no Preview in World, also with nothing unsent: they only send
+  copies of approved items.
+- An item's curation still gives a curator the latest content hash, a digest
+  that opens no file, and whether the latest version has mappings.
 - A change saved before this decision has no set, so it stays public.
 
 ## Feasibility

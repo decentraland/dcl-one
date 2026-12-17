@@ -4232,7 +4232,8 @@ import, which clears it on an item whose files it replaces). Its readers:
 - A validator's claim, which leaves the item out.
 - An approval, which pins a video only when the set doesn't leave it out. An
   item's approval, by the committee or the operator, answers 409 while the item
-  has a set.
+  has a set, and so does a linked collection's `approvalData` while a pending
+  item has one.
 
 Invariants:
 
@@ -4254,7 +4255,8 @@ Invariants:
   standard collection, and a third-party publication or an item's own
   curation request, for the items it names. The role is the one read inside
   the request's transaction, so a creator on the curation committee counts.
-  A request answered with the review that already stands writes nothing.
+  A submission answered with the validator's standing rejection, because the
+  items hold what it judged, writes NULL too.
 - Nothing else writes it: not the committee's requests, the operator's item
   status, a validator's verdict, an approval or a standard collection's
   publication, which finds no set: a draft has none.

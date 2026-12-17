@@ -114,12 +114,16 @@ async fn post_items(
         serde_json::from_str::<Value>(text)
             .map_err(|e| ApiError::internal(format!("item JSON: {e}")))
     };
+    let unsent: Vec<Uuid> = items.iter().filter(|i| i.unsent).map(|i| i.id).collect();
+    let mut bodies =
+        listing::bodies_in(conn, store, &unsent, Reached::InList, View::Public, None).await?;
     for item in items.iter_mut().filter(|item| item.unsent) {
-        let shown =
-            listing::bodies_in(conn, store, &[item.id], Reached::InList, View::Public, None)
-                .await?
-                .pop()
-                .ok_or_else(ApiError::item_does_not_exist)?;
+        let id = item.id.to_string();
+        let shown = bodies
+            .iter()
+            .position(|body| body.id == id)
+            .map(|at| bodies.swap_remove(at))
+            .ok_or_else(ApiError::item_does_not_exist)?;
         let files = parsed(shown.contents.get())?;
         item.category = parsed(shown.data.get())?["category"]
             .as_str()

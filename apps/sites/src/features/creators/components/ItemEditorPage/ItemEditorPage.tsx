@@ -440,6 +440,8 @@ const ItemEditorPage = () => {
     mode === 'edit' &&
     !!collection &&
     !!selected &&
+    // Saving the approved version this reader was given would overwrite the creator's latest.
+    (!selected.unsentChanges || selected.unsentChanges === 'visible') &&
     !!address &&
     !reviewLocked &&
     (isLinked ? isManager && !isCollectionLocked(collection) : canEditItemDetails(collection, selected, address))

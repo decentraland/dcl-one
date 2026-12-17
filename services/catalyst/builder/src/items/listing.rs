@@ -339,7 +339,7 @@ impl ItemsComponent {
                     scope
                         .push("CASE WHEN i.sent_files IS NULL THEN i.mappings IS NOT NULL ELSE i.id IN (SELECT i.id FROM ")
                         .push(FROM)
-                        .push(" WHERE i.collection_id = ")
+                        .push(" WHERE i.sent_files IS NOT NULL AND i.collection_id = ")
                         .push_bind(read.id())
                         .push(" AND cat.metadata ->> 'mappings' IS NOT NULL) END");
                 }

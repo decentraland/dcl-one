@@ -370,7 +370,7 @@ async fn the_committee_and_the_validator_send_nothing() {
 }
 
 #[tokio::test]
-async fn a_submission_answered_without_a_new_review_sends_nothing() {
+async fn a_submission_answered_without_a_new_review_still_sends() {
     let Some(node) = flow_node().await else {
         return;
     };
@@ -389,7 +389,21 @@ async fn a_submission_answered_without_a_new_review_sends_nothing() {
         .unwrap();
     let (status, body) = post(&node, OWNER_KEY, id, "curation", json!({})).await;
     assert_eq!((status, &body["data"]["status"]), (200, &json!("rejected")));
-    assert_eq!(sent_files(&node.pool, items[0]).await, Some(held));
+    assert_eq!(sent_files(&node.pool, items[0]).await, None);
+}
+
+#[test]
+fn data_saved_with_its_keys_in_another_order_is_unchanged() {
+    let changed = |after: &str| {
+        let before = r#"{"category":"hat","tags":["a"],"representations":[{"mainFile":"m","bodyShapes":["b"]}]}"#;
+        crate::items::sent::data_changed(before, &serde_json::from_str(after).unwrap()).unwrap()
+    };
+    assert!(!changed(
+        r#"{"representations":[{"bodyShapes":["b"],"mainFile":"m"}],"tags":["b"],"category":"hat"}"#
+    ));
+    assert!(changed(
+        r#"{"category":"hat","tags":["a"],"representations":[{"mainFile":"n","bodyShapes":["b"]}]}"#
+    ));
 }
 
 #[tokio::test]

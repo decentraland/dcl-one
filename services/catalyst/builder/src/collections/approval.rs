@@ -7,7 +7,8 @@
 //! pending curation's hash to the saved content, so the hash answered is the
 //! item's current one; a pending curation whose hash the item no longer
 //! holds, which only rows written outside the node's saves (an import) can
-//! leave, is refused (409) rather than attested. The rows are read first,
+//! leave, is refused (409) rather than attested, and so is one whose item
+//! has changes nobody sent to review. The rows are read first,
 //! in one snapshot, so the cheque and the hashes are of one publish; the
 //! registry is read holding no connection, and 503 when it can't tell.
 
@@ -84,7 +85,8 @@ pub async fn approval_data(state: &State, read: &ApprovalRead) -> Result<Approva
     };
     let changed: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT i.id FROM builder.items i WHERE i.collection_id = $1 \
-           AND {} = 'pending' AND {} IS DISTINCT FROM i.local_content_hash ORDER BY i.id",
+           AND {} = 'pending' AND ({} IS DISTINCT FROM i.local_content_hash OR i.sent_files IS NOT NULL) \
+         ORDER BY i.id",
         crate::curation::newest_item_curation("i.id", "k.status"),
         crate::curation::newest_item_curation("i.id", "k.content_hash"),
     )))

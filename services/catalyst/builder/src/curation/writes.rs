@@ -648,7 +648,11 @@ pub async fn open_collection(
                 .await?
                 {
                     crate::review::Submitted::Answered(existing) => {
-                        tx.rollback().await?;
+                        // The creator asked to send them, and what they hold was already judged.
+                        if curated.role {
+                            sent::collection_sent(&mut tx, id).await?;
+                        }
+                        tx.commit().await?;
                         return Ok(CollectionCurationOpened {
                             id: existing.id,
                             status: existing.status,

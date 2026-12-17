@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::chain_state::DecisionView;
-use crate::content::JsJson;
+use crate::content::{JsJson, js_stringify};
 use crate::curation::{ITEM_CURATED, newest_item_curation};
 use crate::http::ApiError;
 
@@ -17,17 +17,16 @@ pub(crate) const LIVE_DATA: [&str; 2] = ["tags", "requiredPermissions"];
 /// Whether a save changes what a review reads of an item's `data`: anything
 /// but [`LIVE_DATA`].
 pub(crate) fn data_changed(before: &str, after: &JsJson) -> Result<bool, ApiError> {
-    let before: JsJson = serde_json::from_str(before)
-        .map_err(|e| ApiError::internal(format!("stored item data: {e}")))?;
-    let reviewed = |data: &JsJson| -> std::collections::BTreeMap<String, JsJson> {
-        data.as_object()
-            .unwrap_or_default()
-            .iter()
-            .filter(|(key, _)| !LIVE_DATA.contains(&key.as_str()))
-            .cloned()
-            .collect()
+    // As `serde_json` values, which compare equal whatever the order of their keys.
+    let reviewed = |data: &str| -> Result<serde_json::Value, ApiError> {
+        let mut data: serde_json::Value = serde_json::from_str(data)
+            .map_err(|e| ApiError::internal(format!("item data: {e}")))?;
+        if let Some(fields) = data.as_object_mut() {
+            fields.retain(|key, _| !LIVE_DATA.contains(&key.as_str()));
+        }
+        Ok(data)
     };
-    Ok(reviewed(&before) != reviewed(after))
+    Ok(reviewed(before)? != reviewed(&js_stringify(after))?)
 }
 
 /// Records a save of `item` on the save's transaction, once its new names are

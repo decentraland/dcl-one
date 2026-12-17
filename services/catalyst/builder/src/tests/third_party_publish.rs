@@ -2270,6 +2270,12 @@ async fn a_linked_items_unsent_files_are_sent_by_its_managers_requests_alone() {
     }
     edit(&w, id, item, &urn, "unsent in the curator's review").await;
     assert_eq!(sent_files(&w.pool, item).await, held, "still not sent");
+    let (status, answer) = get(&w.app, Some(COMMITTEE_KEY), approval(id)).await;
+    assert_eq!(
+        (status, &answer["data"]["itemIds"]),
+        (409, &json!([item])),
+        "no approval data to sign: {answer}"
+    );
     let operated = format!("/v1/collections/{id}/items/{item}/status");
     let (_, newest) = newest_curation(&w, item).await;
     let approve = json!({ "status": "approved", "contentHash": newest });
