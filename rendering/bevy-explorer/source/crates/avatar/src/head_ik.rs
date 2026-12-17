@@ -188,7 +188,6 @@ fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Trans
 }
 
 fn apply_head_ik(
-    #[cfg(feature = "explorer")] selection: crate::remote_ik::Selection,
     time: Res<Time>,
     config: Res<HeadIkConfig>,
     mut avatars: Query<
@@ -198,6 +197,8 @@ fn apply_head_ik(
             &HeadSync,
             &PointAtSync,
             Option<(&ActiveEmote, &MaskedEmote)>,
+            Option<&crate::remote_ik::RemoteIk>,
+            Has<crate::pause_hidden::PausedAnimation>,
         ),
         With<AvatarShape>,
     >,
@@ -223,28 +224,16 @@ fn apply_head_ik(
 
     let mut writes: Vec<(Entity, Quat)> = Vec::new();
 
-    for (avatar_entity, mut rig, head_sync, point_at, emotes) in &mut avatars {
-        #[cfg(feature = "explorer")]
-        let fading = {
-            use crate::remote_ik::RemoteIk;
-            let state = selection
-                .get(avatar_entity)
-                .copied()
-                .unwrap_or(RemoteIk::Active);
-            if state == RemoteIk::Hidden
-                || (state == RemoteIk::Fading
-                    && rig.yaw_offset_deg.abs() < 0.01
-                    && rig.pitch_deg.abs() < 0.01)
-            {
-                rig.yaw_offset_deg = 0.0;
-                rig.pitch_deg = 0.0;
-                rig.prev_dcl_avatar_yaw = None;
-                continue;
-            }
-            state == RemoteIk::Fading
-        };
-        #[cfg(not(feature = "explorer"))]
-        let fading = false;
+    for (avatar_entity, mut rig, head_sync, point_at, emotes, remote, paused) in &mut avatars {
+        let fading = remote.is_some_and(|r| !r.selected);
+        if (paused && remote.is_some())
+            || (fading && rig.yaw_offset_deg.abs() < 0.01 && rig.pitch_deg.abs() < 0.01)
+        {
+            rig.yaw_offset_deg = 0.;
+            rig.pitch_deg = 0.;
+            rig.prev_dcl_avatar_yaw = None;
+            continue;
+        }
         // Avatar body forward (DCL convention: sign-flipped Y from bevy
         // world). Used as the constraint reference and as the neutral pose
         // we blend back to when the gaze input is off or out of range.
@@ -380,14 +369,20 @@ mod tests {
     use super::*;
     use common::structs::{ForeignAvatar, PrimaryCamera};
 
-    #[test]
-    fn capped_gaze_resets_and_missing_camera_restores_tracking() {
+    fn fading_gaze() -> (App, Entity, Entity, f32) {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .add_plugins((crate::remote_ik::RemoteIkPlugin, HeadIkPlugin))
+            .init_resource::<common::structs::AppConfig>()
+            .add_plugins((
+                crate::remote_ik::RemoteIkPlugin,
+                HeadIkPlugin,
+                crate::pause_hidden::PauseHiddenAvatarsPlugin,
+            ))
             .insert_resource(crate::remote_ik::IkLimit(1));
-        app.world_mut()
-            .spawn((ForeignAvatar, GlobalTransform::from_xyz(47., 0., 0.)));
+        for x in [47., 48.] {
+            app.world_mut()
+                .spawn((ForeignAvatar, GlobalTransform::from_xyz(x, 0., 0.)));
+        }
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_millis(100));
@@ -418,10 +413,7 @@ mod tests {
         });
         let camera = app
             .world_mut()
-            .spawn((
-                PrimaryCamera::default(),
-                GlobalTransform::from_xyz(23., 0., 0.),
-            ))
+            .spawn((PrimaryCamera::default(), Transform::from_xyz(23., 0., 0.)))
             .id();
         app.update();
         let yaw = |app: &App| app.world().get::<HeadIkRig>(root).unwrap().yaw_offset_deg;
@@ -429,18 +421,62 @@ mod tests {
         assert!(initial.abs() > 1.);
         app.world_mut()
             .entity_mut(camera)
-            .insert(GlobalTransform::from_xyz(25., 0., 0.));
+            .insert(Transform::from_xyz(25., 0., 0.));
         app.update();
         let fading = yaw(&app);
         assert!(fading.abs() > 0. && fading.abs() < initial.abs());
+        (app, root, camera, fading.abs())
+    }
+
+    fn gaze(app: &App, root: Entity) -> f32 {
+        app.world()
+            .get::<HeadIkRig>(root)
+            .unwrap()
+            .yaw_offset_deg
+            .abs()
+    }
+
+    #[test]
+    fn gaze_resets_when_hidden_mid_fade() {
+        let (mut app, root, camera, _) = fading_gaze();
+        let (build, _) =
+            crate::pause_hidden::tests::spawn_build(&mut app, root, InheritedVisibility::HIDDEN);
+        app.update();
+        assert!(app
+            .world()
+            .get::<crate::pause_hidden::PausedAnimation>(root)
+            .is_some());
+        assert_eq!(gaze(&app, root), 0.);
+        app.world_mut()
+            .entity_mut(build)
+            .insert(InheritedVisibility::VISIBLE);
         app.world_mut()
             .entity_mut(camera)
-            .insert(GlobalTransform::from_xyz(22.5, 0., 0.));
+            .insert(Transform::default());
+        app.update();
+        assert!(gaze(&app, root) > 1.);
+    }
+
+    #[test]
+    fn gaze_recovers_on_camera_loss_mid_fade() {
+        let (mut app, root, camera, fading) = fading_gaze();
+        app.world_mut().despawn(camera);
+        app.update();
+        assert!(gaze(&app, root) > fading);
+    }
+
+    #[test]
+    fn gaze_recovers_on_return_and_override_then_resets_on_rebuild() {
+        let (mut app, root, camera, fading) = fading_gaze();
+        let yaw = |app: &App| gaze(app, root);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::from_xyz(22.5, 0., 0.));
         app.update();
         assert!(yaw(&app).abs() > fading.abs());
         app.world_mut()
             .entity_mut(camera)
-            .insert(GlobalTransform::from_xyz(26., 0., 0.));
+            .insert(Transform::from_xyz(26., 0., 0.));
         app.update();
         let before_override = yaw(&app).abs();
         assert!(before_override > 0.);
@@ -470,7 +506,7 @@ mod tests {
         let head = replacement;
         app.world_mut()
             .entity_mut(camera)
-            .insert(GlobalTransform::from_xyz(24., 0., 0.));
+            .insert(Transform::from_xyz(24., 0., 0.));
         for _ in 0..15 {
             app.update();
         }
@@ -479,32 +515,5 @@ mod tests {
             app.world().get::<Transform>(head).unwrap().rotation,
             Quat::IDENTITY
         );
-        let other = app
-            .world_mut()
-            .spawn((PrimaryCamera::default(), GlobalTransform::default()))
-            .id();
-        app.update();
-        assert_eq!(yaw(&app), initial);
-        app.world_mut().despawn(other);
-        app.world_mut().despawn(camera);
-        app.update();
-        assert!(yaw(&app).abs() > initial.abs());
-        app.world_mut().spawn((
-            PrimaryCamera::default(),
-            GlobalTransform::from_xyz(100., 0., 0.),
-        ));
-        app.world_mut()
-            .resource_mut::<crate::remote_ik::IkLimit>()
-            .0 = 0;
-        app.update();
-        assert!(yaw(&app).abs() > initial.abs());
-        app.world_mut().entity_mut(root).insert(Visibility::Hidden);
-        app.update();
-        assert_eq!(yaw(&app), 0.);
-        app.world_mut()
-            .entity_mut(root)
-            .insert((Visibility::Visible, InheritedVisibility::VISIBLE));
-        app.update();
-        assert!(yaw(&app).abs() > 1.);
     }
 }

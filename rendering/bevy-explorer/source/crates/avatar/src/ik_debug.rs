@@ -25,6 +25,8 @@ const fn range(label: &'static str, field: &'static str, min: f64, max: f64, ste
     }
 }
 
+const MAX_IK_LIMIT: usize = 1000;
+
 const FEET: &[Range] = &[
     range("Plant height (m)", "plant_y", 0.0, 2.0, 0.001),
     range("Raycast above foot (m)", "raycast_up", 0.0, 5.0, 0.01),
@@ -89,7 +91,7 @@ impl Plugin for IkDebugPlugin {
                 command: "/ik crowd limit {value}",
                 kind: DebugInputKind::Number {
                     min: 0.,
-                    max: 1000.,
+                    max: MAX_IK_LIMIT as _,
                     step: 1.,
                 },
             }],
@@ -160,9 +162,9 @@ fn ik_command(
                 let Some(n) = request
                     .value
                     .and_then(|v| v.parse::<usize>().ok())
-                    .filter(|&n| field == "limit" && n <= 1000)
+                    .filter(|&n| field == "limit" && n <= MAX_IK_LIMIT)
                 else {
-                    cmd.reply_failed("expected /ik crowd limit 0..1000");
+                    cmd.reply_failed(format!("expected /ik crowd limit 0..{MAX_IK_LIMIT}"));
                     return;
                 };
                 limit.0 = n;

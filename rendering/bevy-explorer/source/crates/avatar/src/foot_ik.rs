@@ -335,7 +335,6 @@ fn read_avatar_globals(
 }
 
 fn apply_foot_ik(
-    selection: crate::remote_ik::Selection,
     config: Res<FootIkConfig>,
     time: Res<Time>,
     mut avatars: Query<
@@ -346,6 +345,7 @@ fn apply_foot_ik(
             &mut FootIkRuntime,
             Option<&CameraLayers>,
             Has<PausedAnimation>,
+            Option<&crate::remote_ik::RemoteIk>,
         ),
         With<AvatarShape>,
     >,
@@ -360,7 +360,7 @@ fn apply_foot_ik(
 ) {
     if !config.enabled {
         // Reset all per-avatar runtime state so re-enabling doesn't pop in.
-        for (_, _, _, mut runtime, _, _) in &mut avatars {
+        for (_, _, _, mut runtime, ..) in &mut avatars {
             *runtime = FootIkRuntime::default();
         }
         return;
@@ -369,27 +369,23 @@ fn apply_foot_ik(
     let log_now = *log_tick % 60 == 1;
     let dt = time.delta_secs();
 
-    for (avatar_ent, rig, active_emote, mut runtime, layers, paused) in &mut avatars {
+    for (avatar_ent, rig, active_emote, mut runtime, layers, paused, remote) in &mut avatars {
         // Display-only avatars (booth/portrait/secondary cameras) shouldn't
         // raycast against world geometry. cache_foot_ik_rig already strips
         // their FootIkRig, but gate here too in case the layers flipped this
         // frame. A paused avatar's bones keep last frame's pose, which the
         // solve would compound on; resetting lets the IK ramp back in from
         // the live pose when it shows again, as after any disengagement.
-        let state = selection
-            .get(avatar_ent)
-            .copied()
-            .unwrap_or(crate::remote_ik::RemoteIk::Active);
-        if paused || state == crate::remote_ik::RemoteIk::Hidden || is_display_only(layers) {
+        if paused || is_display_only(layers) {
             *runtime = FootIkRuntime::default();
             continue;
         }
 
         // Animation-driven IK strength: ramp toward 1.0 while the active emote
         // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
-        // declared transition_seconds. No active emote → ramp out.
+        // declared transition_seconds. An absent emote or lost IK slot ramps out.
         let target = active_emote
-            .filter(|_| state == crate::remote_ik::RemoteIk::Active)
+            .filter(|_| remote.is_none_or(|r| r.selected))
             .map(|e| if e.is_idle() { 1.0 } else { 0.0 })
             .unwrap_or(0.0);
         let cur_w = runtime.anim_w;
@@ -811,14 +807,23 @@ mod tests {
 
     fn foot_ik_test_app() -> (App, Entity, Entity) {
         let mut app = App::new();
-        app.register_required_components::<common::structs::ForeignAvatar, crate::remote_ik::RemoteIk>()
-            .insert_resource(crate::remote_ik::IkLimit(1))
-            .init_resource::<FootIkConfig>()
-            .init_resource::<Time>()
-            .init_resource::<ScenePointers>()
-            .init_resource::<LiveScenes>()
-            .init_resource::<PortableScenes>()
-            .add_systems(Update, (crate::remote_ik::rank, cache_foot_ik_rig, apply_foot_ik).chain());
+        app.add_plugins((
+            crate::remote_ik::RemoteIkPlugin,
+            crate::pause_hidden::PauseHiddenAvatarsPlugin,
+        ))
+        .init_resource::<common::structs::AppConfig>()
+        .insert_resource(crate::remote_ik::IkLimit(1))
+        .init_resource::<FootIkConfig>()
+        .init_resource::<Time>()
+        .init_resource::<ScenePointers>()
+        .init_resource::<LiveScenes>()
+        .init_resource::<PortableScenes>()
+        .add_systems(
+            PostUpdate,
+            (cache_foot_ik_rig, apply_foot_ik)
+                .chain()
+                .in_set(PostUpdateSets::InverseKinematics),
+        );
 
         // Floor boxes 10 m wide around x = 0 and x = 100. The first has its top at y = 0.15 so
         // IK bends the legs; the second at y = -0.43, which the raycast hits and the legs
@@ -900,96 +905,93 @@ mod tests {
         app.update();
     }
 
-    #[test]
-    fn feet_handle_reentry_unlimited_range_and_a_new_rig_mid_fade() {
+    fn fading_remote_feet() -> (App, Entity, Entity, f32) {
         use common::structs::{ForeignAvatar, PrimaryCamera};
-        for event in ["return", "unlimited", "rebuild"] {
-            let (mut app, root, _) = foot_ik_test_app();
-            app.world_mut().entity_mut(root).insert(ForeignAvatar);
+        let (mut app, root, _) = foot_ik_test_app();
+        app.world_mut().entity_mut(root).insert(ForeignAvatar);
+        for x in [18., 19.] {
             app.world_mut()
-                .spawn((ForeignAvatar, GlobalTransform::from_xyz(18.5, 0., 0.)));
-            let camera = app
-                .world_mut()
-                .spawn((PrimaryCamera::default(), GlobalTransform::default()))
-                .id();
-            let weight = |app: &App| app.world().get::<FootIkRuntime>(root).unwrap().anim_w;
-            for _ in 0..6 {
-                step(&mut app, 0.1);
-            }
-            app.world_mut()
-                .entity_mut(camera)
-                .insert(GlobalTransform::from_xyz(12., 0., 0.));
-            step(&mut app, 0.025);
-            let fading = weight(&app);
-            assert!(fading > 0. && fading < 1.);
-            match event {
-                "return" => {
-                    app.world_mut()
-                        .entity_mut(camera)
-                        .insert(GlobalTransform::from_xyz(9., 0., 0.));
-                }
-                "unlimited" => {
-                    app.world_mut()
-                        .resource_mut::<crate::remote_ik::IkLimit>()
-                        .0 = 0
-                }
-                _ => {
-                    app.world_mut()
-                        .entity_mut(root)
-                        .remove::<(FootIkRig, FootIkRuntime)>();
-                }
-            }
-            step(&mut app, 0.01);
-            if event == "rebuild" {
-                assert_eq!(weight(&app), 0.);
-            } else {
-                assert!(weight(&app) > fading && weight(&app) < 1.);
-            }
+                .spawn((ForeignAvatar, GlobalTransform::from_xyz(x, 0., 0.)));
         }
+        let camera = app
+            .world_mut()
+            .spawn((PrimaryCamera::default(), Transform::default()))
+            .id();
+        for _ in 0..6 {
+            step(&mut app, 0.1);
+        }
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::from_xyz(12., 0., 0.));
+        step(&mut app, 0.025);
+        let fading = weight(&app, root);
+        assert!(fading > 0. && fading < 1.);
+        (app, root, camera, fading)
+    }
+
+    fn weight(app: &App, root: Entity) -> f32 {
+        app.world().get::<FootIkRuntime>(root).unwrap().anim_w
+    }
+
+    #[test]
+    fn feet_reverse_mid_fade_on_return() {
+        let (mut app, root, camera, fading) = fading_remote_feet();
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::default());
+        step(&mut app, 0.01);
+        assert!(weight(&app, root) > fading && weight(&app, root) < 1.);
+    }
+
+    #[test]
+    fn feet_reverse_mid_fade_with_unlimited_ik() {
+        let (mut app, root, _, fading) = fading_remote_feet();
+        app.world_mut()
+            .resource_mut::<crate::remote_ik::IkLimit>()
+            .0 = 0;
+        step(&mut app, 0.01);
+        assert!(weight(&app, root) > fading && weight(&app, root) < 1.);
+    }
+
+    #[test]
+    fn feet_reset_on_rebuild_mid_fade() {
+        let (mut app, root, _, _) = fading_remote_feet();
+        app.world_mut()
+            .entity_mut(root)
+            .remove::<(FootIkRig, FootIkRuntime)>();
+        step(&mut app, 0.01);
+        assert_eq!(weight(&app, root), 0.);
+    }
+
+    #[test]
+    fn feet_reset_when_hidden_mid_fade() {
+        let (mut app, root, _, _) = fading_remote_feet();
+        crate::pause_hidden::tests::spawn_build(&mut app, root, InheritedVisibility::HIDDEN);
+        step(&mut app, 0.01);
+        assert!(app.world().get::<PausedAnimation>(root).is_some());
+        assert_eq!(weight(&app, root), 0.);
+    }
+
+    #[test]
+    fn feet_reverse_on_camera_loss_mid_fade() {
+        let (mut app, root, camera, fading) = fading_remote_feet();
+        app.world_mut().despawn(camera);
+        step(&mut app, 0.01);
+        assert!(weight(&app, root) > fading && weight(&app, root) < 1.);
     }
 
     #[test]
     fn remote_feet_resume_from_rest_when_the_camera_returns() {
-        use common::structs::{ForeignAvatar, PrimaryCamera, PrimaryUser};
-        let (mut app, root, knee) = foot_ik_test_app();
-        app.world_mut().entity_mut(root).insert(ForeignAvatar);
-        app.world_mut()
-            .spawn((ForeignAvatar, GlobalTransform::from_xyz(18.5, 0., 0.)));
-        let camera = app
-            .world_mut()
-            .spawn((PrimaryCamera::default(), GlobalTransform::default()))
-            .id();
-        step(&mut app, 0.1);
-        assert!(knee_bend(&app, knee) > 1e-3);
-        step(&mut app, 0.1);
-        let initial = app.world().get::<FootIkRuntime>(root).unwrap().anim_w;
+        let (mut app, root, camera, _) = fading_remote_feet();
+        for _ in 0..5 {
+            step(&mut app, 0.1);
+        }
+        assert_eq!(weight(&app, root), 0.);
         app.world_mut()
             .entity_mut(camera)
-            .insert(GlobalTransform::from_xyz(10., 0., 0.));
-        step(&mut app, 0.1);
-        let fading = app.world().get::<FootIkRuntime>(root).unwrap().anim_w;
-        assert!(fading > 0. && fading < initial);
-        app.world_mut()
-            .entity_mut(camera)
-            .insert(GlobalTransform::from_xyz(9.5, 0., 0.));
-        step(&mut app, 0.1);
-        assert_eq!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w, 0.);
-        app.world_mut()
-            .entity_mut(camera)
-            .insert(GlobalTransform::default());
-        step(&mut app, 0.1);
-        assert_eq!(
-            app.world().get::<FootIkRuntime>(root).unwrap().anim_w,
-            fading
-        );
-        app.world_mut()
-            .entity_mut(root)
-            .insert(PrimaryUser::default());
-        app.world_mut()
-            .entity_mut(camera)
-            .insert(GlobalTransform::from_xyz(100., 0., 0.));
-        step(&mut app, 0.1);
-        assert!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w > fading);
+            .insert(Transform::default());
+        step(&mut app, 0.025);
+        assert!(weight(&app, root) > 0. && weight(&app, root) < 1.);
     }
 
     #[test]

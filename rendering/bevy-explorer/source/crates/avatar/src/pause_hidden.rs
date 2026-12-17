@@ -112,7 +112,7 @@ fn pause_hidden_avatar_animation(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use bevy::animation::AnimationTargetId;
 
     use super::*;
@@ -177,7 +177,7 @@ mod tests {
     }
 
     /// A build under `root` with one bone `root` animates.
-    fn spawn_build(
+    pub(crate) fn spawn_build(
         app: &mut App,
         root: Entity,
         visibility: InheritedVisibility,

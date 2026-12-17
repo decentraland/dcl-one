@@ -88,10 +88,14 @@ fn spawn_avatar(world: &mut World, at: Vec3, idle: bool) -> Entity {
     avatar
 }
 
-fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<(f32, f32)>) {
+fn measure(case: &str, avatars: usize, idle: bool, runs: u32, limit: Option<usize>) {
     let mut world = World::new();
     world.init_resource::<FootIkConfig>();
-    world.init_resource::<crate::remote_ik::IkLimit>();
+    world.insert_resource(crate::remote_ik::IkLimit(limit.unwrap_or_default()));
+    world.init_resource::<common::structs::AppConfig>();
+    world
+        .resource_mut::<common::structs::AppConfig>()
+        .max_avatars_unlimited = avatars >= 100;
     world.init_resource::<Time>();
     world.init_resource::<ScenePointers>();
     world.init_resource::<LiveScenes>();
@@ -100,23 +104,28 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<(f3
         .resource_mut::<Time>()
         .advance_by(Duration::from_millis(16));
     spawn_floor(&mut world);
-    if let Some((z, _)) = camera {
+    if limit.is_some() {
         world.register_required_components::<common::structs::ForeignAvatar, crate::remote_ik::RemoteIk>();
         world.spawn((
             common::structs::PrimaryCamera::default(),
-            GlobalTransform::from_xyz(0., 0., z),
+            Transform::default(),
         ));
     }
-    let spacing = camera.map_or(2., |(_, spacing)| spacing);
+    let columns = if limit.is_some() {
+        avatars.isqrt().max(1)
+    } else {
+        10
+    };
+    let spacing = if limit.is_some() { 1. } else { 2. };
     let spawned: Vec<Entity> = (0..avatars)
         .map(|index| {
             let at = Vec3::new(
-                ((index % 10) as f32 - 4.5) * spacing,
+                ((index % columns) as f32 - (columns - 1) as f32 * 0.5) * spacing,
                 0.0,
-                ((index / 10) as f32 - 4.5) * spacing,
+                ((index / columns) as f32 - (avatars.div_ceil(columns) - 1) as f32 * 0.5) * spacing,
             );
             let root = spawn_avatar(&mut world, at, idle);
-            if camera.is_some() {
+            if limit.is_some() {
                 world
                     .entity_mut(root)
                     .insert(common::structs::ForeignAvatar);
@@ -137,14 +146,14 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, camera: Option<(f3
     let mut apply = IntoSystem::into_system(apply_foot_ik);
     apply.initialize(&mut world);
     for _ in 0..runs / 10 {
-        if camera.is_some() {
+        if limit.is_some() {
             ranking.run((), &mut world);
         }
         apply.run((), &mut world);
     }
     let start = Instant::now();
     for _ in 0..runs {
-        if camera.is_some() {
+        if limit.is_some() {
             ranking.run((), &mut world);
         }
         apply.run((), &mut world);
@@ -164,13 +173,15 @@ fn apply_foot_ik_frames() {
 #[test]
 #[ignore = "benchmark"]
 fn remote_feet_by_count() {
-    for count in [100, 1000] {
-        measure(
-            &format!("{count} remote idle avatars"),
-            count,
-            true,
-            1000,
-            Some((0., 1.)),
-        );
+    for count in [20, 100, 1000] {
+        for limit in [0, crate::remote_ik::IkLimit::default().0] {
+            measure(
+                &format!("{count} remote idle avatars, limit {limit}"),
+                count,
+                true,
+                1000,
+                Some(limit),
+            );
+        }
     }
 }
