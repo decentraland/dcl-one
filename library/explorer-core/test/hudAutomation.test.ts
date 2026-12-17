@@ -237,6 +237,23 @@ describe('acting on the web', () => {
     expect(document.activeElement).toBe(button)
   })
 
+  it('reports the pointing device for a synthetic click when the browser supports it', async () => {
+    class Device {
+      constructor(readonly options: { firesTouchEvents: boolean }) {}
+    }
+    vi.stubGlobal('InputDeviceCapabilities', Device)
+    try {
+      const root = render('<button>Backpack</button>')
+      const button = place(root.firstElementChild!, 0, 0)
+      let click: Event | undefined
+      button.addEventListener('click', (event) => { click = event })
+      await clickControl({ name: 'Backpack' })
+      expect(click).toMatchObject({ detail: 1, sourceCapabilities: { options: { firesTouchEvents: false } } })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('refuses a control a user could not click', async () => {
     const root = render('<button disabled>Off</button>')
     place(root.firstElementChild!, 0, 0)

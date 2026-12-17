@@ -6,11 +6,11 @@ Set `PUBLIC_URL` to the externally reachable gateway URL, including its port and
 
 `EVENTS_SITE_URL` selects the Sites base for notification page links (`/events`, `/events?tab=my` and `/events/edit-event/<id>`). `JUMP_IN_SITE_URL` selects the base for reminder, start, approval and authored event travel links. Island and journey default to `PUBLIC_URL` and `PUBLIC_URL/jump` respectively when a valid public gateway URL is configured. Mirror, nodes without a selected posture and nodes without a usable public URL default to `https://decentraland.org` and `https://decentraland.org/jump`. Set either variable explicitly for a separate Sites host. Generated persisted travel links require a public HTTP(S) destination and use the legacy jump site when the configured base fails that policy.
 
-`EVENTS_BASE_URL` supplies the legacy website base for sitemaps, world-event default posters and Slack links. It defaults to `https://events.decentraland.org`.
-
 Generated travel links record their source on new events. If the gateway changes, the next edit to coordinates or realm generates a link to the current gateway. A saved custom link takes precedence, including a supplied URL that looks like the current gateway default. For an older event without a source marker, an exact match to a known legacy-generated link refreshes only when coordinates or realm change. Other edits keep the stored URL.
 
-An event created without a poster gets the old service's default (`createEvent.ts:209-224`): the parcel map `https://api.decentraland.org/v1/parcels/<x>/<y>/map.png` (the estate map `/v1/estates/<id>/map.png` once the scene's estate is known) for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event. The default is regenerated when the event moves and when a world event's poster is cleared; an organizer's own poster is never replaced. A row whose image is the local default `/assets/event-default.webp` expands it to `PUBLIC_URL/events/assets/event-default.webp` in responses and notifications.
+`EVENTS_BASE_URL` sets the website base for sitemaps and Slack links and defaults to `https://events.decentraland.org`. Both that base and `https://decentraland.org/events` use the bundled world-event poster. A custom base supplies its own default for new or regenerated world events at `/images/event-default.jpg`. A stored retired URL still displays the bundle on a node with a custom base.
+
+When a world event uses the bundled default, Catalyst stores `/assets/event-default.webp`. Event responses and newly rendered notices expand it to `PUBLIC_URL/events/assets/event-default.webp`. They also resolve the exact old HTTPS default URL under either legacy base to the bundled poster. A direct database query can still see the original URL. Submitting the displayed URL again on edit preserves poster provenance. Supplying the bundle explicitly when creating an event keeps that choice on later location edits. A save that refreshes the generated World default can replace the stored URL with the bundled path. Other historical default URLs keep their existing read behavior. Set `PUBLIC_URL` to a gateway reachable by clients on another origin and by notice recipients. Without a valid `PUBLIC_URL`, event responses use `/events/assets/event-default.webp` on the client's origin. Slack omits the bundled image, and Social sets `metadata.image` to the empty string for that image. Social keeps relative upload paths for same-origin app previews. Event emails omit the poster row when the payload has no image or only a same-origin poster path. Land events use the parcel map `https://api.decentraland.org/v1/parcels/<x>/<y>/map.png` or the estate map `/v1/estates/<id>/map.png` when the estate is known. Generated posters follow location changes, and clearing a world poster restores its default.
 
 Uploaded posters and copied event artwork use `/events-assets-099ac00/poster/<file>` or `/events-assets-099ac00/poster-vertical/<file>`. `POST /api/poster` and `POST /api/poster-vertical` return the existing `{ok,data:{filename,url,size,type}}` envelope. Upload responses and event reads of stored local poster keys use absolute URLs under `PUBLIC_URL`, including on Decentraland domains, IP addresses and localhost. Without `PUBLIC_URL` they use root-relative links for clients on the node's origin. Clients can submit either form as returned. Stored upstream poster URLs use the node mount only when the public domain qualifies for the upstream rewrite. Upload filenames use the content's SHA-256. Create stores indexed poster keys as router-local paths, including copies from the configured bucket. A changed poster on edit requires a local upload. An unchanged edit of a projected poster or jump link retains its stored value. Third-party poster URLs require a supported source or a local upload.
 
@@ -73,13 +73,13 @@ A signed owner soft-deletes their event (`deleted_by_user`, `deleted_by` the wal
 
 ## Mirror and cut-over
 
-With `EVENTS_MIRROR_UPSTREAM=true` the `events-mirror` job copies the old events service's catalogue from `EVENTS_UPSTREAM_URL` every `EVENTS_MIRROR_INTERVAL_SECS`; rows it writes carry `origin = 'upstream'`, and an owner's edit or delete of such a row answers 409 naming the upstream (the admin's moderation, the admin's delete and RSVPs are local rows on it). The cut-over is an explicit opt-in once the old service stops writing: a start with `EVENTS_MIRROR_UPSTREAM=false` and `EVENTS_MIRROR_ADOPT=true` adopts every row the mirror wrote as `origin = 'local'` (`events/mirror.rs`, `adopt_upstream`), once per database: `explore.mirror_state.adopted_at` records it, so a later start changes nothing with or without the flag, and it runs as the `events-mirror` job under that job's lease, so a replica still mirroring finishes first and the rows it wrote are the ones adopted. After it their owners edit and delete them and their RSVPs and moderation rows stay (`docs/adr/2026-11-05-explore-api-parity-contract.md`, "Deployment posture kept"). Adoption is one-way. Once the database has recorded adoption, later mirror passes skip the catalogue entirely, including events added upstream afterwards. Re-enabling the upstream cannot undo adoption.
+The server no longer schedules event imports. Existing upstream rows retain their ownership until an operator explicitly adopts them.
 
 ### Cutover by import
 
-The catalogue moves by the TS import (`tooling/migration/`, source `events`), not by a long mirror period: the mirror copies approved events only, so schedules, profile settings, browser subscriptions and RSVPs diverge for as long as the legacy service takes writes. The import makes every imported row `origin = 'local'` (`tooling/migration/sources/events/MAPPING.md`); the mirror never overwrites those, so it can stay on while the import repeats.
+Use the TypeScript import in `tooling/migration/` to move the catalogue. Historical mirror copies include approved events only. The import marks imported events as local and includes schedules, profile settings, browser subscriptions and RSVPs. See `tooling/migration/sources/events/MAPPING.md` for the ownership rules.
 
-One `run events` imports every step: `schedule`, `event`, `attendance`, `attendance_reconcile`, `profile_settings` and `profile_subscription`. Posters are a separate copy (`blobs events`) because their bytes live on the legacy bucket, and the poster read-through stops with the mirror.
+One `run events` imports `schedule`, `event`, `attendance`, `attendance_reconcile`, `profile_settings` and `profile_subscription`. Copy poster bytes separately with `blobs events`. A configured `EVENTS_POSTER_UPSTREAM_URL` still serves missing posters on request. Clear the URL to disable that fallback.
 
 Keep subscription writes disabled on the target throughout the import. The
 `profile_subscription` step reconciles a full snapshot. It removes a missing
@@ -90,7 +90,7 @@ and push keys in a restricted environment for endpoints with local edits or
 without receipts, including rows imported before tracking began. The endpoint
 comparison below checks membership alone.
 
-Before the window, with the mirror on, repeat as often as useful:
+Before the window, repeat these import steps as needed.
 
 ```sh
 python3 tooling/migration/migrate.py run events --since last
@@ -104,7 +104,7 @@ The window:
 3. Catch up: `run events --since last`. `attendance_reconcile` runs after `attendance` and refuses an empty upstream set while imported attendance exists; pass `--allow-empty events/attendance_reconcile` only after confirming the legacy database holds no RSVPs.
 4. Copy the posters added since the last copy: `blobs events --to "$STORAGE_ROOT_FOLDER"`. A poster the bucket does not hold fails the run, since a wrong `--from-url` looks the same; review the listed ones, then re-run with `--allow-missing`. `blobs events --verify` then lists as not indexed only those reviewed posters.
 5. Check keys against legacy (below).
-6. Set `EVENTS_MIRROR_UPSTREAM=false` explicitly on every target. Under `NODE_POSTURE=mirror`, removing the setting restores the upstream. Keep `EVENTS_MIRROR_ADOPT=false` for a completed import with no remaining mirrored rows. Verify that `GET /api/status` reports `data.configured_mirrors.events` as null on each serving process. A historical pass marker can remain.
+6. Keep `EVENTS_MIRROR_ADOPT=false` for a completed import with no remaining mirrored rows. Verify that `GET /api/status` reports `data.configured_mirrors.events` as null. A historical pass marker can remain.
 7. Follow [Activation with imported event history](#activation-with-imported-event-history) and seed the [events moderators](#events-moderators). Resolve any remaining mirrored events as described below before routing writes to the node. Enable jobs only after the history checks pass, then enable writes and switch traffic.
 
 Before adoption or the first target write, abort by keeping target writers and jobs stopped and unfreezing the legacy service. Imported rows stay local and the next catch-up refreshes them. After either boundary, reconcile the two histories before moving traffic back.
@@ -140,7 +140,7 @@ psql "$TARGET_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
 
 Every `_missing` count must be 0. An `_extra` row exists on the target but not in the frozen legacy database: either it was created on this node, or legacy deleted it after an earlier import, which the import does not propagate (only `attendance_reconcile` removes RSVPs, so `rsvps_extra` is 0 after it unless the node changed them since). Review each extra row before switching. In particular, a browser subscription removed upstream after an earlier import remains on the target. Check the origin of each extra endpoint before deciding what to retain. Review `events_mirrored` after the final import and key comparison. A count taken while the source is still writable does not identify the rows to adopt.
 
-Adopt only if every remaining upstream row should become local. Adoption covers all such rows in one transaction. It cannot recover schedules, attendance, subscriptions, profile settings or poster bytes. After the history checks, restart one `serve` process with `FLEET_JOBS_ENABLED=true`, `EVENTS_MIRROR_UPSTREAM=false` and `EVENTS_MIRROR_ADOPT=true`. This enables all configured fleet jobs on that process. A plain API replica cannot run adoption. Wait for the `events-mirror` job to complete. Enabling both upstream mirroring and adoption prevents startup. Check the receipt and remaining rows on the same database before routing writes.
+Adopt only if every remaining upstream row should become local. Adoption covers all such rows in one transaction. It cannot recover schedules, attendance, subscriptions, profile settings or poster bytes. After the history checks, restart one `serve` process with `FLEET_JOBS_ENABLED=true`, `EVENTS_MIRROR_UPSTREAM=false` and `EVENTS_MIRROR_ADOPT=true`. This enables all configured fleet jobs on that process. A plain API replica cannot run adoption. The one-time task waits for the old importer’s lease while the API starts. Enabling both upstream mirroring and adoption prevents startup. Check the receipt and remaining rows on the same database before routing writes.
 
 ```sql
 SELECT (SELECT adopted_at FROM explore.mirror_state WHERE mirror = 'events') AS adopted_at,
@@ -256,7 +256,7 @@ This list comes from the infrastructure configuration. Before the legacy service
 
 ## Conditional repair for an early staging default
 
-No automatic historical rewrite is performed. This repair applies only to a deployment whose rows store the website's absolute default. Check the affected deployment and take a database backup before any authorized maintenance.
+Repair only deployments with local rows whose generated poster was stored as `https://events.decentraland.org/assets/event-default.webp` by the early staging build. The two legacy `/images/event-default.jpg` URLs resolve to the bundle at read time. Check the affected deployment and take a database backup before any authorized maintenance.
 
 First inspect up to 100 matching local, generated images:
 

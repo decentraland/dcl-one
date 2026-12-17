@@ -31,11 +31,11 @@ describe('backpack equip, tab and outfit-slot rules', () => {
     expect(bp.equip).toHaveBeenCalledWith(['urn:hat', 'urn:cap'])
   })
 
-  it('shows the Categories / Saved Outfits tabs and Shop only on the Wearables tab', () => {
+  it('shows the Categories / Outfits tabs and Shop only on the Wearables tab', () => {
     renderBackpack([])
-    expect(screen.getByRole('tab', { name: /saved outfits/i })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: /emotes/i }))
-    expect(screen.queryByRole('tab', { name: /saved outfits/i })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Outfits' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(screen.queryByRole('tab', { name: 'Outfits' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'SHOP' })).toBeNull()
   })
 

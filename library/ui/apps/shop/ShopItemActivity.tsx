@@ -18,7 +18,7 @@ import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { pdpText } from '../../../shop/detail/lib/copy'
 import { t } from '../../../shop/discovery/intl'
-import { shortAddress } from '../../../shop/model/address'
+import { accountName, shortAddress } from '../../../shop/model/address'
 import type { ManaWei } from '../../../shop/model/money'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
 import { ShopManaMark } from './ShopManaMark'
@@ -57,12 +57,14 @@ export type ShopSaleRow = {
   buyer: string
   type: string
   when: string
-  mana: ManaWei
+  /** Null for a price that can't be read, drawn as a dash. */
+  mana: ManaWei | null
   network: ShopActivityNetwork
 }
 
 /** An account's name and picture, as the caller read them; an account without one shows its short address. */
-export type ShopActivityProfile = { name?: string | null; picture?: string | null }
+/** `claimed`: the name is a NAME the account owns. Any other is followed by the end of its address. */
+export type ShopActivityProfile = { name?: string | null; picture?: string | null; claimed?: boolean | null }
 
 /** The caller's router (its link, the page of an account) and the profiles it read, by lowercase address. */
 type Routing = {
@@ -114,22 +116,53 @@ export function ShopActivityFooter({
   )
 }
 
-/** Figma user-cell: the 24px profile picture and the name as a link to the account. */
-function UserCell({ address, profiles, Link, accountHref }: Routing & { address: string }) {
-  const profile = profiles[address.toLowerCase()]
-  const name = profile?.name || shortAddress(address)
+/**
+ * Figma user-cell, how a table shows an account: the 24px profile picture and what it is called (`accountName`) as a link
+ * to it. Without a picture it draws the name's initial, or the blockie of an account with no name. `label` stands in the
+ * name's place ("You").
+ */
+export function ShopUserCell({
+  address,
+  profile,
+  label,
+  href,
+  Link,
+  testId
+}: {
+  address: string
+  profile: ShopActivityProfile | null | undefined
+  label?: string
+  href: string
+  Link: ComponentType<ShopCardLinkProps>
+  testId?: string
+}) {
+  const { name, tag } = accountName(address, profile)
   return (
-    <Link className={styles.user} href={accountHref(address)} title={address}>
+    <Link className={styles.user} href={href} title={address} data-testid={testId}>
       <ProfilePic
         size={24}
         name={name}
         src={profile?.picture || undefined}
         alt=""
-        fallback={profile?.name ? 'initial' : 'blockie'}
+        fallback={name === shortAddress(address) ? 'blockie' : 'initial'}
         seed={address}
       />
-      <span className={styles.userName}>{name}</span>
+      <span className={styles.userText}>
+        <span className={styles.userName}>{label ?? name}</span>
+        {tag && !label ? <span className={styles.userTag}>{tag}</span> : null}
+      </span>
     </Link>
+  )
+}
+
+function UserCell({ address, profiles, Link, accountHref }: Routing & { address: string }) {
+  return (
+    <ShopUserCell
+      address={address}
+      profile={profiles[address.toLowerCase()]}
+      href={accountHref(address)}
+      Link={Link}
+    />
   )
 }
 
@@ -748,8 +781,10 @@ export function ShopLatestSales({
   onPage,
   failed,
   empty,
+  pageSize,
   ...routing
-}: Routing & Paging & { rows: ShopSaleRow[]; failed: { onRetry(): void } | null; empty?: ReactNode }) {
+}: Routing &
+  Paging & { rows: ShopSaleRow[]; failed: { onRetry(): void } | null; empty?: ReactNode; pageSize?: number }) {
   const titleId = useId()
   return (
     <section
@@ -781,6 +816,7 @@ export function ShopLatestSales({
             page={page}
             total={total}
             onPage={onPage}
+            pageSize={pageSize}
             label={t('history.latestSales')}
             previousLabel={t('overview.previous')}
             nextLabel={t('overview.next')}
@@ -809,10 +845,11 @@ export function ShopActivityRentals({
   total,
   onPage,
   pageSize,
+  testId,
   ...routing
-}: Routing & Paging & { rows: ShopRentalRow[]; pageSize?: number }) {
+}: Routing & Paging & { rows: ShopRentalRow[]; pageSize?: number; testId?: string }) {
   return (
-    <div className={styles.rentals} data-testid="land-rentals">
+    <div className={styles.rentals} data-testid={testId}>
       <HistoryTable
         name={{ 'aria-label': t('history.latestRentals') }}
         columns={[

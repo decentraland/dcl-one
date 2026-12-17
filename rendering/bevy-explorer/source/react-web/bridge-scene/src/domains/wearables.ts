@@ -7,7 +7,7 @@
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
-import { itemUrn, tokenUrnOf } from './urns'
+import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { currentLook, editLook } from './avatarDraft'
@@ -36,6 +36,7 @@ type CatalogElement = {
   category: string
   // Per-owned-token data; carries the tokenId we need for the deployable URN.
   individualData?: Array<{ id?: string; tokenId?: string }>
+  amount?: number
   entity?: { metadata?: { description?: unknown; i18n?: unknown; thumbnail?: string; data?: HideData }; content?: Array<{ file: string; hash: string }> }
 }
 
@@ -128,7 +129,8 @@ export async function fetchWearablesPage(
       equipped: owned.some((w) => w === el.urn || w.startsWith(`${el.urn}:`)),
       bodyShapes: bodyShapesOf(el.entity?.metadata?.data?.representations),
       isSmart: el.entity?.content?.some((c) => c.file.endsWith('.js')) === true,
-      hides: itemHides(el.category, el.entity?.metadata?.data, look?.bodyShape)
+      hides: itemHides(el.category, el.entity?.metadata?.data, look?.bodyShape),
+      ...ownedCopies(el)
     }
   })
   return { items, total: data?.totalAmount ?? items.length, failed }

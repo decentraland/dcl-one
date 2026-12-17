@@ -10,12 +10,12 @@ import { Button, Chip, EmptyState, Table } from "@dcl/one-ui";
 import { StoreDelta } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
-import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount, shortAddr } from "../../market/components/kit";
+import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount } from "../../market/components/kit";
 import { useMarketplace, useMarketplaceAccess, useMyStoreAccess, useShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchOpenOrderById } from "@shop/market/lib/api";
+import { AccountCell } from "../../components/AccountName";
 import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueModal } from "../components/IssueModal";
@@ -175,20 +175,10 @@ export function CollectionsTable({ stats, catalogue }: { stats: StoreStats; cata
   );
 }
 
-/** Who bought, by the name of their profile, or by their address without one. */
-function BuyerName({ address, name }: { address: string; name?: string | null }) {
-  return (
-    <Link className="mk-link" to={shopPath("account", { address })} title={address}>
-      {name || shortAddr(address)}
-    </Link>
-  );
-}
-
 export function SalesHistory({ address }: { address: string }) {
   const [page, setPage] = useState(0);
   const query = useQuery({ queryKey: ["store-sales-page", address, page], queryFn: () => fetchSalesPage({ seller: address }, { first: SALES_PER_PAGE, skip: page * SALES_PER_PAGE }, shopClient()) });
   const pages = query.data ? Math.max(1, Math.ceil(query.data.total / SALES_PER_PAGE)) : 1;
-  const profiles = useProfiles((query.data?.rows ?? []).map((row) => row.buyer));
   return (
     <section className="mk-panel" aria-label="Recent sales">
       <h2 className="mk-panel__title">Recent sales</h2>
@@ -207,7 +197,7 @@ export function SalesHistory({ address }: { address: string }) {
             columns={[
               { id: "date", header: "Date", cell: (row) => <span data-testid="store-sale-row">{formatDate(row.timestamp)}</span> },
               { id: "kind", header: "Kind", cell: (row) => (row.type === "mint" ? "New copy" : row.type === "bid" ? "Accepted bid" : "Resale") },
-              { id: "buyer", header: "Buyer", cell: (row) => <BuyerName address={row.buyer} name={profiles[row.buyer.toLowerCase()]?.name} /> },
+              { id: "buyer", header: "Buyer", cell: (row) => <AccountCell address={row.buyer} /> },
               { id: "price", header: "Price", align: "end", cell: (row) => mana((parseManaWei(row.price) ?? 0n) as bigint) },
             ]}
             rows={query.data.rows}

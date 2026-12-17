@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { CurrencyTips, type CurrencyTipChains } from "@dcl/one-ui";
 
 import { BOOK } from "@shop/payment/fixtures";
+import { bid as bidRow } from "../../market/fixtures";
 import { landNetwork } from "@shop/land/contracts";
 import { evmAddress, type EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
@@ -576,6 +577,36 @@ describe("the LAND page", () => {
     });
   });
 
+  it("asks for each bidder once, for the face and the name", async () => {
+    const bidders = [1, 2, 3, 4].map((n) => `0x${`c${n}`.repeat(20)}`);
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const ids = (JSON.parse(String(init?.body ?? "{}")) as { ids?: string[] }).ids ?? [];
+        asked.push(...ids.filter((id) => bidders.includes(id)));
+        return new Response(JSON.stringify(ids.map((id) => ({ avatars: [{ ethAddress: id, userId: id, name: `N${id.slice(2, 4)}`, hasClaimedName: true, avatar: {} }] }))), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    const bids = [...bidders, bidders[0]!].map((bidder, i) => bidRow({ id: `b${i}`, contractAddress: BOOK.land, tokenId: "77", chainId: 1, bidder }));
+    renderLand({ answers: { ...NO_ACTIVITY, "/v1/bids": { results: bids, total: bids.length } } });
+    const activity = await screen.findByTestId("land-activity");
+    expect((await within(activity).findAllByRole("link", { name: "Nc1" }))).toHaveLength(2);
+    expect([...asked].sort()).toEqual([...bidders].sort());
+  });
+
+  it("names the tenant to the owner", async () => {
+    const tenant = `0x${"d4".repeat(20)}`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify([{ avatars: [{ ethAddress: tenant, userId: tenant, name: "Tessa", hasClaimedName: true, avatar: {} }] }]), { status: 200, headers: { "content-type": "application/json" } })),
+    );
+    renderLand({ nft: parcel({ owner: RENTALS, rental: { ...listing("executed", EARLIER_OWNER), tenant, startedAt: Date.now() } }), account: EARLIER_OWNER });
+    const name = await screen.findByText("Tessa");
+    expect(name.parentElement).toHaveTextContent("This parcel is rented by Tessa until");
+    expect(name).toHaveAttribute("title", tenant);
+  });
+
   it("shows who sold, bought, let and rented by the name of their profile", async () => {
     const people = { [`0x${"5e".repeat(20)}`]: "Ada", [`0x${"b0".repeat(20)}`]: "Bo" };
     const [ada, bo] = Object.keys(people) as [string, string];
@@ -598,8 +629,8 @@ describe("the LAND page", () => {
     expect(within(sales).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
     fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
     const rentals = await screen.findByTestId("land-rentals");
-    expect((await within(rentals).findAllByRole("link", { name: "Ada" })).length).toBeGreaterThan(0);
-    expect(within(rentals).getAllByRole("link", { name: "Bo" }).length).toBeGreaterThan(0);
+    expect((await within(rentals).findAllByRole("link", { name: "Ada" }))[0]).toHaveAttribute("href", `/shop/accounts/${ada}`);
+    expect(within(rentals).getAllByRole("link", { name: "Bo" })[0]).toHaveAttribute("href", `/shop/accounts/${bo}`);
   });
 
   describe("the latest sales", () => {
