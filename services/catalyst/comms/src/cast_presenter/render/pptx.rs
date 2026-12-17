@@ -279,6 +279,7 @@ impl Presentation {
             videos: Vec::new(),
             text_links: Vec::new(),
             budget: 64_000_000,
+            decode_pixels: 128_000_000,
             parts: &self.parts,
             refs,
             points: self.scale * 12700.0,
@@ -286,10 +287,16 @@ impl Presentation {
         let tree = child(common, "spTree").ok_or("Missing shapes")?;
         slide.paint(tree, transform, &placeholders, 0)?;
         let mut rgba = slide.canvas.take();
-        let boxes: Vec<_> = slide.videos.iter().map(|v| v.geometry).collect();
-        paint_video_placeholders(&mut rgba, self.width, self.height, &boxes);
-        // Keep labels visible. A link on a text run belongs only to that run.
+        let shape_count = slide.videos.len();
         slide.videos.extend(slide.text_links);
+        super::limit_videos(&mut slide.videos);
+        let boxes: Vec<_> = slide
+            .videos
+            .iter()
+            .take(shape_count)
+            .map(|v| v.geometry)
+            .collect();
+        paint_video_placeholders(&mut rgba, self.width, self.height, &boxes);
         Ok((
             Frame {
                 rgba: Arc::new(rgba),
@@ -395,17 +402,18 @@ struct Slide<'a> {
     text_links: Vec<SlideVideo>,
     refs: Links,
     budget: u64,
+    decode_pixels: u64,
     points: f64,
 }
 
 impl Slide<'_> {
     /// Bound total work even for repeated references and overlapping shapes.
-    fn charge(&mut self, pixels: u64) -> Result<(), String> {
-        self.budget = self
-            .budget
-            .checked_sub(pixels)
-            .ok_or("PPTX slide too complex")?;
-        Ok(())
+    fn charge(&mut self, pixels: u64) -> bool {
+        let Some(remaining) = self.budget.checked_sub(pixels) else {
+            return false;
+        };
+        self.budget = remaining;
+        true
     }
 
     fn media(&self, shape: Node<'_, '_>) -> Option<String> {
@@ -457,7 +465,9 @@ impl Slide<'_> {
             if !matches!(kind, "sp" | "pic" | "grpSp" | "graphicFrame") {
                 continue;
             }
-            self.charge(65536)?;
+            if !self.charge(65536) {
+                break;
+            }
             let placeholder = placeholder(shape);
             let transform = shape_transform(shape);
             let Some(bounds) = transform.and_then(|t| placement.bounds(t)).or_else(|| {
@@ -488,10 +498,17 @@ impl Slide<'_> {
                 continue;
             }
             let Bounds { x, y, w, h } = bounds;
-            self.charge((w * h) as u64)?;
+            let visible_w = ((x + w).min(f64::from(self.canvas.width())) - x.max(0.)).max(0.);
+            let visible_h = ((y + h).min(f64::from(self.canvas.height())) - y.max(0.)).max(0.);
+            if visible_w == 0.
+                || visible_h == 0.
+                || !self.charge((visible_w * visible_h).ceil() as u64)
+            {
+                continue;
+            }
             if let Some(url) = self.media(shape) {
                 if self.videos.len() + self.text_links.len() >= MAX_VIDEOS {
-                    return Err("Too many slide videos".into());
+                    continue;
                 }
                 self.videos.push(SlideVideo {
                     url,
@@ -535,10 +552,10 @@ impl Slide<'_> {
                 .and_then(|path| self.parts.get(path))
                 .cloned()
             {
-                self.picture(&image, bounds)?;
+                self.picture(&image, bounds);
             }
             if let Some(body) = child(shape, "txBody") {
-                self.text(body, bounds, placeholder.and_then(|n| n.attribute("type")))?;
+                self.text(body, bounds, placeholder.and_then(|n| n.attribute("type")));
             }
         }
         Ok(())
@@ -548,42 +565,50 @@ impl Slide<'_> {
         clippy::cast_possible_truncation,
         reason = "geometry and image dimensions are bounded in pixels"
     )]
-    fn picture(&mut self, bytes: &[u8], b: Bounds) -> Result<(), String> {
+    fn picture(&mut self, bytes: &[u8], b: Bounds) {
         let Ok(format @ (image::ImageFormat::Png | image::ImageFormat::Jpeg)) =
             image::guess_format(bytes)
         else {
-            return Ok(());
+            return;
         };
         let reader = || image::ImageReader::with_format(Cursor::new(bytes), format);
-        let (width, height) = reader()
-            .into_dimensions()
-            .map_err(|_| "Invalid picture size")?;
+        let Ok((width, height)) = reader().into_dimensions() else {
+            return;
+        };
         if width == 0
             || height == 0
             || width > 8192
             || height > 8192
             || u64::from(width) * u64::from(height) > 16_777_216
         {
-            return Err("PPTX picture too large".into());
+            return;
         }
-        self.charge(u64::from(width) * u64::from(height))?;
+        // Painting charges the visible destination above. Independently cap
+        // repeated decodes of large compressed sources, even for tiny thumbnails.
+        let Some(remaining) = self
+            .decode_pixels
+            .checked_sub(u64::from(width) * u64::from(height))
+        else {
+            return;
+        };
+        self.decode_pixels = remaining;
         let mut decoder = reader();
         let mut limits = image::Limits::default();
         limits.max_alloc = Some(128 * 1024 * 1024);
         decoder.limits(limits);
-        let mut rgba = decoder
-            .decode()
-            .map_err(|_| "Invalid picture")?
-            .into_rgba8()
-            .into_raw();
+        let Ok(image) = decoder.decode() else {
+            return;
+        };
+        let mut rgba = image.into_rgba8().into_raw();
         for pixel in rgba.as_chunks_mut::<4>().0 {
             let alpha = u16::from(pixel[3]);
             for c in &mut pixel[..3] {
                 *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
             }
         }
-        let source =
-            tiny_skia::PixmapRef::from_bytes(&rgba, width, height).ok_or("Invalid image")?;
+        let Some(source) = tiny_skia::PixmapRef::from_bytes(&rgba, width, height) else {
+            return;
+        };
         let transform = Transform::from_row(
             (b.w / f64::from(width)) as f32,
             0.,
@@ -603,6 +628,5 @@ impl Slide<'_> {
             transform,
             None,
         );
-        Ok(())
     }
 }

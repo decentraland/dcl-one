@@ -44,12 +44,7 @@ impl Slide<'_> {
         clippy::cast_sign_loss,
         reason = "font scales, slide coordinates and clipped pixel colors are bounded before conversion"
     )]
-    pub(super) fn text(
-        &mut self,
-        body: Node<'_, '_>,
-        bounds: Bounds,
-        kind: Option<&str>,
-    ) -> Result<(), String> {
+    pub(super) fn text(&mut self, body: Node<'_, '_>, bounds: Bounds, kind: Option<&str>) {
         let title = matches!(kind, Some("title" | "ctrTitle"));
         let centered = matches!(kind, Some("ctrTitle" | "subTitle"));
         let inset = (self.points * 7.2).min(bounds.w / 4.) as f32;
@@ -84,10 +79,9 @@ impl Slide<'_> {
                     .filter(|v| {
                         (v.starts_with("https://") || v.starts_with("http://")) && is_media_url(v)
                     });
-                let link = if let Some(url) = target {
-                    if self.videos.len() + self.text_links.len() + links.len() >= MAX_VIDEOS {
-                        return Err("Too many slide videos".into());
-                    }
+                let link = if let Some(url) = target
+                    && self.videos.len() + self.text_links.len() + links.len() < MAX_VIDEOS
+                {
                     links.push((url.clone(), None));
                     Some(links.len() - 1)
                 } else {
@@ -118,7 +112,9 @@ impl Slide<'_> {
                         finish(&mut line);
                     }
                     for ch in token.chars() {
-                        self.charge((px * px) as u64 + 256)?;
+                        if !self.charge((px * px) as u64 + 256) {
+                            return;
+                        }
                         let mut glyph = font.scaled_glyph(ch);
                         glyph.position = point(line.width, font.ascent());
                         line.width += font.h_advance(glyph.id);
@@ -210,6 +206,5 @@ impl Slide<'_> {
                 });
             }
         }
-        Ok(())
     }
 }

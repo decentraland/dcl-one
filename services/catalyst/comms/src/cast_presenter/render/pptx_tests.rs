@@ -16,6 +16,10 @@ pub(crate) fn deck() -> Vec<u8> {
     let mut poster = tiny_skia::Pixmap::new(10, 10).expect("poster");
     poster.fill(tiny_skia::Color::from_rgba8(10, 80, 90, 255));
     let png = poster.encode_png().expect("png");
+    deck_with_poster(&png)
+}
+
+fn deck_with_poster(png: &[u8]) -> Vec<u8> {
     zip(&[
         ("ppt/presentation.xml",br#"<p:presentation xmlns:p="urn:p" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
         <p:sldIdLst><p:sldId id="257" r:id="second"/><p:sldId id="256" r:id="first"/></p:sldIdLst>
@@ -48,7 +52,7 @@ pub(crate) fn deck() -> Vec<u8> {
         <Relationship Id="a" TargetMode="External" Target="https://youtu.be/12345678901"/>
         <Relationship Id="b" TargetMode="External" Target="https://drive.usercontent.google.com/download?id=0123456789ab"/>
         </Relationships>"#),
-        ("ppt/media/poster.png",&png),
+        ("ppt/media/poster.png",png),
         ("ppt/media/clip.mp4",b"opaque media"),
     ])
 }
@@ -112,5 +116,19 @@ fn rejects_invalid_packages_and_large_xml_before_rendering() {
         zip(&[("ppt/media/../../bad", b"bad")]),
     ] {
         assert!(PdfDocument::load(invalid).is_err());
+    }
+}
+
+#[test]
+fn an_oversized_or_damaged_picture_does_not_break_the_first_slide() {
+    let oversized = tiny_skia::Pixmap::new(8193, 1)
+        .expect("wide")
+        .encode_png()
+        .expect("png");
+    for bytes in [&oversized[..], &oversized[..16]] {
+        let loaded = PdfDocument::load(deck_with_poster(bytes)).expect("deck");
+        let (frame, videos) = loaded.render(0).expect("slide");
+        assert_eq!(&frame.rgba[..4], &[255, 0, 0, 255]);
+        assert_eq!(videos.len(), 2);
     }
 }

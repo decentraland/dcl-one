@@ -410,19 +410,6 @@ pub(super) struct RenderPool {
     timeout: Duration,
 }
 
-/// Leave room in the LiveKit data packet for the state envelope, names
-/// and scene identifier. Count escaped, canonicalized links and geometry.
-pub(super) fn check_video_budget(videos: &[SlideVideo]) -> Result<(), String> {
-    const LIMIT: usize = 10 * 1024;
-    if videos.len() > 128
-        || videos.iter().map(|video| video.url.len()).sum::<usize>() > LIMIT
-        || serde_json::to_vec(videos).map_err(|e| e.to_string())?.len() > LIMIT
-    {
-        return Err("Slide video metadata exceeds the packet budget".to_owned());
-    }
-    Ok(())
-}
-
 impl RenderPool {
     pub(super) fn new(threads: usize, wait: Duration, timeout: Duration) -> Self {
         Self {
@@ -466,7 +453,6 @@ impl RenderPool {
         let doc = doc.clone();
         let render = move || -> Result<_, String> {
             let (frame, videos) = doc.render(index)?;
-            check_video_budget(&videos)?;
             let picture = picture.then(|| frame.picture()).transpose()?;
             Ok((frame, videos, picture))
         };

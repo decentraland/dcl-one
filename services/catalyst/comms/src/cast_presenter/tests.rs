@@ -299,7 +299,7 @@ fn guest_token() -> String {
 /// A PDF of `pages` 400x300 pages; the first carries a link to a video at
 /// [40 30 240 150] and one to a web page.
 fn test_pdf(pages: usize) -> Vec<u8> {
-    pdf_with_video(pages, "https://www.youtube.com/watch?v=abc")
+    pdf_with_video(pages, "https://www.youtube.com/watch?v=aBcdEF01234")
 }
 
 fn pdf_with_video(pages: usize, url: &str) -> Vec<u8> {
@@ -313,12 +313,12 @@ fn pdf_with_video(pages: usize, url: &str) -> Vec<u8> {
     for i in 0..pages {
         let content = 3 + i * 2 + 1;
         let annots = if i == 0 {
-            "/Annots [<< /Type /Annot /Subtype /Link /Rect [240 150 40 30] /A << /S /URI /URI (https://www.youtube.com/watch?v=abc) >> >> \
+            "/Annots [<< /Type /Annot /Subtype /Link /Rect [240 150 40 30] /A << /S /URI /URI (https://www.youtube.com/watch?v=aBcdEF01234) >> >> \
              << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://example.org/page) >> >>]"
         } else {
             ""
         };
-        let annots = annots.replace("https://www.youtube.com/watch?v=abc", url);
+        let annots = annots.replace("https://www.youtube.com/watch?v=aBcdEF01234", url);
         objects.push(format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents {content} 0 R {annots} >>"
         ));
@@ -836,11 +836,11 @@ fn pages_fit_full_hd_with_even_sides() {
     let (_, w, h) = fit_render_size(1.0, 100000.0).unwrap();
     assert_eq!((w, h), (2, 1920));
     assert!(fit_render_size(0.0, 1.0).is_err());
-    assert!(is_media_url("https://youtu.be/x"));
+    assert!(is_media_url("https://youtu.be/aBcdEF01234"));
     assert!(is_media_url(
         "https://drive.usercontent.google.com/download?id=0123456789ab"
     ));
-    assert!(is_media_url("https://cdn.example.org/clip.MP4?x=1"));
+    assert!(!is_media_url("https://cdn.example.org/clip.MP4?x=1"));
     assert!(!is_media_url("https://example.org/page"));
 }
 
@@ -853,7 +853,7 @@ fn a_pdf_renders_with_its_video_links() {
     assert_eq!(
         videos,
         vec![SlideVideo {
-            url: "https://www.youtube.com/watch?v=abc".into(),
+            url: "https://www.youtube.com/watch?v=aBcdEF01234".into(),
             geometry: Geometry {
                 x: 144,
                 y: 540,
@@ -1046,7 +1046,7 @@ async fn create_connects_publishes_the_first_slide_and_broadcasts() {
     assert_eq!(state["currentSlide"], 0);
     assert_eq!(
         state["slideVideos"][0]["url"],
-        "https://www.youtube.com/watch?v=abc"
+        "https://www.youtube.com/watch?v=aBcdEF01234"
     );
     assert_eq!(scene, "");
     assert!(matches!(sent.last(), Some(Sent::Metadata(m)) if m.contains("\"currentSlide\":0")));
@@ -2830,38 +2830,23 @@ async fn missing_video_index_still_checks_authority_and_leaves_playback_alone() 
     assert_eq!(data_messages(&bot).len(), count);
 }
 
-#[tokio::test]
-async fn unsupported_links_report_invalid_format_before_the_error_state() {
-    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
-    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
-    presenter.set_room_service(TestRooms::offline());
-    let deck = pdf_with_video(2, "https://example.org/clip.mp4");
-    let info = presenter
-        .create(deck, &GOOD, "Video.pdf", None)
-        .await
-        .unwrap();
-    let (bot, events) = launcher.last();
-    let count = data_messages(&bot).len();
-    events
-        .data(
-            PRESENTER,
-            command_packet(
-                json!({"type":"presentation:video:play","videoIndex":0}),
-                "scene",
-            ),
-        )
-        .await;
-    settle_until(|| data_messages(&bot).len() >= count + 2).await;
-    let messages = data_messages(&bot);
-    let error = &messages[count].0;
-    assert_eq!(error["type"], "presentation:error");
-    assert_eq!(error["code"], "video-invalid-format");
-    assert_eq!(error["videoIndex"], 0);
-    let state = &messages[count + 1].0;
-    assert_eq!(state["videoState"], "error");
-    assert_eq!(state["videoErrorCode"], error["code"]);
-    assert_eq!(state["videoErrorReason"], error["message"]);
-    presenter.stop(&info.id).await;
+#[test]
+fn unsupported_and_oversized_links_leave_the_pdf_page_visible() {
+    let long = format!(
+        "https://player.vimeo.com/external/1.m3u8?sig={}",
+        "x".repeat(10190)
+    );
+    for url in [
+        "https://example.org/clip.mp4",
+        "https://vimeo.com/123",
+        &long,
+    ] {
+        let doc = PdfDocument::load(pdf_with_video(1, url)).unwrap();
+        let (frame, links) = doc.render(0).unwrap();
+        assert!(links.is_empty());
+        let start = (frame.width as usize * 600 + 500) * 4;
+        assert_eq!(&frame.rgba[start..start + 4], &[255; 4]);
+    }
 }
 
 #[tokio::test]
@@ -3020,11 +3005,17 @@ async fn drive_access_and_position_follow_authorized_playback_without_slide_comp
 }
 
 #[test]
-fn slide_video_budget_counts_serialized_bytes() {
+fn slide_video_budget_counts_serialized_bytes_and_preserves_the_prefix() {
     let mut videos = sample_state().slide_videos;
-    assert!(super::session::check_video_budget(&videos).is_ok());
-    videos[0].url = "\"".repeat(6000);
-    assert!(super::session::check_video_budget(&videos).is_err());
+    let original = videos.clone();
+    let mut oversized = videos[0].clone();
+    oversized.url = "\"".repeat(6000);
+    videos.push(oversized);
+    super::render::limit_videos(&mut videos);
+    assert_eq!(videos, original);
     videos[0].url = "z".repeat(2048);
-    assert!(super::session::check_video_budget(&vec![videos[0].clone(); 32]).is_err());
+    let mut many = vec![videos[0].clone(); 32];
+    super::render::limit_videos(&mut many);
+    assert_eq!(many.len(), 4);
+    assert!(serde_json::to_vec(&many).unwrap().len() <= 10 * 1024);
 }

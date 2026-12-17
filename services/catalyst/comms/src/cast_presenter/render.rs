@@ -11,11 +11,10 @@
 //!
 //! As upstream (`src/adapters/pdf-renderer/component.ts`,
 //! `src/logic/render-size.ts`): a page fits 1920x1080 (1080x1920 when
-//! portrait) with even sides of at least 2 px, on white; every link to a
-//! video (YouTube, Drive, Docs files, Vimeo, or a `.gif`, `.mp4` or `.webm`
-//! URL) is painted black with a play mark and listed with its box.
+//! portrait) with even sides of at least 2 px, on white. Only links
+//! the client can play get a play mark and a box in the state packet.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
@@ -25,7 +24,6 @@ use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
-use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use super::wire::{FileType, Geometry, SlideVideo};
@@ -92,16 +90,29 @@ pub fn fit_render_size(page_width: f64, page_height: f64) -> Result<(f64, u32, u
     Ok((scale, even(page_width), even(page_height)))
 }
 
-/// Whether a link points at a video (`isMediaUrl`).
+/// Only the bot's embedded media can be advertised as a stream.
 pub fn is_media_url(url: &str) -> bool {
-    static VIDEO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"youtube\.com|youtu\.be|drive\.(?:usercontent\.)?google\.com|docs\.google\.com/file|vimeo\.com")
-            .expect("literal regex is valid")
-    });
-    static MEDIA: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\.gif($|\?)|\.mp4($|\?)|\.webm($|\?)").expect("literal regex is valid")
-    });
-    VIDEO.is_match(url) || MEDIA.is_match(url)
+    url.len() <= VIDEO_BYTES && super::wire::client_video(url).is_some()
+}
+
+const VIDEO_BYTES: usize = 10 * 1024;
+
+/// Bound both render formats before drawing play marks. Preserve the playable
+/// prefix and reserve packet space for the rest of the presentation state.
+pub(super) fn limit_videos(videos: &mut Vec<SlideVideo>) {
+    let mut remaining = VIDEO_BYTES - 2; // array brackets
+    videos.truncate(128);
+    for (i, video) in videos.iter().enumerate() {
+        let size = serde_json::to_vec(video)
+            .expect("slide metadata serializes")
+            .len()
+            + usize::from(i != 0);
+        let Some(rest) = remaining.checked_sub(size) else {
+            videos.truncate(i);
+            break;
+        };
+        remaining = rest;
+    }
 }
 
 /// A link annotation's URL as pdfjs reports it: an absolute `http`, `https`,
@@ -140,6 +151,7 @@ fn media_links(page: &Dict<'_>) -> Vec<(String, Rect)> {
             let rect = annot.get::<Rect>(keys::RECT)?;
             is_media_url(&url).then_some((url, rect))
         })
+        .take(128)
         .collect()
 }
 
@@ -286,13 +298,14 @@ impl PdfDocument {
         // Opaque on white, so premultiplied is straight alpha.
         let mut rgba = pixmap.data_as_u8_slice().to_vec();
         let viewport_height = page_h as f64 * scale;
-        let videos: Vec<SlideVideo> = media_links(page.raw())
+        let mut videos: Vec<SlideVideo> = media_links(page.raw())
             .into_iter()
             .map(|(url, rect)| SlideVideo {
                 url,
                 geometry: rect_to_canvas(&rect, scale, viewport_height),
             })
             .collect();
+        limit_videos(&mut videos);
         let boxes: Vec<Geometry> = videos.iter().map(|v| v.geometry).collect();
         paint_video_placeholders(&mut rgba, width, height, &boxes);
         Ok((
