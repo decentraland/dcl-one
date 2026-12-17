@@ -114,10 +114,8 @@ impl FileMaintenance {
             });
             jobs.register_route(&jobs.files, scope, name.into(), cfg, body);
         }
-        // An empty plan must leave registration open for later work.
-        if !jobs.files.lock().prepare_operations() {
-            return;
-        }
+        // Seal registration on every replica, including those with no eligible work.
+        jobs.files.lock().prepare_operations();
         jobs.start_dispatcher(NAME, &jobs.files);
     }
 }
@@ -282,10 +280,80 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn one_job_on_each_replica_keeps_both_cadences_and_skips_empty_plans() {
-        let jobs = Jobs::new().with_fleet_jobs(false);
+    #[should_panic(expected = "dispatcher already started")]
+    async fn empty_plans_spawn_no_task_and_reject_late_registration() {
+        let jobs = Jobs::new();
         FileMaintenance::default().spawn(&jobs);
         assert!(jobs.report().is_empty());
+        jobs.register_file_sweep("late", PeriodicCfg::every(CACHE), |_| async { Ok(()) });
+    }
+
+    #[tokio::test]
+    async fn api_only_reports_all_fleet_sweeps_as_stood_down() {
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        jobs.register_file_sweep_with_delay(
+            "storage-staging-sweep",
+            PeriodicCfg::every(HOUR),
+            |_| async { panic!("ineligible") },
+        );
+        for name in [
+            "content-partial-uploads-cleanup",
+            "community-content-gc",
+            "ab-cdn-holding-sweep",
+            "worlds-partial-upload-cleanup",
+        ] {
+            jobs.register_file_sweep(name, PeriodicCfg::every(HOUR), |_| async {
+                panic!("ineligible")
+            });
+        }
+        FileMaintenance::default().spawn(&jobs);
+        assert!(jobs.report().is_empty());
+        let reports = jobs.file_maintenance_reports();
+        assert_eq!(reports.len(), 5);
+        assert!(
+            reports
+                .iter()
+                .all(|r| r.fleet_wide && r.state == crate::JobState::StoodDown)
+        );
+    }
+
+    #[tokio::test]
+    async fn holding_sweep_waits_a_full_interval_after_lease_acquisition() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = crate::LeaseSettings {
+            namespace: format!("files-{}", uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+        let jobs = Jobs::with_leases(pool, settings);
+        let interval = Duration::from_millis(250);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        jobs.register_file_sweep(
+            "ab-cdn-holding-sweep",
+            PeriodicCfg::every(interval).after_first_interval(),
+            move |ctx| {
+                let tx = tx.clone();
+                async move {
+                    assert!(ctx.fence().is_some());
+                    tx.send(tokio::time::Instant::now()).unwrap();
+                    Ok(())
+                }
+            },
+        );
+        let started = tokio::time::Instant::now();
+        FileMaintenance::default().spawn(&jobs);
+        let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.duration_since(started) >= interval);
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_job_on_each_replica_keeps_both_cadences() {
+        let jobs = Jobs::new().with_fleet_jobs(false);
         let mut files = FileMaintenance::default();
         let cache = Arc::new(AtomicUsize::new(0));
         let staging = Arc::new(AtomicUsize::new(0));

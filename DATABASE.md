@@ -695,7 +695,8 @@ The jobs API's rows are per process and job; database failure returns 503 and
 HTML reports unavailable, never zero or an empty fleet. No new
 connection pool or scheduler is introduced.
 
-Worlds owns `worlds.partial_upload_cleanup`, a typed singleton recording attempt
+The leased `worlds-partial-upload-cleanup` operation in `file-maintenance`
+reclaims expired uploads. Worlds owns `worlds.partial_upload_cleanup`, a typed singleton recording attempt
 generation, start/finish, runner interval, outcome and independent last success.
 There are O(1) writes per cleanup attempt, and a keyed read only on throttled
 upload paths through the transaction's existing connection. Database time drives

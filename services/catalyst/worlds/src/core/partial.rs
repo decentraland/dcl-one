@@ -18,7 +18,7 @@
 //! Staging state lives in `worlds.pending_scenes` / `pending_scene_files`
 //! (no world row until publication); the blob collector keeps every file a
 //! pending upload names, and [`delete_expired_uploads`] (the leased
-//! `worlds-partial-upload-cleanup` job and `/gc`) reclaims expired ones.
+//! `worlds-partial-upload-cleanup` operation and `/gc`) reclaims expired ones.
 
 use crate::shared::casts::{ApproxF64, len_i64, saturating_i64};
 use std::collections::{HashMap, HashSet};

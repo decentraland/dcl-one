@@ -548,15 +548,23 @@ impl CoreState {
             );
         }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_file_sweep(
             "worlds-partial-upload-cleanup",
             crate::jobs::PeriodicCfg::every(std::time::Duration::from_millis(
                 self.settings.partial_uploads.cleanup_interval_ms,
             )),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
                 async move {
-                    partial::delete_expired_uploads(&state).await;
+                    let report = partial::delete_expired_uploads(&state).await;
+                    ctx.progress(format!(
+                        "{} expired uploads removed, {} failed ({})",
+                        report.removed, report.failed, report.outcome
+                    ));
+                    anyhow::ensure!(
+                        report.outcome != "error",
+                        "worlds partial upload cleanup failed"
+                    );
                     Ok(())
                 }
             },

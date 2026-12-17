@@ -82,7 +82,7 @@
 //! the node's own facts. Any key of an entity on the content denylist
 //! (manifest, `LOD/…`, `v<n>/<entityId>/…`) answers 404, with or without
 //! `ASSET_BUNDLES_DIR`, and its stored copy is retired (a file's at most once
-//! per key and pod a minute). The leased hourly job [`HOLDING_SWEEP_JOB`]
+//! per key and pod a minute). The leased hourly operation [`HOLDING_SWEEP_JOB`]
 //! ([`Cache::sweep_not_held`]) retires the stored manifests and entity keys
 //! of entities the node definitely no longer holds; a holding it cannot read
 //! retires nothing, and such a key is then streamed from the sources like
@@ -183,7 +183,7 @@ const GONE_KEY_BYTES: usize = 128;
 const FLIGHT_WAIT: Duration = Duration::from_secs(30);
 /// The requests one turn keeps waiting beside the one that started it.
 const FLIGHT_WAITERS: usize = 256;
-/// The leased job that retires what the node no longer holds.
+/// The leased operation that retires what the node no longer holds.
 pub const HOLDING_SWEEP_JOB: &str = "ab-cdn-holding-sweep";
 /// How often [`HOLDING_SWEEP_JOB`] runs.
 pub const HOLDING_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);

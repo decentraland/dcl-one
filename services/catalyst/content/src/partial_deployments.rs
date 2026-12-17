@@ -24,7 +24,7 @@
 //! per account, live uploads per parcel (and per account on a parcel), staged
 //! bytes per account and per server, batch bytes per account per minute, the
 //! scene size cap. An upload lives `PENDING_DEPLOYMENT_TTL` from its first
-//! batch; the leased `content-partial-uploads-cleanup` job deletes expired
+//! batch; the leased `content-partial-uploads-cleanup` operation deletes expired
 //! uploads and, as upstream, unlinks the staged blobs they wrote themselves
 //! (a receipt's `written`) that no domain names: no deployment, snapshot,
 //! other pending upload or fixed reference of the collector
@@ -1011,7 +1011,7 @@ fn newer_entity(entity: &Entity) -> Refusal {
     Refusal::invalid(super::write_deployer::newer_entity_message(entity))
 }
 
-/// `created_at` (ms) of an overtaken upload [`release_upload`] left to the cleanup job.
+/// `created_at` (ms) of an overtaken upload [`release_upload`] left to the cleanup operation.
 const RELEASED_AT: i64 = 0;
 
 /// The refusal for an upload past its lifetime: one released as overtaken is
@@ -1786,7 +1786,7 @@ async fn finalize(
 }
 
 /// Deletes a published upload's row (its receipts by cascade); a failure
-/// leaves it to the cleanup job.
+/// leaves it to the cleanup operation.
 async fn delete_pending(pool: &PgPool, entity_id: &str) {
     if let Err(e) = sqlx::query("DELETE FROM content.pending_deployments WHERE entity_id = $1")
         .bind(entity_id)
@@ -1800,7 +1800,7 @@ async fn delete_pending(pool: &PgPool, entity_id: &str) {
 /// Drops an upload that can never be published. Runs under the entity's
 /// lock, after the deploy's transaction ended. An upload that wrote no blob
 /// goes with its accounting; one that did is marked released ([`RELEASED_AT`])
-/// and the cleanup job's next run reclaims it with its blobs, so the request
+/// and the cleanup operation's next run reclaims it with its blobs, so the request
 /// reads no content list and never takes the store lock.
 async fn release_upload(pool: &PgPool, entity_id: &str) {
     let released = sqlx::query_scalar::<_, bool>(
@@ -2140,7 +2140,7 @@ fn run_result(removed: usize, failed: usize) -> anyhow::Result<usize> {
     Ok(removed)
 }
 
-/// The leased cleanup job, on a node taking local writes.
+/// The leased cleanup operation, on a node taking local writes.
 pub fn spawn(jobs: &Jobs, pool: PgPool, storage: Arc<Storage>, limits: Limits) {
     // `Limits::from_config` keeps it positive.
     let interval = Duration::from_millis(limits.cleanup_interval_ms.unsigned_abs());
