@@ -53,7 +53,7 @@ import {
   NameTakenError,
   registerNameWithEthereumMana,
   registerNameWithUsdCredits,
-  type NameRegistrationStage,
+  type NameBuyStage,
   type UseCreditsSubmitter,
 } from "./names";
 import { clearNameResume, stashNameResume } from "./resume";
@@ -79,8 +79,9 @@ const MY_NAMES = "/shop/my-items?section=names";
 const NAMES_PATH = "/shop/names";
 
 /** How far the registration has got, on the Completing step's bar. The bar never fills before the step ends. */
-const STAGE_PROGRESS: Record<NameRegistrationStage | "approving", number> = {
+const STAGE_PROGRESS: Record<NameBuyStage, number> = {
   preparing: 1,
+  clearing: 1,
   "awaiting-confirmation": 2,
   approving: 2,
   confirming: 3,
@@ -202,7 +203,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [chosen, setChosen] = useState<Rail | null>(null);
   const [phase, setPhase] = useState<Phase>(creditsAdded ? "added" : "confirm");
   const [reentry, setReentry] = useState("");
-  const [stage, setStage] = useState<NameRegistrationStage | "approving">("preparing");
+  const [stage, setStage] = useState<NameBuyStage>("preparing");
   const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean } | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
@@ -731,6 +732,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             <p ref={statusRef} className={styles.statusLine} role="status" tabIndex={-1}>
               {phase === "ordering"
                 ? "Completing transaction..."
+                : stage === "clearing"
+                ? "First, clear your earlier MANA authorization in your wallet…"
                 : stage === "awaiting-confirmation"
                 ? "Confirm in your wallet to continue."
                 : stage === "approving"

@@ -40,16 +40,15 @@ export class InsufficientManaError extends Error {
   }
 }
 
-/** The two direct wallet calls a registrar purchase can make, with zero native value. */
+/** The direct wallet calls a registrar purchase can make, with zero native value. `clear` takes the controller's allowance to zero. */
 export function nameManaCalls(chainId: ChainId, name: string, account: string) {
   if (name !== name.trim() || !validateName(name).ok) throw new Error("Choose 2-15 letters or numbers for your NAME.");
   const buyer = evmAddress(account);
   const network = landNetwork(chainId);
+  const allow = (amount: bigint) => ({ to: network.mana, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [network.nameController, amount] }) });
   return {
-    approve: {
-      to: network.mana,
-      data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [network.nameController, NAME_PRICE_WEI] }),
-    },
+    clear: allow(0n),
+    approve: allow(NAME_PRICE_WEI),
     register: {
       to: network.nameController,
       data: encodeFunctionData({ abi: controllerAbi, functionName: "register", args: [name, buyer] }),
@@ -89,12 +88,16 @@ export async function readNameManaTerms({ chainId, buyer, name, reader }: NameMa
   return { balance, allowance };
 }
 
-/** Resume a known registration or submit the purchase. The host checks the wallet at handoff and observes its approval. */
+/**
+ * Resume a known registration or submit the purchase. The host checks the wallet at handoff and observes its approval.
+ * Ethereum's MANA refuses to change an allowance that isn't zero into another, so one that is set but short is cleared
+ * first (`clear`), in a transaction of its own.
+ */
 export async function submitNameWithMana(
   purchase: NameManaPurchase,
   review: ReviewToken,
-  send: (step: "approve" | "register", call: { to: string; data: Hex }) => Promise<string>,
-  confirmApproval: (hash: string) => Promise<void>,
+  send: (step: "clear" | "approve" | "register", call: { to: string; data: Hex }) => Promise<string>,
+  confirmApproval: (hash: string, step: "clear" | "approve") => Promise<void>,
   pendingRegistration?: () => string | null,
 ): Promise<string> {
   const calls = nameManaCalls(purchase.chainId, purchase.name, purchase.buyer);
@@ -104,9 +107,10 @@ export async function submitNameWithMana(
   const { balance, allowance } = await readNameManaTerms(purchase);
   if (balance < NAME_PRICE_WEI) throw new InsufficientManaError(balance, NAME_PRICE_WEI);
   if (allowance < NAME_PRICE_WEI) {
-    assertReviewLive(review);
-    const approvalHash = await send("approve", calls.approve);
-    await confirmApproval(approvalHash);
+    for (const step of allowance > 0n ? (["clear", "approve"] as const) : (["approve"] as const)) {
+      assertReviewLive(review);
+      await confirmApproval(await send(step, calls[step]), step);
+    }
   }
   assertReviewLive(review);
   return send("register", calls.register);

@@ -91,6 +91,8 @@ type Setup = {
   timing?: typeof timing;
   /** The dialog's Ethereum MANA balance answers once this settles, so a test can answer it after the Credits one. */
   ethManaGate?: Promise<void>;
+  /** What the NAMEs' controller may already take of the wallet's MANA; none unless said. */
+  allowance?: bigint;
   /** A web2 account's purchase: the host's provider is the fake wallet, and `useCredits` is relayed as `RELAYED_TX`. */
   relayed?: boolean;
   /** A web2 account's purchase signed and relayed as the dialog does it: the host's provider is the fake wallet. */
@@ -116,7 +118,7 @@ function setup(o: Setup) {
       { abi: registrarAbi, name: "available", answer: () => o.available ?? true },
       { abi: registrarAbi, name: "ownerOf", answer: () => BUYER },
       { abi: erc20Abi, name: "balanceOf", answer: (_args, to) => (to === MAINNET.mana ? (o.ethMana ?? 500n * MANA) : (o.polygonMana ?? 0n)) },
-      { abi: erc20Abi, name: "allowance", answer: () => 0n },
+      { abi: erc20Abi, name: "allowance", answer: () => o.allowance ?? 0n },
       { abi: controllerAbi, name: "PRICE", answer: () => NAME_PRICE_WEI },
       { abi: controllerAbi, name: "acceptedToken", answer: () => MAINNET.mana },
       { abi: controllerAbi, name: "registrar", answer: () => MAINNET.nameRegistrar },
@@ -520,6 +522,26 @@ describe("the NAME buy dialog", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     await screen.findByRole("dialog", { name: "Purchase complete!" });
     expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "register"]);
+  });
+
+  it("says that an earlier authorization is cleared first when it falls short, and then buys", async () => {
+    const { wallet } = setup({ session: "web3", allowance: 50n * MANA });
+    const ask = wallet.request.bind(wallet);
+    let confirm = () => {};
+    const confirmed = new Promise<void>((resolve) => (confirm = resolve));
+    wallet.request = async (req) => {
+      if (req.method === "eth_sendTransaction") await confirmed;
+      return ask(req);
+    };
+    const dialog = await open();
+    const [, mana] = await rows(dialog);
+    fireEvent.click(mana!);
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    expect(await screen.findByText("First, clear your earlier MANA authorization in your wallet…")).toHaveRole("status");
+    confirm();
+    await screen.findByRole("dialog", { name: "Purchase complete!" });
+    expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 0n], ["approve", NAME_PRICE_WEI], ["register", BUYER]]);
   });
 
   // The balances answer one after the other. A balance not known yet doesn't stop its row (the purchase checks it), so

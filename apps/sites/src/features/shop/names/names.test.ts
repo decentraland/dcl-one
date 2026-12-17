@@ -340,6 +340,48 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
     expect(wallet.sent.map((tx) => tx.fn)).toEqual(["approve"]);
   });
 
+  it("clears an allowance that is set but short before approving, as Ethereum's MANA asks", async () => {
+    sessionStorage.clear();
+    const stages: string[] = [];
+    const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: NAME_PRICE_WEI - 1n }), writes: [controllerAbi] });
+    await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(20), onProgress: (stage) => stages.push(stage) });
+    expect(wallet.sent.map((t) => [t.to, t.fn, ...t.args])).toEqual([
+      [MAINNET.mana, "approve", MAINNET.nameController, 0n],
+      [MAINNET.mana, "approve", MAINNET.nameController, NAME_PRICE_WEI],
+      [MAINNET.nameController, "register", "Nacho", BUYER],
+    ]);
+    expect(stages).toEqual(["preparing", "clearing", "awaiting-confirmation", "approving", "awaiting-confirmation", "confirming"]);
+  });
+
+  it("asks for no approval when the allowance covers the price, whatever it is", async () => {
+    sessionStorage.clear();
+    const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: NAME_PRICE_WEI + 1n }), writes: [controllerAbi] });
+    await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(20) });
+    expect(wallet.sent.map((t) => t.fn)).toEqual(["register"]);
+  });
+
+  it("approves nothing until the clearing confirms, nor once the buyer closed the review meanwhile", async () => {
+    sessionStorage.clear();
+    const short = () => ({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: 1n }), writes: [controllerAbi] });
+    const buy = (wallet: ReturnType<typeof fakeWallet>, review = reviewAttempt()) =>
+      registerNameWithEthereumMana({ review, name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) });
+    const unmined = fakeWallet({ ...short(), autoMine: false });
+    await expect(buy(unmined)).rejects.toMatchObject({ name: "TxPendingError" });
+    expect(unmined.sent.map((t) => t.args[1])).toEqual([0n]);
+
+    const review = reviewAttempt();
+    const closed = fakeWallet(short());
+    const ask = closed.request.bind(closed);
+    // Closed as the clearing confirms.
+    closed.request = async (req) => {
+      const answer = await ask(req);
+      if (req.method === "eth_getTransactionReceipt" && answer) review.revoke();
+      return answer;
+    };
+    await expect(buy(closed, review)).rejects.toMatchObject({ name: "ReviewEndedError" });
+    expect(closed.sent.map((t) => t.args[1])).toEqual([0n]);
+  });
+
   it("follows the same registration on a retry instead of paying twice", async () => {
     sessionStorage.clear();
     const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: NAME_PRICE_WEI }), writes: [controllerAbi], autoMine: false });

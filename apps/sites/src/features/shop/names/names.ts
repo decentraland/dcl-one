@@ -479,6 +479,9 @@ function savePending(account: string, name: string, hash: string | null) {
   }
 }
 
+/** How far a registration has got. With MANA, `clearing`: an allowance that is set but short goes to zero first. */
+export type NameBuyStage = NameRegistrationStage | "clearing" | "approving";
+
 export type RegisterWithManaInput = {
   name: string;
   /** The buyer's confirmation (`@shop/model/review`): read right before each wallet action. */
@@ -490,17 +493,18 @@ export type RegisterWithManaInput = {
   chainId?: ChainId;
   reader?: ChainReader;
   wait?: Parameters<typeof waitForReceipt>[2];
-  onProgress?(stage: NameRegistrationStage | "approving"): void;
+  onProgress?(stage: NameBuyStage): void;
 };
 
 /**
  * CLAIM_NAME_REQUEST: register with the buyer's MANA on Ethereum. Verifies the controller still
  * charges `PRICE` in MANA for the configured registrar, the NAME is free, the balance covers it, then
- * approves (only when short) and registers, and checks the registrar now names the buyer.
+ * approves (only when short, clearing first an allowance that isn't zero) and registers, and checks the registrar now
+ * names the buyer.
  */
 export async function registerNameWithEthereumMana(input: RegisterWithManaInput): Promise<{ status: "registered"; originTxHash: string; tokenId: string }> {
   if (input.sessionKind !== "web3") throw new Error("This wallet cannot pay its own gas on Ethereum");
-  const progress = (stage: NameRegistrationStage | "approving") => {
+  const progress = (stage: NameBuyStage) => {
     try {
       input.onProgress?.(stage);
     } catch {
@@ -517,13 +521,13 @@ export async function registerNameWithEthereumMana(input: RegisterWithManaInput)
     { chainId, buyer, name: input.name, reader },
     input.review,
     async (step, call) => {
-      progress("awaiting-confirmation");
+      progress(step === "clear" ? "clearing" : "awaiting-confirmation");
       const submitted = await sendTransaction(input.provider, { ...call, chainId, from: buyer, review: input.review });
       if (step === "register") savePending(buyer, input.name, submitted);
       return submitted;
     },
-    (approval) => {
-      progress("approving");
+    (approval, step) => {
+      if (step === "approve") progress("approving");
       return waitForReceipt(input.provider, approval, input.wait);
     },
     () => pendingNameRegistration(buyer, input.name),
