@@ -284,7 +284,6 @@ fn configured_key(key: Option<&'static str>) -> &'static str {
 
 // Browser ad blockers and DNS filters can block the default Segment host.
 pub(crate) const SEGMENT_HOST: &str = "https://api.e.decentraland.org";
-pub(crate) const SEGMENT_BATCH_URL: &str = "https://api.e.decentraland.org/v1/batch";
 
 impl SegmentMetricsEvents {
     pub fn add_event(&mut self, event: SegmentEvent, common: &SegmentEventCommonExplorerFields) {

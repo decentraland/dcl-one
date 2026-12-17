@@ -224,7 +224,7 @@ fn http_client() -> reqwest::Client {
     platform::http_client_builder()
         .timeout(SEND_TIMEOUT)
         .use_native_tls()
-        .user_agent("DCLExplorer/0.1")
+        .user_agent(common::util::USER_AGENT)
         .build()
         .unwrap()
 }
