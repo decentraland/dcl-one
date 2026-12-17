@@ -959,6 +959,12 @@
       "updating_sdk_skills": "Instalando las últimas habilidades de IA...",
       "sdk_skills_updated": "Las habilidades de IA están al día",
       "sdk_skills_update_failed": "No se pudieron instalar las habilidades de IA",
+      "updating_smart_items": "Actualizando los smart items...",
+      "smart_items_updated": "{count, plural, one {Se actualizó # smart item} other {Se actualizaron # smart items}}",
+      "smart_items_partly_updated": "{count, plural, one {Se actualizó # smart item} other {Se actualizaron # smart items}} y {failed, plural, one {# no se pudo descargar. Sigue en su versión anterior} other {# no se pudieron descargar. Siguen en su versión anterior}}.",
+      "smart_items_up_to_date": "Los smart items de esta escena ya están actualizados.",
+      "smart_items_update_failed": "No se pudieron actualizar los smart items. Nada cambió en tu escena.",
+      "smart_items_half_updated": "La actualización de los smart items falló a la mitad y algunos de sus archivos pueden haber cambiado. Usa Deshacer, o borra esos items y agrégalos de nuevo.",
       "installing_dependencies": "Instalando dependencias...",
       "installing_dependencies_failed": "Error al instalar dependencias",
       "invalid_scenes_folder": "Carpeta de escenas inválida. Por favor, ingresa una carpeta de escenas válida en la configuración de la aplicación antes de crear una escena.",
@@ -1006,6 +1012,12 @@
     },
     "new_dependency_version": {
       "title": "Se detectó una nueva versión de dependencias",
+      "actions": {
+        "update": "Actualizar"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, one {# smart item de esta escena está desactualizado} other {# smart items de esta escena están desactualizados}}.",
       "actions": {
         "update": "Actualizar"
       }

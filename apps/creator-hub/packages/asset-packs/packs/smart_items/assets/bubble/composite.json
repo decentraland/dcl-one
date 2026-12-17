@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Transform",
@@ -38,16 +38,6 @@
         "513": {
           "json": {
             "value": "Text"
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "513": {
-          "json": {
-            "componentIds": [1030, 1081]
           }
         }
       }
