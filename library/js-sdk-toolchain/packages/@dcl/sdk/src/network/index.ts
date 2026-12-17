@@ -26,9 +26,12 @@ const {
   removeParent,
   getFirstChild,
   isStateSyncronized,
+  onServerClosing,
   binaryMessageBus,
   eventBus
 } = addSyncTransport(engine, sendBinary, getUserData, isServerApi, 'network')
+
+export type { ServerClosing } from './server-closing'
 
 // Re-export the room messaging system
 export { registerMessages, getRoom } from './events'
@@ -42,6 +45,7 @@ export {
   myProfile,
   removeParent,
   isStateSyncronized,
+  onServerClosing,
   binaryMessageBus,
   eventBus
 }
