@@ -326,23 +326,49 @@ fn connect_failure(e: &RoomError) -> &'static str {
     }
 }
 
-/// `set_metadata`, sent once more when its answer timed out. The SDK
-/// listens for the answer only once the request went out
-/// (`LocalParticipant::set_metadata`), so an answer LiveKit sends back at once
-/// can be lost and the call times out after 5 s although the update applied.
-async fn set_metadata(room: &Room, metadata: String) -> RoomResult<()> {
+/// LiveKit can echo the new participant metadata before the SDK installs
+/// its response listener. Check the server's echo while waiting for the ACK
+/// so a lost ACK doesn't hold up the next slide for the SDK's entire 5 s.
+/// Dropping the inline request also drops the SDK's PendingResponseGuard.
+async fn metadata_ack(
+    request: impl Future<Output = RoomResult<()>>,
+    applied: impl Fn() -> bool,
+) -> RoomResult<()> {
+    tokio::pin!(request);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut request => return result,
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                if applied() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+async fn set_metadata(room: &Room, metadata: String) -> anyhow::Result<()> {
     use livekit::rtc_engine::EngineError;
     let local = room.local_participant();
-    match local.set_metadata(metadata.clone()).await {
-        Err(RoomError::Engine(EngineError::Signal(e))) => {
-            if local.metadata() == metadata {
-                return Ok(());
+    let applied = || local.metadata() == metadata;
+    let attempt = || metadata_ack(local.set_metadata(metadata.clone()), applied);
+    // Keep both attempts together below the node's 10 s command deadline.
+    tokio::time::timeout(Duration::from_secs(9), async {
+        match attempt().await {
+            Err(RoomError::Engine(EngineError::Signal(e))) => {
+                if applied() {
+                    return Ok(());
+                }
+                eprintln!("cast-bot: metadata update not answered ({e}), sending it again");
+                attempt().await
             }
-            eprintln!("cast-bot: metadata update not answered ({e}), sending it again");
-            local.set_metadata(metadata).await
+            done => done,
         }
-        done => done,
-    }
+    })
+    .await
+    .context("metadata update timed out")??;
+    Ok(())
 }
 
 async fn run(out: Out) -> anyhow::Result<()> {
@@ -523,6 +549,35 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn metadata_echo_releases_a_lost_ack_waiter() {
+        let (sender, receiver) = oneshot::channel::<()>();
+        let request = async move {
+            let _ = receiver.await;
+            Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(1), metadata_ack(request, || true))
+            .await
+            .expect("server echo should release the command")
+            .expect("metadata applied");
+        assert!(sender.is_closed());
+    }
+
+    #[tokio::test]
+    async fn metadata_requires_an_ack_or_matching_echo() {
+        let waiting = metadata_ack(std::future::pending(), || false);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), waiting)
+                .await
+                .is_err()
+        );
+        let failed = std::future::ready(Err(RoomError::AlreadyClosed));
+        assert!(matches!(
+            metadata_ack(failed, || true).await,
+            Err(RoomError::AlreadyClosed)
+        ));
+    }
 
     #[test]
     fn only_presenters_commands_cross() {
