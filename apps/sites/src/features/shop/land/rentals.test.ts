@@ -500,7 +500,7 @@ describe("ensureAllowance with a set but short allowance", () => {
       const { chain, wallet, pays } = resent(3n);
       await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST, clears: true });
       chain.allowance = 0n;
-      wallet.failNext("eth_sendTransaction", Object.assign(new Error("no"), { code: 4001 }));
+      wallet.reject.add("eth_sendTransaction");
       await expect(pays(14n)).rejects.toMatchObject({ code: 4001 });
       // Allowed from elsewhere since.
       chain.allowance = 14n;
