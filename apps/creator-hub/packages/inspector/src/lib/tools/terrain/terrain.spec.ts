@@ -446,42 +446,6 @@ describe('baked chunk', () => {
     expect(bakeChunk(reloaded, parcel, DEFAULT_SETTINGS).path).toBe(saved.path);
   });
 
-  it('shares no vertex data with another chunk file, so Bevy shares no mesh between them', async () => {
-    const field = new TerrainField(twoByTwo);
-    const [first, second] = twoByTwo.parcels;
-    const unpainted = bakeChunk(field, first, EXACT);
-    const neighbour = bakeChunk(field, second, EXACT);
-    applyPaint(field, { x: 2, z: 2 }, 0.5, 1);
-    const painted = bakeChunk(field, first, HARD_EDGES);
-
-    const vertexData = async (bytes: Uint8Array) => {
-      const { document } = await readChunk(bytes);
-      return document
-        .getRoot()
-        .listMeshes()
-        .map(mesh => {
-          const primitive = mesh.listPrimitives()[0];
-          return {
-            positions: Array.from(primitive.getAttribute('POSITION')!.getArray()!),
-            normals: Array.from(primitive.getAttribute('NORMAL')!.getArray()!),
-          };
-        });
-    };
-    const [a, b, c] = await Promise.all(
-      [unpainted, painted, neighbour].map(x => vertexData(x.bytes)),
-    );
-    for (const mesh of [0, 1]) {
-      // Only paint changed: as many vertices (regrouped by layer), marked apart.
-      expect(b[mesh].positions.length).toBe(a[mesh].positions.length);
-      expect(b[mesh].normals).not.toEqual(a[mesh].normals);
-      // Identical flat parcels are marked apart too.
-      expect(c[mesh].normals).not.toEqual(a[mesh].normals);
-    }
-    // The mark is too small to see.
-    a[0].normals.forEach((n, i) => expect(n).toBeCloseTo(i % 3 === 1 ? 1 : 0, 1));
-    expect(bakeChunk(field, first, HARD_EDGES).path).toBe(painted.path);
-  });
-
   it('changes its name when the terrain changes and keeps it otherwise', () => {
     const field = new TerrainField(twoByTwo);
     const first = bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS).path;

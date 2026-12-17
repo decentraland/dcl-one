@@ -229,9 +229,7 @@ The tools' pictures (presets, textures) are files beside the bundle
   vertex colours only darken hollows a little. The visible ground sits 3 cm above the heights,
   so ground flat at 0 does not flicker against a viewport's own floor; the collider stays at the
   heights and takes physics and pointer collisions. The name carries a hash of the content, so
-  a changed chunk is a new file that every viewport reloads and undo can point back to. Each
-  chunk marks its normals with a hash of its parcel and content, at most 0.008 off true,
-  because Bevy shares meshes with equal data between models and frees them with either one.
+  a changed chunk is a new file that every viewport reloads and undo can point back to.
 - **Sculpting:** Raise, Lower, Smooth, Flatten (to a height picked where the stroke starts or by
   Alt+click) and Ramp (two clicks), with a choice of falloff. Shift inverts and Ctrl smooths
   while held; `[` `]` change the size and Shift with them the strength; number keys pick a tool;
@@ -380,8 +378,6 @@ The tools' pictures (presets, textures) are files beside the bundle
   images count towards the scene's size.
 - A scene deployed with another tool than Creator Hub deploys the source files unless its
   `.dclignore` names `assets/terrain/src`.
-- Chunks baked before the normal mark can still lose pieces in Bevy after an undo, until their
-  parcels are edited again.
 - In Bevy without live meshes, a stroke writes up to one chunk file per changed parcel every 150 ms, and the
   preview lags the brush by the engine's model load. If the editor closes mid-stroke on a WS
   host, that stroke's preview files stay in the scene folder until a load with an empty undo

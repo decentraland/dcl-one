@@ -128,7 +128,7 @@ export function bakeChunk(
   cache?: GeometryCache,
 ): BakedChunk {
   const geometry = chunkGeometry(field, parcel, settings, baked, cache);
-  const nodes = (): GlbNode[] => [
+  const bytes = writeGlb([
     {
       name: 'terrain',
       mesh: geometry.ground,
@@ -139,43 +139,11 @@ export function bakeChunk(
     },
     { name: 'terrain_collider', mesh: geometry.collider },
     ...extra,
-  ];
-  const mark = chunkMark(parcel, writeGlb(nodes()));
-  markMesh(geometry.ground, mark);
-  markMesh(geometry.collider, mark);
-  const bytes = writeGlb(nodes());
+  ]);
   return {
     parcel,
     path: chunkPath(parcel, contentHash(bytes)),
     bytes,
     triangles: visibleTriangles(geometry),
   };
-}
-
-/**
- * A number that differs between two chunk files, from the parcel and the unmarked bytes.
- *
- * Bevy shares a model's meshes with any other model holding the same mesh data. A chunk
- * keeps a part's triangles and all of its vertices unchanged when only another part's paint
- * changes, so two files of one parcel would share those meshes. When an undo swaps one file
- * for the other, the outgoing model frees the shared meshes and the incoming one draws
- * nothing in their place until the scene is opened again. A mark in the vertex data keeps
- * every chunk file's meshes its own.
- */
-function chunkMark(parcel: Coords, unmarked: Uint8Array): number {
-  return parseInt(
-    contentHash(new TextEncoder().encode(`${parcel.x},${parcel.y}:${contentHash(unmarked)}`)),
-    16,
-  );
-}
-
-/**
- * Write `mark` into the normals of the first two vertices, 16 bits each, in steps of 2⁻²³:
- * at most 0.008 off, too little to show in the lighting.
- */
-function markMesh(mesh: ChunkMesh, mark: number): void {
-  const step = 2 ** -23;
-  if (mesh.normals.length < 6) return;
-  mesh.normals[1] -= ((mark >>> 16) + 1) * step;
-  mesh.normals[4] -= ((mark & 0xffff) + 1) * step;
 }
