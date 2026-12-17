@@ -17,7 +17,7 @@
 
 /* table-header-cell: label/xs-caps in text/secondary, over the rows' columns. */
 .header {
-  padding: 0 var(--dcl-space-16) 0 var(--dcl-space-8);
+  padding: var(--dcl-space-8) var(--dcl-space-16) 0 var(--dcl-space-8);
   font-size: var(--dcl-font-size-label-xs-caps);
   font-weight: 600;
   line-height: 1.25;
@@ -152,7 +152,7 @@
 }
 
 /* A card: the item and the price, who it is from and until when, and the actions across it. */
-@container (max-width: 700px) {
+@container (max-width: 760px) {
   .header {
     position: absolute;
     width: 1px;
@@ -191,11 +191,6 @@
 
   .actions {
     grid-area: actions;
-    justify-content: stretch;
-  }
-
-  .actions > * {
-    flex: 1;
   }
 
   .status {
@@ -206,5 +201,12 @@
     display: inline;
     color: var(--dcl-text-secondary);
     font-weight: 400;
+  }
+}
+
+/* A phone's card: its actions share the width. */
+@container (max-width: 480px) {
+  .actions > * {
+    flex: 1;
   }
 }

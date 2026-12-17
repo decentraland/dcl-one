@@ -19825,7 +19825,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBids.module.css",
-      "sha256": "f51f7ade185d3399920648dca4736e9267acb63a5142aa4e9ad603efe467cb4f"
+      "sha256": "17ae1ecf097e1baefbb3d15004dbb24391b48dc05f3393e4cfaba7584af458ca"
     },
     {
       "path": "library/ui/apps/shop/ShopBids.tsx",
@@ -19897,7 +19897,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
-      "sha256": "c922c4d7608b7c3785956d201756716edd6d6c835f9d1a5bf02cebef4bc901f1"
+      "sha256": "3776514f3500ba96feb0d78574bca6955bc3b82522a8fc832fc18de9d21a6a2f"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryGlyph.tsx",

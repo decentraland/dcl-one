@@ -333,12 +333,12 @@ export function ShopRarityFilter({
     </div>
   )
 }
-/** The Lands row's 20px navbar/places, for another LAND row (My Items'): its pin inset in the box as the design's. */
 /** The NAMEs row's "@", which also stands for a NAME with no picture. */
 export function ShopCategoryNamesIcon() {
   return <MaskIcon src={namesIcon} size={20} />
 }
 
+/** The Lands row's 20px navbar/places, for another LAND row (My Items'): its pin inset in the box as the design's. */
 export function ShopCategoryLandsIcon() {
   return (
     <span className={styles.fs_places} aria-hidden="true">
