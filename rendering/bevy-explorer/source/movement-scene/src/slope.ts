@@ -1,7 +1,7 @@
 // The avatar on a face too steep to stand on (ground.ts, steepAngle and steepNormal). It slides down the face, speeding
 // up at g along it (src/vertical.ts), and is in the air for the jump: the jump from the ground waits for the coyote
-// time to pass, and the glider does not open. Faces that hold it still (a groove, a corner) leave it stuck, which
-// counts as ground.
+// time to pass, and the glider does not open; one already open glides on along the face (vertical.ts, underGlider).
+// Faces that hold it still (a groove, a corner) leave it stuck, which counts as ground.
 import { Vector3 } from '@dcl/sdk/math';
 import { prevActualVelocity, prevRequestedVelocity } from '.';
 import { SLIDE_ANGLE, STUCK_ASK_SPEED, STUCK_HELD, STUCK_SPEED, VEC3_ZERO } from './constants';
