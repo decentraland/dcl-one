@@ -193,6 +193,8 @@ mod tests {
         );
         // what every offline renderer adds for the scene and avatar systems
         app.add_plugins(collectibles::CollectiblesPlugin);
+        // emotes load their sounds; the renderers' audio plugin would open an audio device here
+        app.init_asset::<bevy_kira_audio::AudioSource>();
         app.finish();
         app.cleanup();
         app.update();

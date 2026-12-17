@@ -10,12 +10,6 @@ const UPTIME_SECONDS: GaugeFamily<0> = GaugeFamily::new(
     Some(dcl_metrics::Unit::Seconds),
     &[],
 );
-const PEERS: GaugeFamily<0> = GaugeFamily::new(
-    "dcl_connector_peers",
-    "Peers in the shared statistics snapshot. Use max across serve replicas in each fleet.",
-    None,
-    &[],
-);
 const ISLANDS: GaugeFamily<0> = GaugeFamily::new(
     "dcl_connector_islands",
     "Public islands in the shared statistics snapshot. Use max across serve replicas in each fleet.",
@@ -58,12 +52,6 @@ const FEED_PUBLISH_DROPPED: CounterFamily<0> = CounterFamily::new(
     None,
     &[],
 );
-const STATISTICS_PUBLISH_DROPPED: CounterFamily<0> = CounterFamily::new(
-    "dcl_connector_statistics_publish_dropped_total",
-    "Locally dropped statistics observations.",
-    None,
-    &[],
-);
 const FEED_ASSIGNMENT_COALESCED: CounterFamily<0> = CounterFamily::new(
     "dcl_connector_feed_assignment_coalesced_total",
     "Assignments coalesced in a socket mailbox.",
@@ -103,7 +91,6 @@ const ISLAND_CHANGED_DROPPED_CLOSE: CounterFamily<0> = CounterFamily::new(
 
 pub const FAMILIES: &[Descriptor] = &[
     UPTIME_SECONDS.descriptor,
-    PEERS.descriptor,
     ISLANDS.descriptor,
     FEED_CONNECTED.descriptor,
     FEED_DELIVERED.descriptor,
@@ -111,7 +98,6 @@ pub const FAMILIES: &[Descriptor] = &[
     ISLAND_CHANGED_DEDUPLICATED.descriptor,
     FEED_UNDECODABLE.descriptor,
     FEED_PUBLISH_DROPPED.descriptor,
-    STATISTICS_PUBLISH_DROPPED.descriptor,
     FEED_ASSIGNMENT_COALESCED.descriptor,
     FEED_ASSIGNMENT_OVERSIZED.descriptor,
     SOCKET_WRITE_TIMEOUT.descriptor,
@@ -125,9 +111,6 @@ pub(super) fn record_diagnostics(state: &AppState) {
     UPTIME_SECONDS
         .handle([])
         .set(crate::casts::i64_f64(snapshot.uptime_secs));
-    PEERS
-        .handle([])
-        .set(crate::casts::usize_f64(snapshot.peers_total));
     ISLANDS
         .handle([])
         .set(crate::casts::usize_f64(snapshot.islands_total));
@@ -147,9 +130,6 @@ pub(super) fn record_diagnostics(state: &AppState) {
     FEED_PUBLISH_DROPPED
         .handle([])
         .absolute(snapshot.feed_publish_dropped);
-    STATISTICS_PUBLISH_DROPPED
-        .handle([])
-        .absolute(snapshot.statistics_publish_dropped);
     FEED_ASSIGNMENT_COALESCED
         .handle([])
         .absolute(snapshot.feed_assignment_coalesced);
@@ -189,7 +169,7 @@ pub(super) fn start_metrics(state: &AppState, jobs: &crate::jobs::Jobs) {
 struct HealthResp {
     healthy: bool,
     uptime_secs: i64,
-    peers_total: usize,
+    peers_total: Option<usize>,
     islands_total: usize,
     feed_connected: bool,
     feed_delivered: u64,
@@ -197,7 +177,6 @@ struct HealthResp {
     feed_deduplicated: u64,
     feed_undecodable: u64,
     feed_publish_dropped: u64,
-    statistics_publish_dropped: u64,
     feed_assignment_coalesced: u64,
     feed_assignment_oversized: u64,
     socket_write_timeout: u64,
@@ -205,21 +184,31 @@ struct HealthResp {
     feed_assignment_full: u64,
 }
 
+/// `peers_total` counts the peers `/comms/peers` lists (the Genesis members of the population
+/// view), `null` while the view is unavailable: unknown, not zero. `islands_total` counts every
+/// island in Pulse's topology.
 fn health(s: &AppState) -> HealthResp {
     let snapshot = s.statistics.snapshot();
+    let population = s.statistics.population().read();
     let uptime = i64::try_from(s.started_at.elapsed().as_secs()).unwrap_or(i64::MAX);
     HealthResp {
         healthy: true,
         uptime_secs: uptime,
-        peers_total: snapshot.peers.len(),
-        islands_total: crate::stats::render::public_island_count(&snapshot),
+        // The placed Genesis members, one per wallet: what `/comms/peers` lists.
+        peers_total: (population.state() != crate::population::State::Unavailable).then(|| {
+            population
+                .parcel_counts(&crate::population::Realm::Genesis)
+                .iter()
+                .map(|(_, count)| count)
+                .sum()
+        }),
+        islands_total: crate::stats::render::public_island_count(&snapshot.islands),
         feed_connected: s.outbox.is_linked(),
         feed_delivered: s.feed.delivered_count(),
         feed_no_session_socket: s.feed.no_session_socket_count(),
         feed_deduplicated: s.feed.deduplicated_count(),
         feed_undecodable: s.feed.undecodable_count(),
         feed_publish_dropped: s.outbox.dropped(),
-        statistics_publish_dropped: s.observations.dropped(),
         feed_assignment_coalesced: s.feed.coalesced_count(),
         feed_assignment_oversized: s.feed.assignment_oversized_count(),
         socket_write_timeout: s.feed.socket_write_timeout_count(),

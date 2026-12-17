@@ -478,18 +478,21 @@ fn apply_place_link(
     place: platform::deeplink::PlaceLink,
 ) -> Result<(), String> {
     client.referrer = client.referrer.take().or(place.referrer);
-    client.self_preview_builder_collections = client
-        .self_preview_builder_collections
-        .take()
-        .or(place.self_preview_builder_collections);
-    client.self_preview_wearables = client
-        .self_preview_wearables
-        .take()
-        .or(place.self_preview_wearables);
-    client.self_preview_emotes = client
-        .self_preview_emotes
-        .take()
-        .or(place.self_preview_emotes);
+    for (flag, linked) in [
+        (
+            &mut client.self_preview_builder_collections,
+            place.self_preview_builder_collections,
+        ),
+        (
+            &mut client.self_preview_wearables,
+            place.self_preview_wearables,
+        ),
+        (&mut client.self_preview_emotes, place.self_preview_emotes),
+    ] {
+        // a flag that names nothing must not turn the link's session into one that publishes
+        let names_a_value = |list: &String| list.split(',').any(|value| !value.trim().is_empty());
+        *flag = flag.take().filter(names_a_value).or(linked);
+    }
     client.force_open_backpack |= place.force_open_backpack;
     launch.realm = launch.realm.take().or(place.realm);
     launch.position = launch.position.take().or(place.position);
@@ -823,6 +826,17 @@ mod tests {
         assert_eq!(flagged.self_preview_emotes.as_deref(), Some("urn:e"));
         assert_eq!(flagged.self_preview_builder_collections, None);
         assert!(flagged.force_open_backpack);
+
+        for blank in ["", " , "] {
+            let mut flagged = ClientOptions {
+                self_preview_wearables: Some(blank.to_owned()),
+                self_preview_emotes: Some(blank.to_owned()),
+                ..Default::default()
+            };
+            apply_place_link(&mut LaunchOptions::default(), &mut flagged, link()).unwrap();
+            assert_eq!(flagged.self_preview_wearables.as_deref(), Some("urn:link"));
+            assert_eq!(flagged.self_preview_emotes.as_deref(), Some("urn:e"));
+        }
     }
 
     #[test]

@@ -86,7 +86,10 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   drafts and the launch emote list.
 - In URN mode the Backpack's wearables grid and emotes list show the named items, resolved from
   the catalyst, instead of the account's owned items. The grid's category and search filter them;
-  smart-only shows none. Base emotes stay listed.
+  smart-only shows none. Base emotes stay listed. A list that was not given leaves its tab on the
+  owned items, unless the session left a value out: that value may have named one of them, so the
+  tab then shows no owned item. A wearables page with an item that could not be looked up fails with
+  Retry, unless it lists drafts.
 - **Nothing is published.** Every profile edit, whatever the caller, goes through the engine's one
   profile queue, which applies it locally and submits nothing while the session is active; outfits
   are refused at their save with "Outfits are not saved while previewing unpublished items.", which
@@ -100,12 +103,16 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   names the local player and their wearables from the profile peers see, as a photo by another
   player would. The picture itself shows the previewed look. An account that has never published a
   profile is recorded as `Unknown`, with no wearables.
-- An account that has never published a profile stays unpublished: its first deploy is refused
+- An account that has never published a profile stays unpublished: its first deploy is held back
   like any other, and comms announces no profile for it during the session.
-- Emotes are not filtered: playing a preview emote sends its URN to peers like any emote, and a
-  peer that can resolve the URN plays it.
+- **Peers are not told of a draft emote.** Nobody else can resolve a builder item's URN, so neither
+  its start nor its stop is sent. A published preview emote goes out like any emote, and a peer
+  that can resolve its URN plays it.
+- **Scenes see the previewed look.** `getUserData` and the player's avatar components name what the
+  own avatar wears, drafts included. From a draft's URN a scene learns the builder item id, never
+  the item's files.
 - The Backpack randomizer still draws from the owned and base catalogs; what it rolls stays local.
-- The HUD says so twice: a sticky, dismissible toast on landing, and a notice under the Backpack
+- The HUD says so twice: a sticky, dismissible toast on landing, and a notice inside the Backpack
   while it is open ("You are previewing unpublished items. Changes to your avatar and profile are
   not saved.").
 - `forceOpenBackpack` opens the Backpack once, when a HUD that listens for system actions first
@@ -152,7 +159,7 @@ node hides it the engine uses the device's clock.
 ## Alternatives
 
 - **Block only the Backpack's commit.** Scenes, the emote wheel and outfits save through other
-  callers; refusing in the profile queue and the outfits save covers them all.
+  callers; holding edits back in the profile queue and refusing the outfits save covers them all.
 - **Let peers see the previewed look.** It would publish an unowned or unpublished item's look to
   every client, which is the deploy this session exists to avoid.
 - **Give each draft a per-collection cache rule.** A smart wearable's scene copies its item's base

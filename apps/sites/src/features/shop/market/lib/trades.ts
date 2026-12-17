@@ -487,7 +487,8 @@ function tradeMarketplace(trade: Trade): ContractData {
   return found;
 }
 
-export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions }): Promise<string> {
+/** `onPosted`: the relay was handed the signed cancellation, which may land whatever it answers. */
+export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; onPosted?: () => void }): Promise<string> {
   const { provider, trade, mode = "auto" } = opts;
   const signer = await walletAccount(provider);
   if (signer !== trade.signer.toLowerCase()) throw new Error("Only the account that signed this can cancel it.");
@@ -496,7 +497,11 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   if (isPolygon(trade.chainId) && mode !== "direct") {
     try {
       const data = encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args });
-      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data });
+      const fetchImpl: typeof fetch = (...request) => {
+        opts.onPosted?.();
+        return fetch(...request);
+      };
+      const hash = await sendMetaTransaction({ review: opts.review, provider, contract: marketplace, kind: "offchain", functionData: data, fetchImpl });
       return await waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
     } catch (e) {
       if (declined(e)) throw e;

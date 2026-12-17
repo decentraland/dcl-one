@@ -14,6 +14,7 @@ export type ChromeAuth = {
   onSignOut?: () => void
   onSwitchAccount?: () => void
   notificationsReady?: boolean
+  markNotificationsRead?: (notificationIds: string[]) => Promise<void>
   fetchNotifications?: (signal?: AbortSignal) => Promise<unknown>
 }
 

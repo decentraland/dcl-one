@@ -22,7 +22,7 @@ import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } 
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
 import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
-import { dateText, epochMs, ManaName, manaText } from "../../land/format";
+import { dateText, epochMs, ManaName, manaNetwork, manaText } from "../../land/format";
 import { distanceText, estateProximity, parcelProximity, proximityIndex, type Proximity } from "@shop/land/proximity";
 import {
   canBeClaimed,
@@ -40,12 +40,12 @@ import { fetchBidsByAsset } from "@shop/market/lib/api";
 import type { Bid, Sale } from "@shop/market/lib/api";
 import type { Tiles } from "@shop/land/tiles";
 import { fetchTiles } from "../../land/tiles";
-import { sameAddress, shortAddress } from "@shop/model/address";
+import { sameAddress } from "@shop/model/address";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { shopPath } from "@shop/route-pages";
-import { useProfile, useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import { useCreatorProfile, useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../../discovery/catalogue-document";
 
 import { useManaRate } from "../../credits/hooks";
@@ -59,6 +59,7 @@ import LandNearby from "./LandNearby";
 import LandPreview from "./LandPreview";
 import LandTokenSkeleton from "./LandTokenSkeleton";
 import LandUses from "./LandUses";
+import { AccountName } from "../../components/AccountName";
 import { accountHref, ActivityLink } from "./ItemActivity";
 import { saleType, saleWhen } from "./TradeHistory";
 import { landFootprint, nearestPlaza, nearText, roadAccessText, roadSides } from "../../land/landFacts";
@@ -398,7 +399,7 @@ function LandAttributes({
             {owner ? (
               <Link className="shop-landpdp__owner" to={`${SHOP_BASE}/accounts/${owner}`} title={owner}>
                 <Avatar address={owner} size={24} />
-                <ProfileName address={owner} />
+                <AccountName address={owner} />
               </Link>
             ) : (
               "In the Rentals contract"
@@ -585,18 +586,14 @@ function Description({ text }: { text: string | null }) {
   );
 }
 
+/** The face of an account, from the same read as its name (`AccountName`). */
 function Avatar({ address, size }: { address: string; size: number }) {
-  const profile = useProfile(address);
+  const { profile } = useCreatorProfile(address);
   return profile?.picture ? (
     <img className="shop-landtoken__avatar" src={profile.picture} alt="" width={size} height={size} />
   ) : (
     <span className="shop-landtoken__avatar shop-landtoken__avatar--blank" style={{ width: size, height: size }} aria-hidden />
   );
-}
-
-function ProfileName({ address }: { address: string }) {
-  const profile = useProfile(address);
-  return <>{profile?.name || shortAddress(address)}</>;
 }
 
 const HIGHLIGHT: { kind: keyof Proximity; name: string; icon: string }[] = [
@@ -795,7 +792,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
               </div>
             ) : isOwner && rental?.tenant && endDate && !ended ? (
               <div className="shop-landtoken__upper">
-                This {assetType} is rented by {shortAddress(rental.tenant)} until <strong>{dateText(endDate.getTime())}</strong>.
+                This {assetType} is rented by <AccountName address={rental.tenant} /> until <strong>{dateText(endDate.getTime())}</strong>.
               </div>
             ) : isTenant && endDate && !ended ? (
               <div className="shop-landtoken__upper">
@@ -954,7 +951,7 @@ function DetailsBox({ result, land, rental, order }: { result: NftResult; land: 
           <Info title="Owner">
             <Link className="shop-landtoken__inline-profile" to={`${SHOP_BASE}/accounts/${owner}`} title={owner}>
               <Avatar address={owner} size={20} />
-              <ProfileName address={owner} />
+              <AccountName address={owner} />
             </Link>
           </Info>
         ) : null}
@@ -1029,13 +1026,10 @@ function LinkedProfile({ address }: { address: string }) {
   return (
     <Link className="shop-landtoken__inline-profile" to={`${SHOP_BASE}/accounts/${address}`} title={address}>
       <Avatar address={address} size={24} />
-      <ProfileName address={address} />
+      <AccountName address={address} />
     </Link>
   );
 }
-
-/** The MANA a price is in, by the network its row names. */
-const manaNetwork = (network?: string) => (network === "MATIC" || network === "polygon" ? "polygon" : "ethereum");
 
 function InlineMana({ wei, network }: { wei: string; network?: string }) {
   const chain = manaNetwork(network);
@@ -1100,7 +1094,7 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
           buyer: sale.buyer,
           type: saleType(sale.type),
           when: saleWhen(sale.timestamp),
-          mana: parseManaWei(sale.price) ?? (0n as ManaWei),
+          mana: parseManaWei(sale.price),
           network: manaNetwork(sale.network),
         }))}
         empty={
@@ -1111,6 +1105,7 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
           )
         }
         page={shownPage - 1}
+        pageSize={SALES_PER_PAGE}
         total={Math.max(total, (shownPage - 1) * SALES_PER_PAGE + rows.length)}
         onPage={(p) => setPage(p + 1)}
         failed={null}
@@ -1160,6 +1155,7 @@ function RentalHistory({
   }
   return (
     <ShopActivityRentals
+      testId="land-rentals"
       rows={rows.map((r) => {
         const chosen = r.periods.find((p) => p.maxDays === r.rentedDays) ?? r.periods[0];
         return {
@@ -1173,6 +1169,7 @@ function RentalHistory({
         };
       })}
       page={shownPage - 1}
+      pageSize={RENTALS_PER_PAGE}
       total={Math.max(total, (shownPage - 1) * RENTALS_PER_PAGE + rows.length)}
       onPage={(p) => setPage(p + 1)}
       Link={ActivityLink}

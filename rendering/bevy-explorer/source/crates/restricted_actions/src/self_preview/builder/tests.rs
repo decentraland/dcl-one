@@ -1,6 +1,7 @@
 use super::*;
 use crate::self_preview::test_ipfs as ipfs;
 use bevy::ecs::system::SystemState;
+use system_bridge::SelfPreviewOptions;
 
 const API: &str = "https://builder-api.example.test";
 const COLLECTION: &str = "0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6";
@@ -9,11 +10,11 @@ const ITEM: &str = "11111111-2222-4333-8444-555555555555";
 const TOKEN: &str = "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr38uMDyG3Kx9ceM4cnvqrMeRPSuvUqdXrfk3pbHeieMBxXDj0WtlIS2MAlwf3yhZesPdYnKJQ3Qa-HPCdtKrpmHN9odmYfqLsxz1m1Al0I3wkK6mNf-Xxup-68u9LCLD-eFApIAprsqVPC-fCHhIbRNYJfN_z6mS0ZrrmMa59OZcAcGDIwMjctMDItMTRUMDg6MDA6MDAuMDAwWg";
 
 fn session() -> SelfPreview {
-    SelfPreview {
+    SelfPreview(SelfPreviewOptions {
         active: true,
         builder_collections: vec![COLLECTION.to_owned()],
         ..Default::default()
-    }
+    })
 }
 
 fn item() -> PreviewItem {
@@ -65,10 +66,8 @@ fn a_collection_outside_the_launch_list_or_session_is_refused() {
     other.collection_id = ITEM.to_owned();
     assert!(check(&other).is_err());
     assert!(validate(&collection(vec![]), &SelfPreview::default()).is_err());
-    let inactive = SelfPreview {
-        active: false,
-        ..session()
-    };
+    let mut inactive = session();
+    inactive.0.active = false;
     assert!(validate(&collection(vec![]), &inactive).is_err());
 }
 
@@ -762,7 +761,7 @@ fn diagnostics_hold_no_grant() {
     ];
     state.collections.push(registered);
     let mut session = session();
-    session.builder_collections.push(ITEM.to_owned());
+    session.0.builder_collections.push(ITEM.to_owned());
     let mut out = serde_json::Map::new();
     diagnostics(&state, &session, &mut out);
     let text = Value::Object(out.clone()).to_string();

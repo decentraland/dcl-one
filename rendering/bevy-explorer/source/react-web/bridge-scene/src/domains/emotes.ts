@@ -10,7 +10,7 @@ import { triggerEmote } from '~system/RestrictedActions'
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
-import { itemUrn, tokenUrnOf } from './urns'
+import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Emote } from '@explorer-core/engine/protocol'
 import { readAllPages, type Page } from '@explorer-core/engine/paging'
@@ -43,6 +43,7 @@ type CatalogElement = {
   name?: string
   rarity?: string
   individualData?: Array<{ id?: string; tokenId?: string; transferredAt?: string }>
+  amount?: number
   entity?: { metadata?: { name?: string; description?: unknown; thumbnail?: string; rarity?: string }; content?: Array<{ file: string; hash: string }> }
 }
 
@@ -144,6 +145,8 @@ export function registerEmotes(ctx: Ctx): void {
   ctx.on('equipEmote', async (msg) => {
     const me = getPlayer()
     if (me == null) return
+    // an unanswered read takes the owned lookup: a normal session deploys the token urn it finds, and
+    // a preview deploys nothing
     const previewing =
       (await previewEmoteUrns().catch(() => null)) != null || (await previewBuilderCollections().catch(() => null)) != null
     if (!previewing && !isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
@@ -209,7 +212,8 @@ export function registerEmotes(ctx: Ctx): void {
       rarity: el.rarity ?? el.entity?.metadata?.rarity ?? 'base',
       thumbnail: thumbUrl(base, el),
       slot: slotByItem.get(itemUrn(el.urn)),
-      ...acquired(el)
+      ...acquired(el),
+      ...ownedCopies(el)
     }))
 
     // dedupe by item urn (base first, so a base emote equipped in a slot isn't duplicated)

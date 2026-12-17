@@ -2,7 +2,7 @@ import { expectConsoleOutput } from '@explorer-core/test/console'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
-import { SELF_PREVIEW_NOTICE, SELF_PREVIEW_OUTFIT_REFUSAL, SELF_PREVIEW_TOAST, failureNotice } from '../../features/backpack/selfPreview'
+import { SELF_PREVIEW_NOTICE, SELF_PREVIEW_TOAST, failureNotice } from '../../features/backpack/selfPreview'
 import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
 import { OUTFIT_FAILED_MESSAGE } from '../../features/session/useEngineSession'
 import { ToastHost, dismissToast } from '../../design'
@@ -58,14 +58,20 @@ describe('self preview domain', () => {
     expect(screen.getByText(SELF_PREVIEW_NOTICE)).toBeInTheDocument()
   })
 
-  it('an outfit save refused in a self-preview session says why', async () => {
-    expectConsoleOutput('error', [['[outfits] save of slot 1 failed:', 'Error: refused']])
+  it("an outfit save refused in a self-preview session shows the engine's reason", async () => {
+    expectConsoleOutput('error', [
+      ['[outfits] save of slot 1 failed:', 'Error: Not saved.'],
+      ['[outfits] save of slot 1 failed:', 'Error: HTTP 503: unavailable']
+    ])
     const h = renderSession()
     await enterAsGuest(h)
     previewing(h, true)
-    act(() => h.driver.emit({ kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: refused' }))
-    expect(h.session().backpack.outfitError).toBe(SELF_PREVIEW_OUTFIT_REFUSAL)
+    act(() => h.driver.emit({ kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: Not saved.', refusal: 'Not saved.' }))
+    expect(h.session().backpack.outfitError).toBe('Not saved.')
     previewing(h, false)
+    expect(h.session().backpack.outfitError).toBe(OUTFIT_FAILED_MESSAGE.save)
+    previewing(h, true)
+    act(() => h.driver.emit({ kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: HTTP 503: unavailable' }))
     expect(h.session().backpack.outfitError).toBe(OUTFIT_FAILED_MESSAGE.save)
   })
 })

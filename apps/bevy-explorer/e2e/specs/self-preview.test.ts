@@ -73,6 +73,7 @@ interface PreviewState {
 interface ProfileVersions {
   ownVersion: number | null
   peerVersion: number | null
+  deployPending: boolean
 }
 
 /** Equip a launch wearable, found by its launch order in the grid (the first of `urns` that offers
@@ -85,6 +86,8 @@ async function equipPreviewWearable(explorer: Explorer, urns: readonly string[],
   await openBackpack(explorer, 'wearables')
   const cards = await waitForCards(explorer, wearableCards)
   const names = cards.map((c) => c.name).join(', ')
+  // a wearable the catalyst does not know is left out of the grid, which shifts the ones after it
+  assert.equal(cards.length, urns.length, `the grid should list every launch wearable: ${names}`)
   let picked: { urn: string; card: Card } | undefined
   for (const [i, candidate] of urns.entries()) {
     if (urn !== undefined && candidate !== urn) continue
@@ -110,6 +113,7 @@ async function equipPreviewWearable(explorer: Explorer, urns: readonly string[],
   assert.ok(after.localEdits > before.localEdits, 'the look change should be applied locally, not deployed')
   const versions = await explorer.json<ProfileVersions>('/profile_requests')
   assert.equal(versions.peerVersion, published.peerVersion, 'peers should keep reading the published version')
+  assert.equal(versions.deployPending, published.deployPending, 'the look change should not be waiting for a deploy')
 }
 
 scenario(

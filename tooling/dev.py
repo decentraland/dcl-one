@@ -30,8 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / 'services/catalyst'
 STATE = ROOT / '.cache/dev'
 SETTINGS = STATE / 'settings.json'
-# mirror: mainnet catalogues; testnet: the same mirrors over Decentraland's testnet (.zone, Amoy and
-# Sepolia), for trading with testnet wallets; offline: empty, for local deployments.
+# mirror: mainnet Event and Shop catalogues; testnet: move the Shop mirrors to Decentraland's
+# testnet (.zone, Amoy and Sepolia); offline: empty, for local deployments.
 PROFILES = ('mirror', 'testnet', 'offline')
 DARWIN = platform.system() == 'Darwin'
 PROGRESS_SECONDS = 30
@@ -614,8 +614,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
         'LAND_AUTHZ_INDEX_ENABLED': 'false', 'CREDITS_USAGE_INDEX_ENABLED': 'false',
         'SHOP_RENTALS_INDEX_ENABLED': 'false', 'PRICE_POLL_ENABLED': 'false',
         'COMMUNITIES_MIRROR_UPSTREAM': 'false', 'SCENE_HOST_ENABLED': 'false',
+        'EVENTS_MIRROR_UPSTREAM': 'false',
         'PRESENCE_COLLECTOR_ENABLED': 'false', 'JOBS_FIRST_PASS_NOW': 'true',
-        'CONTENT_FORWARD_UPSTREAM_URL': '', 'WORLDS_FORWARD_UPSTREAM_URL': '',
         'STORAGE_ROOT_FOLDER': str(STATE / 'content'),
         'AB_CDN_CACHE_DIR': str(STATE / 'ab-cdn'), 'AB_CDN_CACHE_MAX_BYTES': '536870912',
         'SATELLITE_MAPS_CACHE_MAX_BYTES': '268435456',
@@ -673,15 +673,11 @@ def runtime_env(config, refuse_exposed_relayer=True):
             # This unsynced copy of the peers still takes the user's own signed profile deploys
             # (/play saves the avatar); every other type answers the bootstrapping 503.
             'SERVE_UNSYNCED_DEPLOY_TYPES': 'profile',
-            'PLACES_MIRROR_UPSTREAM': 'true', 'PLACES_UPSTREAM_URL': 'https://places.decentraland.org',
-            'WORLDS_MIRROR_UPSTREAM': 'true', 'WORLDS_UPSTREAM_URL': 'https://places.decentraland.org',
             # No worlds content pass (WORLDS_CONTENT_MIRROR_ENABLED=false): a world is read
             # through from this source, verified, the first time it is asked for.
             'WORLDS_CONTENT_MIRROR_SOURCE': 'https://worlds-content-server.decentraland.org',
             # A scene signed by a deployer the owner granted upstream: on the upstream's word.
             'WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS': 'true',
-            'EVENTS_MIRROR_UPSTREAM': 'true', 'EVENTS_UPSTREAM_URL': 'https://events.decentraland.org',
-            'EVENTS_POSTER_UPSTREAM_URL': 'https://events-assets-099ac00.decentraland.org',
             'EXPLORER_MIRRORS_ENABLED': 'true',
             'EXPLORER_LISTS_SOURCE_URL': 'https://dcl-lists.decentraland.org',
             'EXPLORER_DENYLIST_SOURCE_URL': 'https://config.decentraland.org/denylist.json',
@@ -689,8 +685,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'EVENTS_FEATURE_FLAGS_URL': 'https://feature-flags.decentraland.org',
             'EXPLORER_REGISTRY_SOURCE_URL': 'https://asset-bundle-registry.decentraland.org',
             'ABGEN_UPSTREAM_AB_CDN': 'https://ab-cdn.decentraland.org',
-            # The satellite map's KTX2 tiles, served as JPEG at /satellite-maps (the web Shop's LAND map).
-            'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/SatelliteMaps',
+            # The dcl-dev satellite map's KTX2 tiles, served as JPEG for the HUD and Shop's LAND map.
+            'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps',
             # Temporary: imposter tiles read through from the community CDN until the node bakes
             # its own (decentraland/dcl-one#1711).
             'BVIMPOSTERS_UPSTREAM_URL': 'https://bevy-imposters.dclregenesislabs.xyz',
@@ -737,6 +733,13 @@ def runtime_env(config, refuse_exposed_relayer=True):
         })
     if config['profile'] == 'testnet':
         env.update(testnet_env(config, refuse_exposed_relayer))
+    if config.get('collections_index') and config['profile'] in ('mirror', 'testnet'):
+        # The builder then reads Polygon chain changes within seconds, as under the mirror posture, instead of
+        # from the collections mirror's 5-minute passes. Opt-in: the first walk takes hours.
+        env.update(MARKETPLACE_COLLECTIONS_INDEX_ENABLED='true', MARKETPLACE_COLLECTIONS_INDEX_OWNS='matic')
+    if config.get('registry_index') and config['profile'] in ('mirror', 'testnet'):
+        # The builder reads the third-party registry only from this index; without it /create/collections answers 503.
+        env['MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED'] = 'true'
     return env
 
 
@@ -744,10 +747,11 @@ def testnet_env(config, refuse_exposed_relayer=True):
     """The mirror profile's upstreams on Decentraland's testnet: .zone services, Amoy and Sepolia.
 
     The Shop settles on Amoy (VITE_SHOP_CHAIN_ID, read by the Sites dev server), its order book is the
-    .zone marketplace API's, and POST /v1/trades checks ownership over the testnet RPCs. Places, events,
-    worlds and the map stay on their production sources, but ETH_NETWORK and SYNC_SOURCE move content
-    read-through, LAND authorization and the node's network id to Sepolia and the .zone peer, so /play
-    does not resolve mainnet scenes on this profile.
+    .zone marketplace API's, and POST /v1/trades checks ownership over the testnet RPCs. Events keep
+    their production source. Places, Worlds and the map read held data. Worlds content has a separate
+    read-through source. ETH_NETWORK and SYNC_SOURCE move Genesis content read-through, LAND
+    authorization and the node's network id to Sepolia and the .zone peer, so /play does not
+    resolve mainnet scenes on this profile.
 
     The trade-events index walks Amoy and Sepolia's marketplaces (MARKETPLACE_INDEX_CHAIN_ID_*), so a
     trade signed into this stack leaves `open` once it is cancelled, replaced or executed on chain."""
@@ -767,7 +771,6 @@ def testnet_env(config, refuse_exposed_relayer=True):
         # COLLECTIONS_CHAIN_ID also keys the chain the relay verifies signatures and collections on.
         'COLLECTIONS_CHAIN_ID': '80002',
         'CONTRACT_ADDRESSES_CHAIN_KEY': 'amoy',
-        'TRANSACTIONS_UPSTREAM_URL': 'https://transactions-api.decentraland.zone',
         # Cancels and executions on chain close local trades: the trade-events index on the testnets,
         # through TRADE_RPC_URLS' 80002 and 11155111 entries (it checks each endpoint's eth_chainId).
         'MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED': 'true',
@@ -854,7 +857,10 @@ def relayer_env(config, refuse_exposed_relayer=True):
     it (refuse_an_exposed_relayer), unless the caller only reads the environment."""
     key = relayer_key()
     if key is None:
-        return {'CONTRACT_ADDRESSES_URL': PUBLISHED_CONTRACT_ADDRESSES_URL}
+        return {
+            'CONTRACT_ADDRESSES_URL': PUBLISHED_CONTRACT_ADDRESSES_URL,
+            'TRANSACTIONS_UPSTREAM_URL': 'https://transactions-api.decentraland.zone',
+        }
     if refuse_exposed_relayer:
         refuse_an_exposed_relayer(config, lambda: key)
     if key.stat().st_mode & 0o077:
@@ -1620,7 +1626,7 @@ def wait_ready(timeout, postgres_only=False):
                             raise RuntimeError('Waiting for the database and Pulse')
             print('API and Sites are ready.')
             warm_base_wearables(config)
-            return wait_first_mirror_pass(config, deadline)
+            return 0
         except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError):
             delay = next(delays, None)
             if delay is None:
@@ -1630,15 +1636,6 @@ def wait_ready(timeout, postgres_only=False):
         names = ', '.join(restarting)
         raise RuntimeError(f'Startup timed out while {names} kept restarting. Inspect foundation-dev logs {restarting[0]}.')
     raise RuntimeError('Startup timed out. Check foundation-dev status and foundation-dev logs api/sites.')
-
-
-def first_pass_pending(status):
-    """The configured mirrors with no complete pass yet, and the errors of those that failed."""
-    data = status['data']
-    done = {m['mirror'] for m in data['mirrors'] if m.get('last_complete_pass_at')}
-    pending = [name for name, source in data['configured_mirrors'].items() if source and name not in done]
-    failed = {m['mirror']: m['last_error'] for m in data['mirrors'] if m['mirror'] in pending and m.get('last_error')}
-    return pending, failed
 
 
 BASE_AVATARS_COLLECTION = 'urn:decentraland:off-chain:base-avatars'
@@ -1670,36 +1667,6 @@ def warm_base_wearables(config):
         return
     if held < len(pointers):
         print(f'Copying the {len(pointers)} base wearables from {peer}; /create lists them within a few minutes.')
-
-
-def wait_first_mirror_pass(config, deadline):
-    # Catalogue routes answer 503 until their mirror's first pass. An upstream is never a
-    # prerequisite for readiness: an error, an unreadable status or the deadline only warns.
-    url = f"http://127.0.0.1:{config['port']}/api/status"
-    announced = None
-    delays = backoff_delays(deadline, maximum=5)
-    while True:
-        try:
-            with urllib.request.urlopen(url, timeout=3) as response:
-                pending, failed = first_pass_pending(json.load(response))
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError):
-            print(f'Could not read {url}; catalogue routes answer 503 until their first mirror pass.')
-            return 0
-        if not pending:
-            if announced:
-                print('Mirrors completed their first pass.')
-            return 0
-        if failed:
-            for name, error in failed.items():
-                print(f'The {name} mirror failed before its first pass ({error}); its routes answer 503. See {url}.')
-            return 0
-        if time.monotonic() >= deadline:
-            print(f"The first {', '.join(pending)} mirror pass is still running; see {url}.")
-            return 0
-        if pending != announced:
-            print(f"Waiting for the first {', '.join(pending)} mirror pass; its routes answer 503 until then.")
-            announced = pending
-        time.sleep(min(next(delays, 0), max(0, deadline - time.monotonic())))
 
 
 def live_postgres_pid():

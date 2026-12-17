@@ -6,9 +6,9 @@
 //         the self-preview session's wearable URNs (./selfPreview), listed in place of the owned catalog,
 //         and its builder collections' drafts (./builderPreview), listed before it.
 import { catalystBase, getJson } from '../http'
-import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
+import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl, type ItemDef } from './collections'
 import { resolveShopUrls } from './marketplace'
-import { itemUrn, tokenUrnOf } from './urns'
+import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { currentLook, editLook } from './avatarDraft'
@@ -39,6 +39,7 @@ type CatalogElement = {
   category: string
   // Per-owned-token data; carries the tokenId we need for the deployable URN.
   individualData?: Array<{ id?: string; tokenId?: string }>
+  amount?: number
   entity?: { metadata?: { description?: unknown; i18n?: unknown; thumbnail?: string; data?: HideData }; content?: Array<{ file: string; hash: string }> }
 }
 
@@ -112,16 +113,23 @@ function ownedWearable(el: CatalogElement, baseUrl: string, worn: string[], body
     rarity: el.rarity,
     category: el.category,
     thumbnail: hash != null ? `${baseUrl}/content/contents/${hash}` : undefined,
-    equipped: worn.some((w) => w === el.urn || w.startsWith(`${el.urn}:`)),
+    equipped: isWorn(worn, el.urn),
     bodyShapes: bodyShapesOf(el.entity?.metadata?.data?.representations),
     isSmart: el.entity?.content?.some((c) => c.file.endsWith('.js')) === true,
-    hides: itemHides(el.category, el.entity?.metadata?.data, bodyShape)
+    hides: itemHides(el.category, el.entity?.metadata?.data, bodyShape),
+    ...ownedCopies(el)
   }
 }
 
+// The urns the Backpack's look wears, body shape included.
 function wornUrns(): string[] {
   const look = currentLook()
   return look != null ? [look.bodyShape, ...look.wearables] : []
+}
+
+// A worn urn may carry its token id.
+function isWorn(worn: string[], item: string): boolean {
+  return worn.some((w) => w === item || w.startsWith(`${item}:`))
 }
 
 // Server-side-paginated owned-wearables fetch (one page). Filters/sort are applied by the catalyst
@@ -242,36 +250,47 @@ async function fetchSessionWearablesPage(
 // The launch URN list's wearables, in launch order: resolved by urn, then filtered here, since no
 // catalog query covers an arbitrary urn list. Sort options do not apply.
 async function previewWearables(baseUrl: string, urns: string[], p: CatalogPageParams): Promise<{ items: Wearable[]; failed: boolean }> {
-  const requested = [...new Set(urns.map(itemUrn))]
-  const { defs, failed } = await resolveDefsByUrnChecked('wearables', baseUrl, requested)
-  const look = currentLook()
-  const worn = look != null ? [look.bodyShape, ...look.wearables] : []
+  const { items, defs, failed } = await resolveItems(baseUrl, urns)
+  const bodyShape = currentLook()?.bodyShape
+  const worn = wornUrns()
   const categories = new Set([...(p.category != null && p.category !== 'all' ? [p.category] : []), ...(p.categories ?? [])])
   const search = p.search?.trim().toLowerCase() ?? ''
-  const all = requested.flatMap((urn): Wearable[] => {
-    const def = defs.get(urn)
-    if (def == null) return []
-    const category = def.data?.category ?? 'unknown'
-    const name = displayName(def.name, def.i18n)
-    if (categories.size > 0 && !categories.has(category)) return []
-    if (search !== '' && !name.toLowerCase().includes(search)) return []
-    // The lambda's definition lists no files, so a smart wearable can't be told apart here.
-    if (p.smartOnly === true) return []
-    if (p.collectiblesOnly === true && (def.rarity ?? 'base') === 'base') return []
-    return [
-      {
-        urn,
-        name,
-        rarity: def.rarity ?? 'base',
-        category,
-        thumbnail: thumbnailUrl(baseUrl, urn),
-        equipped: worn.some((w) => w === urn || w.startsWith(`${urn}:`)),
-        bodyShapes: bodyShapesOf(def.data?.representations),
-        hides: itemHides(category, def.data, look?.bodyShape)
-      }
-    ]
-  })
-  return { items: all, failed: requested.length > 0 && failed.size === requested.length }
+  const all = items
+    .filter((urn) => defs.has(urn))
+    .map((urn): Wearable => ({ ...itemWearable(baseUrl, urn, defs.get(urn), bodyShape), equipped: isWorn(worn, urn) }))
+    .filter(
+      (w) =>
+        (categories.size === 0 || categories.has(w.category)) &&
+        (search === '' || w.name.toLowerCase().includes(search)) &&
+        // The lambda's definition lists no files, so a smart wearable can't be told apart here.
+        p.smartOnly !== true &&
+        (p.collectiblesOnly !== true || w.rarity !== 'base')
+    )
+  return { items: all, failed: failed.size > 0 }
+}
+
+// The distinct items of a list of (possibly token-form) urns, with their definitions.
+async function resolveItems(baseUrl: string, urns: string[]): Promise<{ items: string[]; defs: Map<string, ItemDef>; failed: Set<string> }> {
+  const items = [...new Set(urns.map(itemUrn))]
+  return { items, ...(await resolveDefsByUrnChecked('wearables', baseUrl, items)) }
+}
+
+// The displayable form of an item resolved by urn, marked as equipped.
+function itemWearable(baseUrl: string, item: string, def: ItemDef | undefined, bodyShape: string | undefined): Wearable {
+  return {
+    urn: item,
+    name: displayName(def?.name, def?.i18n),
+    rarity: def?.rarity ?? 'base',
+    // No def (resolve failure or an urn the lambda doesn't know): keep the item under 'unknown'
+    // rather than dropping it — 'unknown' renders in no category slot, but the item stays in the
+    // equipped set, so the next equip round-trip (equipSetWith) still deploys it. Dropping here
+    // silently undressed the avatar whenever the lambdas request failed mid-session.
+    category: def?.data?.category ?? 'unknown',
+    thumbnail: thumbnailUrl(baseUrl, item),
+    equipped: true,
+    bodyShapes: bodyShapesOf(def?.data?.representations),
+    hides: def != null ? itemHides(def.data?.category ?? '', def.data, bodyShape) : undefined
+  }
 }
 
 type ResolveOpts = {
@@ -292,31 +311,16 @@ type ResolveOpts = {
 // passport). Mirrors bevy-ui-scene's fetchWearablesData(...)(...wearables) on outfit equip.
 export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): Promise<Wearable[]> {
   const baseUrl = await catalystBase()
-  const requested = [...new Set(urns.map(itemUrn))]
-  const { defs: resolved, failed } = await resolveDefsByUrnChecked('wearables', baseUrl, requested)
+  const { items: requested, defs: resolved, failed } = await resolveItems(baseUrl, urns)
   const equippedItemUrns = opts.dropFailed === true ? requested.filter((u) => !failed.has(u)) : requested
   if (equippedItemUrns.length === 0 && requested.length > 0) throw new Error('wearables resolve failed')
   const shopUrls =
     opts.shopUrls === true
       ? await resolveShopUrls(equippedItemUrns.map((u) => ({ urn: u, collectionAddress: resolved.get(u)?.collectionAddress })))
       : undefined
-  return equippedItemUrns.map((item): Wearable => {
-    const def = resolved.get(item)
-    return {
-      urn: item,
-      name: displayName(def?.name, def?.i18n),
-      rarity: def?.rarity ?? 'base',
-      // No def (resolve failure or an urn the lambda doesn't know): keep the item under 'unknown'
-      // rather than dropping it — 'unknown' renders in no category slot, but the item stays in the
-      // equipped set, so the next equip round-trip (equipSetWith) still deploys it. Dropping here
-      // silently undressed the avatar whenever the lambdas request failed mid-session.
-      category: def?.data?.category ?? 'unknown',
-      thumbnail: thumbnailUrl(baseUrl, item),
-      equipped: true,
-      shopUrl: shopUrls?.get(item),
-      hides: def != null ? itemHides(def.data?.category ?? '', def.data, opts.bodyShape) : undefined
-    }
-  })
+  return equippedItemUrns.map(
+    (item): Wearable => ({ ...itemWearable(baseUrl, item, resolved.get(item), opts.bodyShape), shopUrl: shopUrls?.get(item) })
+  )
 }
 
 // The LOCAL PLAYER's equipped set: resolveWearables plus item→token indexing so a later equip can

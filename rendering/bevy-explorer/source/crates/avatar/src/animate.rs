@@ -641,7 +641,8 @@ fn broadcast_emote(
     // whether the start of `prev` went out
     let prev_sent = local_emote
         .as_ref()
-        .is_none_or(|local_emote| local_emote.sent);
+        .is_none_or(|local_emote| local_emote.sent)
+        && !prev.as_ref().is_some_and(|p| is_draft(&p.urn));
     // the start of an emote that has ended does not go out when it is allowed
     if current.is_none() {
         local_emote = None;
@@ -661,8 +662,9 @@ fn broadcast_emote(
                         .and_then(|scene| scenes.get(scene).ok())
                         .is_none_or(|ctx| ctx.asks_to_send_local_file_paths())
                 });
-            if ask.is_some() {
-                // nothing replaces the emote on the wire while the start waits: stop it
+            let draft = is_draft(&emote.urn);
+            if ask.is_some() || draft {
+                // nothing replaces the emote on the wire: stop it
                 if let Some(p) = p.as_ref().filter(|_| prev_sent) {
                     *count += 1;
                     announce_stop(
@@ -706,6 +708,7 @@ fn broadcast_emote(
                         perms.check(TY, scene, (start, asked_at), None, true);
                     }
                 }
+                None if draft => tell_scenes(&mut senders, &start.urn),
                 None => announce_start(&transports, &mut senders, start),
             }
         }
@@ -783,6 +786,13 @@ pub(crate) fn local_scene_of(urn: &EmoteUrn) -> Option<&str> {
         .filter(|scene| common::structs::names_local_file_paths(scene))
 }
 
+/// An unpublished builder item, which only this session can resolve: other players are not told of
+/// it.
+#[cfg(feature = "explorer")]
+fn is_draft(urn: &EmoteUrn) -> bool {
+    urn.collection_type() == Some("builder-preview")
+}
+
 /// Sends an emote's start to the other players and to the scenes subscribed to the player's
 /// expressions.
 #[cfg(feature = "explorer")]
@@ -791,8 +801,13 @@ fn announce_start(
     senders: &mut Vec<RpcEventSender>,
     start: comms::Emote,
 ) {
-    let urn = start.urn.clone();
+    tell_scenes(senders, &start.urn);
     broadcast(transports.iter(), BroadcastTarget::PULSE, false, start);
+}
+
+/// Tells the scenes subscribed to the player's expressions that an emote started.
+#[cfg(feature = "explorer")]
+fn tell_scenes(senders: &mut Vec<RpcEventSender>, urn: &str) {
     senders.retain(|sender| {
         let _ = sender.send(format!("{{ \"expressionId\": \"{urn}\" }}"));
         !sender.is_closed()
@@ -3412,6 +3427,25 @@ mod local_file_paths_tests {
         harness.play(None);
         assert_eq!(harness.sent(), (0, vec![]));
         assert_eq!(harness.marked(), None);
+    }
+
+    /// a draft's urn means nothing to other players: they get no start and no stop of it, only the
+    /// stop of the loop it replaced, while the player's own scenes are told
+    #[test]
+    fn a_builder_drafts_emote_is_not_sent_to_other_players() {
+        const DRAFT: &str =
+            "urn:decentraland:off-chain:builder-preview:00000000-0000-4000-8000-000000000001";
+        let mut harness = harness(None);
+        harness.play(Some(WAVE));
+        assert_eq!(harness.sent(), (1, vec![WAVE.to_owned()]));
+        harness.play(Some(DRAFT));
+        assert_eq!(harness.sent(), (1, vec![DRAFT.to_owned()]));
+        harness.play(Some(WAVE));
+        assert_eq!(harness.sent(), (1, vec![WAVE.to_owned()]));
+        harness.play(Some(DRAFT));
+        harness.sent();
+        harness.play(None);
+        assert_eq!(harness.sent(), (0, vec![]));
     }
 
     /// a one-shot the player replaces with a held start is stopped too, though its own end needs no

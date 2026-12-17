@@ -124,6 +124,11 @@ Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.t
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
+Not yet baselined: the chat link prompts (`features/chat/chatLinkPrompts.tsx`: entering a World, following
+a web link and jumping to coordinates, opened from a link in a chat message; the teleport card's loading,
+loaded and coordinates-only states). Their contract is tier-1, in `library/ui/apps/hud/test/hosted`:
+`chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
+
 Not yet baselined: the Gallery page (`features/gallery/GalleryPage.tsx`: the header's storage meter and
 storage-full mark, the grid, the loading and empty states; `?mock=1&mockphotos=<n>` sets the reel's size and
 `mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
@@ -428,6 +433,12 @@ Run through this on every diff (it encodes `AGENTS.md`):
 
 ---
 
+### Minimap settings menu
+
+`library/ui/apps/hud/test/hosted/minimap.render.test.tsx` covers the keyboard and pointer paths.
+Check that pointer exit leaves a focused submenu open, arrows cross the labelled rotation and
+style groups, and the selected rotation survives remounting the minimap.
+
 ## 7. Input routing contracts
 
 The ENGINE resolves input to actions; the HUD reacts to the action stream and declares its
@@ -550,16 +561,19 @@ with the failures once the builder collections have loaded (`bridge-scene/src/do
   collectibles-only drops base items and keeps every draft. With an emotes list or builder collections the Emotes tab
   lists the base emotes, the drafts and those URNs; no owned emote fetch runs. The randomizer keeps
   the owned and base catalogs (`ownedOnly`). While the engine can't answer `getSelfPreview`, the
-  grid fails with Retry and the Emotes tab lists the base emotes alone.
+  grid fails with Retry and the Emotes tab lists the base emotes alone. It fails with Retry too
+  when a URN could not be looked up and no draft is listed. When a launch value was left out as
+  invalid, a list without URNs shows no owned item.
 - **Builder reads**: the bridge signs only the listing and passes the engine the collection id and
   items; the engine holds the read grant, and no grant or `/v1/storage/` URL reaches the page.
   Draft pictures come from `getPreviewThumbnail` as data URLs, and one that arrives late sends the
   shown grid page, emotes and equipped set again.
 - **Notices**: a sticky, dismissible toast on landing (once per session), and a `status` notice
-  named `Preview session` under the Backpack card while it is open. A builder collection that could
-  not be loaded adds a second line (`failureNotice`).
-- **Outfits**: a failed save while previewing shows the session's refusal, not the generic error.
-- Mock: `?mock=1&mockSelfPreview=on` (`failed` adds a failure). Tests:
+  named `Preview session` in the Backpack's card, never cut off in a 16:9 window. A builder
+  collection that could not be loaded adds a second line (`failureNotice`).
+- **Outfits**: a save the engine refuses while previewing shows the engine's reason
+  (`outfitSaveFailed`'s `refusal`); a failed read of the saved outfits keeps the generic error.
+- Mock: `?mock=1&mockSelfPreview=on` (`drafts` lists drafts, `failed` adds a failure). Tests:
   `src/test/bridgeSelfPreview.test.ts`, `src/test/bridgeBuilderPreview.test.ts`,
   `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.
 - Not yet baselined: the toast and the Backpack's notice.
@@ -886,6 +900,23 @@ Not yet baselined: the Auto Graphics toast (tier-1.5 visual baseline). Its contr
 `library/ui/apps/hud/test/hosted/autoGraphics.test.tsx` and `autoGraphicsHud.test.tsx`. The tier-1.5
 `panel-settings` baseline also needs refreshing for the mock's new Performance tab (its Auto Graphics row).
 
+## Notifications panel
+
+The notifications open one at a time with the rail's own panels. Expectations:
+
+- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions, Nearby Voice,
+  Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the notifications closes
+  whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide while they are open.
+- **Lobby**: opening anything over the lobby closes them, and the bell closes the profile menu
+  (`features/lobby/LobbyHome.tsx`).
+- **Drawn or closed**: in the world the panel is drawn only with the rail, so it is never open while undrawn,
+  where it would keep the UI's focus and take the scene's or the editor's input. HideUi closes it, photo mode
+  and the scene editor don't open it, and the session closes it whenever it can't be drawn
+  (`notificationsDrawable`). Opening it while HideUi hid the HUD, from a toast for example, brings the HUD
+  back. The in-world lobby keeps it under its own bell.
+- Tests: `library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx`, `sidebar.test.tsx`,
+  `sidebarAutoHide.test.tsx`, `lobby.test.tsx`.
+
 ## Rewards
 
 A reward's two notifications, on every host. Expectations:
@@ -1020,6 +1051,18 @@ translation set aside show only while the message is hovered or the icon is focu
 state but a waiting one on the local user's message and in a conversation that translates by itself.
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
+
+## Chat link prompts
+
+A link in a chat message asks before it acts (`features/chat/chatLinkPrompts.tsx`): a World name before
+the realm changes, coordinates before the teleport (the card names the parcel's place, or `x,y` when there
+is no realm to ask or the lookup fails; Cancel answers while it loads) and a web link before it opens. The
+link prompt shows the parsed host whole, never cut, and the parsed URL. Its "Always allow links from this
+domain" box trusts the link's scheme and host for the rest of the session: a later link with the same
+scheme and host opens without the prompt, after the same scheme checks (https only on the native HUD,
+http and https on the web). The trust lives in memory only, is never stored, and the session's sign-out
+forgets it, so the next account is asked again. Tests:
+`library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
 
 ## User menu
 

@@ -7,7 +7,7 @@ import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
-import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
+import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
 import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
@@ -33,7 +33,7 @@ import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
 import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
 import { SCENE_BAN_NOTICE, SCENE_BAN_NOTICE_MS, SCENE_BAN_TOAST } from '../minimap/sceneBan'
-import { SELF_PREVIEW_INACTIVE, SELF_PREVIEW_NOTICE, SELF_PREVIEW_OUTFIT_REFUSAL, SELF_PREVIEW_TOAST, type SelfPreviewState } from '../backpack/selfPreview'
+import { SELF_PREVIEW_INACTIVE, SELF_PREVIEW_NOTICE, SELF_PREVIEW_TOAST, type SelfPreviewState } from '../backpack/selfPreview'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline } from '../friends/FriendOnlineToasts'
@@ -54,6 +54,7 @@ import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
 import { COMMUNITY_DELETED_NOTIFICATIONS, COMMUNITY_REQUEST_NOTIFICATIONS, COMMUNITY_REREAD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import { nextRequestId } from '@explorer-core/engine/requestIds'
+import { receiveItemCreator, setItemCreatorRequester } from '../backpack/itemCreatorStore'
 import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed, receiveOwnProfile, receiveProfile, seedProfiles, setOwnProfile, setProfileRequester } from './profileStore'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
 import { getCursor } from '@explorer-core/features/pointer/cursorStore'
@@ -61,6 +62,7 @@ import { openProfileCard } from '../profileCard/ProfileCard'
 import { formatConsoleReply, parseChatCommand, resolveGoto, type GotoHere } from '@explorer-core/features/chat/chatCommands'
 import { applyLanguageSetting, clearAutoTranslate } from '@explorer-core/features/chat/translation'
 import { clearPingMode, sendSoundEnabled, shouldPing } from '../chat/ping'
+import { resetTrustedLinks } from '../chat/chatLinkPrompts'
 import { useAskBeforeLeaving } from '../settings/askBeforeLeaving'
 import { setSettingsTab } from '../settings/settingsTab'
 import { risingIds, rowKeys } from '@explorer-core/features/chat/lineIds'
@@ -873,6 +875,8 @@ export interface NotificationsState {
   unread: number
   open: boolean
   toggle: () => void
+  /** Closes the panel and leaves every other panel as it is (toggle opens exclusively). */
+  close: () => void
   markAllRead: () => void
 }
 
@@ -1879,6 +1883,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // requestFocusChat from a callback that would otherwise close over a stale value. Popups aren't in
   // here — they live in their own module store, so requestFocusChat asks it directly.
   const chatCoveredRef = useRef(false)
+  // Friends or a full-screen page (not the lobby, which toggleChat leaves open) hides an open chat.
+  const chatHiddenByPanelRef = useRef(false)
   // Brings back the UI the HideUi key hid (assigned below, once setUiHidden exists).
   const showUiRef = useRef<() => void>(() => {})
   const focusChatInput = useCallback(() => {
@@ -1999,7 +2005,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
   const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
-  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | null>(null)
+  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number; refusal?: string } | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
   const [outfitEquipping, setOutfitEquipping] = useState<number | null>(null)
   const [outfitHistory, setOutfitHistory] = useState<OutfitHistory>(NO_OUTFIT_HISTORY)
@@ -2130,8 +2136,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Kept as its key, so a scene report for the same place leaves the minimap's state as it was.
   const [donatePlaceKey, setDonatePlaceKey] = useState<string | null>(null)
   const [linkRealm, setLinkRealm] = useState<string | null>(null)
-  /** The realm the engine is in, as it names itself (a world's name in a world); null until it says. */
-  const [realmName, setRealmName] = useState<string | null>(null)
+  /** The world the engine last reported its realm to be; null in any other realm and until it says. */
+  const [realmWorld, setRealmWorld] = useState<string | null>(null)
   /** The realm a travel just ended in, until the engine next reports its realm: the report trails
    *  the travel's answer. */
   const [arrivedRealm, setArrivedRealm] = useState<string | null>(null)
@@ -2236,6 +2242,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     lastShopRequest.current = null
     // The profile store asks the engine itself for any address it's shown and doesn't hold.
     setProfileRequester((address, extras, requestId) => driver.send({ kind: 'getUserProfile', address, extras, requestId }))
+    setItemCreatorRequester((urn) => driver.send({ kind: 'getItemCreator', urn }))
     setMapTransport((msg) => driver.send(msg))
     nearbyPlayers.setTransport((on) => driver.send({ kind: 'watchMapPlayers', on }))
 
@@ -2311,6 +2318,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       switch (msg.kind) {
         case 'event':
           if (msg.name === 'playerReady') {
+            // Entering the world for the first time this sign-in shows the chat with its messages,
+            // whatever closed it before (only its own controls close it from here on).
+            if (!playerReadyRef.current) setChatOpen(true)
             playerReadyRef.current = true
             setPlayerReady(true)
             portableToasts.current = portableStates.current != null
@@ -2680,6 +2690,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'userProfile':
           receiveProfile(msg.address, msg.profile, msg.requestId)
           break
+        case 'itemCreator':
+          receiveItemCreator(msg.urn, msg.creator)
+          break
         case 'profileChanged':
           profileChanged(msg.address, msg.version)
           break
@@ -2829,7 +2842,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           track('equip_outfit')
           break
         case 'outfitSaveFailed':
-          setOutfitFailure({ action: msg.action, slot: msg.slot })
+          setOutfitFailure({ action: msg.action, slot: msg.slot, refusal: msg.refusal })
           console.error(`[outfits] ${msg.action} of slot ${msg.slot} failed:`, msg.message)
           break
         case 'outfitBusy': {
@@ -3163,9 +3176,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
-          setRealmName(msg.realm)
-          // from the report the minimap reads Genesis City from, so the two cannot disagree
-          setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : worldOfRealm(msg.realm))
+          {
+            const world = worldOfRealmReport(msg.baseUrl ?? '', msg.realm)
+            setRealmWorld(world)
+            // from the report the minimap reads Genesis City from, so the two cannot disagree
+            setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : world)
+          }
           setArrivedRealm(null)
           break
         case 'homeScene':
@@ -3684,7 +3700,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const headedWorld = worldOfRealm(headedTo ?? '')
   const headed = headedTo === DEFAULT_REALM ? 'genesis' : headedWorld != null ? 'world' : null
   const reported = headed == null && travellingTo == null
-  const world = headed === 'world' ? headedWorld : reported ? worldOfRealm(realmName ?? '') : null
+  const world = headed === 'world' ? headedWorld : reported ? realmWorld : null
   const genesis = headed != null ? headed === 'genesis' : reported && isGenesisSatelliteView(satelliteView)
   hereRef.current = { kind: genesis ? 'genesis' : world != null ? 'world' : 'other', realm: world, parcel: mapParcel, heading: travellingTo }
   const goto = useCallback(
@@ -3809,12 +3825,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [pushSystemMessage, goto, reloadScene, playUiSound]
   )
 
-  // Toggle one exclusive panel (closing chat + all others); optionally run onOpen.
-  // All exclusive (one-at-a-time) panel setters. Toggling one closes chat + the rest.
+  // Toggle one exclusive panel (closing all others); optionally run onOpen.
+  // All exclusive (one-at-a-time) panel setters. Toggling one closes the rest. None of them closes
+  // the chat: only its own controls do (the close button, the sidebar icon, the ChatPanel key), and
+  // App hides it while a panel that covers its dock (Friends, a full-screen page) is open.
   const panelSetters = [setFriendsOpen, setSettingsOpen, setProfileOpen, setNotificationsOpen, setEmotesOpen, setBackpackOpen, setCommunitiesOpen, setMapOpen, setPlacesOpen, setEventsOpen, setShopOpen, setGalleryOpen, setCreateOpen]
   const exclusive = useCallback(
     (setSelf: React.Dispatch<React.SetStateAction<boolean>>, onOpen?: () => void) => {
-      setChatOpen(false)
       panelSetters.forEach((set) => {
         if (set !== setSelf) set(false)
       })
@@ -3827,10 +3844,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   )
-  // Shows one exclusive panel, closing chat + the rest; with none, closes them all. Never a toggle.
+  // Shows one exclusive panel, closing the rest; with none, closes them all. Never a toggle.
   const showOnly = useCallback(
     (setSelf: React.Dispatch<React.SetStateAction<boolean>> | null, onOpen?: () => void) => {
-      setChatOpen(false)
       panelSetters.forEach((set) => {
         if (set !== setSelf) set(false)
       })
@@ -3865,16 +3881,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     ensure('getCommunities')
     loadLobbyEvents()
   }, [ensure, loadLobbyEvents])
+  // Closes every panel and the lobby; the chat stays as it is.
   const closeAllPanels = useCallback(() => {
-    setChatOpen(false)
     setLobbyOpen(false)
     panelSetters.forEach((set) => set(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The chat's own toggle (sidebar icon, ChatPanel key). An open chat hidden behind Friends or a
+  // full-screen page is shown again, not closed: the press closes what hides it and keeps it open.
   const toggleChat = useCallback(() => {
+    const hidden = chatHiddenByPanelRef.current
     panelSetters.forEach((set) => set(false))
-    setChatOpen((o) => !o)
+    setChatOpen((o) => (hidden ? true : !o))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   // Opening chat (any path — sidebar, Enter, a queued mention) clears the unread badge, and the
@@ -4044,6 +4063,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     settingsOpen || backpackOpen || communitiesOpen || mapOpen || placesOpen || eventsOpen || shopOpen || galleryOpen || lobbyOpen || createOpen
   // What takes the screen from the chat, for requestFocusChat: the main menu, the emote wheel, and
   // the two modals App renders above everything (permission prompt, fatal error).
+  chatHiddenByPanelRef.current = friendsOpen || (menuPageOpen && !lobbyOpen)
   chatCoveredRef.current =
     menuPageOpen || emotesOpen || permissionQueue.length > 0 || fatalError != null || (EDITOR_BUILD && editorMode !== 'off')
 
@@ -4079,7 +4099,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [showOnly, send]
   )
   const toggleProfile = useCallback(() => exclusive(setProfileOpen, () => ensure('getProfile')), [exclusive, ensure])
-  const toggleNotifications = useCallback(() => exclusive(setNotificationsOpen, () => send('getNotifications')), [exclusive, send])
+  // Opening them brings back the UI the HideUi key hid, as a panel shortcut does: a toast clicked
+  // while the HUD is hidden shows the panel it opens. Photo mode and the scene editor draw no
+  // in-world notifications, so they don't open there (see notificationsDrawable below).
+  const toggleNotifications = useCallback(() => {
+    if (!notificationsOpen) {
+      if (!lobbyOpen && (photoModeActiveRef.current || editorMode !== 'off')) return
+      showUiRef.current()
+    }
+    exclusive(setNotificationsOpen, () => send('getNotifications'))
+  }, [exclusive, send, notificationsOpen, lobbyOpen, editorMode])
+  const closeNotifications = useCallback(() => setNotificationsOpen(false), [])
   const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
   const loadLook = useCallback(() => ensure('getWearables'), [ensure])
   const loadBackpack = useCallback(() => {
@@ -4405,7 +4435,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const toggleLobby = useCallback(() => {
     // a page over the lobby (or anything else) gives way to it; only the lobby alone closes
     const closing = lobbyOpen && !anyPanelOpenExceptLobby
-    setChatOpen(false)
     panelSetters.forEach((set) => set(false))
     setLobbyOpen(!closing)
     if (!closing) {
@@ -5070,8 +5099,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const extraSlotsWithoutName = ownedNamesKnown && ownedNames.length === 0 && extraSlotCount > 0
   const warnAboutClearingExtraOutfits = extraSlotsWithoutName && extraSlotCount > 1
   let outfitError: string | null = null
-  if (outfitFailure != null && selfPreview.active) {
-    outfitError = SELF_PREVIEW_OUTFIT_REFUSAL
+  if (outfitFailure?.refusal != null && selfPreview.active) {
+    // trying again won't help in a self-preview session: the engine says why
+    outfitError = outfitFailure.refusal
   } else if (outfitFailure != null) {
     outfitError = OUTFIT_FAILED_MESSAGE[outfitFailure.action]
     if (extraSlotsWithoutName) {
@@ -5488,6 +5518,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setSignInEmail(null)
     setStatus('sign-in-or-guest')
     closeAllPanels()
+    // the next sign-in starts with the chat closed until the player is in the world (playerReady)
+    setChatOpen(false)
     setPlayerReady(false)
     setSubmitted(false) // back to the login screen
     submittedRef.current = false
@@ -5532,6 +5564,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     clearNotificationToasts()
     clearRewardPopups()
     clearGiftPopups()
+    // the hosts the signed-out account chose to always allow
+    resetTrustedLinks()
     // the engine sends its state again after an account change
     setVoiceChatState(null)
     // the live streams are per account (`isMember`)
@@ -6298,6 +6332,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // photo mode reserves all input like a page; the engine reads the camera's keys above that
   const photoModeActive = photoMode?.active ?? false
   const uiFocus = anyPanelOpen || popupOpen || locked || photoModeActive
+  // The App draws the notifications under the in-world lobby's bell, or beside the rail, which shows
+  // only with the HUD up and neither photo mode nor the scene editor on. Panels the rail can't show
+  // close, so none keeps the UI's focus undrawn: leaving the lobby with the HUD hidden, for one.
+  const notificationsDrawable = lobbyOpen || (uiHidden === 'none' && !photoModeActive && editorMode === 'off')
+  useEffect(() => {
+    if (notificationsOpen && !notificationsDrawable) setNotificationsOpen(false)
+  }, [notificationsOpen, notificationsDrawable])
   // a popup opening on top of photo mode ends it
   useEffect(() => {
     if (popupOpen && photoModeActive) setPhotoModeEnabled(false, 'button')
@@ -6425,6 +6466,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return
     }
     if (action === 'HideUi') {
+      // the in-world notifications hide with the rail, so they close with it rather than keep the
+      // UI's focus while nothing is drawn; the lobby shows them under its own bell
+      if (uiHiddenRef.current === 'none' && !lobbyOpen) setNotificationsOpen(false)
       setUiHidden(uiHiddenRef.current === 'none' ? 'explorer' : uiHiddenRef.current === 'explorer' ? 'all' : 'none')
       return
     }
@@ -6629,6 +6673,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       unread: notifications.reduce((n, x) => n + (x.read ? 0 : 1), 0),
       open: notificationsOpen,
       toggle: toggleNotifications,
+      close: closeNotifications,
       markAllRead: markNotificationsRead
     },
     emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },

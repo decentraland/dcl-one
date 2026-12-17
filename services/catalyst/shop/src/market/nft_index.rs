@@ -1091,6 +1091,10 @@ pub(super) async fn mirror_complete(pool: &PgPool, net: ChainNet, chain_id: i64)
 
 #[async_trait::async_trait]
 impl ChainIndex for NftIndex {
+    fn cursor_only_publication(&self) -> bool {
+        true
+    }
+
     fn indexer(&self) -> &'static str {
         INDEXER_NFT
     }

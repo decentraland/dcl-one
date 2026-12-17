@@ -113,6 +113,33 @@ describe('self-preview wearables', () => {
     expect(result).toEqual({ items: [], total: 0, failed: true })
   })
 
+  it('says the page failed when only some urns could be looked up', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:a', 'urn:b'] })
+    getJson.mockResolvedValueOnce({ wearables: [def('urn:a', 'Red Hat', 'hat')] })
+    await wearables.resolveWearables(['urn:a'])
+    getJson.mockRejectedValueOnce(new Error('lambdas down'))
+    expect((await wearables.fetchWearablesPage('0xme', page)).failed).toBe(true)
+    getJson.mockResolvedValueOnce({ wearables: [def('urn:b', 'Blue Hat', 'hat')] })
+    expect(await wearables.fetchWearablesPage('0xme', page)).toMatchObject({ total: 2, failed: false })
+  })
+
+  it('lists no owned item when the launch values were left out as invalid', async () => {
+    const { wearables, emotes } = await load({ ...NONE, active: true, skipped: ['x'] })
+    expect(await wearables.fetchWearablesPage('0xme', page)).toEqual({ items: [], total: 0, failed: false })
+    const { sent, ask } = ctxFor(emotes.registerEmotes)
+    await ask('getEmotes')
+    expect(sent.flatMap((m) => (m.kind === 'emotes' ? m.emotes : [])).every((e) => e.rarity === 'base')).toBe(true)
+    expect(getJson).not.toHaveBeenCalled()
+  })
+
+  it('keeps the owned wearables in a session that names emotes alone', async () => {
+    const { wearables } = await load({ ...NONE, active: true, emotes: ['urn:emote:x'] })
+    getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+    await wearables.fetchWearablesPage('0xme', page)
+    expect(getJson.mock.calls[0][0]).toContain('/explorer/0xme/wearables?')
+  })
+
   it('reads no catalog while the engine cannot say whether this is a preview', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { wearables, emotes } = await load(NONE)

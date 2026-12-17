@@ -26,7 +26,7 @@ function renderBackpack(initialTab: 'wearables' | 'emotes' = 'wearables') {
   }
 }
 
-const search = (): HTMLElement => screen.getByPlaceholderText('Search item')
+const search = (): HTMLElement => screen.getByPlaceholderText('Search')
 const pick = (option: string): void => {
   if (screen.queryByRole('menuitemradio', { name: option }) == null) fireEvent.click(screen.getByRole('button', { name: /filter & sort/i }))
   fireEvent.click(screen.getByRole('menuitemradio', { name: option }))
@@ -39,11 +39,11 @@ describe('backpack reopening', () => {
   it('opens on the Categories, every category, the first page, no search, newest first and all items', () => {
     const { query, reopen } = renderBackpack()
     pick('Name A-Z')
-    pick('Collectibles only')
+    pick('Collectibles Only')
     fireEvent.click(screen.getByRole('button', { name: 'Hat' }))
     fireEvent.change(search(), { target: { value: 'cap' } })
     fireEvent.click(screen.getByRole('button', { name: '2' }))
-    fireEvent.click(screen.getByRole('tab', { name: 'Saved Outfits' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
 
     reopen()
 
@@ -58,15 +58,15 @@ describe('backpack reopening', () => {
 
   it('opens on the tab its opener asked for', () => {
     const { reopen } = renderBackpack('emotes')
-    fireEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Wearables' }))
     reopen()
-    expect(screen.getByRole('tab', { name: 'Emotes' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: 'Emotes' })).toHaveAttribute('aria-current', 'true')
   })
 
   it('a search does not follow to the other tab', () => {
     renderBackpack()
     fireEvent.change(search(), { target: { value: 'jacket' } })
-    fireEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(search()).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Emote 00' })).toBeInTheDocument()
   })
@@ -87,7 +87,7 @@ describe('backpack reopening', () => {
 
   it.each([
     ['the sort', () => pick('Name Z-A')],
-    ['the view', () => pick('Collectibles only')],
+    ['the view', () => pick('Collectibles Only')],
     ['the search', () => fireEvent.change(search(), { target: { value: 'Emote' } })]
   ])('the emotes go back to the first page when %s changes', (_what, change) => {
     renderBackpack('emotes')

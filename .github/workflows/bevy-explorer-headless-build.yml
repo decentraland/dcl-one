@@ -128,7 +128,8 @@ jobs:
           engine="scene-engine-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           trap 'docker logs "$engine" 2>&1 || true; docker rm -f "$engine" "$probe" >/dev/null 2>&1 || true' EXIT
           cp dist/headless/"$TARGET"/{headless,dcl_deno_ipc,LICENSE} dist/headless/
-          docker build --build-arg "VCS_REF=$GITHUB_SHA" -f Dockerfile.headless -t "$image" .
+          registry=$(../../tooling/docker-hub-pull.sh Dockerfile.headless)
+          docker build --build-arg "REGISTRY=$registry" --build-arg "VCS_REF=$GITHUB_SHA" -f Dockerfile.headless -t "$image" .
           test "$(docker image inspect "$image" --format '{{.Architecture}}')" = arm64
           # Match the scene pod's UID and writable mounts. Keep Docker's default seccomp profile.
           flags=(--user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges

@@ -64,14 +64,13 @@ pub mod storage;
 pub mod writes;
 
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use crate::shared::routing::{erase, get};
 use axum::Router;
 use sqlx::PgPool;
 
 use crate::config::Config;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::shared::cors;
 use crate::shared::nul_guard;
 use catalyst_storage::Storage;
@@ -245,8 +244,7 @@ pub struct WorldsState {
     /// The live presence (`comms::presence`, shared with `core::CoreState`),
     /// read by `/status`; a fresh, empty one until `with_presence` shares it.
     pub presence: Arc<comms::presence::Presence>,
-    /// `None` when neither `WORLDS_CONTENT_MIRROR_ENABLED` nor the read-through
-    /// ([`MirrorSettings::from_config`]) is on: the tables then only ever hold local rows.
+    /// Optional source for a verified fill when a requested world is missing.
     pub mirror: Option<MirrorSettings>,
     pub http: crate::http::Outbound,
     /// `/world/{name}/preview-wearables`' resolved entities (120 s).
@@ -359,41 +357,9 @@ impl WorldsState {
         self
     }
 
-    /// Registers the mirror as the periodic job `worlds-content-mirror`: one pass is
-    /// the catalogue (`GET /index`) followed by the scenes/files walk, which
-    /// resumes from its persisted cursor after a restart. Nothing is spawned
-    /// without a mirror source.
+    /// Watch changes to the local index on each replica.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         index::watch_index(self, jobs);
-        let Some(mirror) = self.mirror.clone().filter(|m| m.scheduled) else {
-            tracing::info!(
-                read_through = self.mirror.is_some(),
-                "WORLDS_CONTENT_MIRROR_ENABLED=false: no worlds mirror pass"
-            );
-            return;
-        };
-        let state = self.clone();
-        let cfg = PeriodicCfg::every(mirror.interval)
-            .with_jitter(Duration::from_secs(30))
-            .with_error_backoff(Duration::from_secs(3600));
-        jobs.spawn_periodic_leased("worlds-content-mirror", cfg, move |ctx| {
-            let (state, mirror) = (state.clone(), mirror.clone());
-            async move {
-                // Asked at run time: serve attaches the policy after the jobs are registered.
-                let owners = state.policy().cloned();
-                let summary = mirror::run_pass(
-                    &state.http,
-                    &state.pool,
-                    &state.storage,
-                    &mirror,
-                    owners,
-                    &ctx,
-                )
-                .await?;
-                tracing::info!(?summary, "worlds mirror pass");
-                Ok(())
-            }
-        });
     }
 }
 

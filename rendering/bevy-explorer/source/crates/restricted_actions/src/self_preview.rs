@@ -20,7 +20,7 @@ use input_manager::SystemActionStreams;
 use ipfs::IpfsResource;
 use scene_runner::{HudFocus, HudFullscreen};
 use serde_json::json;
-use system_bridge::{SelfPreviewOptions, SystemApi};
+use system_bridge::SystemApi;
 use wallet::Wallet;
 
 use crate::explorer_ui::{track_explorer_ui, ExplorerUiState};
@@ -133,20 +133,10 @@ fn safe_urn(value: &str) -> bool {
         })
 }
 
-fn options(preview: &SelfPreview) -> SelfPreviewOptions {
-    SelfPreviewOptions {
-        active: preview.active,
-        builder_collections: preview.builder_collections.clone(),
-        wearables: preview.wearables.clone(),
-        emotes: preview.emotes.clone(),
-        skipped: preview.skipped.clone(),
-    }
-}
-
 fn answer_self_preview(mut events: EventReader<SystemApi>, preview: Res<SelfPreview>) {
     for event in events.read() {
         if let SystemApi::GetSelfPreview(sender) = event {
-            sender.send(options(&preview));
+            sender.send(preview.0.clone());
         }
     }
 }
@@ -181,14 +171,13 @@ fn self_preview_state(
     let Some(Ok(_)) = input.take() else {
         return;
     };
-    let options = options(&preview);
     let reads = ipfs.private_reads();
     let mut reply = json!({
-        "active": options.active,
-        "builderCollections": options.builder_collections.len(),
-        "wearables": options.wearables.len(),
-        "emotes": options.emotes.len(),
-        "skipped": options.skipped.len(),
+        "active": preview.active,
+        "builderCollections": preview.builder_collections.len(),
+        "wearables": preview.wearables.len(),
+        "emotes": preview.emotes.len(),
+        "skipped": preview.skipped.len(),
         "registeredItems": builder::registered_items(&collections),
         "privateReads": [reads.ok, reads.denied],
         "forceOpenBackpack": [force.is_some(), force.as_deref().is_some_and(|f| f.sent)],
@@ -260,6 +249,7 @@ pub(crate) fn test_ipfs() -> IpfsResource {
 mod tests {
     use super::*;
     use common::rpc::RpcResultSender;
+    use system_bridge::SelfPreviewOptions;
 
     fn answer(preview: SelfPreview) -> SelfPreviewOptions {
         let mut app = App::new();
