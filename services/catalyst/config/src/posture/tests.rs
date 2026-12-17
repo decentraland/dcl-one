@@ -1435,6 +1435,32 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
     );
 }
 
+#[test]
+fn satellite_maps_use_the_dcl_dev_prefix_in_mirror() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let key = "SATELLITE_MAPS_UPSTREAM_URL";
+    let mirror = (ENV, "mirror");
+    assert_eq!(
+        parsed(&[db, mirror]).ab_cdn.satellite_maps_upstream_url,
+        "https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps"
+    );
+    for pairs in [
+        vec![db],
+        vec![db, (ENV, "island")],
+        vec![db, (ENV, "journey")],
+    ] {
+        assert!(parsed(&pairs).ab_cdn.satellite_maps_upstream_url.is_empty());
+    }
+    for value in ["", "https://assets.example.org/maps"] {
+        assert_eq!(
+            parsed(&[db, mirror, (key, value)])
+                .ab_cdn
+                .satellite_maps_upstream_url,
+            value
+        );
+    }
+}
+
 /// The asset-bundle function is invoked only where an operator names it, under every posture.
 #[test]
 fn the_asset_bundle_function_is_off_under_every_posture() {
