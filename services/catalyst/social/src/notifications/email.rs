@@ -24,8 +24,9 @@ use tokio::sync::Notify;
 
 pub const CODE_LEN: usize = 32;
 const TURNSTILE_VERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-/// A held disposable list is fetched again after this, as upstream.
+/// Maximum age of a last-good list during an outage.
 const MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+/// The first validation after this interval starts a refresh.
 const DISPOSABLE_REFRESH: Duration = Duration::from_secs(3600);
 /// Minimum wait before another request retries a failed fetch.
 const DISPOSABLE_RETRY: Duration = Duration::from_secs(60);
@@ -256,7 +257,7 @@ impl EmailSender {
                 anyhow::bail!("disposable email domains: {status}");
             }
             let mut body = Vec::new();
-            while let Some(chunk) = resp.chunk().await? {
+            while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
                 if body.len() + chunk.len() > DISPOSABLE_MAX_BYTES {
                     anyhow::bail!("disposable email domains: over {DISPOSABLE_MAX_BYTES} bytes");
                 }
@@ -337,14 +338,26 @@ impl EmailSender {
             }
             if !source.claim(owner).await? {
                 // A peer may have published between our read and claim.
-                // Only cold replicas wait. No connection is held while waiting.
-                if !self.usable_for(MAX_AGE) {
-                    while source.downloading().await? {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
+                // Only the detached task waits for the owner. Warm requests
+                // already have the installed snapshot. Keep the local guard
+                // until publication so a burst cannot start competing claims.
+                while source.downloading().await? {
+                    let interval = if self.usable_for(MAX_AGE) {
+                        Duration::from_secs(2)
+                    } else {
+                        Duration::from_millis(250)
+                    };
+                    if let Some(signal) = self.hint.get() {
+                        let _ = tokio::time::timeout(interval, signal.notified()).await;
+                    } else {
+                        tokio::time::sleep(interval).await;
                     }
                 }
                 self.load_shared(source).await?;
-                anyhow::ensure!(!self.disposable_due(), "shared refresh pending");
+                anyhow::ensure!(
+                    !self.disposable_due(),
+                    "peer did not publish a fresh domain list"
+                );
                 return Ok(());
             }
         }
@@ -388,12 +401,17 @@ impl EmailSender {
                         sender.refresh(),
                     )
                     .await;
-                    if result.is_ok() {
-                        if failure.take().is_some() {
-                            tracing::info!("disposable email domains recovered");
+                    match result {
+                        Ok(()) => {
+                            if failure.take().is_some() {
+                                tracing::info!("disposable email domains recovered");
+                            }
                         }
-                    } else if failure.replace(Instant::now()).is_none() {
-                        tracing::warn!("disposable email domain refresh unavailable");
+                        Err(error) => {
+                            if failure.replace(Instant::now()).is_none() {
+                                tracing::warn!(%error, "disposable email domain refresh unavailable");
+                            }
+                        }
                     }
                 });
             }
@@ -773,6 +791,11 @@ fn is_http_link(link: &str) -> bool {
     url::Url::parse(link).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static TEST_TURNSTILE_URL: String;
+}
+
 /// Turnstile's verdict and its `error-codes`. No secret configured passes
 /// (the check is off); a missing token fails.
 pub async fn verify_turnstile(
@@ -791,8 +814,13 @@ pub async fn verify_turnstile(
         urlencoding::encode(secret),
         urlencoding::encode(token)
     );
+    let endpoint = TURNSTILE_VERIFY_URL;
+    #[cfg(test)]
+    let endpoint = TEST_TURNSTILE_URL
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| endpoint.to_owned());
     let resp = http
-        .post(TURNSTILE_VERIFY_URL)
+        .post(endpoint)
         .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(form)
         .send()
@@ -1336,7 +1364,26 @@ mod tests {
             .await
             .unwrap();
         assert!(restarted.check_domain("x@blocked.example").await.unwrap());
+        let standby = replica();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                standby.check_domain("x@blocked.example")
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        );
+        assert!(standby.disposable_due());
         release.notify_one();
+        let failure = tokio::time::timeout(Duration::from_secs(6), standby.failed_fetch.lock())
+            .await
+            .unwrap();
+        assert!(
+            failure.is_none(),
+            "a peer refresh should not trigger error backoff"
+        );
+        assert!(!standby.disposable_due());
         drop(restarted.failed_fetch.lock().await);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }

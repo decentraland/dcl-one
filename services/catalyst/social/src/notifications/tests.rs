@@ -876,15 +876,33 @@ async fn set_email_and_confirm_email_refuse_a_cold_outage_before_turnstile() {
         listener.local_addr().unwrap(),
         Uuid::new_v4()
     );
+    let verify_url = format!("http://{}/verify", listener.local_addr().unwrap());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
     tokio::spawn(async move {
         axum::serve(
             listener,
-            Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            Router::new()
+                .route(
+                    "/verify",
+                    axum::routing::post(move || async move {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        axum::Json(json!({"success":true}))
+                    }),
+                )
+                .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
         )
         .await
     });
     let Some(state) = state(Settings {
         email: super::EmailConfig {
+            turnstile_secret_key: Some("test-only".into()),
+            dapps_flags: super::email::DappsFlags(Arc::new(
+                crate::explore::api::feature_flags::Snapshot::from_document(
+                    json!({"flags":{"dapps-turnstile-verification":true},"variants":{}}),
+                    true,
+                ),
+            )),
             disposable_list_url: url,
             disposable_min_domains: 1,
             ..Settings::default().email
@@ -895,6 +913,7 @@ async fn set_email_and_confirm_email_refuse_a_cold_outage_before_turnstile() {
     else {
         return;
     };
+    assert!(state.email.turnstile_secret().is_some());
     let set = "/notifications/set-email";
     let (status, _) = send(
         app(state.clone()),
@@ -905,15 +924,33 @@ async fn set_email_and_confirm_email_refuse_a_cold_outage_before_turnstile() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    let (status, _) = send(
-        app(state),
+    let request = send(
+        app(state.clone()),
         "PUT",
         "/notifications/confirm-email",
         HeaderMap::new(),
-        Some(json!({"address":fresh_address().as_str(),"code":"a".repeat(32)})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        Some(json!({
+            "address": fresh_address().as_str(),
+            "code": "a".repeat(32),
+            "turnstileToken": "single-use"
+        })),
+    );
+    super::email::TEST_TURNSTILE_URL
+        .scope(verify_url, async {
+            assert_eq!(request.await.0, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            // A valid challenge would hit the stub if validation ran first.
+            let verdict = super::email::verify_turnstile(
+                &state.http,
+                state.email.turnstile_secret(),
+                Some("control"),
+            )
+            .await
+            .unwrap();
+            assert!(verdict.0);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        })
+        .await;
 }
 
 #[tokio::test]
