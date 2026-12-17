@@ -113,6 +113,14 @@ pub struct Cli {
     #[arg(long, env = "MULTIPLAYER_MINT_URL")]
     pub mint_url: String,
 
+    /// Full controller-only OTLP logs endpoint. Never passed to scene pods.
+    #[arg(long, env = "MULTIPLAYER_LIFECYCLE_LOGS_URL")]
+    pub lifecycle_logs_url: Option<String>,
+
+    /// Projected controller token for the telemetry collector, read on every export.
+    #[arg(long, env = "MULTIPLAYER_LIFECYCLE_TOKEN_PATH")]
+    pub lifecycle_token_path: Option<std::path::PathBuf>,
+
     /// The telemetry collector's OTLP endpoint, handed to the supervisor when set.
     #[arg(long, env = "MULTIPLAYER_TELEMETRY_URL")]
     pub telemetry_url: Option<String>,
