@@ -616,7 +616,7 @@ fn save_and_zip_callback<T>(
     zip: PathBuf,
     parcel: IVec2,
     level: usize,
-    crc: Option<u64>,
+    crc: Option<u128>,
 ) -> impl FnOnce(T) + Send + Sync + 'static {
     move |arg: T| {
         save_asset_callback(arg);
@@ -1072,7 +1072,7 @@ pub struct CurrentImposterImposterDetail {
     parcel: IVec2,
     level: usize,
     complete: bool,
-    crc: u64,
+    crc: u128,
 }
 
 fn check_bake_state(

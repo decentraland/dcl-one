@@ -177,7 +177,7 @@ impl ImposterLoadTask {
         address: &str,
         parcel: IVec2,
         level: usize,
-        crc: u64,
+        crc: u128,
         download: bool,
     ) -> Self {
         let task = IoTaskPool::get().spawn_compat(load_imposter(
@@ -541,10 +541,10 @@ impl AssetLoadRequest {
 
 #[derive(Resource, Default)]
 pub struct ImposterManagerData {
-    pub mips: HashMap<(IVec2, usize, u64), ImposterSpecResolveState>,
+    pub mips: HashMap<(IVec2, usize, u128), ImposterSpecResolveState>,
 
-    pub loading_mips: HashMap<(IVec2, usize, u64), ImposterSpecLoadState>,
-    pub prev_loading_mips: HashMap<(IVec2, usize, u64), ImposterSpecLoadState>,
+    pub loading_mips: HashMap<(IVec2, usize, u128), ImposterSpecLoadState>,
+    pub prev_loading_mips: HashMap<(IVec2, usize, u128), ImposterSpecLoadState>,
 
     pub requested_loading_handles: HashMap<SceneImposter, AssetLoadRequest>,
     pub loading_handles: HashMap<SceneImposter, (Option<UntypedHandle>, Option<UntypedHandle>)>,
@@ -609,7 +609,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
         self.data.prev_loading_mips.clear();
     }
 
-    pub(crate) fn clear_mip(&mut self, parcel: IVec2, level: usize, crc: u64) {
+    pub(crate) fn clear_mip(&mut self, parcel: IVec2, level: usize, crc: u128) {
         self.data.mips.remove(&(parcel, level, crc));
     }
 
@@ -1056,7 +1056,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                 .drain()
                 .partition(|kv| matches!(kv.1, ImposterSpecLoadState::PendingRemote(_)));
             *loading_mips = std::mem::take(&mut loading);
-            let mut pending_remotes: Vec<((IVec2, usize, u64), f32)> = pending
+            let mut pending_remotes: Vec<((IVec2, usize, u128), f32)> = pending
                 .into_iter()
                 .filter_map(|(k, v)| {
                     let ImposterSpecLoadState::PendingRemote(benefit) = v else {

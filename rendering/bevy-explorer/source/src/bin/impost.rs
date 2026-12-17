@@ -3,7 +3,9 @@
 //! a client's own do, and with `--zip-output` also as the archives an imposter store serves.
 //!
 //! The Catalyst's bake queue runs it for one tile at a time
-//! (`services/catalyst/explore/src/imposters/bake.rs`).
+//! (`services/catalyst/explore/src/imposters/bake.rs`), with `--expect-key` naming the key a
+//! client asked for: when the realm's scenes there give another, it exits with
+//! [`STALE_KEY_EXIT`] before anything is kept.
 //!
 //! Built without the default features, so without the multiplayer transports, beside the scene
 //! host it runs scenes in:
@@ -13,7 +15,7 @@
 //! cargo build -p dcl_deno_ipc
 //! ```
 
-use std::path::PathBuf;
+use std::{path::PathBuf, str::FromStr};
 
 use bevy::prelude::*;
 use clap::Parser;
@@ -60,6 +62,14 @@ struct Args {
     /// Bake what the local cache lacks without asking the imposter store for it.
     #[arg(long)]
     no_download: bool,
+    /// The imposter store to download tiles from; the default store by default.
+    #[arg(long, value_name = "url")]
+    imposter_source: Option<String>,
+    /// `LEVEL/X,Y=KEY`, the key in hex as in the tile's file name: the key the tile at that level
+    /// and origin must have in the realm.
+    /// Exits with [`STALE_KEY_EXIT`] when its scenes give another.
+    #[arg(long, value_name = "LEVEL/X,Y=KEY", allow_hyphen_values = true)]
+    expect_key: Option<ExpectedKey>,
     /// Also write the baked tiles here as a store's archives.
     #[arg(long)]
     zip_output: Option<PathBuf>,
@@ -82,6 +92,31 @@ const DISABLED_SERVICES: [(Service, &str); 11] = [
     (Service::PulseServer, "127.0.0.1:9"),
 ];
 
+/// The exit code of a run whose `--expect-key` the realm's scenes no longer give.
+const STALE_KEY_EXIT: u8 = 3;
+
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+struct ExpectedKey {
+    level: usize,
+    parcel: IVec2,
+    key: u128,
+}
+
+impl FromStr for ExpectedKey {
+    type Err = String;
+
+    fn from_str(arg: &str) -> Result<Self, Self::Err> {
+        let malformed = || format!("{arg:?} is not LEVEL/X,Y=KEY");
+        let (tile, key) = arg.split_once('=').ok_or_else(malformed)?;
+        let (level, parcel) = tile.split_once('/').ok_or_else(malformed)?;
+        Ok(Self {
+            level: level.parse().map_err(|_| malformed())?,
+            parcel: parse_parcel(parcel)?,
+            key: u128::from_str_radix(key, 16).map_err(|_| malformed())?,
+        })
+    }
+}
+
 fn parse_parcel(parcel: &str) -> Result<IVec2, String> {
     parcel
         .parse::<IVec2Arg>()
@@ -91,6 +126,10 @@ fn parse_parcel(parcel: &str) -> Result<IVec2, String> {
 
 fn main() -> AppExit {
     let args = Args::parse();
+
+    if let Some(source) = &args.imposter_source {
+        imposters::imposter_spec::set_source(source);
+    }
 
     if let Err(error) = set_services(DISABLED_SERVICES) {
         eprintln!("impost: {error}");
@@ -154,7 +193,41 @@ fn main() -> AppExit {
         setup_runtime_entities.in_set(common::sets::SetupSets::Init),
     )
     .add_systems(PreUpdate, exit_when_done);
+    if let Some(expected) = args.expect_key {
+        app.insert_resource(expected)
+            .add_systems(PreUpdate, exit_when_stale.before(exit_when_done));
+    }
     app.run()
+}
+
+/// Whether every scene of the realm is known, so the keys are final.
+fn resolved(realm: &CurrentRealm, pointers: &ScenePointers) -> bool {
+    !realm.address.is_empty() && pointers.min().cmple(pointers.max()).all() && pointers.is_full()
+}
+
+/// Exit with [`STALE_KEY_EXIT`] once the keys are final, if the expected tile has another.
+fn exit_when_stale(
+    expected: Res<ExpectedKey>,
+    realm: Res<CurrentRealm>,
+    mut pointers: ResMut<ScenePointers>,
+    mut checked: Local<bool>,
+    mut exit: EventWriter<AppExit>,
+) {
+    if *checked || !resolved(&realm, &pointers) {
+        return;
+    }
+    *checked = true;
+    let found = pointers.crc(expected.parcel, expected.level);
+    if found != Some(expected.key) {
+        warn!(
+            "tile {}/{} has key {} in the realm, not {:032x}",
+            expected.level,
+            expected.parcel,
+            found.map_or("none".to_owned(), |key| format!("{key:032x}")),
+            expected.key
+        );
+        exit.write(AppExit::from_code(STALE_KEY_EXIT));
+    }
 }
 
 /// Exit once no tile is missing, or on an error that stops the realm loading.
@@ -176,11 +249,8 @@ fn exit_when_done(
         return;
     }
 
-    let resolved = !realm.address.is_empty()
-        && pointers.min().cmple(pointers.max()).all()
-        && pointers.is_full();
     // a tile without scenes is ready with nothing to draw, so it never gains children
-    if !resolved
+    if !resolved(&realm, &pointers)
         || missing
             .iter()
             .any(|tile| pointers.crc(tile.parcel, tile.level) != Some(0))
@@ -194,5 +264,36 @@ fn exit_when_done(
     if *done_frames == 10 {
         info!("all done!");
         exit.write(AppExit::Success);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expect_key_names_a_tile_and_its_key() {
+        assert_eq!(
+            "3/-16,104=ffffffffffffffffffffffffffffffff".parse::<ExpectedKey>(),
+            Ok(ExpectedKey {
+                level: 3,
+                parcel: IVec2::new(-16, 104),
+                key: u128::MAX,
+            })
+        );
+    }
+
+    #[test]
+    fn expect_key_refuses_a_malformed_argument() {
+        for arg in [
+            "3/-16,104",
+            "-16,104=1",
+            "x/0,0=1",
+            "3/0,0=-1",
+            "3/0,0=xyz",
+            "3/0=1",
+        ] {
+            assert!(arg.parse::<ExpectedKey>().is_err(), "{arg}");
+        }
     }
 }

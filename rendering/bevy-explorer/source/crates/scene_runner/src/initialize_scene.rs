@@ -1043,14 +1043,14 @@ pub use common::partition::PARCEL_SIZE;
 
 /// The key of a scene's own (level 0) imposters, from its entity hash. Never 0, which means
 /// "no scene".
-pub fn scene_imposter_key(hash: &str) -> u64 {
+pub fn scene_imposter_key(hash: &str) -> u128 {
     truncated_digest(Sha256::digest(hash.as_bytes()).into())
 }
 
 /// The key of an imposter tile, from its four children's in order; 0 only when all of them are.
 /// The hash must not be linear (a crc, an xor of rotations): the same scene repeats across
 /// children and levels, and its contributions could then cancel.
-fn mip_imposter_key(children: [u64; 4]) -> u64 {
+fn mip_imposter_key(children: [u128; 4]) -> u128 {
     if children == [0; 4] {
         return 0;
     }
@@ -1061,9 +1061,11 @@ fn mip_imposter_key(children: [u64; 4]) -> u64 {
     truncated_digest(hasher.finalize().into())
 }
 
-fn truncated_digest(digest: [u8; 32]) -> u64 {
-    let [a, b, c, d, e, f, g, h, ..] = digest;
-    u64::from_le_bytes([a, b, c, d, e, f, g, h]).max(1)
+/// The first 128 bits: a forged key needs a second preimage, 2^128 tries.
+fn truncated_digest(digest: [u8; 32]) -> u128 {
+    let mut key = [0; 16];
+    key.copy_from_slice(&digest[..16]);
+    u128::from_le_bytes(key).max(1)
 }
 
 #[derive(Resource, Debug)]
@@ -1075,7 +1077,7 @@ pub struct ScenePointers {
     // empty for reads/crc, while still letting the bake generate mips from
     // the in-range parcels. None = no clipping (normal client behaviour).
     bake_clip: Option<(IVec2, IVec2)>,
-    crcs: Vec<Vec<Option<u64>>>,
+    crcs: Vec<Vec<Option<u128>>>,
     terrain: TerrainTargets,
     // Whether the realm has a landscape ([`Self::find_landscape`]), kept once known: the scene
     // definition it is read from is dropped when the scene unloads. None until then, and again
@@ -1406,7 +1408,7 @@ impl ScenePointers {
     /// The key of the imposter tile at `parcel` and `level`: [`scene_imposter_key`] of its scene
     /// at level 0, [`mip_imposter_key`] of its four children above. 0 where the tile has no
     /// scenes, None until its pointers have resolved.
-    pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u64> {
+    pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u128> {
         let parcel: IVec2 = *parcel.borrow();
 
         // println!("crc {parcel} {level}");
