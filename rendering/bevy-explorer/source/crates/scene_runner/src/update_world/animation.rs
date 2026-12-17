@@ -115,8 +115,13 @@ fn settle_stale_animator_writes(
         &mut CrdtStateComponent<CrdtLWWState, PbAnimator>,
     )>,
     mut reported: Query<&mut ReportedClips>,
+    late_stop: Option<Res<crate::late_movement_stop::LateMovementStop>>,
 ) {
+    let late_owner = late_stop.and_then(|late_stop| late_stop.applying());
     for (mut context, mut writes) in scenes.iter_mut() {
+        if late_owner.is_some_and(|owner| owner != context.scene_id.0) {
+            continue;
+        }
         let told: Vec<(SceneEntityId, Entity)> = writes
             .last_write
             .keys()

@@ -29,6 +29,9 @@ pub struct SceneCensus {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SceneElapsedTime(pub f64);
 
+/// Largest engine dt the runtime consumes for one scene tick.
+pub const MAX_SCENE_DT: f64 = 1.0;
+
 // data from renderer to scene
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RendererResponse {
