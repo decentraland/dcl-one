@@ -1139,7 +1139,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             hidden, 3,
-            "the listings and the signed bid sale are all muted"
+            "both listing sales honor the mute just like the inbox-only signed bid sale"
         );
         assert_eq!(
             (pending, skipped),

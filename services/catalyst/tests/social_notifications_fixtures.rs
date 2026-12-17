@@ -466,6 +466,7 @@ async fn shop_preferences_apply_to_new_notices_independently_of_email() {
             "message_type": {
                 "bid_received": {"in_app": true, "email": false},
                 "item_sold": {"in_app": false, "email": true},
+                "credits_reminder_claim_credits": {"in_app": false, "email": true},
                 "credits_reminder_usage": {"in_app": true, "email": true}
             }
         })
@@ -483,9 +484,25 @@ async fn shop_preferences_apply_to_new_notices_independently_of_email() {
         (3, true)
     );
     assert_eq!(unread(&app, &other).await[0]["type"], "item_sold");
+    let claim = notice(&me, "credits_reminder_claim_credits");
+    assert_eq!(
+        insert_keyed_shop_notification(pool, "claim-week-1", &claim)
+            .await
+            .unwrap(),
+        1
+    );
 
     // A global mute takes precedence over an enabled type on both write paths.
     set_preferences(&app, &me, preferences(true)).await;
+    assert_eq!(
+        queue_shop_notifications(pool, std::slice::from_ref(&bid))
+            .await
+            .unwrap(),
+        (0, false)
+    );
+    let during_mute = unread(&app, &me).await;
+    assert_eq!(during_mute.len(), 1);
+    assert_eq!(during_mute[0]["id"], bid.id.to_string());
     let muted_bid = notice(&me, "bid_received");
     assert_eq!(
         queue_shop_notifications(pool, std::slice::from_ref(&muted_bid))
@@ -532,6 +549,7 @@ async fn shop_preferences_apply_to_new_notices_independently_of_email() {
     for (id, shown, expected) in [
         (bid.id, true, "skipped"),
         (sale.id, false, "pending"),
+        (claim.id, false, "pending"),
         (muted_bid.id, false, "skipped"),
         (reminder.id, false, "pending"),
     ] {
