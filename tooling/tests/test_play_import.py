@@ -1744,7 +1744,7 @@ class PlayImportTests(unittest.TestCase):
         for cap, wait, limit in [('900', 5400, 900), ('900', 30, 30), ('', 30, 30),
                                  ('invalid', 30, 30), ('-1', 30, 30)]:
             with self.subTest(cap=cap, wait=wait), patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS=cap), \
-                    patch.object(play.time, 'monotonic', side_effect=[0, limit]):
+                    patch.object(play.time, 'monotonic', side_effect=[0, 0, limit]):
                 error, downloads = self.non_engine_pr([pending], [None], wait=wait)
             self.assertIn(f'after the {limit} s wait', str(error))
             self.assertEqual(downloads, [42])
@@ -1784,6 +1784,27 @@ class PlayImportTests(unittest.TestCase):
                         self.assertEqual(len(polls), 16)
                 else:
                     self.assertEqual(result, self.build)
+
+    def test_slow_history_scan_gives_a_late_pending_run_the_same_lookup_grace(self):
+        pending = run(id=43, head_sha='d' * 40, status='in_progress', conclusion=None)
+        now = 0
+
+        def download(candidate, pr, production, receipt, deadline, **kwargs):
+            nonlocal now
+            if candidate['id'] == 42:
+                self.assertEqual(deadline, 1200)
+                now = 1195
+                return None
+            self.assertEqual(deadline, 1215)
+            return self.build
+
+        with patch.dict(os.environ, FOUNDATION_PLAY_REUSE_WAIT_SECONDS='1200'), \
+                patch.object(play.time, 'monotonic', side_effect=lambda: now), \
+                patch.object(play, 'poll_runs') as poll:
+            result, downloads = self.non_engine_pr([run(), pending], download, wait=5400)
+        self.assertEqual(result, self.build)
+        self.assertEqual(downloads, [42, 43])
+        poll.assert_not_called()
 
     def test_late_reuse_lookup_has_bounded_grace_without_extending_polling(self):
         pending = run(status='in_progress', conclusion=None)

@@ -478,12 +478,12 @@ def fetch(wait=0, production=False, receipt=None):
                 producer = None if keys[revision] == expected else revision
                 try:
                     record_deadline = read_deadline
-                    if not match_inputs and candidates is not history:
+                    if not match_inputs and read_deadline is not None:
                         now = time.monotonic()
                         if now >= deadline:
                             raise TimeoutError
-                        # A poll in the final window can still need both the jobs
-                        # and artifacts endpoints. Never extend run discovery.
+                        # History and polls share the same grace for late jobs
+                        # and artifact lookups. Never extend run discovery.
                         if deadline - now <= REUSE_FINAL_WINDOW:
                             record_deadline = lookup_deadline
                     if run['status'] != 'completed':
