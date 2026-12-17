@@ -181,12 +181,21 @@ struct Line {
 }
 
 async fn write_line(stdin: &Mutex<Option<ChildStdin>>, line: &[u8]) -> anyhow::Result<()> {
-    let mut guard = stdin.lock().await;
+    let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
+    let mut guard = tokio::time::timeout_at(deadline, stdin.lock()).await?;
     let pipe = guard
         .as_mut()
         .ok_or_else(|| anyhow::anyhow!("bot stdin closed"))?;
-    pipe.write_all(line).await?;
-    pipe.flush().await?;
+    let write = async {
+        pipe.write_all(line).await?;
+        pipe.flush().await
+    };
+    let written = tokio::time::timeout_at(deadline, write).await;
+    if !matches!(written, Ok(Ok(()))) {
+        // A partial JSON command must never prefix the next command.
+        guard.take();
+    }
+    written??;
     Ok(())
 }
 
@@ -271,8 +280,15 @@ impl BotLink for ProcessLink {
     }
 
     async fn play_clip(&self, bytes: bytes::Bytes) -> anyhow::Result<u64> {
+        // Bound the entire upload, in addition to each pipe write and ack.
+        // Check between lines so cancellation cannot truncate a command.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         self.command(json!({"type":"mediaBegin"})).await?;
         for chunk in bytes.chunks(256 * 1024) {
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "media upload timed out"
+            );
             self.command(json!({"type":"mediaChunk", "data":BASE64.encode(chunk)}))
                 .await?;
         }

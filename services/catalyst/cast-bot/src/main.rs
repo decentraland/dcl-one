@@ -124,10 +124,18 @@ async fn read_line<R: AsyncBufReadExt + Unpin>(reader: &mut R) -> anyhow::Result
     }
 }
 
-/// The slide track and the frame it repeats.
+/// The legacy screen share stays subscribed throughout playback. Keep its
+/// original slide, but repeat the current clip frame while a clip is active.
+#[derive(Default)]
+struct Pictures {
+    slide: Option<VideoFrame<I420Buffer>>,
+    clip: Option<VideoFrame<I420Buffer>>,
+}
+
+#[derive(Clone)]
 struct Video {
     source: NativeVideoSource,
-    frame: Arc<Mutex<Option<VideoFrame<I420Buffer>>>>,
+    pictures: Arc<Mutex<Pictures>>,
 }
 
 fn to_i420(rgba: &[u8], width: u32, height: u32) -> anyhow::Result<I420Buffer> {
@@ -161,12 +169,12 @@ fn now_us() -> i64 {
 }
 
 fn capture(video: &Video) {
-    if let Some(frame) = video
-        .frame
+    let mut pictures = video
+        .pictures
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_mut()
-    {
+        .unwrap_or_else(PoisonError::into_inner);
+    let Pictures { slide, clip } = &mut *pictures;
+    if let Some(frame) = clip.as_mut().or(slide.as_mut()) {
         frame.timestamp_us = now_us();
         video.source.capture_frame(frame);
     }
@@ -194,12 +202,9 @@ async fn publish_video(room: &Room, width: u32, height: u32) -> anyhow::Result<V
         .context("publish failed")?;
     let video = Video {
         source,
-        frame: Arc::new(Mutex::new(None)),
+        pictures: Default::default(),
     };
-    let heartbeat = Video {
-        source: video.source.clone(),
-        frame: video.frame.clone(),
-    };
+    let heartbeat = video.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(HEARTBEAT);
         loop {
@@ -424,13 +429,16 @@ async fn run(out: Out) -> anyhow::Result<()> {
                         command.width.unwrap_or(0),
                         command.height.unwrap_or(0),
                     )?;
-                    *video.frame.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(VideoFrame {
-                            rotation: VideoRotation::VideoRotation0,
-                            timestamp_us: now_us(),
-                            frame_metadata: None,
-                            buffer,
-                        });
+                    video
+                        .pictures
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .slide = Some(VideoFrame {
+                        rotation: VideoRotation::VideoRotation0,
+                        timestamp_us: now_us(),
+                        frame_metadata: None,
+                        buffer,
+                    });
                     capture(video);
                     Ok(())
                 }
@@ -457,7 +465,12 @@ async fn run(out: Out) -> anyhow::Result<()> {
                 }
                 "mediaPlay" => {
                     media
-                        .play(&room, out.clone(), id.context("missing media id")?)
+                        .play(
+                            &room,
+                            video.clone().context("no slide track")?,
+                            out.clone(),
+                            id.context("missing media id")?,
+                        )
                         .await
                 }
                 "mediaPause" => media.pause(true),

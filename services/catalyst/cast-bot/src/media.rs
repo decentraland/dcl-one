@@ -19,7 +19,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant, timeout};
 
-use super::{Out, now_us, to_i420};
+use super::{Out, Video, capture, now_us, to_i420};
 
 const MAX_CLIP: u64 = 100 * 1024 * 1024;
 const WIDTH: u32 = 640;
@@ -30,6 +30,7 @@ const STALL: Duration = Duration::from_secs(15);
 #[derive(Clone)]
 struct Tracks {
     video: NativeVideoSource,
+    track: LocalVideoTrack,
     audio: NativeAudioSource,
 }
 
@@ -50,7 +51,7 @@ impl Tracks {
         );
         let published = local
             .publish_track(
-                LocalTrack::Video(track),
+                LocalTrack::Video(track.clone()),
                 TrackPublishOptions {
                     source: TrackSource::Screenshare,
                     video_codec: VideoCodec::VP8,
@@ -64,13 +65,13 @@ impl Tracks {
                 },
             )
             .await?;
-        let track = LocalAudioTrack::create_audio_track(
+        let audio_track = LocalAudioTrack::create_audio_track(
             "presentation-audio",
             RtcAudioSource::Native(audio.clone()),
         );
         if let Err(error) = local
             .publish_track(
-                LocalTrack::Audio(track),
+                LocalTrack::Audio(audio_track),
                 TrackPublishOptions {
                     source: TrackSource::ScreenshareAudio,
                     stream: "presentation-video".into(),
@@ -82,7 +83,11 @@ impl Tracks {
             let _ = local.unpublish_track(&published.sid()).await;
             return Err(error.into());
         }
-        Ok(Self { video, audio })
+        Ok(Self {
+            video,
+            audio,
+            track,
+        })
     }
 }
 
@@ -136,10 +141,33 @@ async fn decoder(mut file: std::fs::File) -> Result<Child> {
     ensure!(check.status.success(), "unsupported media");
     file.rewind()?;
     let mut cmd = input("ffmpeg", file);
-    cmd.args(["-nostdin","-threads","1","-filter_threads","1","-fd","0","-i","fd:",
-              "-map","0:v:0","-vf",
-              &format!("fps=25,scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"),
-              "-threads","1","-pix_fmt","rgba","-f","rawvideo","pipe:1"]);
+    let fit = format!(
+        "fps=25,scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+    );
+    cmd.args([
+        "-nostdin",
+        "-threads",
+        "1",
+        "-filter_threads",
+        "1",
+        "-max_pixels",
+        "16777216",
+        "-fd",
+        "0",
+        "-i",
+        "fd:",
+        "-map",
+        "0:v:0",
+        "-vf",
+        &fit,
+        "-threads",
+        "1",
+        "-pix_fmt",
+        "rgba",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]);
     // No log messages at quiet level. The second pipe carries only raw PCM.
     if !check.stdout.is_empty() {
         cmd.stderr(Stdio::piped()).args([
@@ -150,14 +178,29 @@ async fn decoder(mut file: std::fs::File) -> Result<Child> {
 }
 
 async fn packet(reader: &mut (impl AsyncRead + Unpin), bytes: &mut [u8]) -> Result<bool> {
-    let read = async {
-        if reader.read(&mut bytes[..1]).await? == 0 {
-            return Ok::<_, std::io::Error>(false);
+    if reader.read(&mut bytes[..1]).await? == 0 {
+        return Ok(false);
+    }
+    reader.read_exact(&mut bytes[1..]).await?;
+    Ok(true)
+}
+
+/// The two streams need not have equal durations. One idle pipe does not
+/// mean the decoder stalled while the other still produces frames.
+async fn watchdog(
+    mut paused: watch::Receiver<bool>,
+    progress: &tokio::sync::Notify,
+    stall: Duration,
+) -> Result<()> {
+    loop {
+        let running = !*paused.borrow_and_update();
+        tokio::select! {
+            biased;
+            change=paused.changed()=>change?,
+            _=progress.notified()=>{},
+            _=tokio::time::sleep(stall), if running=>anyhow::bail!("media decoder stalled"),
         }
-        reader.read_exact(&mut bytes[1..]).await?;
-        Ok(true)
-    };
-    Ok(timeout(STALL, read).await??)
+    }
 }
 
 /// Backpressure on both pipes stops ffmpeg during a pause. Re-anchor on
@@ -172,22 +215,62 @@ async fn pace(paused: &mut watch::Receiver<bool>, due: &mut Instant, step: Durat
     Ok(())
 }
 
-async fn stream(mut child: Child, tracks: Tracks, mut paused: watch::Receiver<bool>) -> Result<()> {
+/// A watcher joining mid-clip can latch onto either screen share. Mute
+/// the dedicated one and restore the first on EOF, failure, stop or abort.
+struct Mirror {
+    slides: Video,
+    track: LocalVideoTrack,
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        self.slides
+            .pictures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clip = None;
+        capture(&self.slides);
+        self.track.mute();
+    }
+}
+
+async fn stream(
+    mut child: Child,
+    slides: Video,
+    tracks: Tracks,
+    mut paused: watch::Receiver<bool>,
+) -> Result<()> {
+    let mirror = Mirror {
+        slides,
+        track: tracks.track,
+    };
+    mirror.track.unmute();
     let mut frames = child.stdout.take().context("missing video pipe")?;
     let audio = child.stderr.take();
     let mut audio_pause = paused.clone();
+    let progress = tokio::sync::Notify::new();
+    let watch = watchdog(paused.clone(), &progress, STALL);
     let video = async {
         let mut rgba = vec![0; (WIDTH * HEIGHT * 4) as usize];
         let mut due = Instant::now();
         let mut started = false;
         while packet(&mut frames, &mut rgba).await? {
             pace(&mut paused, &mut due, Duration::from_millis(40)).await?;
-            tracks.video.capture_frame(&VideoFrame {
+            let frame = VideoFrame {
                 rotation: VideoRotation::VideoRotation0,
                 timestamp_us: now_us(),
                 frame_metadata: None,
                 buffer: to_i420(&rgba, WIDTH, HEIGHT)?,
-            });
+            };
+            tracks.video.capture_frame(&frame);
+            mirror
+                .slides
+                .pictures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clip = Some(frame);
+            capture(&mirror.slides);
+            progress.notify_one();
             started = true;
         }
         ensure!(started, "no video frames");
@@ -218,21 +301,24 @@ async fn stream(mut child: Child, tracks: Tracks, mut paused: watch::Receiver<bo
                     .copied()
                     .map(i16::from_le_bytes)
                     .collect();
-                timeout(
-                    STALL,
-                    tracks.audio.capture_frame(&AudioFrame {
+                tracks
+                    .audio
+                    .capture_frame(&AudioFrame {
                         data: samples.into(),
                         sample_rate: 48_000,
                         num_channels: 1,
                         samples_per_channel: 480,
-                    }),
-                )
-                .await??;
+                    })
+                    .await?;
+                progress.notify_one();
             }
         }
         Ok(())
     };
-    tokio::try_join!(video, sound)?;
+    tokio::select! {
+        result=async {tokio::try_join!(video,sound)}=>{result?;}
+        stopped=watch=>return stopped,
+    }
     ensure!(
         timeout(STALL, child.wait()).await??.success(),
         "media decode failed"
@@ -275,7 +361,7 @@ impl Media {
         Ok(())
     }
 
-    pub async fn play(&mut self, room: &Room, out: Out, id: u64) -> Result<()> {
+    pub async fn play(&mut self, room: &Room, slides: Video, out: Out, id: u64) -> Result<()> {
         let (mut file, size) = self.upload.take().context("no clip")?;
         ensure!((1..=MAX_CLIP).contains(&size), "invalid clip size");
         file.flush().await?;
@@ -289,7 +375,7 @@ impl Media {
         self.paused = Some(tx);
         self.runner = Some(tokio::spawn(async move {
             let ok = matches!(
-                timeout(MAX_RUNTIME, stream(child, tracks, rx)).await,
+                timeout(MAX_RUNTIME, stream(child, slides, tracks, rx)).await,
                 Ok(Ok(()))
             );
             out.send(json!({"type":"mediaEnded","id":id,"ok":ok})).await;
@@ -303,5 +389,27 @@ impl Media {
             .context("no clip playing")?
             .send(paused)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pause_suspends_the_shared_decoder_watchdog() {
+        let (tx, rx) = watch::channel(true);
+        let progress = tokio::sync::Notify::new();
+        let stall = Duration::from_millis(100);
+        let watcher = watchdog(rx, &progress, stall);
+        tokio::pin!(watcher);
+        assert!(timeout(2 * stall, &mut watcher).await.is_err());
+        tx.send(false).unwrap();
+        // A frame from either track extends the deadline.
+        for _ in 0..4 {
+            assert!(timeout(stall / 2, &mut watcher).await.is_err());
+            progress.notify_one();
+        }
+        assert!(timeout(3 * stall, &mut watcher).await.unwrap().is_err());
     }
 }

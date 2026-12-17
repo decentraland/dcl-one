@@ -2928,3 +2928,13 @@ async fn drive_access_and_position_follow_authorized_playback_without_slide_comp
     }
     presenter.stop(&info.id).await;
 }
+
+#[test]
+fn slide_video_budget_counts_serialized_bytes() {
+    let mut videos = sample_state().slide_videos;
+    assert!(super::session::check_video_budget(&videos).is_ok());
+    videos[0].url = "\"".repeat(6000);
+    assert!(super::session::check_video_budget(&videos).is_err());
+    videos[0].url = "z".repeat(2048);
+    assert!(super::session::check_video_budget(&vec![videos[0].clone(); 32]).is_err());
+}
