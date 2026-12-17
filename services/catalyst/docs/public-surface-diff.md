@@ -97,7 +97,9 @@ python services/catalyst/scripts/public-surface-diff.py --linux-container --head
   `dcl_http_requests_total` (the driver polls until a server answers) and
   `comms_presence_recovery_passes_total` (a periodic pass); and the series of
   every `dcl_job_*` family and `dcl_content_server_snapshot_generation_time*`, whose set depends
-  on which periodic job has run yet (their HELP and TYPE lines stay). The scrape waits until the
+  on which periodic job has run yet (their HELP and TYPE lines stay), and the HTTP request series
+  of 503 answers (`POLLED_STATUS_SERIES`), which exist only in the runs whose polling or gap case
+  saw a 503; each route's status is compared in its own capture. The scrape waits until the
   connector gauges show the fed stream. As with the other surfaces, the base is scraped twice and
   must match itself; a series that differs between the two runs belongs in those lists.
 - Expected result for a PR that adds metrics: the same series plus the families `--expect-metrics`

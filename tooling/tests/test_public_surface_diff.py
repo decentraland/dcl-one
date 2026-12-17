@@ -73,6 +73,17 @@ class Normalization(unittest.TestCase):
         self.assertIn("# TYPE a counter", out)
         self.assertEqual(len(used), 2)
 
+    def test_polled_503_request_series_are_dropped(self):
+        used = set()
+        text = ("# TYPE dcl_http_requests_total counter\n"
+                'dcl_http_requests_total{route="/core-status",status_code="503"} 1\n'
+                'dcl_http_request_duration_seconds_count{route="/core-status",status_code="503"} 1\n'
+                'dcl_http_requests_total{route="/core-status",status_code="200"} 4\n')
+        out = psd.normalize_metrics(text, used).splitlines()
+        self.assertEqual(out, ["# TYPE dcl_http_requests_total counter",
+                               'dcl_http_requests_total{route="/core-status",status_code="200"} <volatile>'])
+        self.assertIn("metric series: HTTP request series of 503 answers (seen while polling, in some runs only)", used)
+
 
 def surface(body, status=200):
     return ([], f"status {status}\n{body}", {"status": status, "body": body.encode()})

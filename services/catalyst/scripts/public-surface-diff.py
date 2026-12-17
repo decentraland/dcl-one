@@ -802,6 +802,11 @@ VOLATILE_METRICS = [
 # that worker first runs or takes a lease, so a job added on `main` shows up in one capture only.
 TIMING_FAMILIES = re.compile(r"^(dcl_job_|dcl_content_server_snapshot_generation_time)")
 
+# Request series of answers the driver may or may not see: it polls until a server is ready, and a
+# gap case can be read before or after the answer turns 503, so a 503 series exists in some runs
+# only. Each route's status is compared in its own capture, so these lines are dropped.
+POLLED_STATUS_SERIES = re.compile(r'^dcl_http_request[a-z_]*\{.*status_code="503"')
+
 
 def normalize_metrics(text, used):
     lines = []
@@ -812,6 +817,9 @@ def normalize_metrics(text, used):
             bare = re.sub(r"\{.*", "", name)
             if TIMING_FAMILIES.search(bare):
                 used.add("metric series: periodic-job run and snapshot-generation families (which jobs have run yet)")
+                continue
+            if POLLED_STATUS_SERIES.search(name):
+                used.add("metric series: HTTP request series of 503 answers (seen while polling, in some runs only)")
                 continue
             histogram_part = re.sub(r"_(sum|count|bucket)$", "", bare) in histograms and bare not in histograms
             for rule, pattern in VOLATILE_METRICS:
