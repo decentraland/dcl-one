@@ -5,6 +5,7 @@ import type { PhotoModeSnapshot } from '@explorer-core/engine/protocol'
 import type { PhotoModeState } from '../../features/session/useEngineSession'
 import { PhotoModeOverlay } from '../../features/photoMode/PhotoModeOverlay'
 import { setBindingsSnapshot } from '../../lib/bindingLabels'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 afterEach(() => setBindingsSnapshot([])) // module store leaks across tests
 
@@ -147,6 +148,21 @@ describe('photo mode overlay', () => {
     expect(screen.getByRole('dialog', { name: 'Camera controls' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Gallery' }))
     expect(screen.queryByRole('dialog', { name: 'Camera controls' })).toBeNull()
+  })
+
+  it('Escape closes the camera controls panel before the camera', async () => {
+    const mode = photoMode()
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /camera controls/i }))
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(screen.queryByRole('dialog', { name: 'Camera controls' })).toBeNull()
+    expect(mode.set).not.toHaveBeenCalled()
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(mode.set).toHaveBeenCalledWith(false, 'shortcut')
   })
 
   it('a capture from before the overlay mounted is not replayed', () => {

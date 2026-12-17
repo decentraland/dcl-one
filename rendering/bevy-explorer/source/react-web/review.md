@@ -719,7 +719,7 @@ owns the mode as a surface. Expectations:
   the three, so Space, the shoot key, never presses one again. The camera controls panel is
   the menu surface, 299 wide, 12px above its button: a `CAMERA CONTROLS` caption, then the rows,
   whose keys follow the bindings (scene movement actions included), outlined with the key in orange.
-  A press outside closes it. Shoot is named `Shoot`, stays focusable and is `aria-disabled` while a
+  A press outside, or Escape (before the camera's own), closes it. Shoot is named `Shoot`, stays focusable and is `aria-disabled` while a
   photo is in flight, the storage is unknown or the capture effect plays; a pointer press leaves no
   focus on it. A full Gallery puts `design/GalleryFullMessage` (an alert) in Shoot's place: a player
   who holds a NAME, or a guest, is told to clear space; anyone else is offered `GET A NAME` to unlock

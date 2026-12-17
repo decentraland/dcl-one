@@ -102,8 +102,11 @@ describe('photo mode domain', () => {
     h.driver.emit(action('Gallery'))
     h.driver.emit({ kind: 'photoMode', state: snapshot({ active: false }) })
     expect(h.session().gallery.open).toBe(true)
+    const sentBefore = h.driver.sent.length
     act(() => h.session().gallery.toggle())
     expect(h.session().gallery.open).toBe(false)
+    // Leaving the Gallery asks the engine for nothing about the camera: it stays as the Gallery key left it.
+    expect(h.driver.sent.slice(sentBefore).filter((m) => m.kind === 'setPhotoMode')).toEqual([])
     expect(h.driver.last('setPhotoMode')).toEqual({ kind: 'setPhotoMode', enable: false, source: 'shortcut' })
     expect(h.session().photoMode.active).toBe(false)
   })

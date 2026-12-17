@@ -18389,7 +18389,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "sha256": "5ed69aa1458f75f036ffb6f270e2c601f3558e2d8ac8f07573039da42fa817c7"
+      "sha256": "14a12eae7808d748afea5b2e1c87601750f6798112664675eacdb4775c8d38b2"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
@@ -19541,11 +19541,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",
-      "sha256": "519ec7ed0218a7ff9e47189d4589135db9d3d2af65d2a12a14b8216b80070009"
+      "sha256": "f85f5fa4173a703511151f8fd1c780f37b5855f35523420c7e5a00a884ccd2c7"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
-      "sha256": "c0e7c4e82ee14188a9efb2c5ec96fc097eb860b83d422e9b8d7b47834e32742a"
+      "sha256": "7f2dc071100bdcd090f8fb8686ba631b3cf86ed1c07e8135f74e25b0a9245c1f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
@@ -64820,6 +64820,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/photoMode.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "test:runtime"
     },
     {

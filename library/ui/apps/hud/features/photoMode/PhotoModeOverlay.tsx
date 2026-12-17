@@ -90,7 +90,12 @@ export function PhotoModeOverlay({ photoMode, onOpenGallery, nameExtra }: Props)
       if (!controlsRef.current?.contains(e.target as Node)) setControlsOpen(false)
     }
     document.addEventListener('mousedown', onDown, true)
-    return () => document.removeEventListener('mousedown', onDown, true)
+    // Escape closes the panel first, then the camera.
+    const unregister = registerCancelLayer(() => setControlsOpen(false))
+    return () => {
+      document.removeEventListener('mousedown', onDown, true)
+      unregister()
+    }
   }, [controlsOpen])
 
   const galleryIcon = useRef<HTMLSpanElement>(null)
