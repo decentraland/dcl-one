@@ -87,6 +87,7 @@ type Plan = {
   terms: FeeTerms;
   review: Review;
   ethBalance: bigint | null;
+  clock: EthereumPurchaseIntent["clock"];
 };
 
 /**
@@ -346,6 +347,7 @@ export class EthereumPurchaseStore {
       venue: plan.venue,
       approve,
       fee: { maxFeePerGas: plan.terms.maxFeePerGas, maxPriorityFeePerGas: plan.terms.maxPriorityFeePerGas, gas: { approve: approve ? plan.gas.approve : null, buy: plan.gas.buy } },
+      clock: plan.clock,
     };
     try {
       checkEthereumPurchaseIntent(intent, this.deps.chainId, this.deps.now());
@@ -425,12 +427,13 @@ export class EthereumPurchaseStore {
     if (block === null) return unknown(needed);
     const mana = ethereumMana(chainId);
     const { now, sleep } = this.deps;
+    const device = now();
     const [manaBalance, ethBalance, allowance, terms, state] = await Promise.all([
       onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "balanceOf", args: [account] }), sleep).then((v) => v as bigint).catch(() => null),
       onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
       onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account, spender] }), sleep).then((v) => v as bigint).catch(() => null),
       quoteFeeTerms(chainId).catch(() => null),
-      venueState(venue, chainId, block, now(), sleep),
+      venueState(venue, chainId, block, sleep),
     ]);
     // An offer takes its own MANA, not the open ones': they are promises the account may not cover all at once.
     const manaNeed = { needed: venue.kind === "offer" ? venue.price : needed, balance: manaBalance };
@@ -438,23 +441,26 @@ export class EthereumPurchaseStore {
     const nothing = { kind: "done" as const, funds: { mana: manaNeed, eth: { likelyFee: 0n, maxFee: 0n, balance: ethBalance } } };
     if (state.kind === "over") return nothing;
     if (state.kind === "ended") return { kind: "ended", cause: pairedCause(state.cause, venue), funds: noFee };
-    if (state.kind === "unknown" || allowance === null || terms === null) return { kind: "unknown", funds: noFee };
+    const unread = { kind: "unknown" as const, funds: noFee };
+    if (state.kind === "unknown" || allowance === null) return unread;
     // A price in USD is held to its cap by the allowance alone, so it has to be exactly that; any other price takes its own
     // amount, whatever is allowed. An allowance already set is reset to zero first: Ethereum's MANA won't change one
     // nonzero amount to another.
     const covered = isUsdPegged(venue) ? allowance === needed : allowance >= needed;
     if (covered && !hasCall(venue)) return nothing;
+    // Only what has something to send needs the fee.
+    if (terms === null) return unread;
     const approve = covered ? null : { token: mana, spender, amount: needed, reset: allowance > 0n };
-    const draft = { kind: "ethereumPurchase" as const, account, chainId, venue, approve, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } } };
+    const draft = { kind: "ethereumPurchase" as const, account, chainId, venue, approve, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } }, clock: null };
     let approveEstimate: bigint | null = null;
     let buyEstimate: bigint;
     try {
       if (approve) approveEstimate = await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: mana, data: (approve.reset ? resetCallData(draft) : approveCallData(draft))! }, block), sleep);
       buyEstimate = approve ? ceilingFor(venue) : await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to: spender, data: venueCallData(draft) }, block), sleep);
     } catch {
-      const again = await venueState(venue, chainId, block, now(), sleep);
+      const again = await venueState(venue, chainId, block, sleep);
       if (again.kind === "over") return nothing;
-      return again.kind === "ended" ? { kind: "ended", cause: pairedCause(again.cause, venue), funds: noFee } : { kind: "unknown", funds: noFee };
+      return again.kind === "ended" ? { kind: "ended", cause: pairedCause(again.cause, venue), funds: noFee } : unread;
     }
     const approveGas = approveEstimate === null ? null : approve?.reset ? maxOf(withMargin(approveEstimate), APPROVE_GAS_CEILING) : withMargin(approveEstimate);
     const gas = { approve: approveGas, buy: approve ? buyEstimate : withMargin(buyEstimate) };
@@ -469,7 +475,7 @@ export class EthereumPurchaseStore {
     const review: Review = { spender: spenderLabel(purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps, allowanceLeft };
     return {
       kind: "plan",
-      plan: { venue, approve, gas, terms, review, ethBalance },
+      plan: { venue, approve, gas, terms, review, ethBalance, clock: state.time === undefined ? null : { chain: state.time, device } },
       funds: { mana: manaNeed, eth: { likelyFee: likely, maxFee: max, balance: ethBalance } },
     };
   }
@@ -607,7 +613,7 @@ export class EthereumPurchaseStore {
       } else gas = ceiling;
     } catch {
       const block = await this.head().catch(() => null);
-      const state = block === null ? null : await venueState(intent.venue, chainId, block, this.deps.now(), this.deps.sleep);
+      const state = block === null ? null : await venueState(intent.venue, chainId, block, this.deps.sleep);
       return { kind: "failed", cause: state?.kind === "ended" ? pairedCause(state.cause, intent.venue) : null };
     }
     const { maxFeePerGas: most, maxPriorityFeePerGas: mostTip } = intent.fee;

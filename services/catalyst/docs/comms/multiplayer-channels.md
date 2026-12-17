@@ -13,7 +13,7 @@ new command).
 ## Scene pod metadata
 
 The controller writes these when it creates a scene pod and never changes them afterwards, except
-`room-empty-since` and the one-time `failed-at`. The supervisor reads them through a downward API
+`room-empty-since`, `logged-restarts` and the one-time `failed-at`. The supervisor reads them through a downward API
 volume (it has no cluster API access). The controller reads them from the cluster API; the
 collector finds the pod by the request's source address and reads them from the cluster API.
 
@@ -48,6 +48,7 @@ Annotations (all strings):
 | `multiplayer.decentraland.org/room-empty-since` | RFC 3339 time the room emptied, absent while occupied | controller (stop deadline) |
 | `multiplayer.decentraland.org/engine-image` | the engine image, the full digest-pinned reference, written at creation, never patched | controller (credentials image check) |
 | `multiplayer.decentraland.org/supervisor-image` | the supervisor image, the full digest-pinned reference, written at creation, never patched | controller (credentials image check) |
+| `multiplayer.decentraland.org/logged-restarts` | engine and supervisor restart counts as two decimal integers separated by a comma | controller (claim a restart summary across replicas) |
 | `multiplayer.decentraland.org/failed-at` | RFC 3339 time, in milliseconds, the controller found the pod failed or stuck; added once, never changed, absent on a healthy pod | controller (failure cooldown, credentials refusal) |
 
 Genesis City's node realm is the node's `REALM_NAME` (default `main`), the
@@ -182,7 +183,7 @@ room empties. The digest the runtime actually pulled is left to the admission po
 only the controller's service account create, update or patch scene pods
 (`pods/ephemeralcontainers` included), refuses ephemeral containers, injects no sidecar, and
 refuses any update that changes a container's image or a `multiplayer.decentraland.org/`
-annotation other than `room-empty-since` and the one-time `failed-at`. That policy, the RBAC and
+annotation other than `room-empty-since`, `logged-restarts` and the one-time `failed-at`. That policy, the RBAC and
 the network policies of the scenes namespace are deploy prerequisites of the credentials
 endpoint: without them its image and annotation checks prove nothing.
 
@@ -435,5 +436,39 @@ at most 1,000, `SCENE_LOG_BURST_LINES` at most 5,000, `SCENE_LOG_RATE_BYTES_PER_
 (dropped ones count in `telemetry_metric_snapshots_dropped_total{reason="rate_limit"}`), at most
 360 pending, and exports at most 20 per request.
 
-A per-scene daily quota (lines and bytes, keyed by scene key) is not built: neither the collector
-nor the store enforces one yet.
+**Controller lifecycle logs.** Configure `MULTIPLAYER_LIFECYCLE_LOGS_URL` (full OTLP HTTP
+`/v1/logs` URL) and `MULTIPLAYER_LIFECYCLE_TOKEN_PATH` together. Leave both unset to disable
+export. Use a separate listener restricted to the controller. For each POST the controller
+rereads its projected token (audience `scene-telemetry`). The collector verifies it and matches
+the token's pod UID to the controller pod at the connection's source address. The controller
+supplies the scene and execution attributes from its assignment, so it can describe a scene
+pod that has already stopped. Scene pods must have no access to this listener.
+
+A successful creation, failure stamp or controller-initiated deletion triggers a log for the
+affected execution. Drains, evictions and manual deletes can leave no final record.
+To report a restart, one replica first patches `logged-restarts` using the observed resource
+version. On a timeout, transport error or 5xx response, it reads the pod once with a
+one-second timeout. It sends the summary only if the pod UID and counts match and
+Kubernetes still attributes the annotation to that attempt's unique field manager.
+If ownership cannot be confirmed, the summary can be lost. The counter
+`multiplayer_restart_claims_unconfirmed_total` includes races another replica won.
+
+Several restarts between passes yield one summary with the latest known exit cause.
+The first observation can include restarts since pod creation. A summary with only normal
+exits uses INFO. The service instance ID is the pod name, matching the supervisor.
+Records use source `engine`, a fresh event UUID and a fixed `[scene controller]` prefix.
+They contain no Kubernetes status messages or credentials. The prefix is a search aid.
+
+Each replica queues up to 128 records and sends each once with a three-second HTTP timeout.
+Each replica tracks up to 128 restart claims, including claims in backoff. It stops
+accepting new restart claims when the record queue is at least half full.
+If token preparation fails, the replica waits ten seconds before retrying a restart
+for that pod. A missing pod (404) or a conflict (409) releases the claim immediately.
+For any other refusal or an unconfirmed claim after a timeout, transport error or 5xx
+response, the replica waits one minute before retrying for that pod.
+At shutdown, exports may drain for up to ten seconds while in-flight mints finish.
+If the token is unavailable, start, stop and failure records are dropped without retry.
+Missing observations, queue saturation, interruptions after claiming a report, collector
+failures and the shared per-scene daily log quota can leave gaps. Hosting continues if export
+fails. Before enabling export, deploy a collector that persists quota usage across scene
+and collector restarts.

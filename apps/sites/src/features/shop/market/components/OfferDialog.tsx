@@ -32,6 +32,7 @@ import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../pu
 import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
 import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
+import { useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 const DAY = 86_400_000;
@@ -138,6 +139,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     enabled: signs && !isOwner && !!account,
   });
   const mine = existing.data?.total ?? 0;
+  const already = `You already have ${mine === 1 ? "a bid" : `${mine} bids`} on this item.`;
   const balanceRead = {
     queryKey: ["mana-balance", chainId, account],
     queryFn: () => readManaBalance(chainId, account!),
@@ -149,6 +151,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     queryFn: () => readOfferTerms(account!, chainId),
   };
   const terms = useQuery({ ...termsRead, enabled: relayed && signs && !isOwner && !!account, staleTime: 30_000 });
+  const estate = useOfferedEstate(subject.target, signs && !isOwner);
   const creator = useProfile(subject.creator ?? null);
   const rate = useManaRate().data;
   const [price, setPrice] = useState("");
@@ -167,7 +170,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   // What sending it also approves: nothing while the allowance already covers every open offer.
   const approves = offers && total !== null && offers.allowance < total ? total : null;
   const beyond = total !== null && balance.isSuccess && total > balance.data ? total : null;
-  const ready = covered && (!relayed || total !== null);
+  const ready = covered && (!relayed || total !== null) && estate.ready;
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
@@ -188,13 +191,14 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       // The warning that the open offers add up to more than the balance comes before the offer, never after it.
       if (total !== null && beyond === null && held < total) throw new Error("Your MANA balance changed, so nothing was sent. Check the amounts and send the offer again.");
       if (!(expiresAtMs > now())) throw new Error("The expiration date has already passed. Nothing was sent.");
+      const fingerprint = await estate.fingerprint();
       if (!review.live()) throw new ReviewEndedError("This offer changed before it was signed. Nothing was sent.");
       // The wallet signs this bid and no other: the item, the MANA and the expiry confirmed here.
       const confirmed = confirmIntent({
         kind: "bid",
         account: account ?? "",
         chainId: target.chainId,
-        asset: "tokenId" in target ? { kind: "token", contract: target.contractAddress, tokenId: BigInt(target.tokenId) } : { kind: "item", contract: target.contractAddress, itemId: BigInt(target.itemId) },
+        asset: "tokenId" in target ? { kind: "token", contract: target.contractAddress, tokenId: BigInt(target.tokenId), ...(fingerprint ? { extra: fingerprint } : {}) } : { kind: "item", contract: target.contractAddress, itemId: BigInt(target.itemId) },
         priceWei: amount,
         expiresAtMs,
       });
@@ -204,7 +208,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         phases.push(phase);
         progress(phase === "approving" && approves !== null ? `Allowing the marketplace to take up to ${formatMana(approves, { group: true })} MANA…` : PHASE_TEXT[phase]);
       };
-      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, onPhase }).catch(async (e: unknown) => {
+      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, fingerprint, onPhase }).catch(async (e: unknown) => {
         // The amounts on screen are read again before the buyer is told they changed.
         if (e instanceof OfferTermsChangedError) await qc.fetchQuery({ ...termsRead, staleTime: 0 }).catch(() => {});
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
@@ -244,6 +248,16 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           ? { kind: "message", message: <BidGuidance subject={subject} amount={null} /> }
           : block
             ? { kind: "message", message: block }
+            : estate.empty
+            ? {
+                kind: "message",
+                message: (
+                  <>
+                    <p role="alert">{estate.empty}</p>
+                    {mine > 0 ? <p>{already} You can still cancel from My items.</p> : null}
+                  </>
+                ),
+              }
             : {
                 kind: "form",
                 network: manaNetwork(chainId),
@@ -280,6 +294,17 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       >
                         We couldn&apos;t check your other open offers, so this one can&apos;t go out yet.
                       </Alert>
+                    ) : estate.retry ? (
+                      <Alert
+                        tone="error"
+                        control={
+                          <Button size="sm" variant="secondary" onClick={estate.retry}>
+                            Try again
+                          </Button>
+                        }
+                      >
+                        We couldn&apos;t read this Estate&apos;s parcels, so the offer can&apos;t go out yet.
+                      </Alert>
                     ) : balance.isPending ? (
                       <p role="status">Checking your MANA balance…</p>
                     ) : relayed && terms.isPending ? (
@@ -310,7 +335,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         {existing.isError ? <LoadFailure error={existing.error} what="Your existing bids" onRetry={() => void existing.refetch()} /> : null}
         {mine > 0 ? (
           <p role="status">
-            You already have {mine === 1 ? "a bid" : `${mine} bids`} on this item. A new bid does not replace it; cancel the old one from My items if you like.
+            {already} A new bid does not replace it; cancel the old one from My items if you like.
           </p>
         ) : null}
       </>
@@ -324,6 +349,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         image: subject.image,
         rarity: cardRarity(subject.rarity),
         creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
+        detail: estate.detail,
         ...(subject.price?.kind === "credits"
           ? { price: <ShopCreditsAmount credits={subject.price.credits} size={20} /> }
           : subject.price

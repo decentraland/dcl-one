@@ -162,7 +162,7 @@ pub async fn build_state_for_role(
         deny_list,
         primary,
         logins: match logins {
-            Some(recorder) if primary => logins::LoginCredits::start(recorder, jobs),
+            Some(recorder) if primary => logins::LoginCredits::start(recorder),
             _ => logins::LoginCredits::disabled(),
         },
     });
@@ -395,7 +395,7 @@ mod tests {
             assert!(registered("archipelago-feed"));
             assert!(registered("archipelago-metrics"));
             assert_eq!(registered("archipelago-ban-sweep"), primary);
-            assert_eq!(registered("archipelago-login-credits"), primary && writes);
+            assert!(!registered("archipelago-login-credits"));
 
             state.logins.credit("wallet", "challenge");
             let deadline = std::time::Duration::from_secs(2);
@@ -408,6 +408,10 @@ mod tests {
                 .await
                 .expect("login was not credited");
             }
+            tokio::time::timeout(deadline, state.logins.shutdown())
+                .await
+                .unwrap();
+            state.logins.credit("wallet", "after-drain");
             assert!(jobs.shutdown(deadline).await.is_empty());
             assert_eq!(
                 recorder.0.lock().unwrap().len(),

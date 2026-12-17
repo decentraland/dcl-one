@@ -100,7 +100,27 @@ Each row becomes a fact marked as imported in its `source` column, with its voti
 
 ## Points of interest
 
-A place derived from this node's scene deployments carries the `poi` category when one of its parcels is on the effective list served by `POST /dcl-lists/pois`. That list combines stored parcels and the operator's additions and removals. After each full `places-derive` pass and in the daily `places-poi-category` job, the node adds `poi` to enabled derived Genesis places with a listed parcel and removes it from places without one. A successful empty list clears stale tags from those places. A database read failure aborts the reconciliation. Scene tags do not supply `poi`. Disabled places and worlds keep their categories. A mirrored place takes its categories from the upstream Places catalogue.
+A place derived from this node's scene deployments carries the `poi` category when one of its parcels is on the effective list served by `POST /dcl-lists/pois`. That list combines stored parcels and the operator's additions and removals. After each full `places-derive` pass and on an independent daily deadline in the same job, the node adds `poi` to enabled derived Genesis places with a listed parcel and removes it from places without one. A successful empty list clears stale tags from those places. A database read failure aborts the reconciliation. Scene tags do not supply `poi`. Disabled places and worlds keep their categories. A mirrored place takes its categories from the upstream Places catalogue.
+
+The daily repair can run alongside catalogue I/O and still runs if derivation
+fails. Within one process, only the two POI syncs exclude each other. If the
+post-derive sync is active, the daily repair retries in one minute. If the
+daily sync is active, derivation finishes without waiting, schedules another
+repair in one minute and checks all places on its next full pass.
+
+During a rolling upgrade, an older server can hold `places-poi-category`
+for its lifetime and continue doing the daily repair. The new derive owner
+retries that lease after a minute. Its ordinary derive passes can overlap
+the older server’s repair. Lease acquisition and release leave the local
+POI writer free.
+
+Only the daily sync has a 30-second client deadline and a transaction-local
+30-second PostgreSQL statement timeout. A successful unrestricted repair sets
+the deadline 24 hours ahead without startup jitter. A failed daily repair
+retries after an hour unless a derive pass set a new deadline while the
+repair ran. That deadline can bring the retry forward or postpone it.
+Daily repair metrics use the `places-poi-category` worker label and leave
+the derive report intact.
 
 ## Visits
 

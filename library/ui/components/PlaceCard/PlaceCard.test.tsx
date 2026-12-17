@@ -365,3 +365,38 @@ describe('PlaceCard keepDetails', () => {
     expect(container.querySelector('[data-access]')?.className).not.toMatch(/keepDetails/)
   })
 })
+
+describe('PlaceCard in the Explorer', () => {
+  const media = (container: HTMLElement): Element | null => container.querySelector('[data-access] > div')
+
+  it('draws the cover scrim only under tags over the cover', () => {
+    const bare = setup({ product: 'explorer', showPlayers: false })
+    expect(media(bare.container)).not.toHaveAttribute('data-over')
+    bare.unmount()
+    const tagged = setup({ product: 'explorer', featured: true, showPlayers: false })
+    expect(media(tagged.container)).toHaveAttribute('data-over')
+    expect(css).toMatch(/\.explorer \.media:not\(\[data-over\]\)::after \{\s*content: none;/)
+  })
+
+  it("marks a featured place with the design system's featured glyph, and the web card with its medal", () => {
+    const explorer = setup({ product: 'explorer', featured: true, featuredLabel: 'Featured' })
+    const tag = screen.getByText('Featured')
+    expect(tag.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    expect(tag.querySelector('svg')?.getAttribute('class') ?? '').toMatch(/featuredIcon/)
+    explorer.unmount()
+    setup({ featured: true, featuredLabel: 'Featured' })
+    expect(screen.getByText('Featured').querySelector('svg')?.getAttribute('class') ?? '').not.toMatch(/featuredIcon/)
+  })
+
+  it('draws the rating icon at 18px, and the web card at 14px', () => {
+    const explorer = setup({ product: 'explorer', rating: 90 })
+    expect(screen.getByText('90%').querySelector('svg')).toHaveAttribute('width', '18')
+    explorer.unmount()
+    setup({ rating: 90 })
+    expect(screen.getByText('90%').querySelector('svg')).toHaveAttribute('width', '14')
+  })
+
+  it('draws the outlined lock before a private title', () => {
+    expect(css).toMatch(/\.explorer \.lockFilled \{\s*display: none;\s*\}\s*\.explorer \.lockOutline \{\s*display: block;/)
+  })
+})

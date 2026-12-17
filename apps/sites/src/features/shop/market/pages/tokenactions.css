@@ -123,6 +123,11 @@
   opacity: 0.75;
 }
 
+.shop-ta-confirm .shop-ta-confirm__hint a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 .shop-ta-signin .shop-land-signin {
   padding: 40px 0;
 }
