@@ -189,6 +189,10 @@ keys. They include wallet addresses.
   The last compares both the delivery key and the event ID in the stored
   document for each recipient and notice type. A different notification UUID
   is valid when the import reused an existing inbox row.
+- Review `keyless_notices` separately at the source. These distinct recipient,
+  type and key combinations have a null or empty event key. The importer
+  cannot match them to an event, so they do not count as `unresolved_notices`.
+  Recover the original keys where possible and document any exclusions.
 - Investigate `review_attendance` against the signed local changes and import
   receipts. It counts cancellations, missing receipts and changes to an
   imported timestamp or payload. Preserve later local decisions.

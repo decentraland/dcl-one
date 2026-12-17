@@ -27,5 +27,7 @@ SELECT
     (SELECT count(*) FROM dcl_migration.event_attendance_loaded l WHERE NOT EXISTS
         (SELECT 1 FROM pg_temp.source_attendance s
          WHERE s.event_id = l.event_id AND s.signer = l.signer)) AS stale_receipts,
-    (SELECT count(*) FROM notices WHERE id IS NULL OR event_id IS NULL OR event_id = ''
-        OR stored_event IS DISTINCT FROM event_id) AS unresolved_notices;
+    count(*) FILTER (WHERE event_id <> '' AND (id IS NULL OR stored_event IS DISTINCT FROM event_id))
+        AS unresolved_notices,
+    count(*) FILTER (WHERE event_id IS NULL OR event_id = '') AS keyless_notices
+FROM notices;

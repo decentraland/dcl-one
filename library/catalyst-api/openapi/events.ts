@@ -861,7 +861,7 @@ export interface components {
             next_start_at?: string | null;
             place_id?: string | null;
             position: number[];
-            /** @description Only on the `/v1` routes; the `/api` routes answer the old events service's record without it. */
+            /** @description Original world place identifier retained by the import for rollback. Later edits leave it unchanged. New events return null. */
             previous_place_id?: string | null;
             recurrent: boolean;
             /** Format: int64 */

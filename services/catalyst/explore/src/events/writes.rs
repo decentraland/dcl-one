@@ -4971,6 +4971,7 @@ mod tests {
             (status, body["data"]["id"].clone()),
             (StatusCode::OK, json!(id))
         );
+        assert_eq!(body["data"].get("previous_place_id"), Some(&Value::Null));
         let (status, body) = call(&app, "GET", "/v1/events/not-a-uuid", None, None).await;
         assert_eq!(
             (status, body["error"].clone()),
@@ -5080,6 +5081,10 @@ mod tests {
         let public = &list["data"][0];
         assert_eq!(public["previous_place_id"], previous);
         assert!(public.get("contact").is_none() && public.get("details").is_none());
+        let (status, search) =
+            call(&app, "POST", "/api/events/search", None, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{search}");
+        assert_eq!(search["data"][0]["previous_place_id"], previous);
         let edit = json!({ "name": "Edited here" });
         let (status, _) = call(&app, "PATCH", &path, Some("signed"), Some(edit.clone())).await;
         assert_eq!(status, StatusCode::CONFLICT);
@@ -5109,6 +5114,11 @@ mod tests {
         assert_eq!(body["data"]["previous_place_id"], previous);
         assert_eq!(body["data"]["total_attendees"], 1);
         assert_eq!(body["data"]["attending"], true);
+        let (status, attending) =
+            call(&app, "GET", "/api/events/attending", Some("signed"), None).await;
+        assert_eq!(status, StatusCode::OK, "{attending}");
+        assert_eq!(attending["data"][0]["id"], id);
+        assert_eq!(attending["data"][0]["previous_place_id"], previous);
     }
 
     /// A mirrored event is the upstream's: its owner's edit and delete (and
