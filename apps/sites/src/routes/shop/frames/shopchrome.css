@@ -31,27 +31,14 @@
   flex: none;
 }
 
+/* The design system's icon button in the bar's 40px box, with the cart's count over its corner. */
 .shop-subnav__icon {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex: none;
   width: 40px;
   height: 40px;
-  border-radius: 8px;
-  color: #ecebed;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-/* The cart icon is a button (it opens the cart drawer): the same box as the links beside it. */
-button.shop-subnav__icon {
+  min-width: 40px;
+  min-height: 40px;
   padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  cursor: pointer;
 }
-.shop-subnav__icon:hover { background: rgba(255, 255, 255, 0.12); }
-.shop-subnav__icon[data-active] { color: #fff; }
 .shop-subnav__badge {
   position: absolute;
   top: -4px;
