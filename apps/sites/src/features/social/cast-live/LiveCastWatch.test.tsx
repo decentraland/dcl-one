@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const facts = vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
-  return { roomId: "room-1", identity: null as { signer: string } | null, guestIdentity: vi.fn<() => Promise<{ signer: string }>>(), lost: false, lossReason: "network" as "network" | "removed" | "ended" | "duplicate", reconnecting: null as "signal" | "all" | null, listeners: new Set<() => void>(), tracks: [] as object[], codec: null as string | null, decodes: false, canDecodeCalls: 0, room: [] as string[], join: vi.fn(), disconnect: vi.fn(async () => {}) };
+  return { isolated: undefined as boolean | undefined, roomId: "room-1", identity: null as { signer: string } | null, guestIdentity: vi.fn<() => Promise<{ signer: string }>>(), lost: false, lossReason: "network" as "network" | "removed" | "ended" | "duplicate", reconnecting: null as "signal" | "all" | null, listeners: new Set<() => void>(), tracks: [] as object[], codec: null as string | null, decodes: false, canDecodeCalls: 0, room: [] as string[], join: vi.fn(), disconnect: vi.fn(async () => {}) };
 });
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ identity: facts.identity }) }));
 vi.mock("@/data/lib/catalyst/cast-guest", () => ({ guestWatcherIdentity: () => facts.guestIdentity() }));
@@ -13,7 +13,7 @@ vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
 vi.mock("../../components/chrome/SitesLayout", () => ({ default: ({ children }: { children: import("react").ReactNode }) => <>{children}</> }));
 vi.mock("@/data/lib/catalyst/cast", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/cast")>()),
-  getWatcherToken: async () => ({ url: "wss://livekit.test", token: "jwt", roomId: facts.roomId, identity: "Ada", placeName: "Test Plaza" }),
+  getWatcherToken: async () => ({ url: "wss://livekit.test", token: "jwt", roomId: facts.roomId, isolated: facts.isolated, identity: "Ada", placeName: "Test Plaza" }),
 }));
 vi.mock("./session", async (original) => ({
   ...(await original<typeof import("./session")>()),
@@ -86,6 +86,7 @@ async function lose() {
 afterEach(() => {
   cleanup();
   facts.roomId = "room-1";
+  facts.isolated = undefined;
   facts.identity = null;
   facts.guestIdentity.mockReset();
   Object.assign(facts, { lost: false, lossReason: "network", reconnecting: null, tracks: [], codec: null, decodes: false, canDecodeCalls: 0, room: [] });
@@ -97,14 +98,27 @@ afterEach(() => {
 });
 
 describe("the Cast watcher page", () => {
-  it("hides chat and participant counts in a media-only room", async () => {
+  it.each([
+    { roomId: "cast-view:place:access", isolated: undefined },
+    { roomId: "opaque-id", isolated: true },
+  ])("keeps mute available in $roomId and restores controls on a legacy rejoin", async ({ roomId, isolated }) => {
     facts.identity = { signer: "0x" + "ab".repeat(20) };
-    facts.roomId = "cast-view:place:access";
+    facts.roomId = roomId;
+    facts.isolated = isolated;
     open();
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await screen.findByRole("button", { name: "Leave" });
     expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Participants" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Mute Cast audio" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Unmute Cast audio" }));
+    expect(screen.getByRole("button", { name: "Mute Cast audio" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    facts.roomId = "legacy";
+    facts.isolated = undefined;
+    fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
+    expect(await screen.findByRole("button", { name: "Chat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Participants" })).toBeTruthy();
   });
 
   it("starts with the link location in the lobby and updates to the resolved place name after joining", async () => {
