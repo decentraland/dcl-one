@@ -243,6 +243,37 @@ where
     insert_batch(executor, batch, Batch::Standard).await
 }
 
+/// Shop notices keep standard email delivery and honor global and per-type
+/// inbox preferences at insertion. A retry keeps the original visibility.
+pub async fn queue_shop_notifications<'e, E>(
+    executor: E,
+    batch: &[NewNotification],
+) -> Result<(u64, bool), sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    insert_batch(executor, batch, Batch::Shop { key: None }).await
+}
+
+/// A single Shop notice identified by the wallet and source key, with the
+/// same channel decisions as [`queue_shop_notifications`].
+pub async fn insert_keyed_shop_notification<'e, E>(
+    executor: E,
+    key: &str,
+    notice: &NewNotification,
+) -> Result<u64, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    insert_batch(
+        executor,
+        std::slice::from_ref(notice),
+        Batch::Shop { key: Some(key) },
+    )
+    .await
+    .map(|(count, _)| count)
+}
+
 /// Respect inbox preferences and record a terminal decision even for a
 /// templated type. No mail can become pending and no delivery wake is needed.
 pub async fn insert_in_app_notifications<'e, E>(
@@ -258,7 +289,8 @@ where
 }
 
 /// Social's event notices only. Other producers use [`queue_notifications`]
-/// for standard delivery or [`insert_in_app_notifications`] for inbox only.
+/// for standard delivery, [`queue_shop_notifications`] for Shop or
+/// [`insert_in_app_notifications`] for inbox only.
 /// Event delivery opts into in-app preferences without silently changing the
 /// established behavior of other producers. Hidden rows are already read so
 /// they never enter the bell's partial unread index; email remains independent.
@@ -317,6 +349,11 @@ pub async fn insert_event_notifications(
         .map(|(n, _)| n)
 }
 
+const KEYED_CONFLICT: &str = "
+    ON CONFLICT (address, broadcast_key) WHERE broadcast_key IS NOT NULL DO UPDATE
+    SET metadata = EXCLUDED.metadata, occurred_at = EXCLUDED.occurred_at
+    WHERE t.type = EXCLUDED.type";
+
 /// One notification deduplicated per `(address, broadcast_key)` (the
 /// source's event key) instead of its id, with its delivery row. A repeat of
 /// the same type refreshes metadata and time like [`insert_notifications_without_wake`].
@@ -333,9 +370,7 @@ where
         WITH ups AS (
             INSERT INTO social.notifications AS t (id, address, type, metadata, broadcast_key, occurred_at)
             VALUES ($1, $2, $3, $4, $5, $6)
-            ON CONFLICT (address, broadcast_key) WHERE broadcast_key IS NOT NULL DO UPDATE
-                SET metadata = EXCLUDED.metadata, occurred_at = EXCLUDED.occurred_at
-                WHERE t.type = EXCLUDED.type
+            {KEYED_CONFLICT}
             RETURNING id, address, type, (xmax = 0) AS inserted
         ),
         {tail}
@@ -410,8 +445,9 @@ pub async fn insert_keyed_notification_once(
     Ok(crate::casts::count_u64(inserted))
 }
 
-enum Batch {
+enum Batch<'a> {
     Standard,
+    Shop { key: Option<&'a str> },
     Event,
     InAppOnly,
 }
@@ -428,7 +464,7 @@ const IN_APP_TAIL: &str = "
 async fn insert_batch<'e, E>(
     executor: E,
     batch: &[NewNotification],
-    policy: Batch,
+    policy: Batch<'_>,
 ) -> Result<(u64, bool), sqlx::Error>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -437,9 +473,13 @@ where
         return Ok((0, false));
     }
     let event_preferences = matches!(policy, Batch::Event);
+    let source_key = match policy {
+        Batch::Shop { key } => key,
+        _ => None,
+    };
     let tail = match policy {
         Batch::InAppOnly => IN_APP_TAIL,
-        Batch::Standard | Batch::Event => UPSERT_TAIL.as_str(),
+        Batch::Standard | Batch::Shop { .. } | Batch::Event => UPSERT_TAIL.as_str(),
     };
     // Each statement touches one identity once: the newest source event or
     // the last ordinary producer entry. ID order keeps row locking consistent.
@@ -476,7 +516,9 @@ where
     let kinds: Vec<&str> = batch.iter().map(|n| n.kind.as_str()).collect();
     let metadata: Vec<Json> = batch.iter().map(|n| n.metadata.clone()).collect();
     let occurred: Vec<NaiveDateTime> = batch.iter().map(|n| n.occurred_at).collect();
-    let conflict = if event_preferences {
+    let conflict = if source_key.is_some() {
+        KEYED_CONFLICT
+    } else if event_preferences {
         "ON CONFLICT (address,broadcast_key) WHERE broadcast_key IS NOT NULL DO UPDATE
          SET metadata=EXCLUDED.metadata,occurred_at=EXCLUDED.occurred_at
          WHERE t.type=EXCLUDED.type AND
@@ -493,7 +535,9 @@ where
         r#"
         WITH ups AS (
             INSERT INTO social.notifications AS t (id, address, type, metadata, occurred_at, broadcast_key, in_app, read, read_at)
-            SELECT n.*, CASE WHEN $6::boolean THEN 'event-notice:' || n.type || ':' || COALESCE(n.metadata->>'eventId',n.id::text) END,
+            SELECT n.*, CASE WHEN $6::boolean
+                       THEN 'event-notice:' || n.type || ':' || COALESCE(n.metadata->>'eventId',n.id::text)
+                       ELSE $8::text END,
                    v.visible, NOT v.visible,
                    CASE WHEN NOT v.visible THEN timezone('UTC', now()) END
             FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::timestamp[])
@@ -522,6 +566,7 @@ where
         .bind(&occurred)
         .bind(event_preferences)
         .bind(matches!(policy, Batch::Standard))
+        .bind(source_key)
         .fetch_one(executor)
         .await?;
     Ok((crate::casts::count_u64(inserted), pending))

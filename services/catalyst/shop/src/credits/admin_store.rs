@@ -402,11 +402,8 @@ impl Credits {
                 studio_name,
                 shop_base_url: &self.shop_base_url,
             });
-            crate::shared::notifications::insert_notifications_without_wake(
-                &mut **tx,
-                &[notification],
-            )
-            .await?;
+            crate::shared::notifications::queue_shop_notifications(&mut **tx, &[notification])
+                .await?;
         }
 
         Ok((

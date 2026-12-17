@@ -13770,7 +13770,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "b612a92b84214d77c5adaaeb3a1cdb21a7bf3863a98454a5fde87c634661c2e1"
+      "sha256": "32aab632d4d13e40a986f59952e70e7391bd0a3fdf5b19366499095797fe6bf3"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14166,7 +14166,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "sha256": "7658cbc72d38a223fae4dd947cddbcdb887d8367c873d5da89bb49cac999a2eb"
+      "sha256": "6772c3a5539d395f5113e6eac83095e4e34fcb3b12bdd65e79435649b27ff8e7"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
@@ -14414,7 +14414,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/mockKeyForwarding.test.ts",
-      "sha256": "94e4916af2c45135762176c8170416a3a52c43947be209a80274209aad5f6b14"
+      "sha256": "825d442269b51b159400a2cb7ebaab91701fabe0034b11e0e7bdb708a9a7e79d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/mockLobbyStage.test.ts",
@@ -14709,7 +14709,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "e782d445b043e7e68d132f9a9b7255e11749e005697d075a1db677620b163037"
+      "sha256": "65c83d7790ff0712474efd1aa2e4f55b89c68388092c40071c49a1d11ec7972d"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -19725,7 +19725,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "b4e157f1f6384fe9e0120b02face0a8aadd3668a753392e2502612c065d63a06"
+      "sha256": "c53681178ead957bc14b5edf23ba6237bd09325c8aa179ecad5a07c7a417cfb9"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
@@ -95185,8 +95185,18 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
+      "to": "library/explorer-core/lib/cancelLayers.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:dynamic"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",

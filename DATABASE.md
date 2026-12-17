@@ -5211,10 +5211,18 @@ reason when the type has no template, the recipient cannot receive it, or
 the producer requests inbox-only delivery. For a paid signed bid, Shop
 adds the seller's `item_sold` in a separate inbox-only batch in the same
 transaction as the bidder notice and cursor. This adds at most one row per
-eligible log (200 per page) to each table. The writer checks global and
-per-type inbox preferences, stores hidden notices as read and records
-a terminal `skipped` email decision even for a confirmed subscriber.
-Replays keep the original visibility, read state and delivery decision.
+eligible log (200 per page) to each table. This notice gets a terminal
+`skipped` email decision even for a confirmed subscriber.
+
+For every new Shop notice, including keyed credit goals and reminders,
+the shared writer reads `social.subscriptions.details` by wallet within
+the insert statement. Either `ignore_all_in_app = true` or
+`message_type.<type>.in_app = false` hides the notice. Missing or
+non-boolean flags use the visible defaults. Hidden notices are stored with
+`in_app = false`, `read = true` and a read timestamp, keeping them out
+of both the signed inbox and the unread index. Email eligibility is
+independent. Replays by ID or by wallet and source key preserve the original
+visibility, read state and delivery decision. No historical rows are rewritten.
 Social owns both tables, reads them and delivers the email;
 `with_emailable_kinds!` is the one list of templated types the writer and
 Social's templates share.
