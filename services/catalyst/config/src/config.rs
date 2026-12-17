@@ -8,7 +8,7 @@ pub use crate::{
     create::CreateConfig,
     explore::{AbCdnConfig, ExploreConfig, ImpostersConfig},
     land_authz::LandAuthzConfig,
-    node::{NodeConfig, WritesConfig},
+    node::{FleetRequirement, NodeConfig, WritesConfig},
     ops::{AdminConfig, OpsConfig, RpcConfig},
     presence::PresenceConfig,
     price::PriceConfig,

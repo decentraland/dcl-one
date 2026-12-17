@@ -14,6 +14,8 @@ export type ChainCall = { to: string; data: Hex };
 
 export type FakeChain = {
   block: bigint;
+  /** When its blocks are made, in seconds. */
+  time: bigint;
   pendingNonce: number;
   minedNonce: bigint;
   baseFee: bigint;
@@ -42,6 +44,7 @@ export type FakeChain = {
 export function fakeChain(): FakeChain {
   return {
     block: 100n,
+    time: 1_800_000_000n,
     pendingNonce: 4,
     minedNonce: 4n,
     baseFee: 10_000_000_000n,
@@ -66,6 +69,9 @@ export function installChain(chain: FakeChain): () => void {
     switch (method) {
       case "eth_blockNumber":
         return hex(chain.headAnswers?.length ? chain.headAnswers.shift()! : chain.block);
+      case "eth_getBlockByNumber":
+        // Null past the newest one, as a node that is behind answers.
+        return BigInt(params[0] as string) > chain.block ? null : { number: params[0], timestamp: hex(chain.time) };
       case "eth_call": {
         const call = params[0] as ChainCall;
         const answer = chain.calls.get(`${call.to.toLowerCase()}:${call.data.slice(0, 10)}`);

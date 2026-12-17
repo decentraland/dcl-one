@@ -1114,6 +1114,8 @@ export interface PlayerPoseMessage {
 export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
+  /** The realm's address, which names a world even where its realm goes by another name. */
+  baseUrl?: string
   satelliteView: SatelliteView | null
   /** A scene preview's realm, which has no place to link to. */
   preview?: boolean

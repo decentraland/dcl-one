@@ -4,6 +4,7 @@
 // it was served from), NOT the world realm the engine is connected to — so it can't be used
 // to locate the catalyst. Every service base comes from the ENGINE via
 // `BevyApi.getServiceUrls()`: its override, else its composition from the base domain.
+import { populationState, type PopulationState } from '@explorer-core/features/places/population'
 import { BevyApi } from './bevy-api'
 
 /** The services the bridge calls, by their web param (crates/system_api_types/src/services.rs). */
@@ -68,6 +69,15 @@ type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 /** A JSON request the engine signs as the player; the whole parsed body, for answers that carry
  *  more than `data` (a page's `total`). */
 export async function signedBody<T>(url: string, method: Method = 'GET', body?: object): Promise<T | undefined> {
+  return (await signedBodyWithState<T>(url, method, body)).body
+}
+
+/** `signedBody` that also returns the population state of the answer. */
+export async function signedBodyWithState<T>(
+  url: string,
+  method: Method = 'GET',
+  body?: object
+): Promise<{ body: T | undefined; population: PopulationState | null }> {
   const result = await BevyApi.kernelFetch({
     url,
     init: {
@@ -78,15 +88,25 @@ export async function signedBody<T>(url: string, method: Method = 'GET', body?: 
     meta: META
   })
   if (!result.ok) throw new HttpError(result.status, result.body, result.statusText)
-  if (!result.body) return undefined
-  return JSON.parse(result.body) as T
+  const population = populationState(result.headers)
+  if (!result.body) return { body: undefined, population }
+  return { body: JSON.parse(result.body) as T, population }
 }
 
 /** A signed JSON request; the answer's `data` when it has one, else the whole body. */
 export async function signed<T>(url: string, method: Method = 'GET', body?: object): Promise<T | undefined> {
-  const parsed = await signedBody<{ data?: T } & T>(url, method, body)
-  if (parsed == null) return undefined
-  return parsed.data ?? parsed
+  return (await signedWithState<T>(url, method, body)).data
+}
+
+/** `signed` that also returns the population state of the answer. */
+export async function signedWithState<T>(
+  url: string,
+  method: Method = 'GET',
+  body?: object
+): Promise<{ data: T | undefined; population: PopulationState | null }> {
+  const { body: parsed, population } = await signedBodyWithState<{ data?: T } & T>(url, method, body)
+  if (parsed == null) return { data: undefined, population }
+  return { data: parsed.data ?? parsed, population }
 }
 
 // Both scene runtimes provide TextEncoder (native: dcl_deno's init.js; web: the worker), but the

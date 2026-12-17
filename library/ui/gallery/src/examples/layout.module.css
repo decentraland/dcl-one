@@ -6,6 +6,28 @@
   gap: var(--dcl-space-16);
 }
 
+.navCover {
+  background-size: cover;
+}
+
+/* The overlay leaves the backdrop to its host on desktop. Mobile paints its own. */
+@media (min-width: 1024px) {
+  .navCover {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .navCover::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--dcl-bg-navbar);
+    -webkit-backdrop-filter: saturate(1.8) blur(20px);
+    backdrop-filter: saturate(1.8) blur(20px);
+  }
+}
+
 .priceRanges {
   display: grid;
   gap: var(--dcl-space-24);
@@ -373,6 +395,25 @@
 .square200 {
   width: 200px;
   height: 200px;
+}
+
+/* The event detail in place, as a host's dialog would hold it. */
+.eventDetailFrame {
+  width: 100%;
+  max-width: 880px;
+  height: 937px;
+}
+
+/* The HUD's popup layer: a dim backdrop that centres the event detail. */
+.eventDetailBackdrop {
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--dcl-space-16);
+  background: var(--dcl-bg-backdrop);
 }
 
 @media (min-width: 768px) {

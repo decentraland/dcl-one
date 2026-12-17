@@ -5,18 +5,21 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
-import { describe, expect, it, vi, type MockInstance } from "vitest";
+import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
-import { APPROVAL_REVERTED, APPROVAL_STILL_PENDING, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
 import { landNetwork } from "@shop/land/contracts";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
 import { BOOK } from "@shop/payment/fixtures";
+import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LandTradeBuy from "./LandTradeBuy";
+import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
 import { ReviewEndedError } from "@shop/model/review";
 
 // The wallet's side of the trade is not under test here: it settles at once with one transaction.
@@ -25,6 +28,8 @@ vi.mock("../../market/purchase/executeOrder", async (importOriginal) => ({
   buyTradeWithMana: vi.fn(async () => `0x${"e".repeat(64)}`),
 }));
 
+/** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
+vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
 /** The page's query client, as the dialog's own page holds it. */
@@ -52,17 +57,20 @@ const untouched = {
   otherParcel: ["owned-token", contract, "78", buyer],
   otherToken: ["owned-token", `0x${"6".repeat(40)}`, "9", buyer],
 };
+/** The wallet's node knows what it sent, unless a test says otherwise. */
+const known = (hash: string) => learnNonce(async () => ({ hash, from: BOOK.buyer, nonce: "0x7" }), hash);
+
 /** The page's hook for a sale still confirming. */
 let onPending = vi.fn();
 
 /** Opens the dialog over a page holding those queries, and presses Buy. */
-async function buy(land?: typeof LAND) {
+async function buy(land?: typeof LAND, listed = trade) {
   onPending = vi.fn();
   const demo = createDemo({ session: "web3" });
   render(
     <DemoShell demo={demo} path="/shop/lands">
       <QueryProbe />
-      <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => trade} land={land} onPending={onPending} />
+      <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed} land={land} onPending={onPending} watchMs={5} />
     </DemoShell>,
   );
   act(() => {
@@ -73,6 +81,7 @@ async function buy(land?: typeof LAND) {
   expect(screen.getByRole("dialog", { name: "Buy Item — Parcel 1,2" }).tagName).toBe("DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+  return demo;
 }
 
 /** The page's invalidations since Buy's dialog opened over those queries. */
@@ -97,6 +106,90 @@ const saleStillConfirming = async (opts: { onSubmitted?: (hash: string) => void 
 };
 
 describe("LandTradeBuy", () => {
+  beforeEach(async () => {
+    resetSentForTests();
+    await known(SALE);
+    await known(`0x${"a".repeat(64)}`);
+    vi.mocked(buyTradeWithMana).mockClear();
+    vi.mocked(lookAtPurchase).mockReset().mockResolvedValue("waiting");
+  });
+
+  describe("while it is still confirming, keeps checking and moves on by itself", () => {
+    const APPROVAL = `0x${"a".repeat(64)}`;
+    const approvalStillConfirming = async () => {
+      throw new TxPendingError(APPROVAL, "The MANA approval");
+    };
+    const buyerOf = expect.stringMatching(new RegExp(BOOK.buyer, "i"));
+
+    it("a sale that confirms is a purchase completed", async () => {
+      vi.mocked(lookAtPurchase).mockResolvedValueOnce("waiting").mockResolvedValue("confirmed");
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      await buy(LAND);
+      expect(within(await screen.findByTestId("order-pending")).getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(screen.queryByTestId("order-pending")).toBeNull();
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: LAND, spender: null });
+      // It was sent once: checking asks nothing of the wallet.
+      expect(buyTradeWithMana).toHaveBeenCalledOnce();
+    });
+
+    it("is told what the trade sells, and which marketplace takes the MANA, when the page names no LAND", async () => {
+      const sold = { assetType: TRADE_ASSET.ERC721, contractAddress: BOOK.collection, tokenId: "42", extra: "" } as const;
+      const contract = latestOffChainMarketplace(137).address;
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      await buy(undefined, { ...trade, contract, sent: [sold] });
+      await vi.waitFor(() => expect(lookAtPurchase).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ token: sold, spender: contract })));
+    });
+
+    it.each([
+      ["an approval", false, APPROVAL_CONFIRMED],
+      ["a clearing, with the approval still to come,", true, ALLOWANCE_CLEARED],
+    ])("%s that confirms goes back to the review, where Buy is the buyer's to press again", async (_what, clears, note) => {
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", clears));
+      await buy(LAND);
+      expect((await screen.findAllByText(note)).length).toBeGreaterThan(0);
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "approval-pending", txHash: APPROVAL, clears }, expect.objectContaining({ buyer: buyerOf, price: PRICE }));
+      expect(buyTradeWithMana).toHaveBeenCalledOnce();
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      expect(buyTradeWithMana).toHaveBeenCalledTimes(2);
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["a sale", true, "reverted", /The purchase failed on-chain/],
+      ["an approval", false, "reverted", APPROVAL_REVERTED],
+      ["a sale", true, "dropped", SALE_DROPPED],
+      ["an approval", false, "dropped", APPROVAL_DROPPED],
+    ] as const)("%s (%s) that ends %s says that nothing was bought, and can be tried again", async (_what, sale, end, says) => {
+      vi.mocked(lookAtPurchase).mockResolvedValue(end);
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(sale ? saleStillConfirming : approvalStillConfirming);
+      await buy(LAND);
+      expect(await screen.findByText(says)).toBeInTheDocument();
+      expect(screen.queryByTestId("order-complete")).toBeNull();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+      expect(await screen.findByTestId("order-buy")).toBeEnabled();
+      expect(buyTradeWithMana).toHaveBeenCalledOnce();
+    });
+
+    it("keeps looking for the buyer who sent it once the wallet moves to another account", async () => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      const demo = await buy(LAND);
+      await screen.findByTestId("order-pending");
+      await act(async () => demo.wallet.emit("accountsChanged", [`0x${"9".repeat(40)}`]));
+      vi.mocked(lookAtPurchase).mockClear().mockResolvedValue("confirmed");
+      expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+      expect(lookAtPurchase).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ buyer: buyerOf }));
+    });
+
+    it("one whose nonce nobody told says to reload if it was cancelled", async () => {
+      resetSentForTests();
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      await buy(LAND);
+      expect(await within(await screen.findByTestId("order-pending")).findByText(SALE_STILL_PENDING + RELOAD_IF_CANCELLED)).toBeInTheDocument();
+    });
+  });
+
   it("Buy is offered only once the loaded trade is the one the dialog shows, never on an earlier order's", async () => {
     const demo = createDemo({ session: "web3" });
     const trade2 = { ...trade, id: "trade-2" } as unknown as Trade;
@@ -170,7 +263,7 @@ describe("LandTradeBuy", () => {
   it("a sale still confirming reads the balance and that LAND again too, and tells the page", async () => {
     vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
     await buy(LAND);
-    await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/);
+    await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/);
     expect(invalidated(stale)).toEqual(all(stale, true));
     expect(invalidated(untouched)).toEqual(all(untouched, false));
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
@@ -186,7 +279,7 @@ describe("LandTradeBuy", () => {
     expect(tx.getAttribute("href")).toBe(`https://polygonscan.com/tx/0x${"a".repeat(64)}`);
     // Too long to share a phone's row with Close: the two stack there (CheckoutDialog.browser.test.ts measures it).
     expect(tx.parentElement).toHaveAttribute("data-stack");
-    expect(screen.queryByText(/The purchase was sent/)).toBeNull();
+    expect(screen.queryByText(/Your purchase was sent/)).toBeNull();
     // No second Buy while the approval confirms: it would send a second approval.
     expect(screen.queryByTestId("order-buy")).toBeNull();
     expect(invalidated(stale)).toEqual(all(stale, false));
@@ -199,7 +292,7 @@ describe("LandTradeBuy", () => {
       throw new Error("the receipt read failed");
     });
     await buy(LAND);
-    await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/);
+    await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/);
     expect(invalidated(stale)).toEqual(all(stale, true));
     expect(onPending).toHaveBeenCalledExactlyOnceWith(SALE);
   });

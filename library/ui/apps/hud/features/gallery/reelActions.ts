@@ -121,10 +121,12 @@ export function reelFileName(url: string): string {
   }
 }
 
+const PHOTO_FETCH_TIMEOUT_MS = 60_000
+
 /** The photo's bytes. Fetched rather than linked: a cross-origin link's `download` is ignored, so the
  *  browser would open the image instead of saving it. */
-export async function fetchReelBlob(url: string, signal?: AbortSignal): Promise<Blob> {
-  const res = await (signal == null ? fetch(url) : fetch(url, { signal }))
+export async function fetchReelBlob(url: string): Promise<Blob> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(PHOTO_FETCH_TIMEOUT_MS) })
   if (!res.ok) {
     // Release the unread error body rather than leave the connection holding it.
     await res.body?.cancel()

@@ -44,7 +44,7 @@ export function cardProps(card: JumpCard, creator: JumpCreator | null, now = Dat
     location: { world: card.realm, parcel: formatLocation(card.coordinates) },
   };
   if (!card.event) {
-    if (card.userCount > 0) props.badge = { kind: "players", count: card.userCount };
+    if (card.userCount !== null && card.userCount > 0) props.badge = { kind: "players", count: card.userCount };
     props.jumpInHref = jumpTravelHref(card);
     return props;
   }

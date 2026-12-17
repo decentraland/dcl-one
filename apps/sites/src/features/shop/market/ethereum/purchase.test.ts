@@ -1,5 +1,5 @@
 import { keccak256, type Hex } from "viem";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
@@ -66,6 +66,8 @@ describe("an email account's Ethereum purchase", () => {
     signer = testSigner();
     records = memoryRecords();
     clock = 1_800_000_000_000;
+    // The wrapper around the wallet reads this device's clock by itself: the same one the store and the sender are given.
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
     mined = () => ({ status: 1 });
     sleeps = 0;
     signedIn = true;
@@ -85,7 +87,10 @@ describe("an email account's Ethereum purchase", () => {
     };
   });
 
-  afterEach(() => restore());
+  afterEach(() => {
+    restore();
+    vi.restoreAllMocks();
+  });
 
   describe("when the allowance is short", () => {
     it("should review an approve of the venue's own amount, then the registration", async () => {
@@ -460,6 +465,66 @@ describe("an email account's Ethereum purchase", () => {
       const s = store(purchase);
       await s.refresh();
       expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "listing-ended", steps: [] });
+    });
+  });
+
+  describe("when this device's clock is wrong", () => {
+    const YEAR = 365 * 86_400_000;
+    const SELLER = `0x${"b2".repeat(20)}`;
+    const MARKET = latestOffChainMarketplace(TEST_CHAIN).address;
+    const STATE = parseAbi(["function paused() view returns (bool)", "function cancelledSignatures(bytes32) view returns (bool)", "function signatureUses(bytes32) view returns (uint256)", "function contractSignatureIndex() view returns (uint256)", "function signerSignatureIndex(address) view returns (uint256)"]);
+    /** A listing of a parcel that runs out an hour after the chain's time. */
+    const LISTED = {
+      order: (): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } }),
+      trade: () =>
+        ({
+          kind: "trade",
+          trade: {
+            id: "t", contract: MARKET, signer: SELLER, signature: `0x${"11".repeat(65)}`, type: "public_nft_order", network: "ETHEREUM", chainId: TEST_CHAIN,
+            checks: { uses: 1, expiration: Number(chain.time + 3_600n) * 1000, effective: Number(chain.time) * 1000, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+            sent: [{ assetType: 3, contractAddress: net.land, tokenId: "7", extra: "" }],
+            received: [{ assetType: 1, contractAddress: MANA, amount: "5", extra: "", beneficiary: SELLER }],
+          },
+          item: { name: "Parcel", kind: "LAND" },
+        }) as unknown as EthereumPurchase,
+    };
+
+    beforeEach(() => {
+      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
+      for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
+      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+    });
+
+    describe.each([
+      ["an order", "order"],
+      ["a signed trade", "trade"],
+    ] as const)("and it buys from %s", (_, kind) => {
+      it.each([
+        ["ahead", YEAR],
+        ["behind", -YEAR],
+      ])("should buy what the chain still sells with it a year %s", async (_, off) => {
+        const listed = LISTED[kind]();
+        clock += off;
+        const s = store(listed);
+        await s.refresh();
+        expect(s.snapshot().review).toMatchObject({ price: 5n, steps: ["approve", "buy"] });
+        await s.confirm();
+        await settle(s);
+        expect(s.snapshot().send?.kind).toBe("complete");
+        expect(chain.sent).toHaveLength(2);
+      });
+
+      it.each([
+        ["ahead", YEAR],
+        ["behind", -YEAR],
+      ])("should say that it ended once the chain's time is past it, with it a year %s", async (_, off) => {
+        const listed = LISTED[kind]();
+        clock += off;
+        chain.time += 3_600n;
+        const s = store(listed);
+        await s.refresh();
+        expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "listing-ended", steps: [] } });
+      });
     });
   });
 
