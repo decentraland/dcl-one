@@ -38,7 +38,7 @@ export async function readManaAllowance(chainId: ChainId, owner: string, spender
  * goes out for that spender (it would only cost a second fee), and a purchase the allowance does not cover stops on its
  * hash. It lives in this page's memory: a direct (Ethereum) approval dropped or replaced without a receipt holds a short
  * allowance back until the page is reloaded. `clears`: it takes the allowance to zero, so no purchase counts on the
- * allowance beside it: the clearing would mine first.
+ * allowance beside it, as the clearing would mine first, and it is over once the allowance reads zero.
  */
 type Unconfirmed = { hash: string; nonce?: bigint; clears?: true };
 const unconfirmedApprovals = new Map<string, Unconfirmed>();
@@ -142,12 +142,16 @@ async function decideApproval(
   const earlier = unconfirmedApprovals.get(key);
   if (earlier) {
     if (!(await approvalEnded(opts.chainId, owner, earlier, ms))) {
+      const left = await allowed().catch(() => null);
+      // A clearing is over once nothing is allowed, whatever hash did it (the wallet may have sent it again with another
+      // fee). Should it still be out, what is approved next goes after it.
+      const cleared = earlier.clears && left === 0n;
       // A covering allowance lets this purchase pass, but says nothing about the earlier approval: it stays recorded.
-      if (!earlier.clears && (await allowed().catch(() => 0n)) >= opts.amount) {
+      if (!earlier.clears && left !== null && left >= opts.amount) {
         await stillOn(opts.provider, owner, ms);
         return null;
       }
-      throw new TxPendingError(earlier.hash, "The MANA approval");
+      if (!cleared) throw new TxPendingError(earlier.hash, "The MANA approval");
     }
     // Ended: it no longer holds a second approval back.
     if (unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);

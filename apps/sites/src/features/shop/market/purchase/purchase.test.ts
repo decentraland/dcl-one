@@ -941,6 +941,15 @@ describe("an Ethereum MANA allowance that is set but short", () => {
     expect(chain.approved).toEqual([0n, manaFromWhole(10)]);
   });
 
+  it("is over once nothing is allowed, when the wallet sent the clearing again under another hash", async () => {
+    const { provider, chain } = held(manaFromWhole(50), { pending: [1] });
+    await expect(ask(provider)).rejects.toMatchObject({ name: "TxPendingError" });
+    // The first hash never mines: the one that replaced it did.
+    chain.allowance = 0n;
+    await ask(provider);
+    expect(chain.approved).toEqual([0n, PRICE]);
+  });
+
   it("tells the new one still confirming by its own hash", async () => {
     const { provider } = held(manaFromWhole(50), { pending: [2] });
     await expect(ask(provider)).rejects.toMatchObject({ name: "TxPendingError", txHash: `0x${"2".padStart(64, "0")}` });
