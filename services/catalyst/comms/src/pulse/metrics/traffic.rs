@@ -106,20 +106,72 @@ message_types!(
 pub const DELTA_TIERS: usize = 3;
 const DELTA_TIER_LABELS: [&str; DELTA_TIERS] = ["0", "1", "2"];
 
+/// The most staleness samples a tier keeps in one base tick.
+pub const STALENESS_SAMPLES_PER_TICK: usize = 256;
+
 /// What one simulation tick delivered, for [`record_delivery`]. The simulation keeps two of
 /// these and swaps them, so their buffers keep their capacity.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DeliveryMetrics {
     /// Deltas sent, alone or batched, by tier.
     pub deltas: [u64; DELTA_TIERS],
-    /// Staleness in milliseconds of each steady-state delta, by tier.
+    /// Staleness in milliseconds of the sampled steady-state deltas, by tier: see
+    /// [`Self::steady_delta`].
     pub staleness_ms: [Vec<u32>; DELTA_TIERS],
+    /// Steady-state deltas of the tick, by tier.
+    steady: [u64; DELTA_TIERS],
+    /// One steady-state delta in this many is sampled, by tier.
+    stride: [u64; DELTA_TIERS],
+}
+
+impl Default for DeliveryMetrics {
+    fn default() -> Self {
+        Self {
+            deltas: [0; DELTA_TIERS],
+            staleness_ms: Default::default(),
+            steady: [0; DELTA_TIERS],
+            stride: [1; DELTA_TIERS],
+        }
+    }
 }
 
 impl DeliveryMetrics {
+    /// Counts a steady-state delta of `tier` and keeps its staleness as a sample if it falls on
+    /// the tier's stride and the tier has fewer than [`STALENESS_SAMPLES_PER_TICK`] samples.
+    pub fn steady_delta(&mut self, tier: usize, staleness_ms: u32) {
+        let (Some(seen), Some(samples)) =
+            (self.steady.get_mut(tier), self.staleness_ms.get_mut(tier))
+        else {
+            return;
+        };
+        let position = *seen;
+        *seen = seen.saturating_add(1);
+        if position % self.stride[tier] == 0 && samples.len() < STALENESS_SAMPLES_PER_TICK {
+            samples.push(staleness_ms);
+        }
+    }
+
+    /// Sets the strides of the tick after `previous`: for each tier, one delta in
+    /// ceil(steady deltas / [`STALENESS_SAMPLES_PER_TICK`]) of the last tick that sent the tier
+    /// any, so a tick like that one stays under the cap with samples spread across it. Tiers 1
+    /// and 2 are sent every second and fourth base tick, so the ticks between keep the stride.
+    pub fn sample_after(&mut self, previous: &DeliveryMetrics) {
+        for tier in 0..DELTA_TIERS {
+            let steady = previous.steady[tier];
+            self.stride[tier] = if steady == 0 {
+                previous.stride[tier]
+            } else {
+                steady
+                    .div_ceil(crate::casts::usize_u64(STALENESS_SAMPLES_PER_TICK))
+                    .max(1)
+            };
+        }
+    }
+
     /// Empties the metrics and keeps the buffers.
     pub fn clear(&mut self) {
         self.deltas = [0; DELTA_TIERS];
+        self.steady = [0; DELTA_TIERS];
         for samples in &mut self.staleness_ms {
             samples.clear();
         }
@@ -127,7 +179,8 @@ impl DeliveryMetrics {
 }
 
 /// Records the deltas and staleness samples of a tick: one counter and one histogram lookup per
-/// tier, however many deltas there were.
+/// tier, and at most [`STALENESS_SAMPLES_PER_TICK`] samples per tier, however many deltas there
+/// were.
 pub fn record_delivery(delivery: &DeliveryMetrics) {
     for (tier, label) in DELTA_TIER_LABELS.into_iter().enumerate() {
         let sent = delivery.deltas[tier];
@@ -338,8 +391,11 @@ impl TrafficTallies {
         add_failure(Transport::Enet, SendFailure::Rejected, enet.rejected);
         add_failure(Transport::Enet, SendFailure::WouldBlock, enet.would_block);
 
-        for seconds in self.server_drains.drain(..) {
-            histogram!(DRAIN_CYCLE, "loop" => DrainLoop::Server.label()).record(seconds);
+        if !self.server_drains.is_empty() {
+            let cycle = histogram!(DRAIN_CYCLE, "loop" => DrainLoop::Server.label());
+            for seconds in self.server_drains.drain(..) {
+                cycle.record(seconds);
+            }
         }
 
         let Some(wt) = wt else {
@@ -359,9 +415,11 @@ impl TrafficTallies {
         add_failure(web, SendFailure::HostStopped, deltas[WT_HOST_STOPPED]);
 
         wt.take_drain_samples(&mut self.wt_drains);
-        for micros in self.wt_drains.drain(..) {
-            histogram!(DRAIN_CYCLE, "loop" => DrainLoop::WebTransport.label())
-                .record(f64::from(micros) / 1_000_000.0);
+        if !self.wt_drains.is_empty() {
+            let cycle = histogram!(DRAIN_CYCLE, "loop" => DrainLoop::WebTransport.label());
+            for micros in self.wt_drains.drain(..) {
+                cycle.record(f64::from(micros) / 1_000_000.0);
+            }
         }
     }
 }
@@ -538,6 +596,32 @@ mod tests {
         );
         let unique: std::collections::HashSet<_> = labels.iter().collect();
         assert_eq!(unique.len(), labels.len(), "labels repeat: {labels:?}");
+    }
+
+    #[test]
+    fn a_tier_that_sent_nothing_keeps_its_sampling_stride() {
+        let mut busy = DeliveryMetrics::default();
+        for ms in 0..1000 {
+            busy.steady_delta(2, ms);
+        }
+        assert_eq!(busy.staleness_ms[2], (0..256).collect::<Vec<u32>>());
+        // Tier 2 runs every fourth base tick: the ticks between send it nothing.
+        let mut idle = DeliveryMetrics::default();
+        idle.sample_after(&busy);
+        let mut next = DeliveryMetrics::default();
+        next.sample_after(&idle);
+        for ms in 0..1000 {
+            next.steady_delta(2, ms);
+        }
+        assert_eq!(
+            next.staleness_ms[2],
+            (0..1000).step_by(4).collect::<Vec<u32>>(),
+            "every ceil(1000 / 256) = 4th delta of the last tick that sent tier 2 any"
+        );
+        assert_eq!(
+            next.deltas, [0; DELTA_TIERS],
+            "sampling does not count deltas"
+        );
     }
 
     #[test]

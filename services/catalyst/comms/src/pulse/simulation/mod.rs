@@ -608,8 +608,11 @@ impl PeerSimulation {
 
     /// What was delivered since the last call. Hand it back to
     /// [`Self::recycle_delivery_metrics`] once recorded, so the next tick reuses its buffers.
+    /// The next tick samples staleness at a stride set from this one.
     pub fn take_delivery_metrics(&mut self) -> DeliveryMetrics {
-        std::mem::replace(&mut self.delivery, std::mem::take(&mut self.spare_delivery))
+        let mut next = std::mem::take(&mut self.spare_delivery);
+        next.sample_after(&self.delivery);
+        std::mem::replace(&mut self.delivery, next)
     }
 
     pub fn recycle_delivery_metrics(&mut self, mut taken: DeliveryMetrics) {
@@ -1403,7 +1406,7 @@ impl PeerSimulation {
             // wrapped or teleported clock) shows as a difference of 2^31 or more and records 0.
             let age = self.now_ms.wrapping_sub(target.server_tick);
             let age = if age >= 1 << 31 { 0 } else { age };
-            self.delivery.staleness_ms[tier_index].push(age);
+            self.delivery.steady_delta(tier_index, age);
         }
         let animation = self.sends_scene_animation();
         let delta = self
