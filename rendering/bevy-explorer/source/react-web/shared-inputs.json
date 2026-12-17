@@ -13530,6 +13530,10 @@
           "kind": "regular"
         },
         {
+          "name": "bounded.ts",
+          "kind": "regular"
+        },
+        {
           "name": "cartPictures.ts",
           "kind": "regular"
         },
@@ -14837,7 +14841,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/config.ts",
-      "sha256": "8b8da86abcbe8259db4dae4aeafb9dc571941c5ac968f1b37fd3e18ef2b9a801"
+      "sha256": "d1cec955297518554c1455e4483ec57e773dd8b7407a17b70ff3a27ec3e1191c"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/bridge.ts",

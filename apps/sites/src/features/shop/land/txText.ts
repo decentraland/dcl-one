@@ -11,14 +11,17 @@ import { RentalIndexLagError, RentalInputError, RentalUnavailableError } from ".
 
 export type TxOutcome =
   | { kind: "declined"; text: string }
-  | { kind: "pending"; text: string; txHash: string }
+  | { kind: "pending"; text: string; txHash: string; clears: boolean }
   | { kind: "indexing"; text: string }
   | { kind: "failed"; text: string; retry: boolean };
+
+/** A transaction the network took and reverted. */
+export const REVERTED: Extract<TxOutcome, { kind: "failed" }> = { kind: "failed", text: "The network reverted the transaction. Nothing changed; check the details and try again.", retry: true };
 
 export function txOutcome(e: unknown): TxOutcome {
   if (isUserRejection(e)) return { kind: "declined", text: "You declined the request in your wallet. Nothing was sent." };
   if (e instanceof TxPendingError) {
-    return { kind: "pending", text: "The transaction was sent and is still confirming. It may take a few minutes; check it on the block explorer before trying again.", txHash: e.txHash };
+    return { kind: "pending", text: "The transaction was sent and is still confirming. It may take a few minutes; check it on the block explorer before trying again.", txHash: e.txHash, clears: e.clears };
   }
   if (e instanceof RentalIndexLagError) return { kind: "indexing", text: e.message };
   if (isWrongNetworkError(e)) {
@@ -26,7 +29,7 @@ export function txOutcome(e: unknown): TxOutcome {
     return { kind: "failed", text: `Your wallet is on ${chainLabel(w.current)}. Switch it to ${chainLabel(w.required)} to continue.`, retry: true };
   }
   if (e instanceof AccountChangedError) return { kind: "failed", text: e.message + " Switch back, or sign in again with the new account.", retry: true };
-  if (e instanceof TxRevertedError) return { kind: "failed", text: "The network reverted the transaction. Nothing changed; check the details and try again.", retry: true };
+  if (e instanceof TxRevertedError) return REVERTED;
   if (e instanceof RentalInputError) return { kind: "failed", text: e.message, retry: !(e instanceof RentalUnavailableError) };
   if (isShopApiError(e)) return { kind: "failed", text: e.message, retry: e.status !== 401 };
   return { kind: "failed", text: (e as { message?: string } | null)?.message || "Something went wrong. Please try again.", retry: true };
