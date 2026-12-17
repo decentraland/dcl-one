@@ -857,6 +857,23 @@ Not yet baselined: the Auto Graphics toast (tier-1.5 visual baseline). Its contr
 `library/ui/apps/hud/test/hosted/autoGraphics.test.tsx` and `autoGraphicsHud.test.tsx`. The tier-1.5
 `panel-settings` baseline also needs refreshing for the mock's new Performance tab (its Auto Graphics row).
 
+## Notifications panel
+
+The notifications open one at a time with the rail's own panels. Expectations:
+
+- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions, Nearby Voice,
+  Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the notifications closes
+  whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide while they are open.
+- **Lobby**: opening anything over the lobby closes them, and the bell closes the profile menu
+  (`features/lobby/LobbyHome.tsx`).
+- **Drawn or closed**: in the world the panel is drawn only with the rail, so it is never open while undrawn,
+  where it would keep the UI's focus and take the scene's or the editor's input. HideUi closes it, photo mode
+  and the scene editor don't open it, and the session closes it whenever it can't be drawn
+  (`notificationsDrawable`). Opening it while HideUi hid the HUD, from a toast for example, brings the HUD
+  back. The in-world lobby keeps it under its own bell.
+- Tests: `library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx`, `sidebar.test.tsx`,
+  `sidebarAutoHide.test.tsx`, `lobby.test.tsx`.
+
 ## Rewards
 
 A reward's two notifications, on every host. Expectations:

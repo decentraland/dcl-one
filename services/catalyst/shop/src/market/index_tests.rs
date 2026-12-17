@@ -3728,6 +3728,10 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
         "SELECT folded_at FROM shop.chain_cursor WHERE indexer='nft' AND network='ethereum' AND folded_block=last_block"
     ).fetch_one(&db.pool)
     };
+    // A fresh standing publication is reusable. Make renewal due so this
+    // assertion still proves it commits before the archive starts.
+    sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '61 seconds' WHERE indexer='nft' AND network='ethereum'")
+        .execute(&db.pool).await.unwrap();
     let before = published_at().await.unwrap();
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *chain.gate_at.lock() = Some((first + 1, gate.clone()));
@@ -5063,6 +5067,16 @@ async fn the_object_pass_installs_nft_order_proof_for_an_existing_cursor() {
         !proof().await,
         "the old publication cannot certify order rows"
     );
+    // Even a fresh same-height cursor needs a write if upgrade proof is missing.
+    assert!(
+        chain_walk::mark_folded(pool, &index, &owner, block)
+            .await
+            .unwrap()
+    );
+    assert!(proof().await);
+    sqlx::query("DELETE FROM shop.projection_write WHERE indexer='nft' AND network='matic' AND projection='nft_order'")
+        .execute(pool).await.unwrap();
+    assert!(!proof().await);
     // An older binary's same-height publication establishes proof for the
     // empty order projection. No application code writes the proof row.
     sqlx::query(
@@ -12198,8 +12212,14 @@ mod supervisor {
                 assert_eq!(c.fold_through, Some(c.last_block));
                 assert_eq!(c.folded_block, Some(c.last_block));
                 assert!(
-                    c.full_history && c.folded_at > publication,
-                    "{workload} did not republish"
+                    c.full_history
+                        && c.folded_at.is_some()
+                        && (if advancing {
+                            c.folded_at > publication
+                        } else {
+                            c.folded_at >= publication
+                        }),
+                    "{workload} failed to keep or renew the publication"
                 );
                 publication = c.folded_at;
                 println!(
@@ -14939,15 +14959,15 @@ mod supervisor {
             published(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
         })
         .await;
-        let folded_at = || async {
-            cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
-                .await
-                .and_then(|c| c.folded_at)
-        };
-        let first = folded_at().await;
-        eventually("a second mana pass", || async { folded_at().await > first }).await;
-        let second = folded_at().await;
-        eventually("a third mana pass", || async { folded_at().await > second }).await;
+        for head in [101, 102] {
+            *mana_chain.head.lock() = head;
+            eventually("mana published the new head", || async {
+                cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
+                    .await
+                    .is_some_and(|c| c.folded_block == Some(head as i64 - 2))
+            })
+            .await;
+        }
         assert_eq!(
             trades_chain.requests.load(Ordering::SeqCst),
             0,

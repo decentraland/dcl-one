@@ -100,6 +100,9 @@ pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
 
 pub use crate::chain_index::catalogue::READY_WINDOW;
 
+/// Bound idle fold age well inside the reader's READY_WINDOW.
+const PUBLICATION_REUSE: ChronoDuration = ChronoDuration::minutes(1);
+
 /// The two chains the marketplace indexes walk; the `network` column's spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChainNet {
@@ -1235,10 +1238,7 @@ pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Re
     .execute(pool)
     .await?;
     if recorded.rows_affected() == 0 {
-        // A moved cursor is harmless. A lost generation must still
-        // invalidate the supervisor's cached claim.
-        let mut conn = pool.acquire().await?;
-        let current = owner.verify(&mut conn, true).await?;
+        let current = cursor_after_miss(pool, owner).await?;
         anyhow::ensure!(
             current != block,
             "fold record missed the current cursor at block {block}"
@@ -1247,6 +1247,25 @@ pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Re
     Ok(())
 }
 
+/// On a missed update distinguish a moved or ineligible cursor from a
+/// lost claim. Propagate a lost generation so the supervisor discards its
+/// cached claim. A successful conditional write already checked this fence.
+async fn cursor_after_miss(pool: &PgPool, owner: &Owner) -> anyhow::Result<i64> {
+    let mut conn = pool.acquire().await?;
+    owner.verify(&mut conn, true).await
+}
+
+macro_rules! publication_eligible {
+    () => {
+        concat!("indexer = $1 AND network = $2 AND ", owner_fence!(),
+                " AND last_block = $5 AND full_history AND last_block_hash IS NOT NULL AND fold_through = $5")
+    };
+}
+
+/// Cursor-only indexes skip `publish` and can return true by reusing an
+/// eligible publication less than a minute old without writing the row.
+/// Otherwise the transactional path works as follows.
+///
 /// Sets `folded_block` to the block a completed fold covered, only on the
 /// row still at that block, with its whole history walked and not in
 /// quarantine; and, in the same transaction, writes what `ix` derives from
@@ -1259,18 +1278,56 @@ pub async fn mark_folded(
     owner: &Owner,
     block: i64,
 ) -> anyhow::Result<bool> {
-    let mut tx = pool.begin().await?;
-    let updated = sqlx::query(
-        "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) \
-         WHERE indexer = $1 AND network = $2 AND last_block = $3 AND full_history AND last_block_hash IS NOT NULL \
-           AND fold_through = $3 AND quarantine_reason IS NULL",
-    )
+    if ix.cursor_only_publication() {
+        // Reuse only a standing publication visible to this owner in this
+        // statement's snapshot. Pending repairs and missing NFT order proof
+        // need the publication triggers even at the same height. Recheck the
+        // fence on the UPDATE itself after any concurrent row lock wait.
+        // A legacy order rebuild keeps legacy_order pending while applying,
+        // so NFT publication still renews every pass during that phase.
+        let (standing, renewed): (bool, bool) = sqlx::query_as(concat!(
+            "WITH standing AS (SELECT 1 FROM shop.chain_cursor WHERE ",
+            publication_eligible!(),
+            " AND folded_block = $5
+              AND folded_at > timezone('UTC', now()) - make_interval(secs => $6)
+              AND folded_at <= timezone('UTC', now())
+              AND NOT EXISTS (SELECT FROM shop.projection_write
+                              WHERE indexer = $1 AND network = $2 AND pending)
+              AND ($1 <> 'nft' OR EXISTS (SELECT FROM shop.projection_write
+                    WHERE indexer = $1 AND network = $2 AND projection = 'nft_order'))),
+             renewed AS (
+                UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now())
+                WHERE NOT EXISTS (SELECT FROM standing) AND ",
+            publication_eligible!(),
+            " RETURNING 1)
+             SELECT EXISTS (SELECT FROM standing), EXISTS (SELECT FROM renewed)"
+        ))
+        .bind(owner.indexer)
+        .bind(owner.net.db_name())
+        .bind(owner.generation)
+        .bind(owner.chain_id)
+        .bind(block)
+        .bind(PUBLICATION_REUSE.as_seconds_f64())
+        .fetch_one(pool)
+        .await?;
+        if renewed {
+            wake_publication(pool, owner).await;
+        } else if !standing {
+            cursor_after_miss(pool, owner).await?;
+        }
+        return Ok(standing || renewed);
+    }
+    let update = sqlx::query(concat!(
+        "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) WHERE ",
+        publication_eligible!()
+    ))
     .bind(owner.indexer)
     .bind(owner.net.db_name())
-    .bind(block)
-    .execute(&mut *tx)
-    .await?;
-    let published = updated.rows_affected() == 1;
+    .bind(owner.generation)
+    .bind(owner.chain_id)
+    .bind(block);
+    let mut tx = pool.begin().await?;
+    let published = update.execute(&mut *tx).await?.rows_affected() == 1;
     if published
         && let Some(why) = ix
             .publish(&mut tx, block)
@@ -1287,14 +1344,24 @@ pub async fn mark_folded(
         );
         return Ok(false);
     }
-    owner.check(&mut tx).await?;
+    // A successful update already checked the fence and holds the row
+    // through the catalogue hook. Only a miss can conceal a lost owner.
+    if !published {
+        owner.check(&mut tx).await?;
+    }
     tx.commit().await?;
-    // An empty range can advance evidence another projection was waiting
-    // for, or the published clock used by rentals and tip expiry.
-    if published && let Some(topic) = publication_topic(owner.indexer, owner.net) {
-        crate::jobs::notify(pool, topic).await;
+    if published {
+        wake_publication(pool, owner).await;
     }
     Ok(published)
+}
+
+async fn wake_publication(pool: &PgPool, owner: &Owner) {
+    // An empty range can advance evidence another projection was waiting
+    // for, or the published clock used by rentals and tip expiry.
+    if let Some(topic) = publication_topic(owner.indexer, owner.net) {
+        crate::jobs::notify(pool, topic).await;
+    }
 }
 
 fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
@@ -1794,15 +1861,22 @@ pub trait ChainIndex: Send + Sync {
         upto: i64,
         owner: &Owner,
     ) -> anyhow::Result<bool>;
+    /// Opt in to publishing with a single fenced cursor update. This skips
+    /// [`Self::publish`], so implementations that override that hook must keep
+    /// the default here. Post-commit hooks still run on either path.
+    /// Only a newly written publication wakes subscribers.
+    fn cursor_only_publication(&self) -> bool {
+        false
+    }
     /// Writes what readers take from the fold at `upto` beside the fold's
     /// own rows, inside the transaction that publishes it ([`mark_folded`]),
     /// so a reader's snapshot sees the publication and that state together,
     /// never one without the other. Runs only when the fold is published.
     /// `Some(why)` says the fold may not be published yet: the transaction is
     /// rolled back, so the standing publication and what it derived stay as
-    /// they are (nothing is withdrawn), and a later pass publishes. Every
-    /// index but the collections index (its catalogue projection) derives
-    /// nothing here.
+    /// they are (nothing is withdrawn), and a later pass publishes. A hook
+    /// like the collections catalogue must leave [`Self::cursor_only_publication`]
+    /// disabled so its writes commit or roll back with the cursor.
     async fn publish(
         &self,
         _conn: &mut PgConnection,
@@ -1822,7 +1896,7 @@ pub trait ChainIndex: Send + Sync {
     ) -> anyhow::Result<()> {
         Ok(())
     }
-    /// After the publication at `upto` committed: what the index reports of
+    /// After committing or reusing a publication at `upto`, report
     /// the committed state (a gauge), read on `pool`. It never fails the
     /// pass; the index logs what it could not read. By default nothing.
     async fn published(&self, _pool: &PgPool, _upto: i64) {}

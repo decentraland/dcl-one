@@ -214,7 +214,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       throw new TxPendingError(SALE, "The purchase");
     });
     const before = await openBuy();
-    expect(await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/)).toBeTruthy();
+    expect(await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/)).toBeTruthy();
     // Not read under the notice: a read empties the page until it answers, and would take the dialog with it.
     expect(reads).toEqual(before);
 
@@ -265,7 +265,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       throw new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval");
     });
     const before = await openBuy();
-    expect(await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING)).toBeTruthy();
+    expect(await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING, { exact: false })).toBeTruthy();
 
     close();
     // A read would empty the page until it answers: its Buy is still there at once, and nothing was asked for.

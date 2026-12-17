@@ -7,6 +7,16 @@ import { isPolygon, type ChainId } from "../../model/chain";
 export const clearsFirst = (chainId: number, allowance: bigint): boolean => allowance > 0n && !isPolygon(chainId as ChainId);
 
 /**
+ * Whether an approval that was sent, or a clearing, took effect, by what is allowed now: the wallet may have sent it again
+ * with another fee, and then its first hash never gets a receipt. On Ethereum an approval goes out once nothing is
+ * allowed, so anything allowed since is its doing. On Polygon it takes the place of another amount, and the allowance doesn't tell.
+ */
+export const tookEffect = (chainId: number, clears: boolean, allowance: bigint): boolean => (clears ? allowance === 0n : allowance > 0n && !isPolygon(chainId as ChainId));
+
+/** What a wallet is asked first, while that step is asked for and confirms. */
+export const CLEARING_FIRST = "First, clear your earlier MANA authorization in your wallet, and wait for it to confirm…";
+
+/**
  * The earlier allowance was cleared and the new one didn't follow: the wallet declined it, it reverted, or what it was for
  * ended meanwhile. The spender can take nothing until the owner approves again, which takes one step from here.
  */
