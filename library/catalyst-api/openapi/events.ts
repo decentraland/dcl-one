@@ -744,13 +744,13 @@ export interface components {
             /** @description Accepted and ignored. */
             trending?: boolean;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster/<file>` key or `/events-assets-099ac00/poster/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster-vertical/<file>` key or `/events-assets-099ac00/poster-vertical/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
              */
             image_vertical?: string | null;
             /** Format: date-time */
@@ -828,8 +828,8 @@ export interface components {
             attending: boolean;
             categories: string[];
             community_id?: string | null;
-            /** @description Present on every item when `with_connected_users` is set; an empty array when the room is unknown. */
-            connected_addresses?: string[];
+            /** @description Present on every item when `with_connected_users` is set: the wallets at the event, an empty array for a place known to be empty, null while the population is unavailable. */
+            connected_addresses?: string[] | null;
             coordinates: number[];
             /** Format: date-time */
             created_at?: string | null;
@@ -849,7 +849,7 @@ export interface components {
             finish_at?: string | null;
             highlighted: boolean;
             id: string;
-            /** @description Public event image. Generated default posters are absolute URLs under the configured events base URL, including any mount prefix. */
+            /** @description Public event image. The bundled World-event poster uses the node's events asset mount under `PUBLIC_URL`, including any mount prefix. Without `PUBLIC_URL`, it is the same-origin path `/events/assets/event-default.webp`. */
             image?: string | null;
             image_vertical?: string | null;
             latest_attendees: string[];
@@ -861,7 +861,7 @@ export interface components {
             next_start_at?: string | null;
             place_id?: string | null;
             position: number[];
-            /** @description Only on the `/v1` routes; the `/api` routes answer the old events service's record without it. */
+            /** @description Original world place identifier retained by the import for rollback. Later edits leave it unchanged. New events return null. */
             previous_place_id?: string | null;
             recurrent: boolean;
             /** Format: int64 */
@@ -967,13 +967,13 @@ export interface components {
             /** @description edit_any_event grants only. */
             trending?: boolean;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster/<file>` key or `/events-assets-099ac00/poster/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster-vertical/<file>` key or `/events-assets-099ac00/poster-vertical/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
              */
             image_vertical?: string | null;
             /** Format: date-time */
@@ -1037,13 +1037,13 @@ export interface components {
             /** @description edit_any_event grants only. */
             trending?: boolean;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, `EVENTS_BASE_URL/images/event-default.jpg` for a world event.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster/<file>` key or `/events-assets-099ac00/poster/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503. Default: the parcel or estate map image for a land event, or the bundled poster at `<node public URL>/events/assets/event-default.webp` for a world event. When `PUBLIC_URL` is unset, responses give the bundled poster as the same-origin path `/events/assets/event-default.webp`. Both legacy `EVENTS_BASE_URL` values (`https://events.decentraland.org` and `https://decentraland.org/events`) use the bundled poster. A custom base supplies its own world-event default at `/images/event-default.jpg`.
              */
             image?: string | null;
             /**
-             * Format: uri
-             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an absolute URL on its own origin or the router-local `/poster/<file>` path answered by POST /api/poster). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
+             * Format: uri-reference
+             * @description Poster URL. The old events service required its bucket's origin; this node requires a poster it serves (an accepted absolute URL, a `/poster-vertical/<file>` key or `/events-assets-099ac00/poster-vertical/<file>` path returned by this node, or the bundled poster path `/events/assets/event-default.webp`). Otherwise 400 `Invalid image url <url>, please upload the image through the upload poster endpoint (POST /poster)`; without a blob store, 503.
              */
             image_vertical?: string | null;
             /** Format: date-time */
@@ -1282,6 +1282,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3009,6 +3011,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3054,6 +3058,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`. */
+                    "X-Population-State"?: "fresh" | "stale" | "unavailable";
                     [name: string]: unknown;
                 };
                 content: {

@@ -13,6 +13,7 @@ export { Icon, type IconName } from './icons'
 
 // Ported from eordano/dcl-react-ui (reimplemented in TS + CSS Modules + our tokens).
 export { Modal, ModalTitle, ModalActions, ModalShell } from './Modal'
+export { ExplorerDialog, type ExplorerDialogProps } from './ExplorerDialog'
 export { ConfirmationDialog, type ConfirmationDialogProps, type ConfirmationUser } from './ConfirmationDialog'
 export { SearchField } from './SearchField'
 export { TextInput, type TextInputProps } from './TextInput'

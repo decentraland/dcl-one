@@ -413,24 +413,6 @@ async fn wait_http(url: &str, within: Duration) {
     }
 }
 
-async fn wait_until<F, Fut>(what: &str, within: Duration, mut probe: F)
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let deadline = Instant::now() + within;
-    loop {
-        if probe().await {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{what} did not happen within {within:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-}
-
 struct Node {
     base: String,
     http: reqwest::Client,
@@ -1211,9 +1193,9 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     player_pulse.handshake(&player, (40, -20)).await;
     eprintln!("[7] pulse: two legacy clients admitted with signed timestamp authentication");
 
-    // 8. Pulse's cluster feed reaches archipelago over NATS (engine.islands,
-    //    engine.discovery); the same wallet heartbeating into archipelago's
-    //    socket shows on /hot-scenes over a seeded Genesis scene at 40,-20.
+    // 8. Pulse's cluster feed and its member pass reach archipelago over NATS
+    //    (engine.islands, engine.discovery, the statistics stream); the wallet's
+    //    native session shows on /hot-scenes over a seeded Genesis scene at 40,-20.
     let (deployment,): (i32,) = sqlx::query_as(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
          VALUES ('0x0000000000000000000000000000000000000001', 'v3', 'scene', $1, $2, timezone('UTC', now()), $3, timezone('UTC', now()), '[]'::json) RETURNING id",
@@ -1237,53 +1219,61 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
         .execute(&pool)
         .await
         .unwrap();
+    // The Bevy client sends heartbeats on the legacy socket as well; they list no one.
     let _heartbeat_socket = archipelago_heartbeat(&rig, &player, [648.0, 0.0, -312.0]).await;
-    wait_until(
-        "/hot-scenes lists the heartbeating wallet's scene",
-        Duration::from_secs(15),
-        || async {
+    if broker.is_some() {
+        // The native Pulse session lists the wallet, not the socket heartbeat: the member
+        // pass publishes it over NATS. Keep the Pulse sockets serviced meanwhile.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            player_pulse.pump(Duration::from_millis(200)).await;
+            owner_pulse.pump(Duration::from_millis(200)).await;
             let (status, hot) = http.get("/archipelago-ea-stats/hot-scenes").await;
-            status == 200
+            if status == 200
                 && hot.as_array().is_some_and(|scenes| {
                     scenes
                         .iter()
                         .any(|s| s["id"] == "bafkreiacceptancegenesis" && s["usersTotalCount"] == 1)
                 })
-        },
-    )
-    .await;
-    // The thumbnail names this node's content, the server the scene was read from,
-    // at a path this node serves.
-    let (_, hot) = http.get("/archipelago-ea-stats/hot-scenes").await;
-    let scene = hot
-        .as_array()
-        .and_then(|scenes| {
-            scenes
-                .iter()
-                .find(|s| s["id"] == "bafkreiacceptancegenesis")
-        })
-        .unwrap_or_else(|| panic!("{hot}"));
-    let thumbnail = format!(
-        "http://127.0.0.1:{}/content/contents/{thumb_hash}",
-        rig.port
-    );
-    assert_eq!(scene["thumbnail"], json!(thumbnail), "{hot}");
-    let served = http.http.get(&thumbnail).send().await.unwrap();
-    assert_eq!(served.status().as_u16(), 200, "GET {thumbnail}");
-    assert_eq!(
-        served.bytes().await.unwrap().as_ref(),
-        PNG_1X1,
-        "GET {thumbnail}"
-    );
-    let (status, peers) = http
-        .get(&format!(
-            "/archipelago-ea-stats/comms/peers?id={}",
-            player.address()
-        ))
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(peers["peers"][0]["parcel"], json!([40, -20]), "{peers}");
-    if broker.is_some() {
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "/hot-scenes did not list the native session's scene within 20 s: {hot}"
+            );
+        }
+        // The thumbnail names this node's content, the server the scene was read from,
+        // at a path this node serves.
+        let (_, hot) = http.get("/archipelago-ea-stats/hot-scenes").await;
+        let scene = hot
+            .as_array()
+            .and_then(|scenes| {
+                scenes
+                    .iter()
+                    .find(|s| s["id"] == "bafkreiacceptancegenesis")
+            })
+            .unwrap_or_else(|| panic!("{hot}"));
+        let thumbnail = format!(
+            "http://127.0.0.1:{}/content/contents/{thumb_hash}",
+            rig.port
+        );
+        assert_eq!(scene["thumbnail"], json!(thumbnail), "{hot}");
+        let served = http.http.get(&thumbnail).send().await.unwrap();
+        assert_eq!(served.status().as_u16(), 200, "GET {thumbnail}");
+        assert_eq!(
+            served.bytes().await.unwrap().as_ref(),
+            PNG_1X1,
+            "GET {thumbnail}"
+        );
+        let (status, peers) = http
+            .get(&format!(
+                "/archipelago-ea-stats/comms/peers?id={}",
+                player.address()
+            ))
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(peers["peers"][0]["parcel"], json!([40, -20]), "{peers}");
         // The Pulse sockets stay serviced while the cluster pass publishes.
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -1294,7 +1284,11 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
                 && islands["islands"].as_array().is_some_and(|islands| {
                     islands.iter().any(|i| {
                         i["peers"].as_array().is_some_and(|p| {
-                            p.iter().any(|peer| peer["address"] == player.address())
+                            p.iter().any(|peer| {
+                                peer["address"].as_str().is_some_and(|address| {
+                                    address.eq_ignore_ascii_case(&player.address())
+                                })
+                            })
                         })
                     })
                 });
@@ -1318,11 +1312,11 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
         let (status, core) = http.get("/archipelago-ea-stats/core-status").await;
         assert_eq!((status, &core["healthy"]), (200, &json!(true)), "{core}");
         eprintln!(
-            "[8] archipelago: /hot-scenes reflects the heartbeat; Pulse's island reached /islands over NATS ({health})"
+            "[8] archipelago: /hot-scenes lists the native session; Pulse's island reached /islands over NATS ({health})"
         );
     } else {
         eprintln!(
-            "[8] archipelago: /hot-scenes reflects the heartbeat; the NATS feed was not exercised (no nats-server binary)"
+            "[8] archipelago: the population is published over NATS; not exercised (no nats-server binary)"
         );
     }
 

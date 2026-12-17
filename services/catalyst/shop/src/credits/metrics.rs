@@ -46,6 +46,17 @@ use tokio_util::sync::CancellationToken;
 use super::errors::ApiError;
 use super::store::Credits;
 
+const STRAY_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
+    "credits_wallet_flags_ignored_total",
+    "Wallet flag notifications ignored by this serving replica in API-only mode.",
+    None,
+    &[],
+);
+
+pub(super) fn stray_wallet_flag() {
+    STRAY_WALLET_FLAGS.handle([]).increment(1);
+}
+
 const PURCHASES: CounterFamily<1> = CounterFamily::new(
     "credits_purchases_total",
     "Settled-payment events the Stripe webhook processed, by outcome.",
@@ -126,6 +137,7 @@ const REVOCATIONS_PENDING: GaugeFamily<0> = GaugeFamily::new(
 );
 
 pub const FAMILIES: &[Descriptor] = &[
+    STRAY_WALLET_FLAGS.descriptor,
     PURCHASES.descriptor,
     PURCHASE_USD_CENTS.descriptor,
     PURCHASE_REVERSALS.descriptor,

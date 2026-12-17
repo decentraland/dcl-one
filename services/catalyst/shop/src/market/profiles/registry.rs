@@ -359,9 +359,7 @@ mod tests {
     /// fails (`profile-retriever.ts:50-53`); with no database nothing is found.
     #[tokio::test]
     async fn registry_failed_lookup_answers_what_was_found() {
-        let recorder = crate::comms::metrics::prometheus_builder()
-            .unwrap()
-            .build_recorder();
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         for path in ["/profiles", "/profiles/metadata"] {
             assert_eq!(
@@ -588,9 +586,7 @@ mod tests {
 
     #[tokio::test]
     async fn registry_failed_ownership_chunk_preserves_successful_neighbours() {
-        let recorder = crate::comms::metrics::prometheus_builder()
-            .unwrap()
-            .build_recorder();
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let failed = format!("0x{:040x}", OWNERSHIP_CHUNK);
         let graph = Router::new().route(

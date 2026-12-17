@@ -7,7 +7,7 @@ import {
   toCollectionsQueryString,
   toRemoteCollection
 } from './mappers'
-import { request } from './transport'
+import { request, requestOwnRows } from './transport'
 import type {
   RemoteCollection,
   RemoteCollectionsPage,
@@ -34,8 +34,12 @@ export async function fetchCollections(address: string, params: FetchCollections
   const page = params.page ?? 1
   const limit = params.limit ?? 20
   const query = toCollectionsQueryString({ ...params, page, limit })
-  const remote = await request<RemoteCollectionsPage>(address, 'GET', `/${address}/collections`, query)
-  return { ...remote, results: remote.results.map(fromRemoteCollection) }
+  const { data, isLinkedUnavailable } = await requestOwnRows<RemoteCollectionsPage>(
+    address,
+    `/${address}/collections`,
+    query
+  )
+  return { ...data, results: data.results.map(fromRemoteCollection), isLinkedUnavailable }
 }
 
 /** A single collection: GET /collections/{id}. 403/404 when the signer can't see it. */

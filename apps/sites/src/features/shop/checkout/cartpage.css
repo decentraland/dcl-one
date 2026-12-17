@@ -201,45 +201,39 @@
   margin-top: 16px;
 }
 
+/* Figma cart-summary: Black 20 in a White 10 border, 16px of padding, 24px from the title to the rule. */
 .shop-cart__side {
   position: sticky;
   top: 16px;
   display: flex;
   flex-direction: column;
-  padding: 32px;
-  border-radius: 16px;
-  background: rgba(0, 0, 0, 0.2);
-  box-shadow: 0 1px 3px rgba(22, 21, 24, 0.06);
-}
-
-.shop-cart__side button:focus-visible {
-  outline-color: #fcfcfc;
+  gap: var(--dcl-space-24);
+  padding: var(--dcl-space-16);
+  border: 1px solid var(--dcl-transparencies-white-10);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-20);
 }
 
 .shop-cart__subtitle {
-  margin: 0 0 32px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid var(--shop-card-line, rgba(160, 155, 168, 0.25));
-  color: #fcfcfc;
-  font-size: 24px;
+  margin: 0;
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-heading-4);
   font-weight: 600;
+  line-height: 1.25;
 }
 
 .shop-cart__sidebody {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: var(--dcl-space-12);
+  padding-top: var(--dcl-space-12);
+  border-top: 1px solid var(--dcl-transparencies-white-20);
 }
 
 .shop-cart__msg {
   margin: 0;
   color: var(--shop-gray-4, #cfcdd4);
   font-size: 13px;
-}
-
-.shop-cart__sidebody > .shop-cart__msg + .shop-cart__msg,
-.shop-cart__sidebody > .shop-cart__msg + .shop-cart__blockers {
-  margin-top: -20px;
 }
 
 .shop-cart__blockers {
@@ -322,6 +316,7 @@
     font-size: 16px;
   }
 
+  /* Figma cart-summary, mobile: a bar pinned to the bottom, in the brand's surface. */
   .shop-cart__side {
     position: fixed;
     top: auto;
@@ -329,29 +324,18 @@
     bottom: 0;
     left: 0;
     z-index: 30;
+    gap: var(--dcl-space-12);
     max-height: 70vh;
     overflow-y: auto;
-    padding: 16px;
     border: 0;
     border-radius: 0;
-    background: var(--shop-field-bottom-washed, #3c1556);
+    background: var(--dcl-brand-purple);
     box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.25);
   }
 
   .shop-cart__subtitle {
-    margin-bottom: 12px;
-    padding-bottom: 8px;
-    font-size: 16px;
-    line-height: 1.6;
-  }
-
-  .shop-cart__sidebody {
-    gap: 12px;
-  }
-
-  .shop-cart__sidebody > .shop-cart__msg + .shop-cart__msg,
-  .shop-cart__sidebody > .shop-cart__msg + .shop-cart__blockers {
-    margin-top: -4px;
+    font-size: var(--dcl-font-size-body-md);
+    line-height: 1.5;
   }
 }
 

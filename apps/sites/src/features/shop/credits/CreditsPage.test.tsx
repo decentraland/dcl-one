@@ -10,6 +10,7 @@ import type { FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { BOOK } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import CreditsPage from "./CreditsPage";
+import { grantedPackArt } from "./packArt";
 import { ORDER_NOT_FOUND } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
 import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashTopUpReturn, takeTopUpReturn } from "./returns";
@@ -196,6 +197,8 @@ describe("the credits page", () => {
     const said = within(screen.getByTestId("credits-success")).getAllByRole("status");
     expect(said.map((n) => n.textContent)).toEqual(["Your purchase was successful! 100 Credits added to your account. You can find your Credits in your balance."]);
     expect(within(said[0]!).queryByRole("button")).toBeNull();
+    // The thumbnail is the pack that was bought, as its own card draws it.
+    expect(screen.getByTestId("credits-card-art").querySelector("img")).toHaveAttribute("src", grantedPackArt(100));
   });
 
   it("Stripe return, credited, for a cart that ran short: back to the cart to resume it", async () => {
@@ -273,6 +276,9 @@ describe("the credits page", () => {
   it("paid but not landed yet: 'on the way', never an error", async () => {
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "pending" }) } });
     expect((await screen.findByTestId("credits-pending")).textContent).toContain("Your Credits are on the way");
+    // The message is announced; its buttons are beside it, not part of it.
+    expect(within(screen.getByTestId("credits-pending")).queryAllByRole("button")).toEqual([]);
+    expect(screen.getByRole("button", { name: "Got it" })).toBeInTheDocument();
   });
 
   it("uses neutral wording when the order is still unconfirmed at the polling deadline", async () => {
@@ -308,6 +314,8 @@ describe("the credits page", () => {
   it("a failed grant says so; an unpaid order goes back to the packs with the canceled note", async () => {
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "failed", error: "declined" }) } });
     expect((await screen.findByTestId("credits-error")).textContent).toContain("We couldn't add your Credits");
+    expect(within(screen.getByTestId("credits-error")).queryAllByRole("button")).toEqual([]);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
   it("Stripe return on a full page load: waits for the session, then checks a signed-in buyer's order", async () => {

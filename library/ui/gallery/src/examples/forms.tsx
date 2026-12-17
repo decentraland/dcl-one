@@ -394,7 +394,7 @@ function StartingDayDemo() {
         previousMonth: 'Previous month',
         nextMonth: 'Next month',
         keyboardHint:
-          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.'
+          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months, or between years with Shift.'
       }}
       onSelect={setValue}
     />

@@ -195,10 +195,10 @@ a.shop-cartline__name:hover {
   font-size: 13px;
 }
 
+/* Its label lines up with the text above it. */
 .shop-cartline__toggle {
   justify-self: start;
-  font-size: 13px;
-  text-decoration: underline;
+  margin-left: calc(-1 * var(--dcl-space-12));
 }
 
 .shop-cartline__guidance {

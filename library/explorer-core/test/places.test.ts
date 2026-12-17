@@ -3,6 +3,7 @@ import { placeCardClicked, placeJumpedIn } from '../features/lobby/lobbyAnalytic
 import { placeAnalytics } from '../features/places/placesAnalytics'
 import { pending } from '../lib/analytics'
 import {
+  isHiddenPlace,
   placeCoords,
   placeCreator,
   placePlayers,
@@ -99,8 +100,8 @@ describe('placePlayers', () => {
   it('returns user_count', () => {
     expect(placePlayers(parcelPlace)).toBe(142)
   })
-  it('defaults to 0 when absent', () => {
-    expect(placePlayers(worldPlace)).toBe(0)
+  it('is unknown (null), not 0, when absent', () => {
+    expect(placePlayers(worldPlace)).toBeNull()
   })
 })
 
@@ -128,5 +129,21 @@ describe('placeTeleport', () => {
   it('returns null when no coordinate is parseable', () => {
     expect(placeTeleport({ ...parcelPlace, base_position: 'not-a-coord', positions: [] })).toBeNull()
     expect(placeTeleport({ ...parcelPlace, base_position: undefined, positions: [] })).toBeNull()
+  })
+})
+
+describe('isHiddenPlace with an unknown count', () => {
+  const junkWorld: DiscoverPlace = { id: 'w2', title: 'Quiet', description: '', image: '', positions: ['0,0'], owner: null, contact_name: 'sdk', world: true, world_name: 'quiet.dcl.eth' }
+
+  it('hides a junk World only when its count is known to be empty', () => {
+    expect(isHiddenPlace({ ...junkWorld, image: 'https://img/real.png', user_count: 0 })).toBe(true)
+    expect(isHiddenPlace({ ...junkWorld, image: 'https://img/real.png', user_count: 3 })).toBe(false)
+    expect(isHiddenPlace({ ...junkWorld, image: 'https://img/real.png', user_count: null })).toBe(false)
+  })
+
+  it('keeps a placeholder-cover World whose count is unknown or above zero, and hides one known to be empty', () => {
+    expect(isHiddenPlace({ ...junkWorld, owner: '0xabc', user_count: 0 })).toBe(true)
+    expect(isHiddenPlace({ ...junkWorld, owner: '0xabc', user_count: 2 })).toBe(false)
+    expect(isHiddenPlace({ ...junkWorld, owner: '0xabc', user_count: null })).toBe(false)
   })
 })

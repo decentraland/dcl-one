@@ -1,5 +1,5 @@
 import { Component, createContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ModalShell } from './Modal'
+import { ExplorerDialog } from './ExplorerDialog'
 import { useFocusTrap } from '../lib/useFocusTrap'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { nextLayerOrder } from '@explorer-core/lib/cancelLayers'
@@ -274,9 +274,7 @@ export interface DialogOptions {
   /** The footer buttons, left→right. One for an alert, two for a confirm, more for a custom dialog. */
   actions: DialogAction[]
   width?: number
-  /** Equal-width buttons (see ModalShell). Defaults on for a 2-button dialog. */
-  actionsEqual?: boolean
-  /** `false` → no × and a backdrop click does nothing, so a stray click can't make the choice; only
+  /** `false` → a backdrop click does nothing, so a stray click can't make the choice; only
    *  the actions and Escape (which resolves `null`) close it. Default true. */
   dismissible?: boolean
   /** See PopupOptions.fixed. */
@@ -286,8 +284,8 @@ export interface DialogOptions {
 }
 
 /**
- * Open a ModalShell dialog with arbitrary footer actions — confirm, alert (single OK), or a custom
- * set. Resolves the chosen action's `id`, or `null` if dismissed (Escape / scrim / X).
+ * Open an Explorer dialog with arbitrary footer actions — confirm, alert (single OK), or a custom
+ * set. Resolves the chosen action's `id`, or `null` if dismissed (Escape / scrim).
  */
 export function showDialog(opts: DialogOptions): Promise<string | null> {
   return new Promise((resolve) => {
@@ -302,17 +300,15 @@ export function showDialog(opts: DialogOptions): Promise<string | null> {
     if (opts.signal?.aborted) return resolve(null)
     const close = openPopup(
       (close) => (
-        <ModalShell
+        <ExplorerDialog
           title={opts.title}
-          ariaLabel={opts.title}
-          onClose={close}
-          closeButton={opts.dismissible ?? true}
-          width={opts.width ?? 420}
-          actionsEqual={opts.actionsEqual ?? opts.actions.length === 2}
-          actions={opts.actions.map((a) => (
+          width={opts.width}
+          actions={opts.actions.length === 0 ? undefined : opts.actions.map((a) => (
+            // The Explorer modal's buttons: 48px with 12px corners; a secondary or cancel one is its secondary-dark.
             <Button appearance="hud"
+              size="dialog"
               key={a.id}
-              variant={a.variant === 'secondary' ? 'dark' : (a.variant ?? 'primary')}
+              variant={a.variant === 'secondary' || a.variant === 'ghost' ? 'dark' : (a.variant ?? 'primary')}
               onClick={() => {
                 settle(a.id)
                 close()
@@ -323,7 +319,7 @@ export function showDialog(opts: DialogOptions): Promise<string | null> {
           ))}
         >
           {opts.body}
-        </ModalShell>
+        </ExplorerDialog>
       ),
       { onClose: () => settle(null), backdropClickCloses: opts.dismissible ?? true, fixed: opts.fixed ?? false } // default dim scrim from PopupHost
     )

@@ -2177,11 +2177,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     Kept difference from unity-explorer, which eases the position with a smoothstep and picks
     the gait from each frame's speed: the speed here is constant, so one gait plays for the
     whole move.
-- **Scene pushes come in two styles: legacy pushes keep unity-explorer's rules, physics pushes
-  are physical.** `PhysicsCombinedImpulse` and `PhysicsCombinedForce` carry both: `vector`, the
-  legacy push that scenes built for unity-explorer write and the SDK helpers' default, and
-  `physics_vector`, which the helpers write with `{ legacy: false }`. The engine reports them
-  apart in `AvatarMovementInfo` (`avatar_movement.rs`); `external_velocity` keeps their total.
+- **Scene pushes support Physics 1 and Physics 2.** The movement scene calls Physics 1
+  pushes “legacy pushes” and Physics 2 pushes “physics pushes”.
+  For both `PhysicsCombinedImpulse`
+  and `PhysicsCombinedForce`, the SDK helpers write to `vector` by default or with
+  `{ physics: 1 }`. With `{ physics: 2 }`, they write to `vector_2`.
+  The engine reports the two versions separately in `AvatarMovementInfo`
+  (`avatar_movement.rs`). `external_velocity` keeps their total.
   unity-explorer applies only `vector`.
   - Legacy pushes (`movement-scene/src/legacy-push.ts`) follow unity-explorer's rules, so the
     scenes built for it behave as they do there. Impulses, and the horizontal part of forces,
@@ -2480,6 +2482,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
+- **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
+  flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
   tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
   sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.

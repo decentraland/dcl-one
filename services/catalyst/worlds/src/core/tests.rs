@@ -1605,6 +1605,55 @@ async fn publishing_an_older_entity_answers_400_and_keeps_the_newer_scene() {
     );
 }
 
+#[tokio::test]
+async fn admin_block_and_unblock_wake_the_world_index_after_commit() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "world-index-hints",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world.key())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let revision = || async {
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM worlds.index_revision WHERE singleton")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    for blocked in [true, false] {
+        let before = revision().await;
+        assert!(
+            store::admin_set_world_blocked(&db.pool, &world, blocked)
+                .await
+                .unwrap()
+        );
+        assert!(
+            revision().await > before,
+            "the fallback revision must advance"
+        );
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("world block edit should wake index readers")
+            .unwrap();
+        assert_eq!(message.payload(), "world-index-reload");
+        assert_eq!(blocked_since(&db.pool, &world).await.is_some(), blocked);
+    }
+    drop(listener);
+    db.drop().await;
+}
+
 async fn blocked_since(pool: &PgPool, world: &WorldName) -> Option<chrono::NaiveDateTime> {
     sqlx::query_scalar("SELECT blocked_since FROM worlds.worlds WHERE name = $1")
         .bind(world.key())
@@ -6947,6 +6996,72 @@ async fn world_storage_cors_sends_no_credentials_and_worlds_routes_do() {
     }
 }
 
+/// `/worlds/status` reads the comms block from the population view: `null` counts while
+/// the view is unavailable (before any member pass), then the Worlds' players.
+#[tokio::test]
+async fn worlds_status_comms_counts_follow_the_population_view() {
+    use crate::comms::population::View;
+    use crate::comms::protocol::bus::statistics::Member;
+    let Some(f) = fixture().await else { return };
+    let mut settings = crate::Settings::for_tests("https://worlds.example.org");
+    settings.livekit_client_url = "wss://dcl.livekit.cloud".into();
+    let presence = Arc::new(crate::comms::presence::Presence::new());
+    let state = Arc::new(
+        crate::WorldsState::new(
+            f.pool.clone(),
+            f.storage.clone(),
+            settings,
+            None,
+            crate::http::Outbound::for_tests(),
+        )
+        .with_presence(presence.clone()),
+    );
+    let app = crate::router(state);
+    let comms = || async {
+        let (status, _, body) = served_with(&app, "GET", "/worlds/status", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<Value>(&body).unwrap()["comms"].clone()
+    };
+
+    // No view attached: unknown, not zero.
+    let unknown = comms().await;
+    assert_eq!(unknown["adapterType"], "livekit");
+    assert_eq!(
+        (&unknown["rooms"], &unknown["users"]),
+        (&Value::Null, &Value::Null)
+    );
+    // A view that never received a member pass is unknown too.
+    let view = Arc::new(View::new("main"));
+    assert!(presence.attach_population(view.clone()));
+    let unknown = comms().await;
+    assert_eq!(
+        (&unknown["rooms"], &unknown["users"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    let member = |wallet: &str, realm: &str| Member {
+        wallet: wallet.into(),
+        realm: Some(realm.into()),
+        position: [0.0; 3],
+        parcel: Some((0, 0)),
+        updated_ms: 1,
+    };
+    view.replace_members_for_test(
+        vec![
+            member("0xa1", "foo.dcl.eth"),
+            member("0xa2", "foo.dcl.eth"),
+            member("0xa3", "bar.dcl.eth"),
+            member("0xa4", "main"),
+        ],
+        1_800_000_000_000,
+    );
+    let known = comms().await;
+    assert_eq!((&known["rooms"], &known["users"]), (&json!(2), &json!(3)));
+    view.replace_members_for_test(Vec::new(), 1_800_000_001_000);
+    let empty = comms().await;
+    assert_eq!((&empty["rooms"], &empty["users"]), (&json!(0), &json!(0)));
+}
+
 async fn served_with(
     app: &Router,
     method: &str,
@@ -8753,6 +8868,64 @@ async fn a_quota_block_spares_the_personal_and_mirrored_worlds() {
 }
 
 #[tokio::test]
+async fn unlimited_quota_skips_the_catalogue_only_while_there_are_no_blocks() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "unlimited-quota",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    f.allowance
+        .unconfigured
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut held = f.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE worlds.worlds IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), f.state.quota_pass())
+        .await
+        .expect("an unlimited pass with no blocks does not read worlds")
+        .unwrap();
+    held.rollback().await.unwrap();
+
+    let owner = Wallet::random().address;
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1);
+    sqlx::query(
+        "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) VALUES ($1, $2, $2)",
+    )
+    .bind(&owner)
+    .bind(old)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    f.state.quota_pass().await.unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    f.state.quota_pass().await.unwrap();
+    assert_eq!(
+        notices_of(&f, super::notices::ACCESS_RESTORED, &owner).len(),
+        1
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn the_quota_pass_blocks_owners_over_their_allowance_and_lifts_stale_blocks() {
     let Some(f) = fixture().await else { return };
     let _quota = super::quota::test_support::QUOTA_DB.lock().await;
@@ -9097,6 +9270,36 @@ fn ens_world_name() -> WorldName {
         &Uuid::new_v4().simple().to_string()[..12]
     ))
     .unwrap()
+}
+
+#[tokio::test]
+async fn owner_reconciliation_registers_only_with_a_reader() {
+    let Some(f) = fixture().await else { return };
+    let without_reader = Arc::new(super::CoreState::new(
+        f.pool.clone(),
+        f.storage.clone(),
+        Arc::new(Policy::new(
+            f.pool.clone(),
+            PersonalWorldsPolicy::disabled(),
+            None,
+        )),
+        test_settings(),
+        None,
+    ));
+    for (state, enabled) in [(without_reader, false), (f.state.clone(), true)] {
+        for fleet in [false, true] {
+            let jobs = super::Jobs::new().with_fleet_jobs(fleet);
+            state.spawn_jobs(&jobs);
+            let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
+            assert_eq!(registered("worlds-owner-reconcile"), enabled);
+            assert!(registered("worlds-scene-eviction"));
+            assert!(
+                jobs.shutdown(std::time::Duration::from_secs(3))
+                    .await
+                    .is_empty()
+            );
+        }
+    }
 }
 
 /// The reconcile job rewrites a stale `worlds.owner` from the authority and

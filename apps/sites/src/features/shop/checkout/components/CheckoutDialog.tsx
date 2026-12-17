@@ -31,7 +31,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
-import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, useMediaQuery } from "@dcl/one-ui";
+import { Alert, Button, CartItem, CreditsPack, CurrencyTip, DclLogo, ItemLabel, ItemThumb, Modal, ProgressBar, ShopCatalogueCreditsAmount, ShopCatalogueManaAmount, ShopConfetti, ShopManaMark, cardRarity, shopCreditsCoinUrl, shopModalIllustrationErrorUrl, Spinner, useMediaQuery } from "@dcl/one-ui";
 import { flapGlyph, useCartCreator } from "./itemRow";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
@@ -574,12 +574,15 @@ export function LoadingBody() {
   );
 }
 
-/** A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. */
-export function PendingBody({ text, testId, children }: { text: string; testId?: string; children: ReactNode }) {
+/**
+ * A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. `checking`: the dialog keeps
+ * asking the network, and says so with a spinner in the logo's place.
+ */
+export function PendingBody({ text, testId, checking = false, children }: { text: string; testId?: string; checking?: boolean; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.outcome}>
-        <DclLogo size={48} />
+        {checking ? <Spinner variant="light" size={64} label="Checking with the network" /> : <DclLogo size={48} />}
         <p className={styles.outcomeText}>{text}</p>
       </div>
       {children}

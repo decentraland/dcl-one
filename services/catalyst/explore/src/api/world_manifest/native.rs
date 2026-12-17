@@ -731,6 +731,9 @@ impl Watcher {
             tx.commit()
                 .await
                 .context("removing explore.world_manifest")?;
+            if removed > 0 {
+                crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
+            }
             self.shrink_since = None;
             state.world_manifest.load(&state.pool, storage).await?;
             if removed == 0 {
@@ -794,6 +797,9 @@ impl Watcher {
         tx.commit()
             .await
             .context("storing explore.world_manifest")?;
+        if stored > 0 {
+            crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
+        }
         self.shrink_since = None;
         state.world_manifest.load(&state.pool, storage).await?;
         if stored == 0 {
