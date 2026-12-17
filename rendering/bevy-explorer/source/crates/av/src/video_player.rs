@@ -377,8 +377,6 @@ fn play_videos(
 
     for (mut video_player_sinks, mut output) in q.iter_mut() {
         let AVSinks {
-            #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-                audio: _,
             video: Some(video),
             command_sender: _,
             rate: sink_rate,
@@ -493,8 +491,6 @@ fn publish_av_player_state<T: AVPlayer>(
 ) {
     for (mut video_player_sinks, source, container, is_engine_video) in q.iter_mut() {
         let AVSinks {
-            #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-                audio: _,
             video,
             command_sender: _,
             rate: _,
@@ -783,8 +779,6 @@ mod snapshot_tests {
         let (_state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
         app.world_mut().spawn((
             AVSinks::<VideoPlayer> {
-                #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-                audio: None,
                 video: Some(crate::video_stream::VideoSink {
                     source: "fixture.mp4".to_owned(),
                     video_receiver: receiver,

@@ -5,14 +5,6 @@ use ipfs::IpfsResource;
 use media_player::{AVCommand, VideoData};
 
 use crate::{AVPlayer, AVSinks};
-#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-use {
-    crate::audio_sink::AudioSink,
-    common::structs::AudioDecoderError,
-    common::sync::MutexExt,
-    kira::sound::streaming::StreamingSoundData,
-    media_player::{ffmpeg_worker, AudioHandle},
-};
 
 pub struct VideoSink {
     pub source: String,
@@ -41,8 +33,7 @@ impl VideoSink {
     }
 }
 
-/// Opens `source` on the platform's av backend, rendering video into `image`. The audio and
-/// video sinks share one command channel.
+/// Opens `source` on the platform's av backend, rendering video into `image`.
 pub fn av_sinks<T: AVPlayer>(
     ipfs: IpfsResource,
     source: String,
@@ -56,24 +47,15 @@ pub fn av_sinks<T: AVPlayer>(
     let (state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
 
     #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-    let audio = {
-        let (audio_sender, audio_receiver) = tokio::sync::mpsc::channel(10);
-        let (handle_sender, handle_receiver) = tokio::sync::oneshot::channel();
-        spawn_av_thread(
-            ipfs,
-            SendersAndReceivers {
-                commands: command_receiver,
-                disposed: command_sender.downgrade(),
-                frames: T::HAS_VIDEO.then_some(video_sender),
-                audio: audio_sender,
-                state_sender,
-                audio_handle: handle_receiver,
-            },
-            source.clone(),
-            hash,
-        );
-        Some(AudioSink::new(audio_receiver, handle_sender))
-    };
+    media_player::spawn_av_thread(
+        ipfs,
+        command_receiver,
+        command_sender.downgrade(),
+        T::HAS_VIDEO.then_some(video_sender),
+        state_sender,
+        source.clone(),
+        hash,
+    );
     #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
     let retry = {
         let url = ipfs
@@ -95,8 +77,6 @@ pub fn av_sinks<T: AVPlayer>(
     command_sender.send(AVCommand::Repeat(repeat)).report();
 
     AVSinks {
-        #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-        audio,
         video: image
             .filter(|_| T::HAS_VIDEO)
             .map(|image| VideoSink::new(source, video_receiver, image)),
@@ -109,97 +89,6 @@ pub fn av_sinks<T: AVPlayer>(
         #[cfg(all(feature = "media-player", target_arch = "wasm32"))]
         retry,
         _phantom: Default::default(),
-    }
-}
-
-/// Every av thread not yet seen finished, for [`join_av_threads`].
-#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-static AV_THREADS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
-    std::sync::Mutex::new(Vec::new());
-
-#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-pub struct SendersAndReceivers {
-    commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
-    disposed: tokio::sync::mpsc::WeakUnboundedSender<AVCommand>,
-    frames: Option<tokio::sync::mpsc::Sender<VideoData>>,
-    audio: tokio::sync::mpsc::Sender<StreamingSoundData<AudioDecoderError>>,
-    state_sender: tokio::sync::watch::Sender<VideoState>,
-    audio_handle: tokio::sync::oneshot::Receiver<AudioHandle>,
-}
-
-#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-pub fn spawn_av_thread(
-    ipfs: IpfsResource,
-    senders_and_receivers: SendersAndReceivers,
-    path: String,
-    hash: String,
-) {
-    let thread = std::thread::spawn(move || av_thread(ipfs, senders_and_receivers, path, hash));
-    let mut threads = AV_THREADS.lock_ignore_poison();
-    threads.retain(|thread| !thread.is_finished());
-    threads.push(thread);
-}
-
-/// Waits up to `timeout` for every av thread spawned so far, returning whether all finished.
-/// A thread whose sinks are gone leaves promptly: ffmpeg's open and reads are interrupted
-/// once the command sender is dropped.
-#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-pub fn join_av_threads(timeout: std::time::Duration) -> bool {
-    let mut threads = std::mem::take(&mut *AV_THREADS.lock_ignore_poison());
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        // `is_finished` only says the thread's body returned; join it so its teardown is over too
-        let (done, pending): (Vec<_>, Vec<_>) =
-            threads.into_iter().partition(|thread| thread.is_finished());
-        for thread in done {
-            let _ = thread.join();
-        }
-        threads = pending;
-        if threads.is_empty() {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
-
-#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-fn av_thread(
-    ipfs: IpfsResource,
-    senders_and_receivers: SendersAndReceivers,
-    path: String,
-    hash: String,
-) {
-    info!(
-        "spawned av thread {:?}, path {path}",
-        std::thread::current().id()
-    );
-    let _span = bevy::log::tracing::info_span!("av-thread").entered();
-    let SendersAndReceivers {
-        commands,
-        disposed,
-        frames,
-        audio,
-        state_sender,
-        audio_handle,
-    } = senders_and_receivers;
-    if let Err(e) = ffmpeg_worker(
-        &ipfs,
-        commands,
-        disposed,
-        frames.clone(),
-        audio,
-        state_sender.clone(),
-        audio_handle,
-        path,
-        hash,
-    ) {
-        state_sender.send_replace(VideoState::VsError);
-        warn!("av error: {e}");
-    } else {
-        debug!("av closed");
     }
 }
 
@@ -225,8 +114,6 @@ pub fn noop_sinks<T: AVPlayer>(source: String, image: Option<Handle<Image>>) -> 
     drop(state_sender);
 
     AVSinks {
-        #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-        audio: None,
         video: image.map(|image| VideoSink::new(source, video_receiver, image)),
         #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
         command_sender: None,
@@ -251,7 +138,6 @@ mod tests {
     #[test]
     fn an_empty_native_source_accepts_configuration_and_disposal() {
         let sinks = noop_sinks::<VideoPlayer>(String::new(), Some(Handle::default()));
-        assert!(sinks.audio.is_none());
         assert!(sinks.video.is_some());
         for command in [
             AVCommand::Play,

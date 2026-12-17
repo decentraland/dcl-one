@@ -9,5 +9,7 @@ impl Plugin for MediaPlugin {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn build(&self, _app: &mut App) {}
+    fn build(&self, app: &mut App) {
+        crate::ffmpeg::build_ffmpeg_plugin(app);
+    }
 }

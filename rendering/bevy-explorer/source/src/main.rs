@@ -261,7 +261,7 @@ fn main() {
                 // the app is gone, so its av threads are leaving: let them, rather than have
                 // process teardown kill one inside ffmpeg
                 #[cfg(feature = "media-player")]
-                av::video_stream::join_av_threads(std::time::Duration::from_secs(2));
+                media_player::join_av_threads(std::time::Duration::from_secs(2));
                 match exit {
                     AppExit::Success => 0,
                     AppExit::Error(code) => code.get().into(),

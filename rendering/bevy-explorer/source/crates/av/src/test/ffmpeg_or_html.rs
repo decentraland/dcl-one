@@ -1276,7 +1276,5 @@ pub(super) fn test_stalled_source_shutdown() {
     connection.read_exact(&mut request).unwrap();
     assert_eq!(&request, b"GET ");
     drop(app);
-    assert!(crate::video_stream::join_av_threads(Duration::from_secs(
-        10
-    )));
+    assert!(media_player::join_av_threads(Duration::from_secs(10)));
 }

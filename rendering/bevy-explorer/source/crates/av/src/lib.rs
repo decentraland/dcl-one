@@ -43,8 +43,6 @@ use media_player::AVCommand;
 #[cfg(feature = "media-player")]
 use tokio::sync::watch;
 
-#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-use crate::audio_sink::AudioSink;
 #[cfg(feature = "media-player")]
 use crate::video_stream::VideoSink;
 
@@ -80,21 +78,14 @@ pub trait AVPlayerConfig {
 
 #[cfg(feature = "media-player")]
 pub trait AVPlayerSinks: Component<Mutability = Mutable> {
-    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-    fn audio_sink(&self) -> Option<&AudioSink>;
-    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-    fn audio_sink_mut(&mut self) -> Option<&mut AudioSink>;
     fn video_sink(&self) -> Option<&VideoSink>;
     fn video_sink_mut(&mut self) -> Option<&mut VideoSink>;
 }
 
-/// The av backend's ends of a player; the sinks share one command channel. Audio is mixed in
-/// kira on native and by the page element on the web, which has no audio sink.
+/// The av backend's ends of a player. The backend plays its audio itself.
 #[cfg(feature = "media-player")]
 #[derive(Component)]
 pub struct AVSinks<T: AVPlayer> {
-    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-    pub audio: Option<AudioSink>,
     pub video: Option<VideoSink>,
     pub command_sender: Option<tokio::sync::mpsc::UnboundedSender<AVCommand>>,
     /// Frame rate reported with video metadata. HTML provides dimensions but reports zero here.
@@ -128,16 +119,6 @@ impl<T: AVPlayer> AVSinks<T> {
 
 #[cfg(feature = "media-player")]
 impl<T: AVPlayer> AVPlayerSinks for AVSinks<T> {
-    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-    fn audio_sink(&self) -> Option<&AudioSink> {
-        self.audio.as_ref()
-    }
-
-    #[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
-    fn audio_sink_mut(&mut self) -> Option<&mut AudioSink> {
-        self.audio.as_mut()
-    }
-
     fn video_sink(&self) -> Option<&VideoSink> {
         self.video.as_ref()
     }
