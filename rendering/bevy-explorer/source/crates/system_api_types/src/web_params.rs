@@ -90,7 +90,11 @@ fn delivery(field: &str) -> Delivery {
         | "autopilot_avatars"
         | "bounds"
         | "ff"
-        | "referrer" => Launch,
+        | "referrer"
+        | "self_preview_builder_collections"
+        | "self_preview_wearables"
+        | "self_preview_emotes"
+        | "force_open_backpack" => Launch,
         "editor" | "hold_world" | "session_id" | "campaign_anon_user_id" | "bundled_portables" => {
             Host
         }
@@ -222,5 +226,15 @@ mod tests {
         assert_eq!(kind("systemScene"), ParamKind::String);
         assert_eq!(kind("logFps"), ParamKind::Bool);
         assert_eq!(kind("gpuBytesPerFrame"), ParamKind::Number);
+        for name in [
+            "selfPreviewBuilderCollections",
+            "selfPreviewWearables",
+            "selfPreviewEmotes",
+        ] {
+            assert_eq!(kind(name), ParamKind::String, "{name}");
+            assert_eq!(delivery(name), Delivery::Launch, "{name}");
+        }
+        assert_eq!(kind("forceOpenBackpack"), ParamKind::Flag);
+        assert_eq!(delivery("forceOpenBackpack"), Delivery::Launch);
     }
 }

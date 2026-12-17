@@ -3,8 +3,8 @@
 //! launcher does (docs/guidelines/running.md, "Test commands").
 //!
 //! No running client receives a place link today. A link reaches a client as its `--deep-link`
-//! at launch (main.rs), where `realm`, `position`, `dclenv`, `gateway` and `referrer` become launch
-//! options.
+//! at launch (main.rs), where `realm`, `position`, `dclenv`, `gateway`, `referrer`,
+//! `force-open-backpack` and the `self-preview-*` lists become launch options.
 //! The only link a running client reads is the sign-in one, from the launcher's bridge file
 //! (`platform::deeplink::await_signin`, which leaves any other link there); where the client is
 //! the scheme handler, the OS starts a new client for a place link. So there is no hand-over to
@@ -46,6 +46,7 @@ mod place {
     use bevy_console::ConsoleCommand;
     use common::{
         rpc::{RpcCall, RpcCallEvent, RpcResultSender},
+        self_preview::SelfPreview,
         structs::IVec2Arg,
     };
     use console::PendingConsoleResponses;
@@ -73,17 +74,40 @@ mod place {
     /// fixed once the client starts (`common::base_domain`), so a `dclenv` other than the running
     /// one cannot be applied and is refused rather than dropped; so is a `gateway` other than the
     /// running one. A link that names neither realm nor position has nowhere to send the player,
-    /// which a test that mistyped a key should hear.
-    pub fn destination(link: &str, base_domain: &str) -> Result<Destination, String> {
-        destination_on(link, base_domain, common::base_domain::gateway())
+    /// which a test that mistyped a key should hear. The self-preview lists are fixed too: a link
+    /// that names one must name the running session's; `force-open-backpack` acts only at launch.
+    pub fn destination(
+        link: &str,
+        base_domain: &str,
+        preview: &SelfPreview,
+    ) -> Result<Destination, String> {
+        destination_on(link, base_domain, common::base_domain::gateway(), preview)
     }
 
     fn destination_on(
         link: &str,
         base_domain: &str,
         gateway: Option<&str>,
+        preview: &SelfPreview,
     ) -> Result<Destination, String> {
         let place = platform::deeplink::parse_place_link(link).map_err(|e| e.to_string())?;
+        let named = place.self_preview_builder_collections.is_some()
+            || place.self_preview_wearables.is_some()
+            || place.self_preview_emotes.is_some();
+        if named {
+            let (linked, _) = restricted_actions::self_preview::from_launch(
+                place.self_preview_builder_collections.as_deref(),
+                place.self_preview_wearables.as_deref(),
+                place.self_preview_emotes.as_deref(),
+            );
+            if linked != *preview {
+                return Err(
+                    "the link names other self-preview items than this client runs \
+                     (fixed when the client starts)"
+                        .to_owned(),
+                );
+            }
+        }
         if let Some(raw) = &place.gateway {
             // a link may name only the latched gateway
             let link_gateway = common::gateway::Gateway::parse(raw)
@@ -151,21 +175,22 @@ mod place {
         mut input: ConsoleCommand<OpenDeepLinkCommand>,
         mut commands: Commands,
         mut pending: ResMut<PendingConsoleResponses>,
+        preview: Res<SelfPreview>,
     ) {
         let Some(Ok(command)) = input.take() else {
             return;
         };
-        let destination =
-            match destination(&command.url, common::base_domain::get()).and_then(|destination| {
+        let destination = match destination(&command.url, common::base_domain::get(), &preview)
+            .and_then(|destination| {
                 refuse_unasked_realm(&destination, common::trusted_realm::is_trusted_for_session)
                     .map(|()| destination)
             }) {
-                Ok(destination) => destination,
-                Err(e) => {
-                    input.reply_failed(e);
-                    return;
-                }
-            };
+            Ok(destination) => destination,
+            Err(e) => {
+                input.reply_failed(e);
+                return;
+            }
+        };
         // the teleport scenes use, sent by the engine itself: with a realm it is a realm change (a
         // full reconnect) landing on the parcel, or on the realm's own spawn without one
         let (response, rx) = RpcResultSender::channel();
@@ -192,7 +217,7 @@ mod place {
         #[test]
         fn a_link_with_a_realm_and_a_position_names_both() {
             let link = "decentraland://open?realm=http%3A%2F%2F127.0.0.1%3A8000&position=-3,25";
-            let destination = destination(link, ORG).unwrap();
+            let destination = destination(link, ORG, &SelfPreview::default()).unwrap();
             assert_eq!(
                 destination,
                 Destination {
@@ -209,13 +234,23 @@ mod place {
         #[test]
         fn a_realm_alone_or_a_position_alone_is_enough() {
             assert_eq!(
-                destination("decentraland://open?realm=mymap.dcl.eth", ORG).unwrap(),
+                destination(
+                    "decentraland://open?realm=mymap.dcl.eth",
+                    ORG,
+                    &SelfPreview::default()
+                )
+                .unwrap(),
                 Destination {
                     realm: Some("mymap.dcl.eth".to_owned()),
                     parcel: None,
                 }
             );
-            let parcel = destination("decentraland://?position=139,-40", ORG).unwrap();
+            let parcel = destination(
+                "decentraland://?position=139,-40",
+                ORG,
+                &SelfPreview::default(),
+            )
+            .unwrap();
             assert_eq!(
                 parcel,
                 Destination {
@@ -232,7 +267,12 @@ mod place {
         #[test]
         fn a_link_without_a_question_mark_is_all_query() {
             assert_eq!(
-                destination("decentraland://realm=mymap.dcl.eth&position=1,2", ORG).unwrap(),
+                destination(
+                    "decentraland://realm=mymap.dcl.eth&position=1,2",
+                    ORG,
+                    &SelfPreview::default()
+                )
+                .unwrap(),
                 Destination {
                     realm: Some("mymap.dcl.eth".to_owned()),
                     parcel: Some(IVec2::new(1, 2)),
@@ -242,21 +282,33 @@ mod place {
 
         #[test]
         fn the_environment_must_be_the_one_running() {
-            assert!(destination("decentraland://open?position=1,2&dclenv=org", ORG).is_ok());
+            assert!(destination(
+                "decentraland://open?position=1,2&dclenv=org",
+                ORG,
+                &SelfPreview::default()
+            )
+            .is_ok());
             let wrong = destination(
                 "decentraland://open?position=1,2&dclenv=zone",
                 "decentraland.org",
+                &SelfPreview::default(),
             )
             .unwrap_err();
             assert!(wrong.contains("decentraland.zone"), "{wrong}");
             assert!(wrong.contains("decentraland.org"), "{wrong}");
             assert!(destination(
                 "decentraland://open?position=1,2&dclenv=zone",
-                "decentraland.zone"
+                "decentraland.zone",
+                &SelfPreview::default()
             )
             .is_ok());
             // the parse's own refusal passes through
-            let unknown = destination("decentraland://open?dclenv=prod", ORG).unwrap_err();
+            let unknown = destination(
+                "decentraland://open?dclenv=prod",
+                ORG,
+                &SelfPreview::default(),
+            )
+            .unwrap_err();
             assert!(unknown.contains("prod"), "{unknown}");
         }
 
@@ -264,17 +316,58 @@ mod place {
         fn the_gateway_must_be_the_one_running() {
             let link = "decentraland://open?position=1,2&gateway=https://gateway.decentraland.org/";
             let running = Some("https://gateway.decentraland.org");
-            assert!(destination_on(link, ORG, running).is_ok());
-            let without = destination_on(link, ORG, None).unwrap_err();
+            assert!(destination_on(link, ORG, running, &SelfPreview::default()).is_ok());
+            let without = destination_on(link, ORG, None, &SelfPreview::default()).unwrap_err();
             assert!(without.contains("without one"), "{without}");
-            let other =
-                destination_on(link, ORG, Some("https://gateway.decentraland.zone")).unwrap_err();
+            let other = destination_on(
+                link,
+                ORG,
+                Some("https://gateway.decentraland.zone"),
+                &SelfPreview::default(),
+            )
+            .unwrap_err();
             assert!(other.contains("gateway.decentraland.zone"), "{other}");
             // a client launched with --gateway accepts a link naming that same gateway
             assert!(destination_on(
                 "decentraland://open?position=1,2&gateway=https://gateway.example.test",
                 ORG,
                 Some("https://gateway.example.test"),
+                &SelfPreview::default(),
+            )
+            .is_ok());
+        }
+
+        #[test]
+        fn the_self_preview_lists_must_be_the_ones_running() {
+            const A: &str = "urn:decentraland:off-chain:base-avatars:eyebrows_00";
+            const B: &str = "urn:decentraland:off-chain:base-avatars:eyebrows_01";
+            let running = restricted_actions::self_preview::from_launch(
+                None,
+                Some(&format!("{A},{B}")),
+                None,
+            )
+            .0;
+            let same =
+                format!("decentraland://open?position=1,2&self-preview-wearables={A},%20{B}");
+            let same = same.as_str();
+            assert!(destination(same, ORG, &running).is_ok());
+            let other = destination(
+                &format!("decentraland://open?position=1,2&self-preview-wearables={B}"),
+                ORG,
+                &running,
+            )
+            .unwrap_err();
+            assert!(other.contains("fixed when the client starts"), "{other}");
+            // a preview link to a normal session, and a link without one to a preview session
+            assert!(destination(same, ORG, &SelfPreview::default()).is_err());
+            // only an invalid value: at launch that still starts a session that saves nothing
+            let invalid = "decentraland://open?position=1,2&self-preview-wearables=x";
+            assert!(destination(invalid, ORG, &SelfPreview::default()).is_err());
+            assert!(destination("decentraland://open?position=1,2", ORG, &running).is_ok());
+            assert!(destination(
+                "decentraland://open?position=1,2&force-open-backpack=true",
+                ORG,
+                &running
             )
             .is_ok());
         }
@@ -282,7 +375,13 @@ mod place {
         #[test]
         fn a_realm_the_launch_would_ask_about_is_refused() {
             let trusted = |realm: &str| realm != "https://realm.example";
-            let link = |query: &str| destination(&format!("decentraland://open?{query}"), ORG);
+            let link = |query: &str| {
+                destination(
+                    &format!("decentraland://open?{query}"),
+                    ORG,
+                    &SelfPreview::default(),
+                )
+            };
             let refused =
                 refuse_unasked_realm(&link("realm=https%3A%2F%2Frealm.example").unwrap(), trusted)
                     .unwrap_err();
@@ -295,9 +394,19 @@ mod place {
 
         #[test]
         fn what_is_not_a_place_is_refused() {
-            let other = destination("https://decentraland.org/?position=1,2", ORG).unwrap_err();
+            let other = destination(
+                "https://decentraland.org/?position=1,2",
+                ORG,
+                &SelfPreview::default(),
+            )
+            .unwrap_err();
             assert!(other.contains("decentraland://"), "{other}");
-            let bad_position = destination("decentraland://open?position=north", ORG).unwrap_err();
+            let bad_position = destination(
+                "decentraland://open?position=north",
+                ORG,
+                &SelfPreview::default(),
+            )
+            .unwrap_err();
             assert!(bad_position.contains("position north"), "{bad_position}");
             // a link that names nothing, as a sign-in link or a mistyped key does
             for link in [
@@ -307,7 +416,7 @@ mod place {
                 "decentraland://open?realms=mymap.dcl.eth",
                 "decentraland://open?realm=&position=",
             ] {
-                let error = destination(link, ORG).unwrap_err();
+                let error = destination(link, ORG, &SelfPreview::default()).unwrap_err();
                 assert!(error.contains("no realm or position"), "{link}: {error}");
             }
         }

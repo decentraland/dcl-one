@@ -33,6 +33,7 @@ import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
 import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
 import { SCENE_BAN_NOTICE, SCENE_BAN_NOTICE_MS, SCENE_BAN_TOAST } from '../minimap/sceneBan'
+import { SELF_PREVIEW_INACTIVE, SELF_PREVIEW_NOTICE, SELF_PREVIEW_TOAST, type SelfPreviewState } from '../backpack/selfPreview'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline } from '../friends/FriendOnlineToasts'
@@ -350,6 +351,8 @@ export interface BackpackState {
   restoreOutfitPreview: () => void
   /** Tell the scene whether Saved Outfits are on screen; it pictures outfits without one meanwhile. */
   showOutfits: (shown: boolean) => void
+  /** The self-preview session: while active, nothing the player changes is saved. */
+  selfPreview: SelfPreviewState
   /** The randomize bar's state for this Backpack session. */
   outfitHistory: OutfitHistory
   /** Put a random look from the owned and base wearables on (keeps body shape and colors). */
@@ -1811,6 +1814,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [travelError, setTravelError] = useState<string | null>(null)
   const [platformBan, setPlatformBan] = useState<PlatformBanNotice | null>(null)
   const [sceneBan, setSceneBan] = useState<SceneBanScope | null>(null)
+  const [selfPreview, setSelfPreview] = useState<SelfPreviewState>(SELF_PREVIEW_INACTIVE)
+  const selfPreviewActive = useRef(false)
   const [banRefusedTravel, setBanRefusedTravel] = useState(false)
   const [autoGraphicsNotice, setAutoGraphicsNotice] = useState<(AutoGraphicsNotice & { id: number }) | null>(null)
   const autoGraphicsSeq = useRef(0)
@@ -2000,7 +2005,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
   const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
-  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | null>(null)
+  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number; refusal?: string } | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
   const [outfitEquipping, setOutfitEquipping] = useState<number | null>(null)
   const [outfitHistory, setOutfitHistory] = useState<OutfitHistory>(NO_OUTFIT_HISTORY)
@@ -2273,6 +2278,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setProfile(next)
       finishProfileSave(submit.address, next)
       if (!ok && !submit.quiet) setProfileSaveError(error ?? 'Could not save your profile.')
+      // the engine applied it locally: say that it was not published
+      if (ok && !submit.quiet && selfPreviewActive.current) showToast(SELF_PREVIEW_NOTICE, { key: SELF_PREVIEW_TOAST, duration: null, dismissible: true })
       const queued = queuedProfileEditRef.current
       queuedProfileEditRef.current = null
       // A quiet save left waiting runs on its own; the form's SAVE is done once its deploy is.
@@ -2835,7 +2842,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           track('equip_outfit')
           break
         case 'outfitSaveFailed':
-          setOutfitFailure({ action: msg.action, slot: msg.slot })
+          setOutfitFailure({ action: msg.action, slot: msg.slot, refusal: msg.refusal })
           console.error(`[outfits] ${msg.action} of slot ${msg.slot} failed:`, msg.message)
           break
         case 'outfitBusy': {
@@ -3457,6 +3464,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'sceneBan':
           setSceneBan(msg.ban.scope)
           break
+        case 'selfPreview':
+          selfPreviewActive.current = msg.active
+          setSelfPreview({ active: msg.active, failures: msg.failures })
+          break
         case 'portables': {
           const before = portableStates.current
           portableStates.current = new Map(msg.portables.map((p) => [portableKey(p), p.state]))
@@ -3858,7 +3869,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // re-emit fresh data through the relay, so we never need to re-pull on reopen. Avoids
   // hammering the catalyst every time a menu is reopened.
   const ensure = useCallback(
-    (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
+    (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities' | 'getSelfPreview') => {
       if (fetchedRef.current.has(kind)) return
       fetchedRef.current.add(kind)
       driverRef.current?.send({ kind })
@@ -4105,6 +4116,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     ensure('getWearables')
     ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
     ensure('getOutfits') // Backpack's Outfits tab.
+    ensure('getSelfPreview')
     driverRef.current?.send({ kind: 'getOwnedNames' })
   }, [ensure])
   const toggleBackpack = useCallback(() => {
@@ -5087,7 +5099,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const extraSlotsWithoutName = ownedNamesKnown && ownedNames.length === 0 && extraSlotCount > 0
   const warnAboutClearingExtraOutfits = extraSlotsWithoutName && extraSlotCount > 1
   let outfitError: string | null = null
-  if (outfitFailure != null) {
+  if (outfitFailure?.refusal != null && selfPreview.active) {
+    // trying again won't help in a self-preview session: the engine says why
+    outfitError = outfitFailure.refusal
+  } else if (outfitFailure != null) {
     outfitError = OUTFIT_FAILED_MESSAGE[outfitFailure.action]
     if (extraSlotsWithoutName) {
       if (outfitFailure.action !== 'delete' || outfitFailure.slot < 5) {
@@ -6081,6 +6096,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         ? 'entering'
         : 'world'
 
+  // A self-preview session says it saves nothing once the world shows; the Backpack repeats it.
+  const selfPreviewAnnounced = useRef(false)
+  useEffect(() => {
+    if (!selfPreview.active || phase !== 'world' || selfPreviewAnnounced.current) return
+    selfPreviewAnnounced.current = true
+    showToast(SELF_PREVIEW_NOTICE, { key: SELF_PREVIEW_TOAST, duration: null, dismissible: true })
+  }, [selfPreview.active, phase])
+
   // Verifying your account: signed in to the lobby's held world, waiting for the sign-in and the
   // account's welcome answer (and an existing account's terms, answered for it). It gives up after
   // VERIFY_TIMEOUT_MS, back to the first screen with Connection Error, the stored sign-in kept. The
@@ -6660,7 +6683,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       equipped: equippedWearables, loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
-      outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
+      outfitHistory, randomizeOutfit, undoOutfit, redoOutfit, selfPreview
     },
     communities: { list: communities, loaded: communitiesLoaded, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, photos: communityPhotos, loadMorePhotos: loadMoreCommunityPhotos, retryPhotos: retryCommunityPhotos, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, events: communityEvents, loadEvents: loadCommunityEvents, loadMoreEvents: loadMoreCommunityEvents, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,

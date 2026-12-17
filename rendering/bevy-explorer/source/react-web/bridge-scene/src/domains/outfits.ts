@@ -285,7 +285,7 @@ export function registerOutfits(ctx: Ctx): void {
       return next === metadata ? metadata : await store(me.userId, me.isGuest, next)
     } catch (e) {
       await emit(me.userId, metadata)
-      ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e) })
+      ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e), refusal: e instanceof Error ? e.message : String(e) })
       return null
     }
   }

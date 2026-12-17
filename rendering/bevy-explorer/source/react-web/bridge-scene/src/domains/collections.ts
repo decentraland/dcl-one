@@ -57,7 +57,7 @@ export async function resolveDefsByUrnChecked(
   }
   for (let i = 0; i < missing.length; i += CHUNK) {
     const chunk = missing.slice(i, i + CHUNK)
-    const qs = chunk.map((u) => `${QUERY_KEY[kind]}=${u}`).join('&')
+    const qs = chunk.map((u) => `${QUERY_KEY[kind]}=${encodeURIComponent(u)}`).join('&')
     const data = await getJson<Partial<Record<ItemKind, ItemDef[]>>>(`${baseUrl}/lambdas/collections/${kind}?${qs}`).catch((e: unknown) => {
       // Loud on purpose: a swallowed chunk failure shrinks the resolved set, and downstream that
       // once meant silently undressing the avatar on the next equip (see resolveEquippedSet).

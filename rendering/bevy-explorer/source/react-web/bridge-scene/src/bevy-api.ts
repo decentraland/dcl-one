@@ -49,6 +49,7 @@ import type {
   SatelliteView,
   SceneBanNotice,
   SceneLoadingUi,
+  SelfPreviewOptions,
   SetAvatarData,
   SetSinglePermission,
   TextureOptimizationStatus,
@@ -164,6 +165,8 @@ export type PermissionUsedRaw = {
 
 export type BevyApiInterface = {
   getHomeScene: () => Promise<HomeScene>
+  /** The self-preview launch lists, all empty outside a self-preview session. Older engines lack it. */
+  getSelfPreview?: () => Promise<SelfPreviewOptions>
   /** null takes the lobby stage down. */
   setLobbyStage?: (stage: LobbyStage | null) => Promise<void>
   /** Whether the local user may enter a world (`name.dcl.eth`), by the realm change's own check. */

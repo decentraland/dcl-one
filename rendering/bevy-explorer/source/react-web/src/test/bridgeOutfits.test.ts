@@ -199,7 +199,7 @@ describe('the bridge outfits domain', () => {
         await request({ kind: 'saveOutfit', slot: 1 })
         expect(settled().slice(-2)).toEqual([
           { kind: 'outfits', metadata: shown(stored) },
-          { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy' }
+          { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy', refusal: 'failed to deploy' }
         ])
       })
     })
@@ -211,7 +211,7 @@ describe('the bridge outfits domain', () => {
         expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0])
         expect(pictureWrites).toEqual([])
         expect(failures()).toEqual([
-          { kind: 'outfitSaveFailed', slot: 0, action: 'delete', message: 'Error: failed to deploy' }
+          { kind: 'outfitSaveFailed', slot: 0, action: 'delete', message: 'Error: failed to deploy', refusal: 'failed to deploy' }
         ])
       })
     })
@@ -330,7 +330,7 @@ describe('the bridge outfits domain', () => {
       expect(deployOutfits).not.toHaveBeenCalled()
       expect(settled().slice(-2)).toEqual([
         { kind: 'outfits', metadata: shown(stored) },
-        { kind: 'outfitSaveFailed', slot: 0, action: 'save', message: 'Error: slot 0 holds an outfit' }
+        { kind: 'outfitSaveFailed', slot: 0, action: 'save', message: 'Error: slot 0 holds an outfit', refusal: 'slot 0 holds an outfit' }
       ])
     })
   })
@@ -453,7 +453,7 @@ describe('the bridge outfits domain', () => {
       const { request, failures, lastOutfits } = await bridge()
       await request({ kind: 'deleteOutfit', slot: 6 })
       expect(failures()).toEqual([
-        { kind: 'outfitSaveFailed', action: 'delete', slot: 6, message: 'Error: failed to deploy' }
+        { kind: 'outfitSaveFailed', action: 'delete', slot: 6, message: 'Error: failed to deploy', refusal: 'failed to deploy' }
       ])
       expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0, 6, 8])
       expect(pictureIn(6)).toBe(PICTURE)
@@ -951,7 +951,7 @@ describe('the bridge outfits domain', () => {
         const { request, sent } = await bridge()
         await request({ kind: 'saveOutfit', slot: 1 })
         expect(sent.slice(-2)).toEqual([
-          { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy' },
+          { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy', refusal: 'failed to deploy' },
           { kind: 'outfitBusy', slot: 1, action: 'save', busy: false }
         ])
       })
