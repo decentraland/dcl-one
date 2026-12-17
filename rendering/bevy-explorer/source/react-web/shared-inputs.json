@@ -18529,7 +18529,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "6376f02f8e2fd63e9515a310062ab92827222739847d03385c229fd146116d64"
+      "sha256": "17f5d239b9f5e3c6392c16484ff2eb49405b06d5d29417095d608c4f356ceacb"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19469,7 +19469,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
-      "sha256": "3cff20e5278e34718c65f5b673ad7d90b8a13035ee9a6dc80f3d3de44df13388"
+      "sha256": "001b54573104a3c3c177544e9159159f81728baf043b6f081319c796859fa93b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
