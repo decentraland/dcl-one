@@ -149,7 +149,7 @@ describe("LandTradeBuy", () => {
       vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new TxPendingError(APPROVAL, "The MANA approval", clears));
       await buy(LAND);
       expect((await screen.findAllByText(note)).length).toBeGreaterThan(0);
-      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "approval-pending", txHash: APPROVAL, clears }, expect.objectContaining({ buyer: buyerOf, price: PRICE }));
+      expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "approval-pending", txHash: APPROVAL, clears, allows: null }, expect.objectContaining({ buyer: buyerOf, price: PRICE }));
       expect(buyTradeWithMana).toHaveBeenCalledOnce();
       await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
       expect(buyTradeWithMana).toHaveBeenCalledTimes(2);

@@ -43,6 +43,11 @@ EXTERNAL = [
     ("sockets_3", "test", "archipelago_socket_bounds::idle_transport_retires_no_pong_but_preserves_pong_and_data_activity"),
 ]
 MANDATORY_ARCHIPELAGO = {
+    ("catalyst_jobs", "lib"): [
+        "wake::tests::draining_observer_finishes_the_active_pass_and_discards_pending_wakes",
+        "wake::tests::stuck_draining_observer_respects_shutdown_deadline",
+        "wake::tests::draining_observer_reports_failure_and_recovery",
+    ],
     ("catalyst_comms", "lib"): [
         "stats::tests::http_tests::method_admission_preserves_the_stats_response_and_bounds_process_labels",
         "stats::tests::http_tests::process_http_metrics_cover_claimed_routes_nested_services_and_retired_scrapes",
@@ -64,13 +69,9 @@ MANDATORY_ARCHIPELAGO = {
         "protocol::bus::selection_view::tests::worst_case_selection_entry_and_page_encoding_fit_the_declared_bounds",
         "archipelago::config::tests::ban_sweep_resolve_keeps_milliseconds_from_process_config",
         "archipelago::config::tests::ban_sweep_environment_parser_keeps_defaults_delays_and_errors",
-        "archipelago::enforcement::tests::ban_sweep_waits_for_default_first_interval",
-        "archipelago::enforcement::tests::ban_sweep_first_pass_override_runs_immediately_without_resetting_cadence",
-        "archipelago::enforcement::tests::ban_sweep_subsecond_ticks_skip_overlap_without_resetting_cadence",
-        "archipelago::enforcement::tests::ban_sweep_missed_ticks_do_not_burst_or_accumulate_while_busy",
-        "archipelago::enforcement::tests::ban_sweep_cancel_before_first_tick_starts_no_pass",
-        "archipelago::enforcement::tests::ban_sweep_cancel_keeps_running_pass_owned_until_completion",
-        "archipelago::enforcement::tests::ban_sweep_stuck_pass_uses_existing_shutdown_deadline",
+        "archipelago::tests::connector_jobs_follow_socket_ownership_and_social_writes",
+        "archipelago::tests::primary_checks_connected_wallets_across_terms_with_social_writes_off",
+        "archipelago::ban::tests::failed_prefilter_reports_an_error_and_keeps_other_candidates",
         "archipelago::ws::raw_transport::tests::production_partial_write_retirement_keeps_capacity_until_the_reader_drops",
         "archipelago::ws::raw_transport::tests::axum_reader_and_writer_cannot_drain_a_partial_frame_after_retirement",
         "archipelago::ws::io::tests::capacity_is_retained_until_both_shared_transport_directions_drop",
@@ -229,6 +230,10 @@ MANDATORY_ARCHIPELAGO = {
         "comms_v4_assignment_fence::recovery::same_room_recovery_renews_expired_credentials_without_periodic_churn",
     ],
     ("sockets_1", "test"): [
+        "archipelago_ban_eviction::recovery_evicts_after_a_write_without_a_wake",
+        "archipelago_ban_eviction::moderation_commit_evicts_only_the_banned_idle_wallet",
+        "archipelago_ban_eviction::changing_the_recorded_device_evicts_an_idle_session",
+        "archipelago_ban_eviction::the_ban_check_evicts_the_livekit_participant_of_a_wallet_that_never_heartbeat",
         "archipelago_ws_island_dedup::production_ping_at_full_mailbox_delivers_pong_and_every_accepted_assignment",
         "archipelago_ws_island_dedup::production_full_mailbox_ping_preserves_kick_restart_and_retirement",
         "archipelago_ws_island_dedup::assignment_fifo_crosses_mailbox_validation_and_physical_writer_in_order",
@@ -295,6 +300,8 @@ MANDATORY_ARCHIPELAGO = {
         "rpc_validator::tests::selector_degenerate_and_provider_number_cases_fail_closed_or_preserve_selection",
     ],
     ("sockets_2", "test"): [
+        "archipelago_ban_reaches_v4_sockets::the_ban_check_ends_a_v4_socket_that_has_sent_no_position",
+        "archipelago_ban_reaches_v4_sockets::the_ban_check_ends_both_listeners_sockets_of_a_wallet_in_the_directory",
         "archipelago_feed_stats::assignment_pressure_preserves_fifo_and_rejects_oversize",
         "archipelago_control_extensions_websocket::configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats",
         "archipelago_control_extensions_websocket::configured_authority_failure_keeps_authenticated_signaling_available",

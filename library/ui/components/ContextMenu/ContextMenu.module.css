@@ -80,7 +80,9 @@
   box-shadow: none;
 }
 .user[role='menu'],
-.user > [role='menu'] {
+.user > [role='menu'],
+.user[role='menu'] > [role='group'],
+.user > [role='menu'] > [role='group'] {
   display: flex;
   flex-direction: column;
   gap: 5px;

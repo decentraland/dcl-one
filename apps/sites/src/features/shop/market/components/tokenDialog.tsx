@@ -1,0 +1,173 @@
+// What the dialogs of one token share (the transfer, removing its listing): the purchase modal's row for it, why this
+// account can't act on it now, the profile an address has, and the token while it loads.
+
+import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopNameCardArt, cardRarity } from "@dcl/one-ui";
+import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
+
+import { accountLabel, accountName, shortAddress } from "@shop/model/address";
+import { chainLabel, type ChainId } from "@shop/model/chain";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
+import { useShopProvider } from "./kit";
+import { useToken, type TokenRecord } from "./TokenAction";
+import styles from "./tokenDialog.module.css";
+
+const KIND: Record<string, string> = { wearable: "Wearable", emote: "Emote", ens: "NAME", parcel: "Parcel", estate: "Estate" };
+export const tokenKind = (token: Pick<TokenRecord, "category">) => KIND[token.category] ?? "Item";
+export const tokenName = (token: Pick<TokenRecord, "category" | "name">) => (token.category === "ens" ? `${token.name}.dcl.eth` : token.name);
+
+/** The token as the purchase modals draw an item. */
+export function TokenAsset({ token, price = null }: { token: TokenRecord; price?: ReactNode }) {
+  if (token.category === "ens")
+    return <CartItem art={<ShopNameCardArt name={token.name} size="regular" />} title={tokenName(token)} creator={{ name: "Decentraland NAMEs", avatar: <DclLogo size={20} /> }} price={price} />;
+  return (
+    <CartItem
+      art={<ItemThumb image={token.image || undefined} rarity={cardRarity(token.rarity)} size={137} />}
+      title={token.name}
+      creator={{ name: token.issuedId ? `${tokenKind(token)} #${token.issuedId}` : tokenKind(token) }}
+      price={price}
+    />
+  );
+}
+
+/** An address that is about to receive something: whose profile it is, when it has one, and the whole address. */
+export function AddressCard({ label, address, testId }: { label: string; address: string; testId: string }) {
+  const { profile } = useCreatorProfile(address);
+  const { name, tag } = accountName(address, profile);
+  const named = name !== shortAddress(address);
+  return (
+    <div className={styles.account}>
+      {named ? <ProfilePic size={40} name={name} src={profile?.picture || undefined} alt="" fallback="initial" seed={address} /> : null}
+      <div className={styles.accountText}>
+        <span className={styles.label}>{label}</span>
+        {named ? (
+          <bdi className={styles.name} dir="auto" data-testid={`${testId}-name`}>
+            {name + tag}
+          </bdi>
+        ) : null}
+        <span className={named ? styles.addressUnder : styles.address} dir="ltr" data-testid={testId}>
+          {address}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** What an address is called in a sentence: its profile's name, or the short address. The whole address is its title. */
+export function AddressName({ address }: { address: string }) {
+  const { profile } = useCreatorProfile(address);
+  return (
+    <bdi className={styles.strong} dir="auto" title={address}>
+      {accountLabel(address, profile)}
+    </bdi>
+  );
+}
+
+/** A token's name in a sentence. */
+export function TokenNameText({ token }: { token: TokenRecord }) {
+  return (
+    <b className={styles.strong}>
+      <bdi dir="auto">{tokenName(token)}</bdi>
+    </b>
+  );
+}
+
+export type Block = { text: ReactNode; action?: ReactNode };
+
+/**
+ * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
+ * in-app signer may sign it. `sendsOn`: the chain the wallet sends it from, or null for one it only signs.
+ */
+export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; managed: boolean; sendsOn: ChainId | null }): Block | null {
+  const wallet = useShopWallet();
+  const provider = useShopProvider({ managed });
+  const { host } = wallet;
+  if (!wallet.account)
+    return {
+      text: <>Sign in to continue.</>,
+      action: host?.onSignIn ? (
+        <DialogButton variant="primary" onClick={() => host.onSignIn?.()}>
+          Sign in
+        </DialogButton>
+      ) : undefined,
+    };
+  if (!provider)
+    return {
+      text: <>{what} needs a web3 wallet.</>,
+      action: host?.onConnectWallet ? (
+        <DialogButton variant="primary" onClick={() => host.onConnectWallet?.()}>
+          Connect a wallet
+        </DialogButton>
+      ) : undefined,
+    };
+  if (wallet.accountMismatch && wallet.walletAccount)
+    return {
+      text: (
+        <>
+          Your wallet is on <b>{shortAddress(wallet.walletAccount)}</b>, but you&apos;re signed in as <b>{shortAddress(wallet.account)}</b>. Switch it back, or sign in with it.
+        </>
+      ),
+      action: host?.onSwitchAccount ? <DialogButton variant="primary" onClick={() => host.onSwitchAccount?.()}>{`Sign in as ${shortAddress(wallet.walletAccount)}`}</DialogButton> : undefined,
+    };
+  if (sendsOn !== null && wallet.chainId !== null && wallet.chainId !== sendsOn)
+    return {
+      text: (
+        <>
+          Your wallet is on <b>{chainLabel(wallet.chainId)}</b>. {what} runs on <b>{chainLabel(sendsOn)}</b>.
+        </>
+      ),
+      action: (
+        <DialogButton variant="primary" disabled={wallet.pendingChainId !== null} onClick={() => void wallet.switchTo(sendsOn)} data-testid="token-dialog-switch">
+          {wallet.pendingChainId !== null ? "Confirm in your wallet…" : `Switch to ${chainLabel(sendsOn)}`}
+        </DialogButton>
+      ),
+    };
+  return null;
+}
+
+/** The token with why nothing can be done with it now. */
+export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNode; block: Block; onClose: () => void; testId: string }) {
+  return (
+    <DialogBody testId={testId}>
+      {asset}
+      <DialogWarning>{block.text}</DialogWarning>
+      <DialogCtas stack>
+        <DialogButton variant="secondary" onClick={onClose}>
+          {block.action ? "Cancel" : "Close"}
+        </DialogButton>
+        {block.action}
+      </DialogCtas>
+    </DialogBody>
+  );
+}
+
+/**
+ * A dialog over a token's page, once the token is read. Another account or token starts over, which ends what was under way.
+ */
+export function TokenDialog({ contractAddress, tokenId, title, testId, onClose, children }: { contractAddress: string; tokenId: string; title: string; testId: string; onClose: () => void; children: (token: TokenRecord, key: string) => ReactNode }) {
+  const { account } = useShopWallet();
+  const query = useToken(contractAddress, tokenId);
+  if (typeof document === "undefined") return null;
+  const token = query.data;
+  return createPortal(
+    token ? (
+      children(token, [account, token.chainId, token.contractAddress, token.tokenId].join(":"))
+    ) : (
+      <DialogShell title={title} testId={testId} busy={false} onClose={onClose} tall={query.isPending} status={query.isPending ? "Loading the item…" : ""}>
+        {query.isPending ? (
+          <LoadingBody />
+        ) : (
+          <ErrorBody
+            headline={query.isError ? "We couldn't load this item." : "This item doesn't exist, or isn't listed here yet."}
+            message={null}
+            onClose={onClose}
+            onRetry={query.isError ? () => void query.refetch() : undefined}
+          />
+        )}
+      </DialogShell>
+    ),
+    document.body,
+  );
+}

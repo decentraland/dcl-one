@@ -68,8 +68,7 @@ pub mod sync_deployer;
 pub mod write_deployer;
 
 // The local write path: the multipart deploy, the LAND publish rules and the
-// unpublish, the operator's durable denylist and the CONTENT_WRITES_ENABLED gate;
-// the upstream forwarding of local deploys (CONTENT_FORWARD_UPSTREAM_URL).
+// unpublish, the durable denylist and the CONTENT_WRITES_ENABLED gate.
 pub mod create_entity;
 pub mod denylist;
 pub mod failed_deployments_store;
@@ -863,12 +862,6 @@ impl ContentState {
     /// The deployer, only while writes are enabled.
     pub fn deployer(&self) -> Option<&Arc<write_deployer::WriteDeployer>> {
         self.writes.get().filter(|w| w.enabled).map(|w| &w.deployer)
-    }
-
-    /// The upstream forwarder (`CONTENT_FORWARD_UPSTREAM_URL`), writes enabled
-    /// or not: its worker drains what earlier deploys queued either way.
-    pub fn forwarder(&self) -> Option<&Arc<forward::Forwarder>> {
-        self.writes.get().and_then(|w| w.deployer.forwarder())
     }
 }
 
