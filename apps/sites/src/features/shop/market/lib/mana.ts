@@ -11,7 +11,7 @@ import { encodeFunctionData } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
-import { AllowanceClearedError, clearsFirst } from "@shop/market/lib/allowance";
+import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
 import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
 import { readNonce, sendMetaTransaction } from "./metaTx";
@@ -36,9 +36,9 @@ export async function readManaAllowance(chainId: ChainId, owner: string, spender
  * the owner's meta-transaction nonce is past the one it signed (it can then never run: it ran, under this hash or a
  * relay's replacement, or another write took that nonce). Never released by time: while it stands, no second approval
  * goes out for that spender (it would only cost a second fee), and a purchase the allowance does not cover stops on its
- * hash. It lives in this page's memory: a direct (Ethereum) approval dropped or replaced without a receipt holds a short
- * allowance back until the page is reloaded. `clears`: it takes the allowance to zero, so no purchase counts on the
- * allowance beside it, as the clearing would mine first, and it is over once the allowance reads zero.
+ * hash. It lives in this page's memory: a direct (Ethereum) approval dropped without a receipt holds a short allowance back until
+ * the page is reloaded, and one replaced by another hash is over once the allowance shows it (`tookEffect`). `clears`: it
+ * takes the allowance to zero, so no purchase counts on the allowance beside it, as the clearing would mine first.
  */
 type Unconfirmed = { hash: string; nonce?: bigint; clears?: true };
 const unconfirmedApprovals = new Map<string, Unconfirmed>();
@@ -143,15 +143,15 @@ async function decideApproval(
   if (earlier) {
     if (!(await approvalEnded(opts.chainId, owner, earlier, ms))) {
       const left = await allowed().catch(() => null);
-      // A clearing is over once nothing is allowed, whatever hash did it (the wallet may have sent it again with another
-      // fee). Should it still be out, what is approved next goes after it.
-      const cleared = earlier.clears && left === 0n;
-      // A covering allowance lets this purchase pass, but says nothing about the earlier approval: it stays recorded.
-      if (!earlier.clears && left !== null && left >= opts.amount) {
-        await stillOn(opts.provider, owner, ms);
-        return null;
+      // Over once the allowance shows it, whatever hash did it. Should a clearing still be out, what is approved next goes after it.
+      if (left === null || !tookEffect(opts.chainId, !!earlier.clears, left)) {
+        // On Polygon a covering allowance lets this purchase pass, but says nothing about the earlier approval: it stays recorded.
+        if (!earlier.clears && left !== null && left >= opts.amount) {
+          await stillOn(opts.provider, owner, ms);
+          return null;
+        }
+        throw new TxPendingError(earlier.hash, "The MANA approval", earlier.clears);
       }
-      if (!cleared) throw new TxPendingError(earlier.hash, "The MANA approval", earlier.clears);
     }
     // Ended: it no longer holds a second approval back.
     if (unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);

@@ -6,7 +6,7 @@
 // node's read-only JSON-RPC relay (`/rpc/{network}`); writes always go through the buyer's wallet,
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
-import { AllowanceClearedError, clearsFirst } from "@shop/market/lib/allowance";
+import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
@@ -202,7 +202,7 @@ async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolea
  * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
  * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`. While one it sent
  * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing. The allowance says that it ended
- * too, as the wallet may have sent it again under another hash: it covers `required`, or a clearing left it at zero.
+ * too (`tookEffect`).
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -236,9 +236,12 @@ export async function ensureAllowance(
     unconfirmedApprovals.delete(key);
   };
   const allowance = await readContract<bigint>(reader, opts.token, erc20Abi, "allowance", [opts.owner, opts.spender]);
-  // What an unfinished clearing is about to take away covers nothing.
-  if (earlier && !ended && !(earlier.clears ? allowance === 0n : allowance >= opts.required)) throw new TxPendingError(earlier.hash, earlier.clears);
-  if (ended || earlier?.clears) unconfirmedApprovals.delete(key);
+  if (earlier && !ended && !tookEffect(opts.chainId, earlier.clears, allowance)) {
+    // What an unfinished clearing is about to take away covers nothing.
+    if (!earlier.clears && allowance >= opts.required) return null;
+    throw new TxPendingError(earlier.hash, earlier.clears);
+  }
+  unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
   const approve = (amount: bigint) =>
     sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review });

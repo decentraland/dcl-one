@@ -488,6 +488,19 @@ describe("ensureAllowance with a set but short allowance", () => {
       expect(approved(wallet)).toEqual([14n]);
     });
 
+    it("holds back no later rental: one after the first spent its allowance, nor a dearer one", async () => {
+      for (const left of [0n, 14n]) {
+        resetUnconfirmedAllowancesForTests();
+        const { chain, wallet, pays } = resent(0n);
+        await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST });
+        chain.allowance = 14n;
+        if (left === 0n) expect(await pays(14n)).toBeNull();
+        chain.allowance = left;
+        await expect(pays(28n)).rejects.toMatchObject({ txHash: `0x${"2".padStart(64, "0")}`, clears: left > 0n });
+        expect(approved(wallet)).toEqual([14n, left > 0n ? 0n : 28n]);
+      }
+    });
+
     it("is done, when it was a clearing, once nothing is allowed: the new approval is asked for", async () => {
       const { chain, wallet, pays } = resent(3n);
       await expect(pays(14n)).rejects.toMatchObject({ txHash: FIRST, clears: true });
