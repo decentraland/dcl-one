@@ -1887,7 +1887,7 @@ async fn registry_profiles_are_composed_from_the_shared_profile_service() {
 }
 
 #[tokio::test]
-async fn map_district_documents_are_served_from_the_embedded_upstream_data() {
+async fn map_district_routes_keep_their_empty_catalogue_contract() {
     let node = node_without_db(Settings::for_tests(sources_at(
         "127.0.0.1:1".parse().unwrap(),
     )))
@@ -1896,53 +1896,30 @@ async fn map_district_documents_are_served_from_the_embedded_upstream_data() {
 
     let (status, all) = call_json(&app, "GET", "/api/v2/districts", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(all["ok"], true);
-    assert_eq!(all["data"].as_array().unwrap().len(), 42);
+    assert_eq!(all, json!({"ok": true, "data": []}));
 
-    let (status, one) = call_json(
-        &app,
-        "GET",
-        "/api/v2/districts/ea2c3a3e-bbd6-49d9-814c-3b64b37b057a",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(one["data"]["name"], "SciArt Lab");
-    assert_eq!(one["data"]["totalParcels"], 208);
-    assert_eq!(
-        key_set(&one["data"]),
-        ["description", "id", "name", "parcels", "totalParcels"]
-            .into_iter()
-            .map(String::from)
-            .collect()
-    );
+    for id in ["ea2c3a3e-bbd6-49d9-814c-3b64b37b057a", "no-such-district"] {
+        let (status, headers, body) =
+            call(&app, "GET", &format!("/api/v2/districts/{id}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(body, b"Not found");
+    }
 
-    let (status, headers, body) =
-        call(&app, "GET", "/api/v2/districts/no-such-district", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
-    assert_eq!(body, b"Not found");
-
-    let (status, rows) = call_json(
-        &app,
-        "GET",
-        "/api/v2/addresses/0x004398361d0fad60d7fcf5533d94398ee9fc8ddc/contributions",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        rows["data"][0]["districtId"],
-        "219ac351-e6ce-4e17-8b84-eb008afddf69"
-    );
-    let (_, none) = call_json(
-        &app,
-        "GET",
-        "/api/v2/addresses/0x8d6f63e382d73cf53858864f673f39e9ff915a1e/contributions",
-        None,
-    )
-    .await;
-    assert_eq!(none, json!({"ok": true, "data": []}));
+    for address in [
+        "0x004398361d0fad60d7fcf5533d94398ee9fc8ddc",
+        "0x8d6f63e382d73cf53858864f673f39e9ff915a1e",
+    ] {
+        let (status, rows) = call_json(
+            &app,
+            "GET",
+            &format!("/api/v2/addresses/{address}/contributions"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rows, json!({"ok": true, "data": []}));
+    }
 }
 
 #[tokio::test]
