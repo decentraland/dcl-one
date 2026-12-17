@@ -29,6 +29,7 @@ const tracker = vi.hoisted(() => ({
   otpVerified: vi.fn(),
   otpFailed: vi.fn(),
   otpResent: vi.fn(),
+  handoffSucceeded: vi.fn(),
 }));
 vi.mock("../telemetry", () => ({ useAuthTracker: () => tracker }));
 
@@ -90,6 +91,15 @@ describe("the sign-in page's events", () => {
     }
   });
 
+  it("a code that couldn't be sent is a sign-in error", async () => {
+    const down = new Error("Failed to fetch");
+    auth.startEmailSignIn.mockRejectedValueOnce(down);
+    render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey="pk_example123" />);
+    await sendCode();
+    expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith(down, "Email code request");
+    expect(tracker.otpVerified).not.toHaveBeenCalled();
+  });
+
   it("a refused code is an OTP failure, and no success", async () => {
     const refused = new Error("The code is wrong");
     auth.verifyEmailSignIn.mockRejectedValueOnce(refused);
@@ -133,6 +143,8 @@ describe("the sign-in page's events", () => {
       });
       expect(auth.startEmailSignIn).toHaveBeenCalledTimes(3);
       expect(tracker.otpResent).toHaveBeenCalledTimes(1);
+      // The refused resend is a sign-in error, as upstream's handler counted it.
+      expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), "Email code resend");
     } finally {
       vi.useRealTimers();
     }

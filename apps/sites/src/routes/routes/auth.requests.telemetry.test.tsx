@@ -22,6 +22,9 @@ const tracker = vi.hoisted(() => ({
   expired: vi.fn(),
   deepLinkFailed: vi.fn(),
   deepLinkOpened: vi.fn(),
+  deepLinkSucceeded: vi.fn(),
+  loadFailed: vi.fn(),
+  interactionFailed: vi.fn(),
 }));
 vi.mock("@/features/auth/telemetry", () => ({ useRequestTracker: () => tracker }));
 const handoff = vi.hoisted(() => ({ post: vi.fn() }));
@@ -177,7 +180,17 @@ describe("the request page's analytics", () => {
     await screen.findByText("Sign-in successful");
 
     expect(tracker.deepLinkOpened).toHaveBeenCalledTimes(1);
+    expect(tracker.deepLinkSucceeded).toHaveBeenCalledTimes(1);
     expect(tracker.deepLinkFailed).not.toHaveBeenCalled();
+  });
+
+  it("counts a request that couldn't be loaded", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "down" }), { status: 500 })));
+    open();
+    expect(await screen.findByText("Couldn't load the request")).toBeTruthy();
+
+    expect(tracker.loadFailed).toHaveBeenCalledTimes(1);
+    expect(tracker.interaction).not.toHaveBeenCalled();
   });
 
   it("counts a session the app couldn't be handed as a failed deep-link sign-in", async () => {
@@ -190,5 +203,6 @@ describe("the request page's analytics", () => {
 
     expect(tracker.deepLinkFailed).toHaveBeenCalledExactlyOnceWith("post_identity_failed");
     expect(tracker.deepLinkOpened).not.toHaveBeenCalled();
+    expect(tracker.deepLinkSucceeded).not.toHaveBeenCalled();
   });
 });

@@ -546,6 +546,7 @@ export default function LoginPage({
         setTestAuthEmail(viaTestAuth);
         setOtpEmail(email);
       } catch (err) {
+        tracker.loginError(err, "Email code request");
         const message = err instanceof Error ? err.message : "";
         if (message === "Failed to fetch" || message.toLowerCase().includes("network")) setEmailError(t("login.errors.network_error"));
         else if (message.toLowerCase().includes("invalid email")) setEmailError(t("login.errors.invalid_email"));
@@ -593,13 +594,18 @@ export default function LoginPage({
 
   const resendCode = useCallback(async () => {
     if (!otpEmail) return;
-    // A test account's code comes from the BFF, which is also what checks it.
-    if (testAuthEmail && handoff?.testAuth) {
-      if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
-      return;
+    try {
+      // A test account's code comes from the BFF, which is also what checks it.
+      if (testAuthEmail && handoff?.testAuth) {
+        if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
+        return;
+      }
+      await auth.startEmailSignIn(otpEmail);
+    } catch (err) {
+      tracker.loginError(err, "Email code resend");
+      throw err;
     }
-    await auth.startEmailSignIn(otpEmail);
-  }, [auth, handoff, otpEmail, testAuthEmail]);
+  }, [auth, handoff, otpEmail, testAuthEmail, tracker]);
 
   const busy = pending !== null && modal !== null;
 

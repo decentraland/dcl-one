@@ -26,6 +26,7 @@ const tracker = vi.hoisted(() => ({
   otpVerified: vi.fn(),
   otpFailed: vi.fn(),
   otpResent: vi.fn(),
+  handoffSucceeded: vi.fn(),
 }));
 vi.mock("../telemetry", () => ({ useAuthTracker: () => tracker }));
 

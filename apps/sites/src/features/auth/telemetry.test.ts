@@ -36,13 +36,12 @@ describe("authTracker", () => {
     tracker.loginClick(method, type);
     if (method === "email") tracker.otpVerified();
     tracker.loginSuccess(ACCOUNT, type);
-    expect(bodies.map((body) => body.event)).toEqual([
+    expect(bodies.map((body) => body.event ?? body.type)).toEqual([
       "Click Login Button",
       ...(method === "email" ? ["OTP Verification Success"] : []),
       "Login Success",
+      "identify",
     ]);
-    expect(JSON.stringify(bodies).toLowerCase()).not.toContain(ACCOUNT.slice(2).toLowerCase());
-    for (const body of bodies) expect(body.userId).toBeUndefined();
   });
 
   it("sends upstream's sign-in events, with their names and properties, to the auth source", () => {
@@ -55,7 +54,7 @@ describe("authTracker", () => {
     tracker.otpResent();
     expect(tracks()).toEqual([
       ["Click Login Button", { method: "metamask", type: "web3" }],
-      ["Login Success", { type: "web3" }],
+      ["Login Success", { eth_address: ACCOUNT.toLowerCase(), type: "web3" }],
       ["Login Error", { error: "user_rejected", context: "Browser wallet sign-in" }],
       ["OTP Verification Success", {}],
       ["OTP Verification Failure", { error: "invalid_code" }],
@@ -64,8 +63,13 @@ describe("authTracker", () => {
     for (const body of bodies) {
       expect(body.writeKey).toBe("auth-key");
       expect(body.anonymousId).toBe("sid-1");
-      expect(body.userId).toBeUndefined();
     }
+    // Upstream's identifyUser: the wallet is identified once the sign-in succeeds, and named on what follows.
+    const [click, success, identify, ...after] = bodies;
+    expect(click.userId).toBeUndefined();
+    expect(success.userId).toBeUndefined();
+    expect(identify).toMatchObject({ type: "identify", userId: ACCOUNT.toLowerCase(), traits: { ethAddress: ACCOUNT.toLowerCase() } });
+    for (const body of after) expect(body.userId).toBe(ACCOUNT.toLowerCase());
   });
 
   it("sends a failure as its category only: no provider text, e-mail or address leaves the page", () => {
@@ -92,20 +96,41 @@ describe("authTracker", () => {
     expect(raw).not.toContain(ACCOUNT.slice(2).toLowerCase());
   });
 
-  it("names no account and identifies none, and carries the method only when asked", () => {
+  it("names the wallet as upstream did, and carries the method only when asked", () => {
     authTracker("sid-1").loginSuccess(ACCOUNT, "web2", "email");
-    expect(bodies.map((b) => b.type)).toEqual(["track"]);
-    expect(bodies[0].properties).toEqual({ type: "web2", method: "email" });
+    expect(bodies.map((b) => b.type)).toEqual(["track", "identify"]);
+    expect(bodies[0].properties).toEqual({ eth_address: ACCOUNT.toLowerCase(), type: "web2", method: "email" });
   });
 
-  it("carries no wallet and no e-mail anywhere", () => {
+  it("names no account that isn't a wallet address, and identifies none", () => {
+    authTracker("sid-1").loginSuccess("jane.doe@example.com", "web2");
+    expect(bodies.map((b) => b.type)).toEqual(["track"]);
+    expect(bodies[0].properties).toEqual({ type: "web2" });
+  });
+
+  it("carries no e-mail anywhere, and the wallet only on the success and its identify", () => {
     const tracker = authTracker("sid-1");
     tracker.loginClick("email", "web2");
     tracker.otpVerified();
     tracker.loginSuccess(ACCOUNT, "web2");
     const raw = JSON.stringify(bodies);
     expect(raw).not.toMatch(/"email"\s*:/);
-    expect(raw.toLowerCase()).not.toContain(ACCOUNT.slice(2).toLowerCase());
+    const naming = bodies.filter((b) => JSON.stringify(b).toLowerCase().includes(ACCOUNT.slice(2).toLowerCase()));
+    expect(naming.map((b) => b.event ?? b.type)).toEqual(["Login Success", "identify"]);
+  });
+
+  it("counts the sign-ins that never reached the provider or the app, and the app's handoff", () => {
+    const tracker = authTracker("sid-1");
+    tracker.loginError(new Error("Failed to fetch"), "Email code request");
+    tracker.loginError(new Error("Too many requests"), "Email code resend");
+    tracker.loginError(new Error("boom"), "App handoff");
+    tracker.handoffSucceeded();
+    expect(tracks()).toEqual([
+      ["Login Error", { error: "network", context: "Email code request" }],
+      ["Login Error", { error: "rate_limited", context: "Email code resend" }],
+      ["Login Error", { error: "unknown", context: "App handoff" }],
+      ["Deep link auth success", { type: "success" }],
+    ]);
   });
 
   it("sends nothing without a session id, or without the auth source's key", () => {
@@ -135,11 +160,11 @@ describe("useAuthTracker", () => {
     result.current.loginSuccess(ACCOUNT, "web3");
     expect(bodies).toHaveLength(0);
     answer(new Response(JSON.stringify({ sid: "sid-9", userId: ACCOUNT.toLowerCase() }), { status: 200 }));
-    await vi.waitFor(() => expect(bodies).toHaveLength(2));
-    expect(bodies.map((b) => b.event)).toEqual(["Click Login Button", "Login Success"]);
+    await vi.waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies.map((b) => b.event ?? b.type)).toEqual(["Click Login Button", "Login Success", "identify"]);
     expect(bodies[0]).toMatchObject({ anonymousId: "sid-9", writeKey: "auth-key" });
-    // The session's wallet stays out: the auth source names none.
-    expect(JSON.stringify(bodies).toLowerCase()).not.toContain(ACCOUNT.slice(2).toLowerCase());
+    expect(bodies[0].userId).toBeUndefined();
+    expect(bodies[2]).toMatchObject({ anonymousId: "sid-9", userId: ACCOUNT.toLowerCase() });
   });
 
   it("sends nothing when there is no session to send as", async () => {
@@ -166,6 +191,10 @@ describe("requestTracker", () => {
     tracker.expired({ requestTime: 1_699_999_999_000, timeTheSiteStartedLoading: 1_699_999_000_000 });
     tracker.deepLinkFailed("post_identity_failed");
     tracker.deepLinkOpened();
+    tracker.deepLinkSucceeded();
+    tracker.loadFailed(new Error("Failed to fetch"));
+    tracker.interactionFailed(Object.assign(new Error("User rejected the request."), { code: 4001 }));
+    tracker.classified({ stage: "credits_charge_unverified", reason: "unavailable" });
     vi.restoreAllMocks();
     expect(tracks()).toEqual([
       ["Request interaction", { type: "Wallet interaction", requestType: "eth_sendTransaction" }],
@@ -183,6 +212,13 @@ describe("requestTracker", () => {
       ],
       ["Deep link auth failed", { reason: "post_identity_failed" }],
       ["Click Button", { action: "Identity Deep Link Opened" }],
+      ["Deep link auth success", { type: "success" }],
+      [
+        "Error loading request",
+        { error: "network", context: "Error recovering request", browserTime: 1_700_000_000_000, requestType: "Unknown" },
+      ],
+      ["Login Error", { error: "user_rejected", context: "Wallet interaction" }],
+      ["Request classified", { stage: "credits_charge_unverified", reason: "unavailable" }],
     ]);
     for (const body of bodies) {
       expect(body.writeKey).toBe("auth-key");

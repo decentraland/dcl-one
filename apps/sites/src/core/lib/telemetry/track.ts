@@ -278,12 +278,8 @@ export type SegmentPayload<B extends SegmentBody = SegmentBody> = B & {
 
 export type SegmentTrackPayload = SegmentPayload<SegmentTrackBody>;
 
-/**
- * The message's identity. The auth source sends the anonymous id only: whether sign-in analytics may name the wallet is
- * not decided, so no auth-source message carries it, whatever the caller passed.
- */
+/** The message's identity: the anonymous id, and the wallet as `userId` once the caller knows it. */
 function identity(ctx: TrackContext): SegmentIdentity {
-  if (ctx.source === "auth") return { anonymousId: ctx.sid };
   return { anonymousId: ctx.sid, ...(ctx.userId ? { userId: ctx.userId.toLowerCase() } : {}) };
 }
 
@@ -388,19 +384,54 @@ export function reportedPageUrl(raw: string): string {
 
 /**
  * The page as the auth source records it, from an allowlist: the route, the site's origin, the referring site's origin,
- * and nothing the visitor's URL or the referring page carries. Sign-in URLs and the pages that link to them hold
+ * the section a sign-in returns to (authDestination), and nothing else the visitor's URL or the referring page carries. Sign-in URLs and the pages that link to them hold
  * personal data and short-lived capabilities (an invite's wallet in the path or the query, an e-mail, a desktop sign-in's
  * id and ephemeral key, a nested `redirectTo`), and counting a sign-in needs none of it.
  */
 function authPage(): SegmentPage {
   const path = authPagePath(window.location.pathname);
+  const origin = originOf(window.location.href);
+  const destination = authDestination(window.location.search ?? "", origin);
   return {
-    url: `${originOf(window.location.href)}${path}`,
+    url: `${origin}${path}`,
     path,
     referrer: typeof document !== "undefined" ? originOf(document.referrer) : "",
-    search: "",
+    search: destination ? `?redirectTo=${encodeURIComponent(destination)}` : "",
     title: "",
   };
+}
+
+/** A section's name: letters and dashes, so no id, key or wallet a path carries can pass for one. */
+const SECTION = /^[a-z][a-z-]{0,39}$/i;
+
+/**
+ * Where a sign-in returns to, as the warehouse groups it (`sign_in_from` reads the search's `redirectTo`): this site's
+ * origin and the destination's first section (`https://decentraland.org/marketplace/`), and `/auth/requests/` for an
+ * approval request. Nothing past the section is kept: a Cast link's key, a request id or an invite's wallet live there.
+ * Null when there is no `redirectTo`, or it leaves the site.
+ */
+export function authDestination(search: string, origin: string): string | null {
+  if (!origin) return null;
+  const raw = new URLSearchParams(search).get("redirectTo");
+  if (!raw) return null;
+  let target: URL;
+  try {
+    target = new URL(raw, origin);
+  } catch {
+    return null;
+  }
+  if (target.origin !== origin) return null;
+  let segments: string[];
+  try {
+    segments = decodeURIComponent(target.pathname).split("/").filter(Boolean);
+  } catch {
+    return null;
+  }
+  const [first, second] = segments;
+  if (!first) return `${origin}/`;
+  if (!SECTION.test(first)) return null;
+  if (first.toLowerCase() === "auth" && second?.toLowerCase() === "requests") return `${origin}/auth/requests/`;
+  return `${origin}/${first.toLowerCase()}/`;
 }
 
 /** A campaign value worth keeping: short plain words, never an e-mail or a wallet. */
@@ -736,8 +767,7 @@ export function page(name: string, properties: Record<string, unknown>, ctx: Tra
  */
 export function identify(userId: string, traits: Record<string, unknown>, ctx: TrackContext): void {
   try {
-    // The auth source names no wallet (see identity).
-    if (!isBrowser() || !userId || ctx.source === "auth") return;
+    if (!isBrowser() || !userId) return;
     sendToSegment(
       { type: "identify", anonymousId: ctx.sid, userId: userId.toLowerCase(), traits },
       ctx,

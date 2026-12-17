@@ -5,10 +5,9 @@
 //       src/components/Pages/RequestPage/RequestPage.tsx and classifyRequest.ts (the request page's events).
 // decentraland/auth is Apache-2.0.
 // The sign-in pages' events, with upstream's names and properties, to the auth dapp's own Segment source: the warehouse
-// reads the sign-in funnel there. No personal data is sent yet: whether these events may carry the wallet (upstream's
-// `eth_address`, its identify) or the e-mail is still to be decided, so they carry neither,
-// and the auth source drops any userId and identify on its own (core/lib/telemetry/track.ts). Failures are sent as a
-// category, never as the provider's text, which can carry either. Upstream's `requestId` and `authRequestId` are left
+// reads the sign-in funnel there. `Login Success` carries the wallet (`eth_address`) and identifies it, as upstream's
+// did: the warehouse keys new-wallet attribution, retention and the login type on it. The e-mail never leaves (upstream
+// put it on the OTP events). Failures are sent as a category, never as the provider's text, which can carry either. Upstream's `requestId` and `authRequestId` are left
 // out too: an approval request's id is a short-lived capability, which the auth source never sends (track.ts AUTH_ROUTES).
 import { useEffect, useMemo } from "react";
 
@@ -21,7 +20,14 @@ import type { ConnectionOption } from "./login/options";
 export type LoginType = "web3" | "web2";
 
 /** Where a sign-in failed: the page's own names for its steps. */
-export type LoginErrorContext = "Social sign-in" | "Social sign-in return" | "Browser wallet sign-in" | "WalletConnect sign-in";
+export type LoginErrorContext =
+  | "Social sign-in"
+  | "Social sign-in return"
+  | "Browser wallet sign-in"
+  | "WalletConnect sign-in"
+  | "Email code request"
+  | "Email code resend"
+  | "App handoff";
 
 /**
  * What a failure is reported as: one of a few categories, with `unknown` for the rest. A provider's own text (an OTP
@@ -108,7 +114,7 @@ export function reportUnexpectedFailure(error: unknown, context: string): void {
 export type AuthTracker = {
   /** `Click Login Button`: a sign-in method picked. */
   loginClick(method: ConnectionOption, type: LoginType): void;
-  /** `Login Success`: a session made. The account isn't sent until the decision on personal data. */
+  /** `Login Success`: a session made, with its wallet (`eth_address`), which is then identified. */
   loginSuccess(account: string, type: LoginType, method?: ConnectionOption): void;
   /** `Login Error`: a sign-in that failed, as its category (authErrorCategory), and where. */
   loginError(error: unknown, context: LoginErrorContext): void;
@@ -116,6 +122,8 @@ export type AuthTracker = {
   /** `OTP Verification Failure`, as the failure's category. */
   otpFailed(error: unknown): void;
   otpResent(): void;
+  /** `Deep link auth success`: the app's sign-in request got the session (the identity was posted for it). */
+  handoffSucceeded(): void;
 };
 
 const NOTHING: AuthTracker = {
@@ -125,20 +133,29 @@ const NOTHING: AuthTracker = {
   otpVerified() {},
   otpFailed() {},
   otpResent() {},
+  handoffSucceeded() {},
 };
+
+/** A wallet address, the only account `Login Success` names. */
+const WALLET = /^0x[0-9a-fA-F]{40}$/;
 
 /** The tracker for a visitor's session id (`sid`, also Sites' anonymous id), or one that sends nothing without one. */
 export function authTracker(sid: string): AuthTracker {
   if (!sid) return NOTHING;
-  // No userId: the auth source names no wallet (see the note at the top).
   const client = createTelemetryClient({ source: "auth", anonymousId: sid });
   return {
     loginClick: (method, type) => client.track("Click Login Button", { method, type }),
-    loginSuccess: (_account, type, method) => client.track("Login Success", { type, ...(method ? { method } : {}) }),
+    loginSuccess: (account, type, method) => {
+      const wallet = WALLET.test(account) ? account.toLowerCase() : "";
+      client.track("Login Success", { ...(wallet ? { eth_address: wallet } : {}), type, ...(method ? { method } : {}) });
+      // Upstream's identifyUser: the visitor's anonymous id is the wallet's from here on.
+      if (wallet) client.identify(wallet, { ethAddress: wallet });
+    },
     loginError: (error, context) => client.track("Login Error", { error: authErrorCategory(error), context }),
     otpVerified: () => client.track("OTP Verification Success", {}),
     otpFailed: (error) => client.track("OTP Verification Failure", { error: authErrorCategory(error) }),
     otpResent: () => client.track("OTP Resend", {}),
+    handoffSucceeded: () => client.track("Deep link auth success", { type: "success" }),
   };
 }
 
@@ -168,6 +185,12 @@ export type RequestTracker = {
   deepLinkFailed(reason: DeepLinkFailure): void;
   /** `Click Button` with `Identity Deep Link Opened`: the app is opened with the session handed to it. */
   deepLinkOpened(): void;
+  /** `Deep link auth success`: the session was posted for the app's deep link. */
+  deepLinkSucceeded(): void;
+  /** `Error loading request`: the request couldn't be read or checked, as its category, with its method when known. */
+  loadFailed(error: unknown, requestType?: string): void;
+  /** `Login Error` with context `Wallet interaction`: the wallet failed the approved request, as upstream counted it. */
+  interactionFailed(error: unknown): void;
 };
 
 const NO_REQUEST_EVENTS: RequestTracker = {
@@ -179,6 +202,9 @@ const NO_REQUEST_EVENTS: RequestTracker = {
   expired() {},
   deepLinkFailed() {},
   deepLinkOpened() {},
+  deepLinkSucceeded() {},
+  loadFailed() {},
+  interactionFailed() {},
 };
 
 /** The request page's tracker for a visitor's session id, or one that sends nothing without one. */
@@ -203,6 +229,15 @@ export function requestTracker(sid: string): RequestTracker {
       client.track("Expired request", { browserTime: Date.now(), requestTime, timeTheSiteStartedLoading }),
     deepLinkFailed: (reason) => client.track("Deep link auth failed", { reason }),
     deepLinkOpened: () => client.track("Click Button", { action: "Identity Deep Link Opened" }),
+    deepLinkSucceeded: () => client.track("Deep link auth success", { type: "success" }),
+    loadFailed: (error, requestType) =>
+      client.track("Error loading request", {
+        error: authErrorCategory(error),
+        context: "Error recovering request",
+        browserTime: Date.now(),
+        requestType: requestType ?? "Unknown",
+      }),
+    interactionFailed: (error) => client.track("Login Error", { error: authErrorCategory(error), context: "Wallet interaction" }),
   };
 }
 
@@ -252,9 +287,25 @@ export function useAuthTracker(): AuthTracker {
   return tracker;
 }
 
+/** The request page's tracker; a load or wallet failure nobody expects is also reported (reportUnexpectedFailure). */
+function approvalTracker(): RequestTracker & { start(): void } {
+  const tracker = sessionTracker(requestTracker, NO_REQUEST_EVENTS);
+  return {
+    ...tracker,
+    loadFailed: (error, requestType) => {
+      reportUnexpectedFailure(error, "Request loading");
+      tracker.loadFailed(error, requestType);
+    },
+    interactionFailed: (error) => {
+      reportUnexpectedFailure(error, "Wallet interaction");
+      tracker.interactionFailed(error);
+    },
+  };
+}
+
 /** The request page's tracker, as useAuthTracker. */
 export function useRequestTracker(): RequestTracker {
-  const tracker = useMemo(() => sessionTracker(requestTracker, NO_REQUEST_EVENTS), []);
+  const tracker = useMemo(approvalTracker, []);
   useEffect(() => tracker.start(), [tracker]);
   return tracker;
 }

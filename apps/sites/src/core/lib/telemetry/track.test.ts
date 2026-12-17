@@ -717,18 +717,19 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
       return rest;
     };
 
-    it("is pinned for a signed-in visitor with both keys: one auth call, the route, the anonymous id, no wallet", () => {
+    it("is pinned for a signed-in visitor with both keys: the auth source's page with the route and the wallet, and its identify", () => {
       stubBrowser({ path: "/auth/login", search: "?utm_source=newsletter&utm_campaign=winter-26", publicEnv: BOTH });
       vi.stubGlobal("document", { referrer: `https://sites.example/invite/${WALLET}?referrer=${WALLET}`, title: "Sign in" });
       page("/auth/login", {}, { sid: "sid-1", source: "auth", userId: WALLET });
       identify(WALLET, { ethAddress: WALLET }, { sid: "sid-1", source: "auth" });
       const calls = sent(fetchMock);
-      expect(calls).toHaveLength(1);
-      expect(calls[0].url).toBe("https://api.segment.io/v1/page");
+      expect(calls.map((c) => c.url)).toEqual(["https://api.segment.io/v1/page", "https://api.segment.io/v1/identify"]);
+      expect(calls[1].body).toMatchObject({ userId: WALLET, anonymousId: "sid-1", traits: { ethAddress: WALLET }, writeKey: "auth-key" });
       expect(pinned(calls[0].body)).toEqual({
         type: "page",
         name: "/auth/login",
         anonymousId: "sid-1",
+        userId: WALLET,
         properties: { url: "https://sites.example/auth/login", path: "/auth/login", referrer: "https://sites.example", search: "", title: "" },
         writeKey: "auth-key",
         context: {
@@ -742,7 +743,33 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
         },
         integrations: {},
       });
-      expect(JSON.stringify(calls[0].body).toLowerCase()).not.toContain(WALLET.slice(2));
+      // The wallet is the page's `userId` alone: the invite link that referred the visitor keeps only its origin.
+      expect(JSON.stringify(calls[0].body).toLowerCase().split(WALLET.slice(2)).length).toBe(2);
+    });
+
+    it("keeps the section a sign-in returns to, as the warehouse groups it, and nothing past it", () => {
+      for (const [redirectTo, search] of [
+        ["/marketplace/contracts/0xabc/tokens/1", `?redirectTo=${encodeURIComponent("https://sites.example/marketplace/")}`],
+        ["https://sites.example/play?position=1,2", `?redirectTo=${encodeURIComponent("https://sites.example/play/")}`],
+        ["/auth/requests/123e4567-e89b-42d3-a456-426614174000", `?redirectTo=${encodeURIComponent("https://sites.example/auth/requests/")}`],
+        ["/", `?redirectTo=${encodeURIComponent("https://sites.example/")}`],
+        ["/c%61st/s/STREAM-KEY", `?redirectTo=${encodeURIComponent("https://sites.example/cast/")}`],
+        [`/${WALLET}`, ""],
+        ["/123/x", ""],
+        ["https://evil.example/marketplace", ""],
+        ["%E0%A4%A", ""],
+      ]) {
+        fetchMock.mockClear();
+        stubBrowser({ path: "/auth/login", search: `?redirectTo=${encodeURIComponent(redirectTo)}&email=jane.doe%40example.com`, publicEnv: BOTH });
+        page("/auth/login", {}, { sid: "s", source: "auth" });
+        trackAny("Click Login Button", { method: "metamask", type: "web3" }, { sid: "s", source: "auth" });
+        for (const { body } of sent(fetchMock)) {
+          expect(body.context.page.search, redirectTo).toBe(search);
+          const raw = JSON.stringify(body);
+          for (const secret of ["STREAM-KEY", "123e4567", "contracts", "position", "jane.doe", "evil"]) expect(raw, redirectTo).not.toContain(secret);
+        }
+        expect(sent(fetchMock)[0].body.properties.search).toBe(search);
+      }
     });
 
     it("names the sign-in routes and never their ids or a capability in the query", () => {

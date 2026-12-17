@@ -563,6 +563,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
             setPhase("unsupported");
             return;
           }
+          if (purchase?.kind === "generic" && purchase.fallback) tracker.classified({ ...purchase.fallback });
           setTransfer(review);
           setCredits(purchase?.kind === "screen" ? purchase.review : null);
           setPurchaseDeadline(
@@ -594,6 +595,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           void followRelay(outcome.relay);
           return;
         case "error":
+          tracker.loadFailed(outcome.message);
           setError(outcome.message);
           setPhase("load_error");
           return;
@@ -968,6 +970,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
               // The relayer refused the call and said nothing of it was sent (`not_sent`): that refusal is the request's
               // answer, recorded under the claim as a hash would be.
               const message = (err as Error)?.message ?? "The relayer couldn't send the transaction.";
+              tracker.interactionFailed(err);
               setError(message);
               setPhase("error");
               owner.settle({ outcome: { error: { code: failureCode(cause), message } }, ending: "failed" });
@@ -1025,6 +1028,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           }
           // The wallet refused, or failed before anything was sent. For a relayed request that answer goes through its
           // lock and record: a page that lost to another one follows it.
+          tracker.interactionFailed(cause);
           if (isUserRejection(cause)) {
             await answerRequest(sender, DECLINED, () => setPhase("denied"));
             return;
@@ -1178,6 +1182,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         const referrer = readStoredReferrer();
         // Not awaited: it never throws, and the app opens after a countdown.
         if (referrer) void attributeInvitedSignIn(current, referrer);
+        tracker.deepLinkSucceeded();
         setIdentityId(outcome.identityId);
         setPhase("continue_in_app");
       } else {

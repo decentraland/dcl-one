@@ -29,6 +29,9 @@ const tracker = vi.hoisted(() => ({
   expired: vi.fn(),
   deepLinkFailed: vi.fn(),
   deepLinkOpened: vi.fn(),
+  deepLinkSucceeded: vi.fn(),
+  loadFailed: vi.fn(),
+  interactionFailed: vi.fn(),
 }));
 vi.mock("@/features/auth/telemetry", async (original) => ({
   ...(await original<typeof import("@/features/auth/telemetry")>()),
