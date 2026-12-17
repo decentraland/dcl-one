@@ -33,14 +33,21 @@ beforeEach(() => {
     }
     throw new Error(`unexpected fetch ${String(url)}`);
   }) as typeof fetch;
+  setChain();
+});
+
+/** The chain of this file, with `over` for what the network does. */
+function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}) {
+  restoreChain?.();
   restoreChain = fakeChain({
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? true : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
+    ...over,
   });
-});
+}
 
 afterEach(() => {
   restoreChain?.();
@@ -200,6 +207,17 @@ describe("Remove from sale", () => {
     await remove();
     const unknown = await screen.findByTestId("shop-remove-unknown");
     expect(within(unknown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("never offers to pay for a cancellation that the network rejected: the listing may be gone already", async () => {
+    const wallet = fakeWallet();
+    const routes = await listing(wallet);
+    setChain({ reverted: { has: () => true } as unknown as Set<string> });
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The network rejected it. Neon Jacket may have been sold or taken off sale already.");
+    expect(dialog().queryByRole("button", { name: /fee/i })).toBeNull();
     expect(wallet.sent).toHaveLength(0);
   });
 

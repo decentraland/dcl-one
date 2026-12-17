@@ -66,7 +66,7 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       kind: "error",
       message: (
         <>
-          The network rejected it, so <TokenNameText token={token} /> is still yours.
+          The network rejected it. Check that <TokenNameText token={token} /> is still in your items before you try again.
         </>
       ),
     };
@@ -149,6 +149,8 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
       setPhase({ kind: "done", txHash });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
+      // It may have moved from another tab: another try starts from the token as it is now.
+      if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       setPhase(transferFailure(error, sent, token));
     }
   }
@@ -170,7 +172,7 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
     review: "Check the address",
     working: `Transfer ${tokenKind(token)}`,
     pending: "Still confirming",
-    unknown: "Check your wallet",
+    unknown: web3 ? "Check your wallet" : "Check your items",
     error: "Oops! Something went wrong",
     done: "Transfer complete!",
   };
@@ -269,7 +271,7 @@ function Transfer({ token, onClose, wait }: { token: TokenRecord; onClose: () =>
           testId="shop-transfer-unknown"
           text={
             <>
-              We couldn&apos;t tell whether the transfer of {named} went out. Check your wallet&apos;s activity, and whether it&apos;s still in My items, before you try again.
+              We couldn&apos;t tell whether the transfer of {named} went out. Check {web3 ? "your wallet's activity, and whether it's still in My items," : "whether it's still in My items"} before you try again.
             </>
           }
         >

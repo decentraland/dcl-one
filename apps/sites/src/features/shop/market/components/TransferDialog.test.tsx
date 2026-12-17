@@ -94,10 +94,10 @@ describe("TransferDialog", () => {
     expect(within(await screen.findByTestId("shop-transfer-confirm")).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
   });
 
-  it("should say that it's still theirs when the network rejects it", async () => {
+  it("should say where to check when the network rejects it: it may have moved from another tab", async () => {
     await ready({ network: { reverted: all } });
     await confirm();
-    expect(await screen.findByRole("alert")).toHaveTextContent("The network rejected it, so pepin.dcl.eth is still yours.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The network rejected it. Check that pepin.dcl.eth is still in your items before you try again.");
   });
 
   it.each<[string, (wallet: ReturnType<typeof fakeWallet>) => void]>([

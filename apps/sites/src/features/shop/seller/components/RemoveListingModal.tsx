@@ -63,7 +63,7 @@ type Phase =
 
 /**
  * How a cancellation that threw ended. `posted`: the relay was handed it, so what it says decides before any reading of the
- * error's words: only that it sent nothing, or a revert, opens the paid one.
+ * error's words: only that it sent nothing opens the paid one.
  */
 function cancelFailure(thrown: unknown, posted: boolean, token: TokenRecord): Phase {
   const error = thrown instanceof GaslessCancelFailedError ? thrown.original : thrown;
@@ -73,11 +73,12 @@ function cancelFailure(thrown: unknown, posted: boolean, token: TokenRecord): Ph
     </>
   );
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
-  if (posted) return relayRefused(error) || isTxReverted(error) ? { kind: "pays" } : { kind: "unknown" };
+  // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee.
+  if (isTxReverted(error)) return { kind: "error", retry: true, message: <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</> };
+  if (posted) return relayRefused(error) ? { kind: "pays" } : { kind: "unknown" };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
   if (thrown instanceof GaslessCancelFailedError) return { kind: "pays" };
-  if (isTxReverted(error)) return { kind: "error", retry: true, message: <>The network rejected it, so {stillOnSale}</> };
   if (error instanceof ListingGoneError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: <>You don&apos;t have enough {gasTokenSymbol(token.chainId)} for the network fee. {stillOnSale}</> };
   return { kind: "error", retry: true, message: <>{friendlyError(error, "Try again in a moment.")} {stillOnSale}</> };
@@ -132,6 +133,9 @@ function RemoveListing({ token, onClose, wait }: { token: TokenRecord; onClose: 
       setPhase({ kind: "done", txHash });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
+      // Another try starts from the token as it is now.
+      const reverted = isTxReverted(error instanceof GaslessCancelFailedError ? error.original : error);
+      if (reverted) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       const settled = isTxPending(error) || isTxReverted(error) || error instanceof GaslessCancelFailedError;
       setPhase(cancelFailure(settled ? error : watched.outcome(error), posted, token));
     }
