@@ -721,6 +721,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_packet_enet_refuses_counts_as_rejected_not_sent() {
+        let config = HostConfig {
+            bind: loopback(),
+            max_peers: 8,
+            channel_limit: 3,
+        };
+        let mut server = Host::bind(config.clone()).await.unwrap();
+        let mut client = Host::bind(config).await.unwrap();
+        client.connect(server.local_addr().unwrap(), 3).unwrap();
+        let mut server_peer = None;
+        for _ in 0..200 {
+            if let Some(Event::Connect { peer, .. }) = server.service().await.unwrap() {
+                server_peer = Some(peer);
+                break;
+            }
+            let _ = client.service().await.unwrap();
+        }
+        let peer = server_peer.expect("enet loopback handshake did not complete");
+        let _ = server.take_traffic();
+
+        // ENet refuses a channel past the three the connection opened.
+        let taken = server
+            .send(peer, Packet::reliable(3, vec![1u8, 2, 3]))
+            .await
+            .unwrap();
+        assert!(!taken);
+        assert!(
+            server
+                .send(peer, Packet::reliable(0, vec![1u8, 2, 3]))
+                .await
+                .unwrap()
+        );
+
+        assert_eq!(
+            server.take_traffic(),
+            HostTraffic {
+                sent_bytes: 3,
+                sent_packets: 1,
+                rejected: 1,
+                would_block: 0,
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn a_socket_that_keeps_failing_hands_the_service_loop_back() {
         let faults = SocketFaults::default();
         let queued = 1000;
