@@ -78,11 +78,11 @@ test('an upward legacy impulse stops the fall and gives the jumps back near the 
   const model = { vy: -12, vg: -12, ve: -1, jumpCount: 2, y: 0 }
   arriveLegacy(up(6), undefined)
   assert.ok(legacyLaunches(false))
-  handOver(model, 0.5)
+  assert.equal(handOver(model, 0.5), true)
   assert.deepEqual(model, { vy: 0, vg: 0, ve: 0, jumpCount: 0, y: 0 })
   const high = { vy: -12, vg: -12, ve: 0, jumpCount: 2, y: 0 }
   arriveLegacy(up(6), undefined)
-  handOver(high, 5)
+  assert.equal(handOver(high, 5), false)
   assert.equal(high.jumpCount, 2)
 })
 

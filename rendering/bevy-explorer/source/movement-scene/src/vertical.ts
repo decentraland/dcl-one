@@ -543,7 +543,10 @@ function applyJumpAndGravity(noGravity: boolean) {
     || Vector3.lengthSquared(movementAxis) > 0);
 
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
-  handOver(vstate, groundDistance);
+  // jumps given back include the air jump, as a landing gives them (vstep): a bounce off a pad that fires above the
+  // ground can launch the avatar before the model counts the landing, and the air jump left in place reads as a double
+  // jump to the animation, which then starts neither the bounce's jump nor the next air jump
+  if (handOver(vstate, groundDistance)) vstate.airLaunchT = NEVER;
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);

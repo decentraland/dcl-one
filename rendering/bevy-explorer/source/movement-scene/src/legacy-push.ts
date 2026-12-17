@@ -84,15 +84,16 @@ type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number, y: n
 // jumps back. While `lift` carries the vertical speed it takes the model's on every tick, but a jump of the model's own
 // rises in the model, under its gravity, while `lift` adds the force: together they slow at 4g - F, or less while the
 // jump key is held, as gravity and the force would on one speed. When `lift` stops, the model takes the fall it is left
-// with.
-export function handOver(s: ModelSpeeds, groundDistance: number) {
+// with. Returns whether it gave the jumps back.
+export function handOver(s: ModelSpeeds, groundDistance: number): boolean {
   model = s;
+  const jumpsBack = upward && groundDistance <= LEGACY_JUMP_RESET_DISTANCE;
   if (upward) {
     s.vy = Math.max(0, s.vy);
     s.vg = Math.max(0, s.vg);
     s.ve = Math.max(0, s.ve);
     lift = Math.max(0, lift);
-    if (groundDistance <= LEGACY_JUMP_RESET_DISTANCE) s.jumpCount = 0;
+    if (jumpsBack) s.jumpCount = 0;
   }
   const rises = holds && s.vy > 0;
   // a jump sets the vertical speed: it replaces what `lift` carried
@@ -112,6 +113,7 @@ export function handOver(s: ModelSpeeds, groundDistance: number) {
     lift = 0;
   }
   held = holds;
+  return jumpsBack;
 }
 
 // Steps the legacy pushes over the tick `h`, after the models: returns their mean velocity over it, which the reply adds.
