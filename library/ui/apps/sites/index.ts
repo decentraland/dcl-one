@@ -258,3 +258,5 @@ export { default as weeklyRitualsMobileWednesdayMobileUrl } from './assets/weekl
 export { default as weeklyRitualsMondayUrl } from './assets/weekly-rituals/monday.webp'
 export { default as weeklyRitualsTuesdayUrl } from './assets/weekly-rituals/tuesday.webp'
 export { default as weeklyRitualsWednesdayUrl } from './assets/weekly-rituals/wednesday.webp'
+
+export { CreatorFund } from './creator-hub/CreatorFund'

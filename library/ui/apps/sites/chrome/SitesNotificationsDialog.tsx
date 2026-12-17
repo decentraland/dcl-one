@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useRef, type ComponentType } from 'react
 import { EventEntry, eventEntryBadge } from '../../../components/EventEntry/EventEntry'
 import { NotificationsPanel } from '../../../components/NotificationsPanel/NotificationsPanel'
 import { useMobileDialogMotion } from '../../../components/Modal/useMobileDialogMotion'
+import { Button } from '../../../components/Button/Button'
+import { GeneralCheck } from '../../../foundations/icons'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import type { NavBarLinkProps } from '../../../components/NavBar/NavBar'
 import styles from './SitesNotificationsDialog.module.css'
@@ -29,17 +31,29 @@ type Row = {
 }
 export default function SitesNotificationsDialog({
   onClose,
+  onRetry,
+  onMarkRead,
+  markingRead,
+  readFailed,
+  pageLimit,
   presentation = 'modal',
   state,
   rows,
   Link
 }: {
   onClose: () => void
+  onRetry?: () => void
+  onMarkRead?: ((ids: string[]) => void) | undefined
+  markingRead?: boolean
+  readFailed?: boolean
+  pageLimit?: number
   presentation?: 'modal' | 'popover'
   state: 'loading' | 'error' | 'ready'
   rows: Row[]
   Link: ComponentType<NavBarLinkProps>
 }) {
+  const atLimit = pageLimit !== undefined && rows.length === pageLimit
+  const unread = rows.filter((row) => row.unread)
   const ref = useRef<HTMLDialogElement>(null)
   const openerRef = useRef<HTMLElement | null>(null)
   const titleId = useId()
@@ -181,29 +195,54 @@ export default function SitesNotificationsDialog({
         title="Notifications"
         titleId={titleId}
         actions={
-          <CloseButton
-            variant="filled"
-            size="sm"
-            className={styles.close}
-            aria-label="Close"
-            onClick={() => {
-              if (isPopover) dismissPopover()
-              else dismissModal()
-            }}
-          />
+          <>
+            {onMarkRead && unread.length > 0 && (
+              <Button
+                variant="inline"
+                className={styles.action}
+                disabled={markingRead}
+                onClick={() => onMarkRead(unread.map((row) => row.id))}
+              >
+                {atLimit ? `Mark ${unread.length} read` : 'Mark all read'}
+              </Button>
+            )}
+            <CloseButton
+              variant="filled"
+              size="sm"
+              className={styles.close}
+              aria-label="Close"
+              onClick={() => {
+                if (isPopover) dismissPopover()
+                else dismissModal()
+              }}
+            />
+          </>
         }
       >
+        {readFailed && state !== 'error' && (
+          <p role="alert" className={styles.status}>
+            Couldn’t mark notifications as read. Try again.
+          </p>
+        )}
         {state === 'loading' ? (
           <p className={styles.status} role="status">
             Loading notifications…
           </p>
         ) : null}
         {state === 'error' ? (
-          <p className={styles.status} role="alert">
-            {rows.length > 0
-              ? 'Couldn’t refresh notifications. Showing previous notifications.'
-              : 'Couldn’t load notifications.'}
-          </p>
+          <div className={styles.status}>
+            <span role="alert">
+              {readFailed && 'Couldn’t mark notifications as read. '}
+              {rows.length > 0
+                ? 'Couldn’t refresh notifications. Showing previous notifications.'
+                : 'Couldn’t load notifications.'}
+            </span>
+            {onRetry && (
+              <Button variant="inline" className={styles.action} onClick={onRetry}>
+                Retry
+              </Button>
+            )}
+          </div>
         ) : null}
         {state === 'ready' && rows.length === 0 ? (
           <div className={styles.empty}>
@@ -224,6 +263,26 @@ export default function SitesNotificationsDialog({
         {state !== 'loading' && rows.length > 0 ? (
           <ul className={styles.list}>
             {rows.map((row) => {
+              const openRow = () => {
+                if (row.unread && !markingRead) onMarkRead?.([row.id])
+                onClose()
+              }
+              const readAction =
+                row.unread && onMarkRead ? (
+                  <Button
+                    variant="text"
+                    size="md"
+                    iconOnly
+                    className={styles.read}
+                    disabled={markingRead}
+                    aria-label={`Mark as read: ${row.title}`}
+                    title="Mark as read"
+                    onClick={() => onMarkRead([row.id])}
+                  >
+                    <span className={styles.readIndicator} aria-hidden="true" />
+                    <GeneralCheck className={styles.readCheck} size={16} aria-hidden="true" />
+                  </Button>
+                ) : null
               const eventBadge = eventEntryBadge(row.type)
               if (eventBadge) {
                 const { href } = row
@@ -236,17 +295,18 @@ export default function SitesNotificationsDialog({
                       description={row.description}
                       time={row.time}
                       image={row.eventImage}
-                      unread={row.unread}
+                      unread={row.unread && !readAction}
                       renderLink={
                         href
                           ? ({ className, children }) => (
-                              <Link className={className} href={href} onClick={onClose}>
+                              <Link className={className} href={href} onClick={openRow}>
                                 {children}
                               </Link>
                             )
                           : undefined
                       }
                     />
+                    {readAction}
                   </li>
                 )
               }
@@ -285,17 +345,19 @@ export default function SitesNotificationsDialog({
               return (
                 <li key={row.id} data-unread={row.unread || undefined}>
                   {row.href ? (
-                    <Link className={styles.row} href={row.href} onClick={onClose}>
+                    <Link className={styles.row} href={row.href} onClick={openRow}>
                       {body}
                     </Link>
                   ) : (
                     <div className={styles.row}>{body}</div>
                   )}
+                  {readAction}
                 </li>
               )
             })}
           </ul>
         ) : null}
+        {atLimit && <p className={styles.limit}>Showing your latest {pageLimit} notifications</p>}
       </NotificationsPanel>
     </dialog>
   )

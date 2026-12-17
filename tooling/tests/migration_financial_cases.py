@@ -616,6 +616,93 @@ class FinancialMigrationCases:
         self.assertEqual(run('studio_operator', 'address'), ['0xab' + 'c' * 38])
         self.assertEqual(run('studio_budget_entry', 'usd_cents, kind, credit_id'), ['-50', 'grant', 'c-1'])
 
+    def test_when_upstream_credited_an_app_store_purchase_it_should_never_be_credited_again(self):
+        upstream = self.fresh_db('credits_iap_upstream')
+        buyer = '0x' + 'a' * 40
+        self.sql(upstream, f'''
+            CREATE TABLE iap_credits(credit_id text, apple_transaction_id text, apple_product_id text);
+            INSERT INTO iap_credits VALUES ('c1', '2000001', 'credits_100'), (NULL, '2000002', NULL),
+                ('c3', '2000003', 'credits_mana');
+            CREATE TABLE user_credits(id text, user_address text, usd_cents bigint, denomination text,
+                                      timestamp bigint);
+            INSERT INTO user_credits VALUES ('c1', '{buyer.upper().replace('0X', '0x')}', 1000, 'USD', 1767225600000),
+                ('c3', '{buyer}', NULL, 'MANA', 1767225600000);
+            ALTER TABLE user_credits ADD credit_source text, ADD stripe_order_id text;
+            INSERT INTO user_credits VALUES ('debit','{buyer}',-501,'USD',1767312000001,'refund',NULL);
+            ALTER TABLE iap_credits ADD refunded_at bigint, ADD refund_id text, ADD reversed_usd_cents bigint;
+            UPDATE iap_credits SET refunded_at=1767312000, refund_id='old-refund', reversed_usd_cents=501
+            WHERE credit_id='c1';
+            CREATE TABLE iap_account_tokens(app_account_token text, wallet text, created_at bigint, updated_at bigint);
+            INSERT INTO iap_account_tokens VALUES ('B6F6D6BE-A49D-16CC-D4C2-425B671E63C7',
+                '0x0000000000000000000000000000000000000001', 1767225600000, 1767225600000);
+        ''')
+        folder = migrate.SOURCES / 'credits-server'
+        extract = (folder / 'iap_transaction.extract.sql').read_text() + ' ORDER BY 1 DESC'
+        lines = self.sql(upstream, "SET TIME ZONE 'UTC';\n" + extract).strip().splitlines()[1:]
+        self.assertEqual([line.split('\t') for line in lines],
+                         [['2000003', 'credits_mana', '', '', '', '', '', '', '', ''], ['2000002', 'unknown', '', '', '', '', '', '', '', ''],
+                          ['2000001', 'credits_100', buyer, '1000', '2026-01-01 00:00:00+00',
+                           '2026-01-02 00:00:00+00', 'old-refund', '501', 'c1', 'debit']])
+        tokens = self.sql(upstream, (folder / 'iap_account_token.extract.sql').read_text()).strip()
+        self.assertTrue(tokens.startswith('b6f6d6be-a49d-16cc-d4c2-425b671e63c7\t'
+                                          '0x0000000000000000000000000000000000000001\t2026-01-01'), tokens)
+        db = self.catalyst_db('credits_iap')
+        rows = [f"'2000001', 'credits_100', '{buyer}', 1000, '2026-01-01T00:00:00Z', "
+                "'2026-01-02T00:00:00Z', 'old-refund', 501, 'c1','debit'",
+                "'2000002', 'unknown', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+                "'2000003', 'credits_mana', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"]
+        with self.assertRaisesRegex(migrate.MigrationError, 'missing from frozen ledger'):
+            self.credits_load(db, 'iap_transaction', rows)
+        self.sql(db, f"""INSERT INTO credits.ledger (address,kind,bucket,amount,tx_ref,captcha_ok) VALUES
+            ('{buyer}','grant','paid',100,'credits-server:credit:c1',false),
+            ('{buyer}','consume','paid',50.1,'credits-server:credit:debit',false);""")
+        # Two same-second debit candidates leave the source reference unresolved.
+        self.sql(upstream, f"INSERT INTO user_credits VALUES ('other','{buyer}',-501,'USD',1767312000002,'refund',NULL)")
+        ambiguous = self.sql(upstream, "SET TIME ZONE 'UTC';\n" + extract).strip('\n').splitlines()[-1]
+        self.assertEqual(ambiguous.split('\t')[-2:], ['c1', ''])
+        with self.assertRaisesRegex(migrate.MigrationError, 'missing from frozen ledger'):
+            self.credits_load(db, 'iap_transaction', [rows[0].replace("'debit'", 'NULL')])
+        with self.assertRaisesRegex(migrate.MigrationError, 'Reconcile upstream App Store refunds'):
+            self.credits_load(db, 'iap_transaction', [rows[0].replace("'old-refund'", 'NULL')])
+        duplicate = rows[0].replace("'2000001'", "'2000004'")
+        with self.assertRaisesRegex(migrate.MigrationError, 'multiple App Store transactions'):
+            self.credits_load(db, 'iap_transaction', [rows[0], duplicate])
+        self.assertEqual(self.count(db, 'credits.iap_transactions'), 0)
+        self.credits_load(db, 'iap_transaction', rows)
+        self.credits_load(db, 'iap_transaction', rows)
+        with self.assertRaisesRegex(migrate.MigrationError, 'multiple App Store transactions'):
+            self.credits_load(db, 'iap_transaction', [duplicate])
+        with self.assertRaisesRegex(migrate.MigrationError, 'differs from frozen source'):
+            self.credits_load(db, 'iap_transaction', [rows[0].replace('501,', '502,')])
+        with self.assertRaisesRegex(migrate.MigrationError, 'token ownership mismatch'):
+            self.credits_load(db, 'iap_account_token',
+                              [f"'b6f6d6be-a49d-16cc-d4c2-425b671e63c7','{buyer}','2026-01-01'"])
+        self.assertEqual(self.sql(db, 'SELECT transaction_id, status, address, credits, amount_cents '
+                                      'FROM credits.iap_transactions ORDER BY 1;\n').strip().splitlines(),
+                         [f'2000001\timported\t{buyer}\t100.0\t1000', '2000002\trefunded\t\t\t',
+                          '2000003\trefunded'])
+        self.assertEqual(self.sql(db, "SELECT created_at FROM credits.iap_transactions "
+                                      "WHERE transaction_id = '2000001';\n").strip(), '2026-01-01 00:00:00')
+        self.assertEqual(self.sql(db, "SELECT refunded_at, refund_ref, refund_refs, revoked_credits, refunded_cents "
+                                      "FROM credits.iap_transactions WHERE transaction_id='2000001';\n").strip(),
+                         '2026-01-02 00:00:00\told-refund\t{old-refund}\t50.1\t501')
+        # Support reversed the historical refund. Its original debit remains
+        # part of import identity even after the node clears the live decision.
+        self.sql(db, "UPDATE credits.iap_transactions SET refunded_at=NULL, refund_ref=NULL, revoked_credits=0, "
+                     "refunded_cents=0, refund_from_import=false WHERE transaction_id='2000001'")
+        self.credits_load(db, 'iap_transaction', rows)
+        self.assertEqual(self.sql(db, "SELECT refunded_at IS NULL, revoked_credits, refunded_cents, import_debit_id "
+                                      "FROM credits.iap_transactions WHERE transaction_id='2000001';\n").strip(),
+                         't\t0\t0\tdebit')
+        for changed in [rows[0].replace('credits_100', 'credits_200'), rows[0].replace("'debit'", "'other'")]:
+            with self.assertRaisesRegex(migrate.MigrationError, 'differs from frozen source'):
+                self.credits_load(db, 'iap_transaction', [changed])
+        self.credits_load(db, 'iap_account_token',
+                          ["'b6f6d6be-a49d-16cc-d4c2-425b671e63c7', '0x0000000000000000000000000000000000000001', "
+                           "'2026-01-01'"])
+        self.assertEqual(self.sql(db, 'SELECT address FROM credits.iap_account_tokens;\n').strip(),
+                         '0x0000000000000000000000000000000000000001')
+
     # ── signatures-server: one open listing per asset ──
 
     def test_when_a_batch_cancels_a_listing_and_carries_its_open_replacement_it_should_land_both(self):

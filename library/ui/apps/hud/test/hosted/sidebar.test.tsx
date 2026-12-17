@@ -247,15 +247,27 @@ describe('sidebar panels', () => {
     expect(panel('System')).toBeNull()
   })
 
-  it('opening a panel that takes the notifications\' place closes them; Volume and Camera leave them', async () => {
+  it.each(['Me', 'Discover', 'System', 'Volume', 'Camera', 'Scene permissions', 'Nearby Voice', 'Sidebar settings'])(
+    'opening %s closes the notifications, as any panel of the bar takes their place',
+    async (name) => {
+      const s = fakeSession()
+      s.notifications = { ...s.notifications, open: true }
+      await renderSettled(<Sidebar session={s} />)
+      await press(name)
+      expect(vi.mocked(s.notifications.close)).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(s.notifications.toggle)).not.toHaveBeenCalled()
+    }
+  )
+
+  it('opening the notifications closes the panel of the bar that was open', async () => {
     const s = fakeSession()
-    s.notifications = { ...s.notifications, open: true }
-    await renderSettled(<Sidebar session={s} />)
+    const view = await renderSettled(<Sidebar session={s} />)
     await press('Volume')
-    await press('Camera')
-    expect(vi.mocked(s.notifications.toggle)).not.toHaveBeenCalled()
-    await press('Discover')
-    expect(vi.mocked(s.notifications.toggle)).toHaveBeenCalledTimes(1)
+    expect(panel('Volume')).not.toBeNull()
+    s.notifications = { ...s.notifications, open: true }
+    await act(async () => view.rerender(<Sidebar session={{ ...s }} />))
+    expect(panel('Volume')).toBeNull()
+    expect(barButton('Volume')).not.toHaveAttribute('aria-pressed', 'true')
   })
 
   it('Take A Shot starts photo mode and closes the Camera panel', async () => {

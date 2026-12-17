@@ -25,6 +25,11 @@ import jumpInIcon from '../../assets/friends/jump-in.png'
 import styles from './FriendsPanel.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 
+/** The bar's Friends button (Sidebar marks it), whose own press toggles the panel. */
+const FRIENDS_BUTTON = '[data-rail-friends]'
+// The bar's Chat button closes this panel itself and shows the chat it hid (toggleChat).
+const CHAT_BUTTON = '[data-rail-chat]'
+
 type Tab = 'friends' | 'requests' | 'blocked'
 /** Open the user menu for `address` above the element that was clicked. */
 type MenuAt = (address: string, el: HTMLElement, context?: MenuContext) => void
@@ -317,22 +322,21 @@ export function FriendsPanel({
         })
       }
 
-  // Let the clicked control act first. If it opens another panel, Friends unmounts
-  // its listener and cancels the restore before chat can mark messages read.
+  // A press anywhere outside it (and outside popups opened from here) closes it, the bar's other
+  // buttons included, so it leaves the place beside the bar to the panel they open. Its own button
+  // and the Chat button are the exceptions: its own toggles it, and Chat closes it and shows the
+  // chat it hid, which a close on the press would leave toggleChat unable to tell.
   const close = friends.close
   useEffect(() => {
     if (!friends.open) return
-    let pending: ReturnType<typeof setTimeout> | undefined
-    const onClick = (event: MouseEvent): void => {
-      if (!(event.target instanceof Node) || rootRef.current?.contains(event.target) || hasOpenPopup()) return
-      clearTimeout(pending)
-      pending = setTimeout(close, 0)
+    const onDown = (e: PointerEvent): void => {
+      const t = e.target as Node | null
+      if (t == null || rootRef.current?.contains(t) || hasOpenPopup()) return
+      if (t instanceof Element && t.closest(`${FRIENDS_BUTTON}, ${CHAT_BUTTON}`)) return
+      close()
     }
-    document.addEventListener('click', onClick, true)
-    return () => {
-      document.removeEventListener('click', onClick, true)
-      clearTimeout(pending)
-    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
   }, [friends.open, close])
   // Row click opens the shared profile card at the click (same card the chat + world open).
   // The menu opens up from the clicked button (its bottom-left 5px right of and 10px above the

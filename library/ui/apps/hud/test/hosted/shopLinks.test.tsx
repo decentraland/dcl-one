@@ -165,14 +165,14 @@ describe('the claim-a-NAME buttons on a host with the in-world Shop', () => {
     )
   }
 
-  it("the name editor's CLAIM NAME closes it and opens the Shop's Names", async () => {
+  it("the name editor's Get a NAME closes it and opens the Shop's Names", async () => {
     const session = inWorldSession()
     session.profile = fakeProfileState({ data: { address: '0xbeef7cd7', name: 'bevyboy#7cd7', hasClaimedName: false, isGuest: false }, ownedNames: [] })
     renderHud(session)
     act(() => {
       openNameEdit()
     })
-    await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
     await waitFor(() => expect(session.shop.openSection).toHaveBeenCalledWith('names'))
     expect(hasOpenPopup()).toBe(false)
     expect(sent()).toContain('name_claim_requested')
@@ -200,7 +200,7 @@ describe('the claim-a-NAME buttons on a host with the in-world Shop', () => {
       openPopup(() => <div>unsaved edits</div>, { confirmClose: keep })
       openNameEdit()
     })
-    await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
     await waitFor(() => expect(keep).toHaveBeenCalledTimes(1))
     // the popup's answer has been taken: a Shop opened in spite of it would have opened by now
     await act(async () => {})
@@ -224,9 +224,9 @@ describe('the claim-a-NAME buttons on a host with the in-world Shop', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Edit profile' }))
     await userEvent.type(screen.getByLabelText('About me'), '!')
     const claimFromEditor = async (): Promise<void> => {
-      await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
-      const editor = (await screen.findByText('Edit Username')).closest('[role="dialog"]') as HTMLElement
-      await userEvent.click(within(editor).getByRole('button', { name: 'CLAIM NAME' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
+      const editor = (await screen.findByText('Edit username')).closest('[role="dialog"]') as HTMLElement
+      await userEvent.click(within(editor).getByRole('button', { name: 'Get a NAME' }))
     }
 
     await claimFromEditor()

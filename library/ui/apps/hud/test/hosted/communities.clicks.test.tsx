@@ -1066,7 +1066,11 @@ describe('community create modal', () => {
     const membership = screen.getByRole('combobox', { name: /membership/i })
     await userEvent.click(membership)
     expect(membership).toHaveAttribute('aria-expanded', 'true')
-    await waitFor(() => expect(dispatchCancelLayer()).toBe(true))
+    // native: the page sees the key before the engine's Cancel arrives, and must leave the list to it
+    await userEvent.keyboard('{Escape}')
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
     expect(membership).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByRole('dialog', { name: 'Create a Community' })).toBeInTheDocument()
     expect(dispatchCancelLayer()).toBe(false)

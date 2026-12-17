@@ -1,7 +1,7 @@
 // from: shop@2d3bf62:app/src/pages/OutfitDetail.tsx, app/src/pages/OutfitDetail.styles.ts,
 //       app/src/hooks/useOutfits.ts (useOutfitItems, useOutfitCart), app/src/lib/outfits.ts (classifyOutfitItem)
 
-import { ShopIndexNotice as IndexNotice, ShopOutfitDetail, ShopGlyph as Icon, useShopQuery, ChromeLink } from "@dcl/one-ui";
+import { Button, ShopIndexNotice as IndexNotice, ShopOutfitDetail, ShopGlyph as Icon, useShopQuery, ChromeLink } from "@dcl/one-ui";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 
@@ -120,9 +120,9 @@ export default function OutfitDetail() {
           <Icon name="warning-fill" size={16} />
           {COPY.generic}
         </p>
-        <button type="button" className="shop-outfit__btn" onClick={outfitQ.refetch}>
+        <Button variant="secondary" size="md" onClick={outfitQ.refetch}>
           {COPY.retry}
-        </button>
+        </Button>
       </div>
     );
   }

@@ -150,10 +150,10 @@ describe("public entry cards", () => {
   });
 
   it("shares the home card without changing the Reels document title", () => {
-    const tags = reelsMeta({ matches: rootMatches("https://dcl.test") } as never);
+    const tags = reelsMeta();
     expect(tags.filter((tag) => "title" in tag)).toEqual([{ title: "Decentraland Reels" }]);
     expect(tagContent(tags, "og:title")).toEqual(["Decentraland — Come Hang Out"]);
     expect(tagContent(tags, "twitter:image")).toEqual([DEFAULT_SOCIAL_IMAGE]);
-    expect(canonicalHrefs(tags)).toEqual(["https://dcl.test/"]);
+    expect(canonicalHrefs(tags)).toEqual([]);
   });
 });

@@ -259,10 +259,28 @@ impl Storage {
     /// owner file's lock the sweep takes itself, holding it through the last unlink, and whose
     /// owner file is older than an hour. A paused live writer keeps its file however old it is;
     /// a staging file without an owner file is kept ([`StagingGuard`](crate::StagingGuard)).
-    /// `serve` runs it as the leased job [`STAGING_SWEEP_JOB`](crate::STAGING_SWEEP_JOB), so one
-    /// process per store walks the shards.
+    /// This manual pass ignores the leased job's schedule.
     pub async fn sweep_stale_staging(&self) -> usize {
         super::sweep_stale_staging(&self.root, self.kind).await
+    }
+
+    /// Sweep due CID trees and wake at the earliest tree deadline, accounting
+    /// for time spent walking subsequent trees.
+    pub async fn sweep_due_staging(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> std::time::Duration {
+        let mut next = None;
+        for tree in self.cid_trees() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let (_, due) = super::sweep_tree(&tree.root, tree.kind, Some(cancel.clone())).await;
+            next = Some(due.min(next.unwrap_or(due)));
+        }
+        next.map_or(crate::STAGING_SWEEP_INTERVAL, |deadline| {
+            deadline.saturating_duration_since(std::time::Instant::now())
+        })
     }
 
     /// A staging path beside `final_path` that no other writer of this store uses, including

@@ -131,11 +131,12 @@ const authorsMemo = ttlMemo({
       .filter((a): a is BlogCmsAuthor => a !== null),
 });
 
-// A missing or unreadable asset is not retained, so the next request tries again.
+// Missing artwork can be published later. Transport failures still retry on the next read.
 const assetMemo = ttlMemo({
   ttlMs: MEMO_TTL_MS,
   keyOf: (base: string, id: string) => `${base}\n${id}`,
-  keep: (image: BlogImage | null) => image !== null,
+  ttlMsForValue: (image: BlogImage | null) => image === null ? MISS_TTL_MS : MEMO_TTL_MS,
+  maxEntries: MISS_MAX,
   load: async (base: string, id: string) =>
     mapAsset((await cmsGet(cmsUrl(base, `/assets/${encodeURIComponent(id)}`, { locale: LOCALE }), ownSignal(), true)) as CmsEntry | null),
 });

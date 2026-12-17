@@ -42,6 +42,7 @@ export const STATIC_PAGE_CARDS = {
     title: "Report submitted",
     description: "Your report has been submitted. Thanks for helping keep Decentraland safe.",
   },
+  "/creator-fund": { title: "Creator Fund", description: "Rewards for experiences that attract and keep real players. $30,000 pool shared across three cycles, paid in USDC. Beta Season starts Nov 15." },
   "/press": { title: "Press Kit", description: "Decentraland brand assets, screenshots and media resources for press and partners." },
   "/brand": { title: "Brand Guidelines", description: "Logos, colors and usage rules for the Decentraland brand." },
   "/security": { title: "Security", description: "How Decentraland protects your wallet, identity and content." },
@@ -66,13 +67,13 @@ export function isStaticPagePath(path: string): path is StaticPagePath {
 export function staticPageMeta(
   path: StaticPagePath,
   base: string | undefined,
-  opts: { noindex?: boolean; extra?: readonly MetaDescriptor[] } = {},
+  opts: { image?: string; noindex?: boolean; extra?: readonly MetaDescriptor[] } = {},
 ): MetaDescriptor[] {
   const card: StaticCard = STATIC_PAGE_CARDS[path];
   return socialMeta({
     title: `${card.title} | Decentraland`,
     description: card.description,
-    image: card.image ? absoluteUrl(base, card.image) : undefined,
+    image: opts.image ?? (card.image ? absoluteUrl(base, card.image) : undefined),
     url: absoluteUrl(base, path),
     noindex: opts.noindex,
     extra: opts.extra,

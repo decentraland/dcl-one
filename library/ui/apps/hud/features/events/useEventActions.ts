@@ -11,7 +11,6 @@ import { eventAnalytics, eventCalendarUrl, eventCopyLink, eventShareUrl, createE
 
 export interface EventActions {
   remind: (event: EventData) => void
-  reminding: (event: EventData) => boolean
   addToCalendar: (event: EventLinkSource, start?: Date) => void
   /** Travel to the event and close the Events page. False when nothing happened: the event names
    *  no world to travel to, or the startup lobby is not taking picks yet. */
@@ -31,11 +30,9 @@ export function useEventActions(): EventActions {
   const { data, close } = session.events
   const { changeRealm, teleportToPlace } = session.map
   const referrer = session.profile.data?.address ?? null
-  const pending = data.store.pending
   return useMemo(
     () => ({
       remind: (event) => data.setAttending(event, !event.attending),
-      reminding: (event) => pending.includes(event.id),
       addToCalendar: (event, start) => {
         const url = eventCalendarUrl(event, referrer, start)
         if (url == null) return
@@ -72,6 +69,6 @@ export function useEventActions(): EventActions {
         track('event_creation_opened', { from_header_button: fromHeader })
       }
     }),
-    [data, pending, referrer, changeRealm, teleportToPlace, close]
+    [data, referrer, changeRealm, teleportToPlace, close]
   )
 }

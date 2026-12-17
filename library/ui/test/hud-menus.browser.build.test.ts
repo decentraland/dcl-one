@@ -354,13 +354,13 @@ describe("the gallery's photo options from the keyboard", () => {
     async () => {
       await tabToPhotoOptions()
       await press('Enter')
-      expect(await focused()).toBe('Set as Public')
+      expect(await focused()).toBe('Make public')
       await press('ArrowDown')
       expect(await focused()).toBe('Share on X')
       await press('End')
       expect(await focused()).toBe('Delete')
       await press('ArrowDown')
-      expect(await focused()).toBe('Set as Public')
+      expect(await focused()).toBe('Make public')
     },
     TIMEOUT
   )
@@ -387,7 +387,7 @@ describe("the gallery's photo options from the keyboard", () => {
       await tabToPhotoOptions()
       await assistivePress(PHOTO)
       expect(await menuOpen()).toBe(true)
-      expect(await focused()).toBe('Set as Public')
+      expect(await focused()).toBe('Make public')
     },
     TIMEOUT
   )

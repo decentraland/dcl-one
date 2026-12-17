@@ -1,10 +1,11 @@
 // The dialog that adds one link to the passport's links: a title and an address. It only hands the
 // link back; the Links section saves it with the rest of its changes.
 
-import { Button, FieldError } from '@dcl/one-ui'
-import { useId, useState } from 'react'
-import { ModalShell, TextInput, openPopup } from '../../design'
+import { Button, InputExplorerNames } from '@dcl/one-ui'
+import { useState } from 'react'
+import { Modal, ModalActions, ModalTitle, openPopup } from '../../design'
 import { LINK_TITLE_MAX, isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
+import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './AddLinkModal.module.css'
 
 export interface ProfileLink {
@@ -22,7 +23,6 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
   // asks for a link that cannot be added, and then stay until the address is one.
   const [urlLeft, setUrlLeft] = useState(false)
   const urlRefused = urlLeft && link.url !== '' && !isValidLinkUrl(link.url)
-  const hintId = useId()
   // Enter in a field is this dialog's key, taken whether or not the link can be added yet, so nothing
   // behind the dialog acts on the same press.
   const addOnEnter = (e: React.KeyboardEvent): void => {
@@ -33,53 +33,46 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
     else setUrlLeft(true)
   }
 
+  // The design system's Explorer modal: no close button, CANCEL and Escape dismiss it.
   return (
-    <ModalShell
-      title="Add Link"
-      ariaLabel="Add Link"
-      onClose={onClose}
-      width={480}
-      bodyClassName={styles.body}
-      actionsEqual
-      actions={[
-        <Button key="cancel" appearance="hud" variant="secondary" onClick={onClose}>
+    <Modal look="explorer" className={dialog.card} ariaLabel="Add link">
+      <ModalTitle title={<span className={dialog.headingStart}>Add link</span>} />
+      <div className={styles.fields}>
+        <InputExplorerNames
+          label="Link title"
+          labelHidden
+          autoFocus
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          onKeyDown={addOnEnter}
+          maxLength={LINK_TITLE_MAX}
+          counter={`${title.length}/${LINK_TITLE_MAX}`}
+          placeholder="Link title (e.g. Instagram)"
+        />
+        {/* Why SAVE is held back, under the address and said as it happens: leaving the field is what shows it, so
+            the field's own description would go unread. */}
+        <div aria-live="polite">
+          <InputExplorerNames
+            label="Link URL"
+            labelHidden
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            onKeyDown={addOnEnter}
+            onBlur={() => setUrlLeft(true)}
+            error={urlRefused ? 'Enter a full address that starts with http:// or https://' : undefined}
+            placeholder="Enter URL"
+          />
+        </div>
+      </div>
+      <ModalActions equal className={dialog.actions}>
+        <Button variant="secondaryDark" size="lg" onClick={onClose}>
           CANCEL
-        </Button>,
-        <Button key="save" appearance="hud" variant="primary" disabled={!canAdd} onClick={() => onAdd(link)}>
+        </Button>
+        <Button variant="primary" size="lg" disabled={!canAdd} onClick={() => onAdd(link)}>
           SAVE
         </Button>
-      ]}
-    >
-      <TextInput
-        aria-label="Link title"
-        variant="light"
-        size="control"
-        autoFocus
-        value={title}
-        onChange={setTitle}
-        onKeyDown={addOnEnter}
-        maxLength={LINK_TITLE_MAX}
-        placeholder="Enter Link Title (E.g. Instagram)"
-      />
-      <TextInput
-        aria-label="Link URL"
-        variant="light"
-        size="control"
-        value={url}
-        onChange={setUrl}
-        onKeyDown={addOnEnter}
-        onBlur={() => setUrlLeft(true)}
-        invalid={urlRefused}
-        aria-describedby={urlRefused ? hintId : undefined}
-        placeholder="Enter URL"
-      />
-      {/* Why SAVE is held back, said as it happens. */}
-      <div aria-live="polite">
-        <FieldError id={hintId} surface="explorer">
-          {urlRefused ? 'Enter a full address that starts with http:// or https://' : undefined}
-        </FieldError>
-      </div>
-    </ModalShell>
+      </ModalActions>
+    </Modal>
   )
 }
 

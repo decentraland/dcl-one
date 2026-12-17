@@ -63,6 +63,7 @@ jobs:
               tooling/patched-sources.py \
               'library/**/Cargo.toml' apps/dcl-scene-cli/Cargo.toml \
               apps/sites/package.json apps/sites/pnpm-lock.yaml apps/sites/pnpm-workspace.yaml \
+              library/wearable-validator/package.json \
               apps/bevy-explorer/src/play/package.json apps/bevy-explorer/src/play/pnpm-lock.yaml \
               'tooling/image-*' .github/workflows/apis-sites-images.yml \
               .github/workflows/apis-sites-compile.yml; then
@@ -505,6 +506,8 @@ jobs:
         if: steps.current.outputs.publish == 'true'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.current.outputs.publish == 'true'
+        with:
+          driver: docker
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.current.outputs.publish == 'true'
         with:

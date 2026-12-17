@@ -1092,9 +1092,8 @@ pub(super) async fn observe(
     tip: i64,
     now: i64,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
     super::ledger::fence(&mut tx, s).await?;
     let (sales, raw, collection, generation) = heights(&mut tx, net).await?;
@@ -1102,12 +1101,20 @@ pub(super) async fn observe(
     let mut positions = Vec::new();
     let mut events = BTreeMap::new();
     let mut replaced = Vec::new();
-    for (lane, until) in [("sale", sales), ("raw", raw), ("collection", collection)] {
-        let key = format!("{}:{lane}", net.db_name());
-        if !s.live {
-            sqlx::query("INSERT INTO credits.shop_activity_progress(live,source,position) VALUES(false,$1,$2) ON CONFLICT DO NOTHING")
-                .bind(&key).bind(tip).execute(&mut *tx).await?;
-        }
+    let lanes = [("sale", sales), ("raw", raw), ("collection", collection)];
+    let keys = lanes.map(|(lane, _)| format!("{}:{lane}", net.db_name()));
+    // Shadow starts each missing lane at this tip even if its index is still catching up.
+    if !s.live {
+        sqlx::query(
+            "INSERT INTO credits.shop_activity_progress(live,source,position)
+             SELECT false,unnest($1::text[]),$2 ON CONFLICT DO NOTHING",
+        )
+        .bind(&keys[..])
+        .bind(tip)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for ((lane, until), key) in lanes.into_iter().zip(keys) {
         let Some(until) = until else { continue };
         let revision = match lane {
             "sale" => generation.map(|g| g.to_string()),
@@ -1374,9 +1381,8 @@ async fn recover_headers(
     if pending.is_empty() {
         return Ok(());
     }
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     let (sale, raw, _, generation) = heights(&mut tx, net).await?;
     tx.commit().await?;
@@ -1723,9 +1729,8 @@ pub(super) async fn current(
         };
     };
     let net = ChainNet::parse(e.field("network")).context("invalid network")?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     if !revision_ready(&mut tx, s, e).await? {
         return Ok(None);

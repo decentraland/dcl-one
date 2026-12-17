@@ -99,14 +99,14 @@ describe('friends panel beside the bar', () => {
     expect(h.session()[slice].open).toBe(true)
   })
 
-  it('Chat, pressed while the scene left the chat open behind the Friends panel, closes both', async () => {
+  it('Chat, pressed while the chat is open behind the Friends panel, closes the panel and shows the chat', async () => {
     const h = await barWithFriends()
-    await press('Friends')
     h.driver.emit({ kind: 'chatVisibility', open: true })
+    await press('Friends')
     expect(h.session().chat.open).toBe(true)
     expect(h.session().friends.open).toBe(true)
     await press('Chat')
-    expect(h.session().chat.open).toBe(false)
+    expect(h.session().chat.open).toBe(true)
     expect(h.session().friends.open).toBe(false)
   })
 
@@ -150,11 +150,11 @@ describe('friends panel beside the bar', () => {
     expect(friendsPanel()).toBeNull()
   })
 
-  it.each([true, false])('restores chat open=%s after closing Friends with X', async (open) => {
+  it.each([true, false])('keeps chat open=%s while Friends is open and after X', async (open) => {
     const h = await barWithFriends()
     if (h.session().chat.open !== open) await press('Chat')
     await press('Friends')
-    expect(h.session().chat.open).toBe(false)
+    expect(h.session().chat.open).toBe(open)
     await userEvent.click(screen.getByRole('button', { name: 'Close friends' }))
     expect(h.session().friends.open).toBe(false)
     expect(h.session().chat.open).toBe(open)
@@ -172,18 +172,9 @@ describe('friends panel beside the bar', () => {
     expect(h.session().chat.open).toBe(true)
   })
 
-  it('switches directly back to Chat when Friends has hidden it', async () => {
+  it.each(['Backpack', 'Notifications', 'Emotes', 'Shop', 'Open map'])('switching from Friends to %s keeps unread messages when chat is closed', async (button) => {
     const h = await barWithFriends()
-    if (!h.session().chat.open) await press('Chat')
-    await press('Friends')
-    await press('Chat')
-    expect(h.session().friends.open).toBe(false)
-    expect(h.session().chat.open).toBe(true)
-  })
-
-  it.each(['Backpack', 'Notifications', 'Emotes', 'Shop', 'Open map'])('switching from Friends to %s keeps unread messages', async (button) => {
-    const h = await barWithFriends()
-    if (!h.session().chat.open) await press('Chat')
+    if (h.session().chat.open) await press('Chat')
     if (button === 'Open map') {
       if (barButton('Map').getAttribute('aria-pressed') !== 'true') await press('Map')
       const expand = screen.queryByRole('button', { name: 'Expand minimap' })

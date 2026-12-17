@@ -69,6 +69,10 @@ import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
 /** A glyph of the design, drawn as it is in the 32px box inside the circle. */
 const glyph = (src: string): { src: string; size: number; color: true } => ({ src, size: 32, color: true })
 
+/** A button's glyph with its filled "on" one: the filled one while its page or panel is open, and on hover. */
+const railArt = (off: string, on: string, open: boolean): { src: string; size: number; color: true; hover?: string } =>
+  open ? glyph(on) : { ...glyph(off), hover: on }
+
 /** The panels the column opens beside itself, one at a time. */
 type PanelId = 'me' | 'discover' | 'system' | 'volume' | 'camera'
 
@@ -139,7 +143,8 @@ export function Sidebar({
   const [voiceAnchor, setVoiceAnchor] = useState<HTMLElement | null>(null)
   const [permissionsAnchor, setPermissionsAnchor] = useState<HTMLElement | null>(null)
   const [portablesAnchor, setPortablesAnchor] = useState<HTMLElement | null>(null)
-  const autoHide = useAutoHide(configOpen || panel != null || voiceAnchor != null || permissionsAnchor != null || portablesAnchor != null)
+  // the notifications lie beside the column too, so they hold it out as its own popovers do
+  const autoHide = useAutoHide(configOpen || panel != null || voiceAnchor != null || permissionsAnchor != null || portablesAnchor != null || session.notifications.open)
   const nearby = useNearbyVoice(session)
   const closePanel = useCallback(() => setPanel(null), [])
   const closeVoice = useCallback(() => setVoiceAnchor(null), [])
@@ -159,14 +164,21 @@ export function Sidebar({
   const closePortables = useCallback(() => setPortablesAnchor(null), [])
   const isOpen = (id: PanelId): boolean => panel?.id === id
   const [shopHere] = useState(shopInWorld)
-  // The notifications lie where the top panels and the minimap open, and no outside press closes
-  // them: whichever of those opens next takes their place.
-  const closeNotifications = (): void => {
-    if (session.notifications.open) session.notifications.toggle()
-  }
+  // The notifications are one of the column's panels: no outside press closes them, but any panel,
+  // popover or menu the column opens takes their place, and they close whatever the column has open.
+  const closeNotifications = session.notifications.close
+  const notificationsOpen = session.notifications.open
+  useEffect(() => {
+    if (!notificationsOpen) return
+    setPanel(null)
+    setVoiceAnchor(null)
+    setPermissionsAnchor(null)
+    setPortablesAnchor(null)
+    setConfigOpen(false)
+  }, [notificationsOpen])
   const togglePanel = (id: PanelId) => (e: React.MouseEvent<HTMLElement>): void => {
     const anchor = e.currentTarget
-    if (panel?.id !== id && OVER_MAP.has(id)) closeNotifications()
+    if (panel?.id !== id) closeNotifications()
     setPanel((p) => (p?.id === id ? null : { id, anchor }))
   }
   // The Backpack opens over everything, as the Shop does, so a panel open beside the column closes first.
@@ -246,7 +258,10 @@ export function Sidebar({
             aria-expanded={configOpen}
             active={configOpen}
             title="Sidebar settings"
-            onClick={() => setConfigOpen((o) => !o)}
+            onClick={() => {
+              if (!configOpen) closeNotifications()
+              setConfigOpen((o) => !o)
+            }}
           >
             <span className={styles.handlePill}>
               <DotsGlyph />
@@ -265,16 +280,16 @@ export function Sidebar({
           />
           <IconButton
             icon="profile"
-            art={glyph(session.backpack.open ? backpackOnArt : backpackArt)}
+            art={railArt(backpackArt, backpackOnArt, session.backpack.open)}
             label="Backpack"
             active={session.backpack.open}
             quiet={session.backpack.open}
             onClick={openBackpack}
           />
-          <IconButton icon="map" art={glyph(mapVisible ? mapOnArt : mapArt)} label="Map" active={mapVisible} quiet={mapVisible} onClick={toggleMap} data-rail-map="" />
+          <IconButton icon="map" art={railArt(mapArt, mapOnArt, mapVisible)} label="Map" active={mapVisible} quiet={mapVisible} onClick={toggleMap} data-rail-map="" />
           <IconButton
             icon="places"
-            art={glyph(isOpen('discover') ? discoverOnArt : discoverArt)}
+            art={railArt(discoverArt, discoverOnArt, isOpen('discover'))}
             label="Discover"
             active={isOpen('discover')}
             quiet={isOpen('discover')}
@@ -282,13 +297,13 @@ export function Sidebar({
           />
           {/* The in-world Shop where this HUD runs it (always, unless `?shop=old`) and in the mock HUD, pressed while it is open; otherwise the web Shop in a new tab. */}
           {shopHere ? (
-            <IconButton icon="marketplace" art={glyph(session.shop.open ? shopOnArt : shopArt)} label="Shop" active={session.shop.open} quiet={session.shop.open} onClick={toggleShop} />
+            <IconButton icon="marketplace" art={railArt(shopArt, shopOnArt, session.shop.open)} label="Shop" active={session.shop.open} quiet={session.shop.open} onClick={toggleShop} />
           ) : (
-            <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={openWebShop} />
+            <IconButton icon="marketplace" art={railArt(shopArt, shopOnArt, false)} label="Shop" onClick={openWebShop} />
           )}
           <IconButton
             icon="settings"
-            art={glyph(isOpen('system') ? systemOnArt : systemArt)}
+            art={railArt(systemArt, systemOnArt, isOpen('system'))}
             label="System"
             active={isOpen('system')}
             quiet={isOpen('system')}
@@ -296,7 +311,7 @@ export function Sidebar({
           />
           <IconButton
             icon="notifications"
-            art={glyph(session.notifications.open ? bellOnArt : bellArt)}
+            art={railArt(bellArt, bellOnArt, session.notifications.open)}
             label="Notifications"
             badge={session.notifications.unread}
             active={session.notifications.open}
@@ -325,6 +340,7 @@ export function Sidebar({
               const button = e.currentTarget
               session.permissions.markSeen()
               session.permissions.loadRules()
+              if (permissionsAnchor == null) closeNotifications()
               setPermissionsAnchor((a) => (a == null ? button : null))
             }}
           />
@@ -339,6 +355,7 @@ export function Sidebar({
               quiet={portablesAnchor != null}
               onClick={(e) => {
                 const button = e.currentTarget
+                if (portablesAnchor == null) closeNotifications()
                 setPortablesAnchor((a) => (a == null ? button : null))
               }}
             />
@@ -359,7 +376,7 @@ export function Sidebar({
           <RasterButton icon="emotes" src={emotesArt} size={32} label="Emotes" tooltip="Emotes Wheel" shortcut={keyHintFor(snap, 'Emote')} active={session.emotes.open} onClick={session.emotes.toggle} />
           <IconButton
             icon="friends"
-            art={glyph(session.friends.open ? friendsOnArt : friendsArt)}
+            art={railArt(friendsArt, friendsOnArt, session.friends.open)}
             label="Friends"
             shortcut={keyHintFor(snap, 'Friends')}
             badge={session.friends.received.length}
@@ -367,10 +384,11 @@ export function Sidebar({
             active={session.friends.open}
             quiet={session.friends.open}
             onClick={session.friends.toggle}
+            data-rail-friends=""
           />
           <IconButton
             icon="camera"
-            art={glyph(isOpen('camera') ? cameraOnArt : cameraArt)}
+            art={railArt(cameraArt, cameraOnArt, isOpen('camera'))}
             label="Camera"
             tooltip="Camera / Gallery"
             active={isOpen('camera')}
@@ -390,6 +408,7 @@ export function Sidebar({
             quiet={voiceAnchor != null}
             onClick={(e) => {
               const button = e.currentTarget
+              if (voiceAnchor == null) closeNotifications()
               setVoiceAnchor((a) => (a == null ? button : null))
             }}
           >
@@ -404,7 +423,8 @@ export function Sidebar({
           {/* the count shows only while the chat is closed */}
           <IconButton
             icon="chat"
-            art={glyph(session.chat.open ? chatOnArt : chatArt)}
+            data-rail-chat=""
+            art={railArt(chatArt, chatOnArt, session.chat.open)}
             label="Chat"
             shortcut={keyHintFor(snap, 'ChatPanel')}
             badge={session.chat.open ? undefined : session.chat.unread}

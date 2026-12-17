@@ -12,7 +12,7 @@
 // | Friends Panel Content   | the three tabs; Requests shows Received and Sent with their counts; Friends shows Online and Offline when the account has friends (the empty placeholder has no role); the rows' Jump In and menu need a friend online | Partial |
 import assert from 'node:assert/strict'
 import { spec, until, type Explorer, type Selector } from '../driver/index.ts'
-import { RAIL_CHAT } from './chat.ts'
+import { CLOSE_CHAT, RAIL_CHAT } from './chat.ts'
 
 const scenario = spec(import.meta.url)
 
@@ -60,15 +60,15 @@ scenario("the rail's Friends button hides open chat and Close friends restores i
       if ((await explorer.hud.get(RAIL_CHAT)).checked) await explorer.hud.click(RAIL_CHAT)
     })
     await explorer.hud.click(RAIL_CHAT)
-    await until(() => explorer.hud.get(RAIL_CHAT), (chat) => chat.checked === true, { timeoutMs: TEXT_TIMEOUT_MS, what: 'chat to open before Friends' })
   }
+  await explorer.hud.wait(CLOSE_CHAT, { timeoutMs: PANEL_TIMEOUT_MS })
   await explorer.hud.click(RAIL)
   await explorer.hud.wait(SECTIONS, { timeoutMs: PANEL_TIMEOUT_MS })
   await until(() => explorer.hud.get(RAIL), (rail) => rail.checked === true, { timeoutMs: TEXT_TIMEOUT_MS, what: 'the rail button to read pressed while the panel is open' })
-  assert.equal((await explorer.hud.get(RAIL_CHAT)).checked, false)
+  await explorer.hud.waitHidden(CLOSE_CHAT, PANEL_TIMEOUT_MS)
   await explorer.hud.click(CLOSE)
   await waitClosed(explorer)
-  await until(() => explorer.hud.get(RAIL_CHAT), (chat) => chat.checked === true, { timeoutMs: TEXT_TIMEOUT_MS, what: 'chat to return to its state before Friends opened' })
+  await explorer.hud.wait(CLOSE_CHAT, { timeoutMs: PANEL_TIMEOUT_MS })
 })
 
 scenario('the Friends panel has Friends, Requests and Blocked tabs, and Requests shows Received and Sent', async ({ explorer, t, restore }) => {

@@ -100,16 +100,19 @@ export function ShopInventoryGrid({
 
 export function ShopInventorySearch({
   value,
-  onChange
+  onChange,
+  label = 'Search your items'
 }: {
   value: string
   onChange: (value: string) => void
+  /** The field's name and placeholder: what it searches. */
+  label?: string
 }) {
   return (
     <SearchBar
       role="searchbox"
-      label="Search your items"
-      placeholder="Search your items"
+      label={label}
+      placeholder={label}
       value={value}
       onValueChange={onChange}
       onClear={() => onChange('')}

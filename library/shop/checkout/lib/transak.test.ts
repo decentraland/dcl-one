@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isTransakAwaitingPayment, isTransakOrderId, readTransakMessage, transakManaFigure, transakOrderReadRetry, transakOutcome } from "./transak";
+import { isTransakAwaitingPayment, isTransakOrderId, readTransakMessage, transakManaFigure, transakOrderReadRetry, transakOutcome, transakWei } from "./transak";
 
 describe("transakOutcome", () => {
   it("reads every status still in flight as pending, an unknown one included", () => {
@@ -102,5 +102,17 @@ describe("transakManaFigure", () => {
   it("is null below one wei, which is no MANA, and reads 0 from one wei up to a cent", () => {
     for (const amount of [1e-19, 9e-19, Number.MIN_VALUE]) expect(transakManaFigure(amount)).toBeNull();
     expect(transakManaFigure(1e-18)).toBe("0");
+  });
+});
+
+describe("transakWei", () => {
+  it("is the amount's own decimal text in wei, with nothing rounded", () => {
+    expect(transakWei(0.0123459)).toBe(12_345_900_000_000_000n);
+    expect(transakWei(1e-7)).toBe(100_000_000_000n);
+    expect(transakWei(2)).toBe(2n * 10n ** 18n);
+  });
+
+  it("is null for anything under one wei, or that isn't an amount", () => {
+    for (const amount of [0, -1, 1e-19, Number.NaN, Number.POSITIVE_INFINITY]) expect(transakWei(amount)).toBeNull();
   });
 });

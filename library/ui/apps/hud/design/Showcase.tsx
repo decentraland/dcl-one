@@ -6,7 +6,7 @@
 // features import them: that test watches the entry. Sections use local data only: no network,
 // wallet or engine call.
 
-import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharCounter, CodeInput, CountBadge, DateField, DclLogo, EmptyState, EquippedItemCard, FieldLabel, GeneralExternalLink, KeyCap, MaskIcon, MenuDivider, MenuList, MenuPanel, MenuRow, MenusCommunity, MenusDelete, MenusNotifications, MenusTranslate, Panel, ShopCard, ShopCardPrice, Slider, Spinner, SubmitField, Switch } from '@dcl/one-ui'
+import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharCounter, CodeInput, CountBadge, DateField, DclLogo, EmptyState, EquippedItemCard, FieldLabel, GeneralColorPalette, GeneralExternalLink, KeyCap, MaskIcon, MenuDivider, MenuList, MenuPanel, MenuRow, MenusCommunity, MenusDelete, MenusNotifications, MenusTranslate, Panel, ShopCard, ShopCardPrice, Slider, Spinner, SubmitField, Switch } from '@dcl/one-ui'
 import { useId, useState, useSyncExternalStore } from 'react'
 import { getHudScale, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import {
@@ -23,6 +23,8 @@ import {
   ContextMenu,
   ControlButton,
   Dropdown,
+  ExplorerDialog,
+  GetNameButton,
   HeaderButton,
   HintsButton,
   Icon,
@@ -42,6 +44,7 @@ import {
   SearchField,
   Select,
   showConfirm,
+  openPopup,
   showDialog,
   showToast,
   Submenu,
@@ -72,7 +75,6 @@ import { ChatBubble, DaySeparator, MemberRow } from '../features/chat/Chat'
 import { seedProfiles } from '../features/session/profileStore'
 import { EmoteSlot } from '../features/emotes/EmoteSlot'
 import streamBadge from '../assets/voice/stream-badge.png'
-import nameColorIcon from '../assets/passport/color.png'
 
 // A chat bubble resolves its sender through the profile store, so the demo line's author is seeded.
 const MOJITO = '0x5854cce95d5e25817b41f4c41f06b695a83bc495'
@@ -238,6 +240,13 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
 
   ArmedButton: () => <ArmedShowcase />,
 
+  GetNameButton: () => (
+    <div style={row}>
+      <GetNameButton onClick={() => {}} />
+      <GetNameButton size="lg" onClick={() => {}} />
+    </div>
+  ),
+
   SignIn: () => <SignInShowcase />,
 
   LogoPattern: () => (
@@ -273,11 +282,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <Button appearance="hud"
         variant="secondary"
         onClick={() => {
-          void showDialog({
-            title: 'Report submitted',
-            body: 'Thanks — our moderators will review this report.',
-            actions: [{ id: 'ok', label: 'OK', variant: 'primary' }]
-          })
+          openPopup((close) => (
+            <ExplorerDialog
+              title="Report submitted"
+              actions={
+                <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
+                  OK
+                </Button>
+              }
+            >
+              Thanks for your report. Our moderators will review it.
+            </ExplorerDialog>
+          ))
         }}
       >
         Alert
@@ -578,9 +594,9 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']}
       hueOnly
       trigger={(button) => (
-        <ControlButton variant="solid" size="lg" aria-pressed={undefined} {...button}>
-          <MaskIcon src={nameColorIcon} size={20} />
-        </ControlButton>
+        <Button square="md" iconOnly variant="translucent" forceState={button['aria-expanded'] ? 'hover' : undefined} {...button}>
+          <GeneralColorPalette />
+        </Button>
       )}
       onChange={() => undefined}
     />
@@ -776,10 +792,10 @@ function AnchoredMenuDemo(): React.JSX.Element {
           width={186}
           aria-label="Photo options"
           items={[
-            { kind: 'toggle', label: 'Set as Public', checked: pub, onChange: setPub },
+            { kind: 'toggle', label: 'Make public', checked: pub, onChange: setPub },
             { kind: 'separator' },
             { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={20} />, onClick: () => {} },
-            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={20} />, onClick: () => {} },
+            { label: 'Copy link', icon: <MaskIcon src={reelLinkIcon} size={20} />, onClick: () => {} },
             { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={20} />, onClick: () => {} },
             { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={20} />, onClick: () => {} }
           ]}
@@ -860,14 +876,14 @@ function FormControlsShowcase(): React.JSX.Element {
         <span style={{ fontSize: 14 }}>Display name</span>
         <TextInput value={name} onChange={setName} placeholder="Your name" maxLength={15} />
         <TextInput value={name} onChange={setName} variant="light" placeholder="light variant" maxLength={15} />
-        <TextInput value={name} onChange={setName} variant="light" size="control" placeholder="Write here" aria-label="At the Dropdown control's size" />
+        <TextInput value={name} onChange={setName} variant="light" size="control" placeholder="Write here" aria-label="At the compact white Dropdown's size" />
         <TextInput value="not-a-url" onChange={() => {}} invalid aria-label="Invalid example" />
         <TextInput value={name} onChange={setName} maxLength={15} aria-label="With an action" action={{ icon: 'dice', label: 'Random name', onClick: () => setName('RuneStarfall') }} />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 14 }}>About me</span>
         <TextArea value={bio} onChange={setBio} placeholder="Tell people about yourself" maxLength={400} counter />
-        <TextArea value={bio} onChange={setBio} variant="light" size="control" resize="none" placeholder="Write about you" aria-label="About me, light" />
+        <TextArea value={bio} onChange={setBio} variant="light" size="control" resize="none" placeholder="Write about yourself" aria-label="About me, light" />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 14 }}>Birth date (no native picker — see DateField)</span>

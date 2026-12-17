@@ -4,7 +4,7 @@ import { router, type RouteTable } from "./routes.ts";
 export type Assets = { fetch(request: Request): Promise<Response> };
 export type Site = (request: Request) => Promise<Response>;
 
-const IMMUTABLE = "public, max-age=31536000, immutable";
+export const IMMUTABLE = "public, max-age=31536000, immutable";
 
 export function previewHandler(table: RouteTable, site: Site, upstream: typeof fetch = fetch) {
   const target = router(table);
@@ -17,7 +17,7 @@ export function previewHandler(table: RouteTable, site: Site, upstream: typeof f
         const stored = new URL(url.pathname.replace(/\.html$/, ""), url);
         const found = await assets.fetch(new Request(stored, request));
         // Only a name the build hashed changes when its bytes do.
-        if (!url.pathname.startsWith("/assets/") || copied.has(url.pathname)) return found;
+        if (!found.ok || !url.pathname.startsWith("/assets/") || copied.has(url.pathname)) return found;
         const response = new Response(found.body, found);
         response.headers.set("cache-control", IMMUTABLE);
         return response;

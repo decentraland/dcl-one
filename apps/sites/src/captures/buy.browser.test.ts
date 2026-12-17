@@ -5,7 +5,7 @@
 // sends one thing elsewhere, or loses one press (flows.tsx's controls), fails on its effects, or at the step whose
 // picked row it lost. The page states the shared cascade layer order before the first stylesheet its build links. Apart
 // from the flows (`?kit`), the checkout kit's states draw at both widths, each showing what only it draws.
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -50,20 +50,27 @@ const KIT = [
   "shop/kit/asset-mana-polygon",
 ];
 
-// Each test builds the page and walks its flows. Its limit stays well under the 10 minutes of CI's "Run Sites browser
+// Each test walks its flows in a fresh browser. Its limit stays well under the 10 minutes of CI's "Run Sites browser
 // tests" step, so a run that hangs fails here, naming the test, with time left for the job to report it.
 const RUN_TIMEOUT = 240_000;
 
 let scratch: string;
+let page: string;
 beforeAll(async () => {
   scratch = await mkdtemp(path.join(tmpdir(), "sites-captures-"));
-});
+  page = path.join(scratch, "page");
+  await sitesTarget.build(page);
+}, RUN_TIMEOUT);
 afterAll(() => rm(scratch, { recursive: true, force: true }));
+
+// Each capture gets a private copy of one production build. The image comparisons check repeatability
+// across fresh pages and viewport orders. They cannot detect chunk or CSS ordering differences between builds.
+const target = { ...sitesTarget, build: (out: string) => cp(page, out, { recursive: true }) };
 
 const run = (out: string, views?: readonly string[], { viewports = "desktop,mobile", search = "" } = {}) =>
   capture(
     parseCaptureArgs(["--scale", "1", "--viewports", viewports, ...(views ? ["--views", views.join(",")] : [])], path.join(scratch, out)),
-    { target: sitesTarget, log: () => undefined, search },
+    { target, log: () => undefined, search },
   );
 
 describe("the Shop's buy flows", () => {
@@ -72,16 +79,14 @@ describe("the Shop's buy flows", () => {
     async () => {
       // The browser orders cascade layers by their first mention. A page whose first linked stylesheet opens
       // dcl.components alone puts the components under the foundations' text styles: a tag loses its capitals.
-      const out = path.join(scratch, "page");
-      await sitesTarget.build(out);
-      const html = await readFile(path.join(out, "index.html"), "utf8");
+      const html = await readFile(path.join(page, "index.html"), "utf8");
       const sheets = stylesheetsOf(html);
       expect(sheets.some((sheet) => sheet.inline === undefined)).toBe(true);
       const layers: string[] = [];
       for (const { inline, href } of sheets) {
         // A linked stylesheet is one of the build's own files, read from its output.
         if (inline === undefined) expect(href, "a linked stylesheet of the build").toMatch(/^\/[^/]/);
-        const css = inline ?? (await readFile(path.join(out, href!.slice(1)), "utf8"));
+        const css = inline ?? (await readFile(path.join(page, href!.slice(1)), "utf8"));
         for (const [, names] of css.matchAll(/@layer\s+([^{;]+)[{;]/g)) {
           for (const name of names.split(",").map((part) => part.trim())) if (!layers.includes(name)) layers.push(name);
         }
