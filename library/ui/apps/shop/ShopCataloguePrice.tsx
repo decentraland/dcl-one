@@ -6,7 +6,7 @@ import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/cur
 import { formatMana, type ManaWei } from '../../../shop/model/money'
 import { t } from '../../../shop/discovery/intl'
 import { ShopManaMark } from './ShopManaMark'
-import { CurrencyTip, useCurrencyTipsOn } from '../../components/CurrencyTip/CurrencyTip'
+import { CurrencyTip, useCurrencyName, useCurrencyTipsOn } from '../../components/CurrencyTip/CurrencyTip'
 import creditsCoin from '../../assets/credits-coin.svg'
 import styles from './ShopCataloguePrice.module.css'
 
@@ -96,27 +96,38 @@ export function ShopCatalogueManaAmount({
   network = 'polygon',
   testId,
   size,
-  markSize
+  markSize,
+  wrap = false,
+  namesNetwork = false
 }: {
   wei: ManaWei
   network?: 'polygon' | 'ethereum'
   testId?: string
   size?: ShopCatalogueAmountSize
   /**
+   * Lets a figure too long for its column (a resale's exact wei price) break onto more lines instead of running past
+   * it, so every digit stays readable. One line, as a price is drawn elsewhere, by default.
+   */
+  wrap?: boolean
+  /**
    * The MANA mark's size where it differs from the figure's: Figma's table-cell price draws the 20px (`lg`) mark
    * beside a `sm` figure. The figure's own size by default.
    */
   markSize?: ShopCatalogueAmountSize
+  /** Screen readers hear whose MANA it is ("MANA on Ethereum"), where rows of both networks can stand together. */
+  namesNetwork?: boolean
 }) {
   const amount = formatMana(wei, { group: true })
   const mark = markSize ?? size
   const tips = useCurrencyTipsOn()
+  const name = useCurrencyName({ network })
   const title = `${amount} MANA`
   return (
     <span
       className={`${styles.mana} shop-price__mana`}
       data-testid={testId || undefined}
       data-size={size}
+      data-wrap={wrap || undefined}
       title={tips ? undefined : title}
     >
       <ShopManaMark
@@ -125,7 +136,7 @@ export function ShopCatalogueManaAmount({
         className={`${styles.mark} shop-price__mark`}
       />
       <span title={tips ? title : undefined}>{amount}</span>
-      <span className={`${styles.unit} shop-sr`}> MANA</span>
+      <span className={`${styles.unit} shop-sr`}> {namesNetwork ? name : 'MANA'}</span>
     </span>
   )
 }

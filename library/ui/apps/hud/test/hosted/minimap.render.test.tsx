@@ -368,6 +368,8 @@ describe('minimap menu, closing', () => {
     const shiftTab = fireEvent.keyDown(button, { key: 'Tab', shiftKey: true })
     expect(shiftTab).toBe(true)
     expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
+    fireEvent.focusOut(button, { relatedTarget: screen.getByRole('button', { name: 'Zoom in' }) })
+    expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
   })
 
   it('Reload Scene gives the focus of a keyboard-opened menu back to its button', async () => {

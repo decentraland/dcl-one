@@ -382,9 +382,11 @@ async fn all_six_rpc_generators_and_json_mappers_match_executed_source_parsers()
         .apply_friendship_action(me, actor, "accept", true, None, None)
         .await
         .unwrap();
-    ctx.topology()
-        .receive(&pulse_frame(vec![me.into(), actor.into()]))
-        .unwrap();
+    ctx.topology().set_members_for_tests(
+        pulse_members(vec![me.into(), actor.into()])
+            .iter()
+            .map(String::as_str),
+    );
     let stream_cases = source["cases"].as_array().unwrap();
     let member_case = stream_cases
         .iter()

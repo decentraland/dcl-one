@@ -283,12 +283,14 @@ pub const CONTENT_SOURCES: &[&str] = &[
     "shop.campaign_images.blob_cid",
 ];
 
-/// The columns that keep the item-files tree's copy alive: the upload record its only writer
-/// (the Builder's item upload and video routes) commits beside the bytes, and a draft's computed
-/// hash. Neither keeps a public copy ([`CONTENT_SOURCES`]).
+/// The columns that keep the item-files tree's copy alive: the upload record its writers
+/// (the Builder's item upload and video routes) commit beside the bytes, a draft's computed
+/// hash, and a picture the validator stored for a review. None keeps a public copy
+/// ([`CONTENT_SOURCES`]).
 pub const ITEM_FILES_SOURCES: &[&str] = &[
     "builder.items.local_content_hash",
     "builder.uploaded_contents.hash",
+    "builder.validation_pictures.hash",
 ];
 
 /// The column that keeps the restricted report-evidence tree's copy alive: an evidence row whose
@@ -677,6 +679,18 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     (
         "credits.name_routes.call_hash",
         "a CreditsManager custom external call digest",
+    ),
+    (
+        "credits.name_routes.data_hash",
+        "the keccak256 of a custom external call's data",
+    ),
+    (
+        "credits.name_route_executions.tx_hash",
+        "a transaction hash",
+    ),
+    (
+        "credits.name_route_executions.data_hash",
+        "the keccak256 of a custom external call's data",
     ),
     ("land_authz.authz_event.tx_hash", "a transaction hash"),
     (

@@ -154,7 +154,11 @@ impl Publisher {
         label: &str,
         now: Instant,
     ) -> sqlx::Result<()> {
-        let reports = jobs.report();
+        let mut reports = jobs.report();
+        reports.extend(jobs.file_maintenance_reports());
+        reports.extend(jobs.expiry_reports());
+        reports.extend(jobs.delivery_reports());
+        reports.extend(jobs.cache_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -184,7 +188,7 @@ impl Publisher {
             if prune {
                 sqlx::query("DELETE FROM ops.process_jobs WHERE process_id IN
                     (SELECT process_id FROM ops.process_jobs WHERE sampled_at < timezone('UTC', clock_timestamp()) - interval '24 hours'
-                     ORDER BY sampled_at LIMIT 128)").execute(&mut *tx).await?;
+                     ORDER BY sampled_at LIMIT 128 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
             }
             tx.commit().await?;
             Ok::<_, sqlx::Error>(write_details)
@@ -209,7 +213,15 @@ fn samples(
 ) -> (Vec<JobSample>, bool) {
     let leases = jobs.leases();
     let by_name: HashMap<_, _> = held.iter().map(|h| (h.name.as_str(), h)).collect();
+    let mut maintenance_handlers: HashSet<_> = jobs
+        .file_maintenance_reports()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    maintenance_handlers.extend(jobs.expiry_names());
     let mut matched = HashSet::new();
+    let mut handlers = jobs.delivery_names();
+    handlers.extend(jobs.cache_reports().into_iter().map(|r| r.name));
     let mut samples: Vec<_> = reports
         .iter()
         .map(|j| {
@@ -234,6 +246,11 @@ fn samples(
                 detail_sampled_at: Some(sampled_at),
                 name: bounded_text(&j.name, 128),
                 state: match j.state {
+                    JobState::Running
+                        if handlers.contains(&j.name) || maintenance_handlers.contains(&j.name) =>
+                    {
+                        "handler"
+                    }
                     JobState::Running => "running",
                     JobState::Standby => "standby",
                     JobState::StoodDown => "stood-down",
@@ -253,12 +270,19 @@ fn samples(
         .collect();
     for lease in held {
         if !matched.contains(&lease.acquisition) {
+            let (state, progress) = match jobs.nested_lease_parent(&lease.name) {
+                Some(parent) => ("handler", format!("nested lease held by {parent}")),
+                None => (
+                    "unregistered",
+                    "lease sampled without a matching registry entry".into(),
+                ),
+            };
             samples.push(JobSample {
                 detail_sampled_at: Some(sampled_at),
                 name: bounded_text(&lease.name, 128),
-                state: "unregistered".into(),
+                state: state.into(),
                 uptime_secs: 0,
-                progress: Some("lease sampled without a matching registry entry".into()),
+                progress: Some(bounded_text(&progress, 384)),
                 last_error: None,
                 passes: 0,
                 fleet_wide: true,
@@ -358,6 +382,45 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
 mod tests {
     use super::*;
     use crate::jobs::LeaseSettings;
+
+    #[tokio::test]
+    async fn pruning_skips_an_in_flight_heartbeat_and_keeps_the_batch_bound() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let recovering = Uuid::new_v4();
+        sqlx::query("INSERT INTO ops.process_jobs(process_id, process_label, sampled_at, jobs, truncated)
+                     SELECT CASE WHEN n=0 THEN $1 ELSE gen_random_uuid() END, 'old',
+                            timezone('UTC', now()) - interval '48 hours' + n * interval '1 second', '[]', false
+                     FROM generate_series(0,129) n")
+            .bind(recovering).execute(&pool).await.unwrap();
+        let mut heartbeat = pool.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE ops.process_jobs SET sampled_at=timezone('UTC', now()) WHERE process_id=$1",
+        )
+        .bind(recovering)
+        .execute(&mut *heartbeat)
+        .await
+        .unwrap();
+        let jobs = Jobs::new();
+        let id = Uuid::new_v4();
+        publish(&pool, &jobs, id, "publisher").await.unwrap();
+        heartbeat.commit().await.unwrap();
+        let remaining = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM ops.process_jobs WHERE process_label='old'",
+            )
+            .fetch_one(&pool)
+        };
+        assert_eq!(remaining().await.unwrap(), 2);
+        publish(&pool, &jobs, id, "publisher").await.unwrap();
+        let ids: Vec<Uuid> =
+            sqlx::query_scalar("SELECT process_id FROM ops.process_jobs WHERE process_label='old'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ids, [recovering]);
+    }
 
     #[tokio::test]
     async fn heartbeats_preserve_details_retry_failed_writes_and_restore_missing_rows() {
@@ -597,6 +660,148 @@ mod tests {
         assert_eq!(report.place_rebuild_intent.requested_generation, 1);
         assert_eq!(report.place_rebuild_intent.completed_generation, 0);
         assert!(report.worlds_cleanup.is_none());
+    }
+
+    #[tokio::test]
+    async fn file_maintenance_reports_local_and_leased_operations_separately() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let jobs =
+            Jobs::with_leases(pool.clone(), LeaseSettings::default()).with_first_pass_now(true);
+        let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+        files.register("cache", Duration::from_secs(600), || async {
+            Ok("bytes=20 budget=40".into())
+        });
+        files.register_shared("staging", Duration::from_secs(3600), |_| async {
+            Ok("removed 1".into())
+        });
+        files.spawn(&jobs);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while jobs
+                .file_maintenance_reports()
+                .iter()
+                .any(|r| r.passes == 0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        publish(&pool, &jobs, Uuid::new_v4(), "replica")
+            .await
+            .unwrap();
+        let report = read(&pool).await.unwrap();
+        let row = |name: &str| report.jobs.iter().find(|j| j.job.name == name).unwrap();
+        assert_eq!(row("file-maintenance").job.passes, 2);
+        assert_eq!(row("cache").job.state, "handler");
+        assert!(!row("cache").job.fleet_wide);
+        assert_eq!(
+            row("cache").job.progress.as_deref(),
+            Some("bytes=20 budget=40")
+        );
+        assert_eq!(row("staging").job.state, "handler");
+        assert_eq!(row("staging").lease_observation, "held");
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_reports_local_jobs_and_identifies_their_held_handler_leases() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default());
+        let ran = Arc::new(tokio::sync::Notify::new());
+        let signal = ran.clone();
+        jobs.register_delivery(
+            "test-email",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |_| {
+                signal.notify_one();
+                std::future::ready(Ok(()))
+            },
+        );
+        let expired = Arc::new(tokio::sync::Notify::new());
+        let signal = expired.clone();
+        jobs.register_expiry(
+            "test-expiry",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |_| {
+                signal.notify_one();
+                std::future::ready(Ok(()))
+            },
+        );
+        jobs.start_expiry_dispatcher();
+        jobs.start_notification_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            ran.notified().await;
+            expired.notified().await;
+        })
+        .await
+        .unwrap();
+        publish(&pool, &jobs, Uuid::new_v4(), "replica")
+            .await
+            .unwrap();
+        let report = read(&pool).await.unwrap();
+        for name in ["notification-dispatch", "expiry-dispatch"] {
+            let dispatcher = report.jobs.iter().find(|j| j.job.name == name).unwrap();
+            assert!(!dispatcher.job.fleet_wide);
+        }
+        for name in ["test-email", "test-expiry"] {
+            let handler = report.jobs.iter().find(|j| j.job.name == name).unwrap();
+            assert_eq!(handler.job.state, "handler");
+            assert_eq!(handler.job.passes, 1);
+            assert_eq!(handler.lease_observation, "held");
+        }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn nested_lease_reports_its_parent_only_while_held() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default());
+        jobs.register_nested_lease("catalogue", "repair");
+        let leases = jobs.leases().unwrap();
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let signal = ready.clone();
+        jobs.spawn_leased("catalogue", move |ctx| {
+            signal.notify_one();
+            async move {
+                ctx.cancel.cancelled().await;
+                Ok(())
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), ready.notified())
+            .await
+            .unwrap();
+        let repair = leases.try_acquire("repair").await.unwrap().unwrap();
+        let id = Uuid::new_v4();
+        publish(&pool, &jobs, id, "replica").await.unwrap();
+        let report = read(&pool).await.unwrap();
+        let child = report
+            .jobs
+            .iter()
+            .find(|row| row.job.name == "repair")
+            .unwrap();
+        assert_eq!(child.job.state, "handler");
+        assert_eq!(
+            child.job.progress.as_deref(),
+            Some("nested lease held by catalogue")
+        );
+        assert_eq!(child.lease_observation, "held");
+        repair.release().await;
+        publish(&pool, &jobs, id, "replica").await.unwrap();
+        let report = read(&pool).await.unwrap();
+        assert!(!report.jobs.iter().any(|row| row.job.name == "repair"));
+        assert!(
+            report
+                .jobs
+                .iter()
+                .any(|row| row.job.name == "catalogue" && row.lease_observation == "held")
+        );
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]

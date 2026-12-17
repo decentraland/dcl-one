@@ -31,6 +31,28 @@ describe('fetchCollections', () => {
     expect(path).toBe(`/${ADDRESS}/collections?q=hat&page=1&limit=20`)
     expect(result.total).toBe(1)
     expect(result.results[0]).toMatchObject({ id: 'a1b2', name: 'Pirate Hats', itemCount: 3 })
+    expect(result.isLinkedUnavailable).toBe(false)
+  })
+
+  it('tells that the linked collections are missing and reports each outage once', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const page = { results: [remoteCollection], total: 1, page: 1, pages: 1, limit: 20 }
+    const isUnavailable = async (isDown: boolean) => {
+      signedFetchMock.mockResolvedValueOnce(
+        jsonResponse({ ok: true, data: page, ...(isDown && { third_parties_unavailable: true }) })
+      )
+      return (await fetchCollections(ADDRESS, {})).isLinkedUnavailable
+    }
+
+    expect(await isUnavailable(true)).toBe(true)
+    expect(await isUnavailable(true)).toBe(true)
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith(expect.stringContaining('error in linked-collections'))
+
+    expect(await isUnavailable(false)).toBe(false)
+    expect(await isUnavailable(true)).toBe(true)
+    expect(report).toHaveBeenCalledTimes(2)
+    report.mockRestore()
   })
 })
 

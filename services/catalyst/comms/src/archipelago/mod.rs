@@ -3,7 +3,7 @@
 //! ownership-controlled positions stay local. Every decoded authenticated position
 //! and disconnect separately enters the statistics observation queue. Pulse alone
 //! owns statistics; read-only HTTP views use its complete snapshots on the same bus.
-//! Social retains the independent topology subscription. Gatekeeper alone holds
+//! Social reads online status from the population view. Gatekeeper alone holds
 //! LiveKit credentials and validates room authority at every credential boundary.
 
 pub mod auth;
@@ -45,16 +45,29 @@ pub fn hash_dynamic(bytes: &[u8]) -> [u8; 32] {
     alloy_primitives::keccak256(bytes).0
 }
 
-/// Wires the connector over the gatekeeper's NATS link: registers the feed's subscriptions on
-/// it, dials it and spawns the feed job (`archipelago-feed`) on `jobs`, so shutdown stops it
-/// with the rest. A test hands in a gatekeeper over an in-process bus and drives the feed
-/// through it. The gatekeeper's island subscriber starts afterwards, with the returned state
-/// as its sockets (`CommsState::start_island_feed`).
-/// `logins` is credited for every wallet that completes the challenge handshake.
+/// Builds a connector primary with login recording for socket tests.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn build_state(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
     logins: Arc<dyn crate::interfaces::LoginRecorder>,
+    jobs: &Jobs,
+) -> Result<AppState> {
+    build_state_for_role(settings, gatekeeper, Some(logins), true, jobs).await
+}
+
+/// Wires the connector to the gatekeeper's bus. Every process receives the
+/// feed through `archipelago-feed`, which stops with the other jobs. The
+/// primary starts the gatekeeper's island subscriber with the returned state
+/// and keeps its socket jobs across connector lease loss and reacquisition.
+///
+/// Pass no recorder when Social writes are disabled. Only a primary records
+/// successful challenge handshakes. Replicas ignore any supplied recorder.
+pub async fn build_state_for_role(
+    settings: Settings,
+    gatekeeper: crate::gatekeeper::SharedState,
+    logins: Option<Arc<dyn crate::interfaces::LoginRecorder>>,
+    primary: bool,
     jobs: &Jobs,
 ) -> Result<AppState> {
     let pool = gatekeeper.pool.clone();
@@ -109,6 +122,7 @@ pub async fn build_state(
     );
 
     let statistics = Arc::new(crate::stats::Reader::default());
+    let population = statistics.population();
     let statistics_subscription = statistics.subscribe(gatekeeper.bus.as_ref());
     let observations = observations::Observations::new(gatekeeper.bus.clone(), jobs);
     let state = Arc::new(AppStateInner {
@@ -139,7 +153,7 @@ pub async fn build_state(
         settings,
         enforcement,
         registry,
-        feed: Arc::new(FeedCache::default()),
+        feed: Arc::new(FeedCache::new(population)),
         outbox: Outbox::new(Arc::clone(&gatekeeper.bus)),
         gatekeeper,
         challenges,
@@ -147,15 +161,21 @@ pub async fn build_state(
         replica_id,
         ban_checker,
         deny_list,
-        logins: logins::LoginCredits::start(logins, jobs),
+        primary,
+        logins: match logins {
+            Some(recorder) if primary => logins::LoginCredits::start(recorder),
+            _ => logins::LoginCredits::disabled(),
+        },
     });
     feed::start(&state, jobs);
     Ok(state)
 }
 
-/// The connected-wallet moderation sweep.
+/// Record feed metrics everywhere and sweep connected wallets on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
-    state.enforcement.spawn_jobs(jobs);
+    if state.primary {
+        state.enforcement.spawn_jobs(jobs);
+    }
     metrics::start_metrics(state, jobs);
 }
 
@@ -314,7 +334,7 @@ pub(crate) mod test_support {
         Arc::new(comms_state(lazy_pool()))
     }
 
-    fn lazy_pool() -> PgPool {
+    pub(super) fn lazy_pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_millis(500))
@@ -350,9 +370,97 @@ mod tests {
 
     use super::{AppState, Settings, mounts};
     use crate::gatekeeper::bus::InProcessBus;
+
+    #[tokio::test]
+    async fn connector_jobs_follow_socket_ownership_and_social_writes() {
+        use super::test_support::{comms_state, lazy_pool};
+        use crate::interfaces::{LoginRecorder, test_support::RecordedLogins};
+
+        for (primary, writes) in [(false, false), (false, true), (true, false), (true, true)] {
+            let jobs = crate::jobs::Jobs::new();
+            let gatekeeper =
+                Arc::new(comms_state(lazy_pool()).with_bus(Arc::new(InProcessBus::new())));
+            let recorder = Arc::new(RecordedLogins::default());
+            let state = super::build_state_for_role(
+                Settings::for_tests(),
+                gatekeeper,
+                writes.then(|| recorder.clone() as Arc<dyn LoginRecorder>),
+                primary,
+                &jobs,
+            )
+            .await
+            .unwrap();
+            super::spawn_jobs(&state, &jobs);
+            let report = jobs.report();
+            let registered = |name: &str| report.iter().any(|job| job.name == name);
+            assert!(registered("archipelago-feed"));
+            assert!(registered("archipelago-metrics"));
+            assert_eq!(registered("archipelago-ban-sweep"), primary);
+            assert!(!registered("archipelago-login-credits"));
+
+            state.logins.credit("wallet", "challenge");
+            let deadline = std::time::Duration::from_secs(2);
+            if primary && writes {
+                tokio::time::timeout(deadline, async {
+                    while recorder.0.lock().unwrap().is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("login was not credited");
+            }
+            tokio::time::timeout(deadline, state.logins.shutdown())
+                .await
+                .unwrap();
+            state.logins.credit("wallet", "after-drain");
+            assert!(jobs.shutdown(deadline).await.is_empty());
+            assert_eq!(
+                recorder.0.lock().unwrap().len(),
+                usize::from(primary && writes)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn primary_sweeps_connected_wallets_across_terms_with_social_writes_off() {
+        use super::test_support::{comms_state, lazy_pool};
+        use crate::gatekeeper::admission::cluster::ConnectorTerm;
+        use crate::gatekeeper::moderation::test_support::StubBanStatus;
+        use std::time::Duration;
+
+        let jobs = crate::jobs::Jobs::new();
+        let bans = StubBanStatus(Ok(Some(crate::access::Ban::Platform)));
+        let gatekeeper = Arc::new(comms_state(lazy_pool()).with_ban_status(Arc::new(bans)));
+        let mut settings = Settings::for_tests();
+        settings.cluster.ban_sweep_interval_ms = 1000;
+        let state = super::build_state_for_role(settings, gatekeeper, None, true, &jobs)
+            .await
+            .unwrap();
+        // A leased connector starts with admission closed. Its jobs start once.
+        state.restart.close_term();
+        super::spawn_jobs(&state, &jobs);
+        let wallet = "0x0000000000000000000000000000000000000001";
+        for session in ["first", "reacquired"] {
+            state.clone().open().await;
+            assert!(!state.restart.is_cancelled());
+            let (link, _events, _) = state.registry.on_peer_connected(wallet, session);
+            assert!(!link.was_kicked());
+            tokio::time::timeout(Duration::from_secs(2), link.cancelled())
+                .await
+                .expect("sweep left the banned socket open");
+            assert!(link.was_kicked());
+            state
+                .registry
+                .on_peer_disconnected(wallet, session, link.id);
+            state.clone().close().await;
+            assert!(state.restart.is_cancelled());
+        }
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
     #[tokio::test]
     async fn mounted_hot_scenes_share_local_content_policy_for_get_and_head() {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let pool = crate::db::scratch::pool(2)
             .await
             .expect("test database required");
@@ -381,11 +489,13 @@ mod tests {
         .await
         .unwrap();
         let snapshot = Snapshot {
-            peers: (0..2)
-                .map(|i| Peer {
-                    address: format!("peer-{i}"),
+            members: (0..2)
+                .map(|i| Member {
+                    wallet: format!("0x{i:040x}").into(),
+                    realm: Some("main".into()),
                     position: [f64::from(coordinate + i) * 16., 0., 0.],
-                    time: 1,
+                    parcel: Some((coordinate + i, 0)),
+                    updated_ms: 1,
                 })
                 .collect(),
             ..Default::default()
@@ -542,14 +652,16 @@ mod tests {
 
     #[tokio::test]
     async fn every_replica_serves_remote_pulse_statistics_without_local_sockets() {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let bus = Arc::new(InProcessBus::new());
         let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
         let snapshot = Snapshot {
-            peers: vec![Peer {
-                address: "RemoteCase".into(),
+            members: vec![Member {
+                wallet: "0x00000000000000000000000000000000000000cc".into(),
+                realm: Some("main".into()),
                 position: [17., 0., -1.],
-                time: 123,
+                parcel: Some((1, -1)),
+                updated_ms: 123,
             }],
             ..Default::default()
         };
@@ -581,15 +693,22 @@ mod tests {
             .await
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["peers"][0]["address"], "RemoteCase");
+        assert_eq!(
+            value["peers"][0]["address"],
+            "0x00000000000000000000000000000000000000cc"
+        );
         assert_eq!(value["peers"][0]["lastPing"], 123);
     }
 
     #[tokio::test]
     async fn connector_status_counts_authenticated_registrations_and_keeps_its_own_fallback() {
-        let state =
-            super::test_support::state_over(Settings::for_tests(), Arc::new(InProcessBus::new()))
-                .await;
+        use crate::protocol::bus::statistics::{SNAPSHOTS_SUBJECT, Snapshot, frames};
+        let bus = Arc::new(InProcessBus::new());
+        let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
+        // The statistics routes answer 503 until the population view has a snapshot.
+        for frame in frames(&Snapshot::default(), uuid::Uuid::nil(), 1, 200).unwrap() {
+            bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
         let (old, _events, _) = state.registry.on_peer_connected("wallet", "session");
         let (_second, _events, _) = state.registry.on_peer_connected("wallet", "other");
         let (_replacement, _events, _) = state.registry.on_peer_connected("wallet", "session");
@@ -748,15 +867,17 @@ mod tests {
     /// The connector over an in-process link that knows one peer and one island, so a route
     /// that looks either up answers it instead of its own 404.
     async fn known_peer_and_island() -> AppState {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         use prost::Message;
         let bus = Arc::new(InProcessBus::new());
         let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
         let snapshot = Snapshot {
-            peers: vec![Peer {
-                address: PEER.into(),
+            members: vec![Member {
+                wallet: PEER.into(),
+                realm: Some("main".into()),
                 position: [0.; 3],
-                time: 123,
+                parcel: Some((0, 0)),
+                updated_ms: 123,
             }],
             islands: crate::protocol::archipelago::archipelago::IslandStatusMessage {
                 data: vec![crate::protocol::archipelago::archipelago::IslandData {

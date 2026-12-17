@@ -53,7 +53,9 @@
   --ai-menu-bg: #35333b;
   --ai-session-selected: #244b7d;
   --ai-session-selected-hover: #243852;
-  --ai-input-bg: #2d2a33;
+  --ai-input-bg: #35333b;
+  --ai-panel-bg: #25212a;
+  --ai-menu-surface: #2d2a33;
   --ai-warning-bg: rgba(254, 156, 42, 0.1);
   --dcl-silver: #a09ba8;
   --palette-neutral-softWhite: #fcfcfc;
