@@ -401,8 +401,8 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     );
     assert_eq!(body["message"], lists::ITEM_NOT_FOUND_MESSAGE);
 
-    // Who picked, and the item's stats: the signer first, pickedByUser only when signed.
-    let (status, body) = call(
+    // Who picked an item is not served; its count is, pickedByUser only when signed.
+    let (status, _) = call(
         app(),
         "GET",
         &format!("/v1/picks/{item}"),
@@ -410,15 +410,7 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        (
-            body["data"]["results"][0]["userAddress"].as_str(),
-            body["data"]["total"].as_i64(),
-            body["data"]["pages"].as_i64()
-        ),
-        (Some(other.as_str()), Some(1), Some(1))
-    );
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     let (status, body) = get(app(), &format!("/v1/picks/{item}/stats")).await;
     assert_eq!(
         (
@@ -1136,7 +1128,11 @@ async fn the_marketplace_flag_reads_this_nodes_overrides_and_never_writes_the_sh
     state.refresh_feature_flags().await.unwrap();
     assert!(!state.marketplace_features(), "absent reads off");
 
-    assert_eq!(stored().await, before, "the shared dapps row is Social's");
+    assert_eq!(
+        stored().await,
+        before,
+        "only the shared publisher writes the dapps row"
+    );
     state.set_marketplace_features(true);
 }
 

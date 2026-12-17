@@ -1223,6 +1223,7 @@ pub async fn create_trade(
     let mut tx = pool.begin().await?;
     refuse_duplicate_open(&mut tx, trade, network, since, now).await?;
     let trade_id = insert_trade(&mut *tx, trade, network, matched.marketplace.address).await?;
+    let mut pending = false;
     if let Some(n) = bid_asset.and_then(|a| {
         super::trade_events::bid_received_notification(
             &a,
@@ -1233,8 +1234,11 @@ pub async fn create_trade(
         )
     }) {
         let mut savepoint = sqlx::Connection::begin(&mut *tx).await?;
-        match crate::shared::notifications::insert_notifications(&mut *savepoint, &[n]).await {
-            Ok(_) => savepoint.commit().await?,
+        match crate::shared::notifications::queue_notifications(&mut *savepoint, &[n]).await {
+            Ok((_, mail)) => {
+                savepoint.commit().await?;
+                pending = mail;
+            }
             Err(e) => {
                 tracing::warn!(error = %e, trade_id, "bid_received: insert failed; the bid stands");
                 savepoint.rollback().await?;
@@ -1242,6 +1246,9 @@ pub async fn create_trade(
         }
     }
     tx.commit().await?;
+    if pending {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
     Ok(trade_id)
 }
 

@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
 import { NavArrow } from '../NavArrow/NavArrow'
 import { CloseButton } from '../CloseButton/CloseButton'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useMobileDialogMotion } from './useMobileDialogMotion'
 import styles from './Modal.module.css'
 import {
@@ -55,7 +56,10 @@ type ModalCommonProps = Omit<
   quietFocus?: boolean
 }
 
-type FramedProps = {
+type FramedLayout =
+  'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
+
+type FramedParts = {
   /**
    * `gallery` fills the screen on a phone and is a centered media surface on a desktop. `drawer`
    * is a side panel at the right edge, full height and up to 360px wide (85% of a phone), its
@@ -75,8 +79,7 @@ type FramedProps = {
    * its end and the subtitle under them, over a line. The children and the actions follow 32px apart, the actions 16px
    * from the bottom (the children 32px from it when there are no actions), start-aligned.
    */
-  layout?:
-    'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
+  layout?: FramedLayout
   /**
    * For `detail` and `scene`, render the dialog open in the initial document with its title as the
    * page's h1. A `scene` stays in the page flow below 600px. A `detail` opens modal on every viewport.
@@ -103,8 +106,6 @@ type FramedProps = {
    */
   image?: ReactNode
   checkbox?: CheckboxLabelProps
-  /** One or two actions, such as Buttons, the main one last. */
-  actions?: ReactNode
   divider?: boolean
   /** Shows the close button in the corner. Defaults to `true`; without it an action must close the dialog. */
   closeButton?: boolean
@@ -124,6 +125,27 @@ type FramedProps = {
   variant?: 'web' | 'explorer'
 }
 
+/** The actions side by side at every width (the default). */
+type RowActions = {
+  /** One or two actions, such as Buttons, the main one last. */
+  actions?: ReactNode
+  actionsLayout?: 'row'
+}
+
+/**
+ * `titled` and `purchase` only: two actions that stack on a phone at full width with the main one on top, as the shop
+ * modals' frames draw a pair whose labels don't fit side by side ("Continue shopping", "Assign to avatar"). The main
+ * one also comes first in the document there, so the keyboard reaches them in the order they show; side by side it
+ * stays last. The pair is explicit, `[secondary, main]`, so the dialog can order the two whatever draws them.
+ */
+type StackedActions = {
+  layout: 'titled' | 'purchase'
+  actions: readonly [secondary: ReactNode, main: ReactNode]
+  actionsLayout: 'stack-on-phone'
+}
+
+type FramedProps = FramedParts & (RowActions | StackedActions)
+
 /** A dialog without the framed layouts' parts. */
 type BareProps = {
   /**
@@ -141,6 +163,7 @@ type BareProps = {
   image?: never
   checkbox?: never
   actions?: never
+  actionsLayout?: never
   divider?: never
   closeButton?: never
   closeLabel?: never
@@ -155,6 +178,23 @@ export type ModalProps = ModalCommonProps & (FramedProps | BareProps)
 // repeats it for the in-page and pre-hydration styles; change the three together.
 const PAGE_ON_PHONE = '(max-width: 599.95px)'
 const DETAIL_DESKTOP = '(min-width: 768px)'
+/** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked actions follow. */
+const PHONE = '(max-width: 767px)'
+
+/**
+ * A stacking modal's pair, the main one first when `mainFirst`. Each keeps the same key in either order, so a resize
+ * moves them and keeps their state and focus; a key the caller puts on either still resets it.
+ */
+function orderedPair(
+  [secondary, main]: readonly [ReactNode, ReactNode],
+  mainFirst: boolean
+): ReactNode {
+  const pair = [
+    <Fragment key="secondary">{secondary}</Fragment>,
+    <Fragment key="main">{main}</Fragment>
+  ]
+  return mainFirst ? pair.reverse() : pair
+}
 const nativeDialogs = new Set<HTMLDialogElement>()
 
 function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
@@ -208,6 +248,7 @@ export function Modal({
   image,
   checkbox,
   actions,
+  actionsLayout = 'row',
   divider = false,
   onClose,
   dismissible = true,
@@ -251,12 +292,21 @@ export function Modal({
   const titled = layout === 'titled'
   const bare = layout === 'bare'
   const purchase = layout === 'purchase'
+  // Stacked on a phone, the main action (the last) goes first in the document as it does on screen, so the keyboard
+  // and the eye agree at every width. The same keys in either order let a resize reorder the actions, not remount them.
+  const stacksOnPhone = actionsLayout === 'stack-on-phone' && (titled || purchase)
+  const phone = useMediaQuery(PHONE, false, stacksOnPhone)
+  // Any other modal draws its actions as given.
+  const orderedActions =
+    stacksOnPhone && Array.isArray(actions) && actions.length === 2
+      ? orderedPair([actions[0], actions[1]], phone)
+      : actions
   // The titled layout keeps its actions in the content column, 32px under the rest, as its design does.
   const actionRow =
     actions != null ? (
       <div className={styles.actions}>
         {divider ? <hr className={styles.divider} /> : null}
-        <div className={styles.buttons}>{actions}</div>
+        <div className={styles.buttons}>{orderedActions}</div>
       </div>
     ) : null
   // A page's own card names the page too, so its title is the page's main heading.
@@ -387,6 +437,7 @@ export function Modal({
       data-mobile-navigation={(layout === 'detail' && Boolean(mobileBackLabel)) || undefined}
       // The purchase card ends 16px under its actions and 32px under its children without them.
       data-actions={(purchase && actions != null) || undefined}
+      data-actions-layout={stacksOnPhone ? 'stack-on-phone' : undefined}
       // A page dialog is server-rendered shown; the effect then decides between the page and the top layer.
       open={(open && serverOpen) || undefined}
       aria-labelledby={titleId}

@@ -13,6 +13,7 @@ import {
 } from 'react-icons/md';
 import { Item as MenuItem } from 'react-contexify';
 import { cx } from '../../lib/utils/cx';
+import { scrollOnWheel } from '../../lib/utils/wheel';
 import type { Entity } from '@dcl/ecs';
 
 import { useSdk } from '../../hooks/sdk/useSdk';
@@ -201,6 +202,9 @@ interface ModalState {
 export const DRAG_N_DROP_ASSET_KEY = 'local-asset';
 
 const FilesTree = Tree<string>();
+
+// The wheel scrolls the folder's files from the toolbar and breadcrumbs too.
+const handleWheel = scrollOnWheel('.ProjectView-scroll');
 
 function ProjectView({ nodes, thumbnails }: Props) {
   const sdk = useSdk();
@@ -1229,7 +1233,10 @@ function ProjectView({ nodes, thumbnails }: Props) {
             onDoubleClick={() => setTreeWidth(DEFAULT_TREE_WIDTH)}
           />
         )}
-        <div className="ProjectView-main">
+        <div
+          className="ProjectView-main"
+          onWheel={handleWheel}
+        >
           <div className="Assets-toolbar">
             <button
               className={cx('Assets-toggle', { active: showTree })}

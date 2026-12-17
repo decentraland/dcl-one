@@ -10,9 +10,11 @@ export type ChipProps = {
   /**
    * `light` is an off-white box, 42px high, for a breadcrumb of filters. `dark` is a translucent
    * 40px pill for a row of categories over a dark page. `filter` is Figma's filter-chip: an active
-   * filter in a web results bar, a small translucent pill in sentence case, removed whole.
+   * filter in a web results bar, a small translucent pill in sentence case, removed whole. `pill` is
+   * Figma's pill-icon-text (product=explorer, md): a 40px pill with a 24px icon before a button/md
+   * label, orange while selected.
    */
-  variant?: 'light' | 'dark' | 'filter'
+  variant?: 'light' | 'dark' | 'filter' | 'pill'
   /**
    * `plain` draws the `dark` pill's label as it is written, at 18px, with 14px a side: a row of
    * categories with no icons. `caps`, the default, is the small capitals. The other variants keep
@@ -69,7 +71,7 @@ export function Chip({
   accent,
   accentColors
 }: ChipProps) {
-  const classes = [styles.root, variant === 'dark' && styles.dark, variant === 'filter' && styles.filter, variant === 'dark' && labelStyle === 'plain' && styles.plain, selected && styles.selected, accent === 'campaign' && styles.campaign, accent === 'holidays' && styles.holidays]
+  const classes = [styles.root, variant === 'dark' && styles.dark, variant === 'filter' && styles.filter, variant === 'pill' && styles.pill, variant === 'dark' && labelStyle === 'plain' && styles.plain, selected && styles.selected, accent === 'campaign' && styles.campaign, accent === 'holidays' && styles.holidays]
     .filter(Boolean)
     .join(' ')
   const style = campaignGradient(accent, accentColors)

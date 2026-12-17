@@ -55,7 +55,33 @@ A full pass also reconciles every world this node publishes, so it covers a worl
 
 ## Player counts
 
-Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population. Both come from the latest presence snapshot, collected every five minutes by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
+A row's `user_count` is the number of players this deployment sees there, and nothing else. A mirrored row keeps the `user_count` the old places service stored in its document, but that figure is never shown, ordered on or filtered on; this is a stated difference from the old service, whose figure counts the players of its own network.
+
+The players come from the population: the wallets with a live native Pulse session, each with the realm it stated and the parcel it stands on, which every `serve` holds in process (`comms::population`). Places reads it on every request and keeps no count of its own.
+
+- A Genesis City place counts the wallets standing on its parcels, each parcel once, so a place of several parcels adds them up and a wallet is counted once. There is no cut to the busiest scenes and no lag behind the collector.
+- A world counts the wallets in its realm, whether they stand on a parcel or not. A world scene counts the wallets on its own parcels inside its world.
+- `most_active` orders on the same numbers, and `GET /api/places` pages the places that have players first.
+
+With `with_connected_users` (destinations and events) the wallets that make up the count are listed. `connected_addresses` is `null` only while the population is unavailable: nothing has been received from Pulse, or nothing for 30 s. Then `user_count` reads `null` on the routes dcl-one owns and 0 on the pinned ones (see Unknown counts), and `connected_addresses: null` tells that apart from a place known to be empty, which lists `[]`. An event lists the wallets on the parcels of the place it names, or on its own parcel, or in its world. LiveKit rooms are not read for any count or list: a room roster tells who is in a media room, not who is online. The counts cover this deployment only; counting across several instances is later work. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
+
+### Unknown counts
+
+While the population is unknown (nothing received for 30 seconds, or no Pulse on this node) a count cannot tell nobody from nobody known. The routes dcl-one owns say so with `user_count: null`; the routes the Explorer and the places website pin keep the integer they parse, so they answer `0`. `connected_addresses` is `null` on every route that lists wallets. A place known to be empty answers `user_count: 0` and `connected_addresses: []` everywhere.
+
+| Route | `user_count` when unknown | `connected_addresses` when unknown |
+|---|---|---|
+| `GET /api/places`, `GET /api/places/{id}`, `POST /api/places`, `POST /api/places/status`, `GET /api/worlds`, `GET /api/worlds/{world}`, `GET /api/map`, `GET /api/map/places` | `0` | not listed |
+| `GET /api/destinations`, `POST /api/destinations` | `0` | `null` with `with_connected_users` |
+| `GET /api/events` and the other `/api/events` reads | none | `null` with `with_connected_users` |
+| `GET /v1/destinations`, `POST /v1/destinations`, `GET /v1/destinations/{id}` | `null` | `null` with `with_connected_users` |
+| `GET /v1/events/{id}` (the destination embedded in the event, when the event resolves to one) | `null` | none |
+| `GET /api/worlds/{world}/scenes` | `null` | not listed |
+| the console's place and world answers after a moderation write | `null` | not listed |
+
+Every answer of the explore router that reads the population also says how current the population was when it was read, once per answer and with no change to the body: `X-Population-State: fresh` (an update in the last 10 seconds and no gap), `stale` (a gap is open, or the last update is up to 30 seconds old; the last state is served) or `unavailable` (nothing received for 30 seconds, or no Pulse on this node). It is taken from the same reading that fills the counts, so it describes them exactly. The pinned `/api` clients keep their integers and read the header to tell `0` from unknown; `/api/map` has no other marker. The routes that carry it are `GET` and `POST /api/places`, `GET /api/places/{id}`, `GET /api/map`, `GET /api/map/places`, `GET /api/worlds`, `GET /api/worlds/{world}`, `GET /api/worlds/{world}/scenes`, `GET` and `POST /api/destinations`, `GET /api/events` and `POST /api/events/search` with `with_connected_users`, `GET /v1/destinations`, `POST /v1/destinations`, `GET /v1/destinations/{id}`, `GET /v1/events` with `with_connected_users` and `GET /v1/events/{id}`; a route that reads no population (`/api/categories`, an events list without `with_connected_users`, an event that names no place) sends none, and neither does a read made outside the router, such as the in-process batch the communities use (`destinations_by_ids`), which answers the pinned integer. Browsers can read it: it is in `Access-Control-Expose-Headers` on `/api` answers for an allowed origin and on `/v1` answers.
+
+`most_active` ordering and the `GET /api/places` paging of the places with players read the same unknown population as nothing: no place leads, and the stored order stands.
 
 ## Like rates
 
@@ -74,7 +100,27 @@ Each row becomes a fact marked as imported in its `source` column, with its voti
 
 ## Points of interest
 
-A place derived from this node's scene deployments carries the `poi` category when one of its parcels is on the points-of-interest list that `POST /pois` serves: the lists mirror's copy (`EXPLORER_LISTS_SOURCE_URL`) plus the parcels an operator adds or hides through the admin POI routes. The list is applied after every full pass of `places-derive` and once a day by the `places-poi-category` job (first a day after boot), adding `poi` to an enabled Genesis place whose parcels are listed and removing it once none is. A scene's own `poi` tag counts for nothing. Disabled places and worlds keep their categories, and a mirrored place takes its categories from the upstream catalogue. Nothing is removed until the lists mirror holds the list, so a node without a lists source keeps the categories its places already hold, and parcels an operator adds there only add `poi`.
+A place derived from this node's scene deployments carries the `poi` category when one of its parcels is on the effective list served by `POST /dcl-lists/pois`. That list combines stored parcels and the operator's additions and removals. After each full `places-derive` pass and on an independent daily deadline in the same job, the node adds `poi` to enabled derived Genesis places with a listed parcel and removes it from places without one. A successful empty list clears stale tags from those places. A database read failure aborts the reconciliation. Scene tags do not supply `poi`. Disabled places and worlds keep their categories. A mirrored place takes its categories from the upstream Places catalogue.
+
+The daily repair can run alongside catalogue I/O and still runs if derivation
+fails. Within one process, only the two POI syncs exclude each other. If the
+post-derive sync is active, the daily repair retries in one minute. If the
+daily sync is active, derivation finishes without waiting, schedules another
+repair in one minute and checks all places on its next full pass.
+
+During a rolling upgrade, an older server can hold `places-poi-category`
+for its lifetime and continue doing the daily repair. The new derive owner
+retries that lease after a minute. Its ordinary derive passes can overlap
+the older server’s repair. Lease acquisition and release leave the local
+POI writer free.
+
+Only the daily sync has a 30-second client deadline and a transaction-local
+30-second PostgreSQL statement timeout. A successful unrestricted repair sets
+the deadline 24 hours ahead without startup jitter. A failed daily repair
+retries after an hour unless a derive pass set a new deadline while the
+repair ran. That deadline can bring the retry forward or postpone it.
+Daily repair metrics use the `places-poi-category` worker label and leave
+the derive report intact.
 
 ## Visits
 
@@ -89,15 +135,15 @@ The old places service computed `user_visits` differently:
 - It took a single scene-statistics entry per place: the entry for the base position, else the first of the place's positions that had one. This node merges the wallets of every pointer that maps to the place, so a wallet seen at two parcels of a place counts once.
 - It answered 0 for a place without a statistics entry. This node answers the mirrored figure when the place carries one.
 
-Live counts (`user_count`, `most_active`) read the latest collector pass in the same way and describe the same population.
+Live counts (`user_count`, `most_active`) read the population (see Player counts), not the collector pass: the two describe the same players, but the archive samples them every `PRESENCE_SNAPSHOT_INTERVAL_SECS` and live counts do not wait for it.
 
 ## Moderation notices
 
-A disable or a rating upgrade posts a Slack-compatible notice to `PLACES_MODERATION_WEBHOOK`; the events notices post to `SLACK_WEBHOOK` ([events](events.md)). Both are captured in the writing transaction as rows of one outbox, `explore.moderation_hooks` (`channel` is `events`, `places` or `places_ingestion`), and posted by the `moderation-hook` job every minute: six attempts with exponential backoff, rows kept thirty days, nothing posted before the node's first capture. The `events` and `places` channels are posted only with `OPS_WRITES_ENABLED`; the `places_ingestion` channel needs only its webhook ([ingestion notices](#ingestion-notices)). While the database has the table `explore.event_moderation_hooks`, every pass of the job first moves its pending rows into the outbox ([events](events.md)).
+A disable or a rating upgrade posts a Slack-compatible notice to `PLACES_MODERATION_WEBHOOK`; the events notices post to `SLACK_WEBHOOK` ([events](events.md)). Both are captured in the writing transaction as rows of one outbox, `explore.moderation_hooks` (`channel` is `events`, `places` or `places_ingestion`), and posted by the `moderation-hook` handler on a signal or every minute. It makes six attempts with exponential backoff, rows kept thirty days, nothing posted before the node's first capture. The `events` and `places` channels are posted only with `OPS_WRITES_ENABLED`; the `places_ingestion` channel needs only its webhook ([ingestion notices](#ingestion-notices)). While the database has the table `explore.event_moderation_hooks`, every pass of the job first moves its pending rows into the outbox ([events](events.md)).
 
 ## Ingestion notices
 
-`PLACES_INGESTION_WEBHOOK` (or `PLACES_INGESTION_WEBHOOK_FILE`) names a Slack-compatible webhook for what the `places-derive` job does to the catalogue it derives from this node's scenes and local worlds. Unset, the default, the job queues nothing and nothing is posted. Set, the job queues its notices on the `places_ingestion` channel of `explore.moderation_hooks` in the transaction that writes the change, and the `moderation-hook` job posts them, also on a node without `OPS_WRITES_ENABLED` (the moderation channels still need it). Set it on every replica that can hold the `places-derive` or `moderation-hook` lease. A notice is posted only within 24 hours of being queued: rows still undelivered when the webhook is unset are posted if it is set again within that time, and never after. Slack refuses a message whose thumbnail it cannot fetch; such a message is sent again without the image.
+`PLACES_INGESTION_WEBHOOK` (or `PLACES_INGESTION_WEBHOOK_FILE`) names a Slack-compatible webhook for what the `places-derive` job does to the catalogue it derives from this node's scenes and local worlds. Unset, the default, the job queues nothing and nothing is posted. Set, the job queues its notices on the `places_ingestion` channel of `explore.moderation_hooks` in the transaction that writes the change, and the `moderation-hook` handler posts them, also on a node without `OPS_WRITES_ENABLED` (the moderation channels still need it). Set it on every replica that can hold the `places-derive` or `moderation-hook` lease. A notice is posted only within 24 hours of being queued: rows still undelivered when the webhook is unset are posted if it is set again within that time, and never after. Slack refuses a message whose thumbnail it cannot fetch; such a message is sent again without the image.
 
 The notices:
 

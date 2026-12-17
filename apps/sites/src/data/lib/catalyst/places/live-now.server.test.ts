@@ -20,6 +20,33 @@ const scene = (id: string, name: string, users: number, base: [number, number], 
 const event = { id: "ev", name: "Party", image: "https://events.example/contents/evhash", x: 10, y: 11, user: "0xAbC", user_name: "Host" };
 
 describe("when building the Live Now cards", () => {
+  it("includes quiet events at zero and ranks counted events first without repeating them", () => {
+    const quiet = scene("q", "Quiet", 2, [10, 11]);
+    const busy = scene("b", "Busy", 9, [3, 4]);
+    const place = scene("p", "Place", 12, [7, 8]);
+    const events = [
+      { ...event, id: "unmatched", x: 5, y: 6 },
+      event,
+      { ...event, id: "busy", x: 3, y: 4 },
+      { ...event, id: "simultaneous" },
+    ];
+    expect(joinLiveNow(events, [quiet, busy]).map((c) => c.id)).toEqual(["busy"]);
+    expect(joinLiveNow(events, [quiet, busy, place], 0).map((c) => [c.id, c.place, c.users])).toEqual([
+      ["busy", false, 9],
+      ["ev", false, 2],
+      ["unmatched", false, undefined],
+      ["simultaneous", false, undefined],
+      ["p", true, 12],
+    ]);
+  });
+
+  it("only includes live events missing from the occupied scene feed at zero, without guessing a count", () => {
+    expect(joinLiveNow([event], [])).toEqual([]);
+    const cards = joinLiveNow([event, event], [], 0);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ id: "ev", place: false, coordinates: "10,11", users: undefined });
+  });
+
   it("should join each busy scene to its live event and list the other busy scenes after", () => {
     const cards = joinLiveNow([event], [scene("a", "Busy", 30, [1, 1]), scene("b", "Event scene", 8, [9, 9], [[9, 9], [10, 11]]), scene("c", "Quiet", 4, [2, 2])]);
     expect(cards.map((c) => [c.id, c.place, c.users])).toEqual([["ev", false, 8], ["a", true, 30]]);

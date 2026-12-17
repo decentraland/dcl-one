@@ -344,8 +344,10 @@ pub async fn start(
 /// at most [`UNSYNCED_PASS_BUDGET`] and lets the lease go, so a syncing
 /// process that starts waits at most one pass for it. While a sync leader
 /// holds the lease, it does nothing. Its first pass is one tick after start.
-pub fn spawn_deleter_drain(jobs: &Arc<Jobs>, pool: PgPool) {
-    spawn_deleter_drain_with(jobs, pool, deleter_drain::LoopSettings::default());
+pub async fn spawn_deleter_drain(jobs: &Arc<Jobs>, pool: PgPool) {
+    if !deleter_drain::retired(&pool).await {
+        spawn_deleter_drain_with(jobs, pool, deleter_drain::LoopSettings::default());
+    }
 }
 
 /// [`spawn_deleter_drain`] on its own schedule (the tests run it on a short tick).
@@ -408,13 +410,16 @@ const UNSYNCED_PASS_BUDGET: Duration = Duration::from_secs(10);
 /// of the leader's bootstrap (the node `Syncing`), whatever that bootstrap
 /// inserted included, then every [`deleter_drain::TICK`]. Steady-state sync
 /// never waits for it: the drain is correct beside the flushes.
-pub(crate) fn spawn_leader_deleter_drain(
+pub(crate) async fn spawn_leader_deleter_drain(
     jobs: &Arc<Jobs>,
     ctx: &JobContext,
     pool: PgPool,
     bootstrapped: watch::Receiver<bool>,
     settings: deleter_drain::LoopSettings,
 ) {
+    if deleter_drain::retired(&pool).await {
+        return;
+    }
     jobs.spawn_scoped(ctx, "deleter-drain", move |job| async move {
         wait_to_start(&job, "deleter-drain", Some(bootstrapped), None).await;
         if !job.is_cancelled() {
@@ -529,7 +534,8 @@ impl Leader {
             self.pool.clone(),
             bootstrapped.clone(),
             deleter_drain::LoopSettings::default(),
-        );
+        )
+        .await;
         spawn_failed_deployment_jobs(
             &self.jobs,
             &ctx,
@@ -692,24 +698,38 @@ fn spawn_failed_deployment_jobs(
             Some(PRUNE_START),
         )
         .await;
-        let trace = ctx.clone();
-        run_prune_loop(
-            pool,
-            ttl_days,
-            ctx.cancel.clone(),
-            move |outcome| match outcome {
-                Ok(pruned) => trace.progress(format!("pruned {pruned}")),
-                Err(e) => trace.error(e.to_string()),
-            },
-        )
-        .await;
+        prune(&ctx, pool, ttl_days).await;
         Ok(())
     });
 }
 
+async fn prune(ctx: &JobContext, pool: PgPool, ttl_days: i64) {
+    ctx.progress("pruning failed deployments");
+    let mut last_success = None;
+    run_prune_loop(pool, ttl_days, ctx.cancel.clone(), move |outcome| {
+        match outcome {
+            Ok(pruned) => {
+                let now = chrono::Utc::now().to_rfc3339();
+                ctx.progress(format!("pruned {pruned} at {now}"));
+                last_success = Some(now);
+            }
+            Err(e) => {
+                ctx.error(e.to_string());
+                let last = last_success
+                    .as_deref()
+                    .unwrap_or("none since this prune loop started");
+                ctx.progress(format!("prune failed, retry pending, last success: {last}"));
+            }
+        }
+        ctx.pass_done();
+    })
+    .await;
+}
+
 /// The retry and prune loops of a node that reads through `peers` with no sync worker: the
 /// read-through records undecided entities there. A fleet-wide job (`failed-deployments`) with
-/// its own deployer and flush ticker; it holds its lease until the process stops.
+/// its own deployer and flush ticker only when retry can submit batches.
+/// Otherwise the lease owner prunes directly until cancellation.
 pub fn start_failed_deployments(
     settings: &FailedDeploymentSettings,
     peers: Vec<String>,
@@ -720,6 +740,16 @@ pub fn start_failed_deployments(
     jobs: &Arc<Jobs>,
 ) {
     let settings = settings.clone();
+    if !settings.retry_failed_enabled {
+        jobs.spawn_leased("failed-deployments", move |ctx| {
+            let pool = pool.clone();
+            async move {
+                prune(&ctx, pool, settings.prune_ttl_days).await;
+                Ok(())
+            }
+        });
+        return;
+    }
     let registry = jobs.clone();
     jobs.spawn_leased("failed-deployments", move |ctx| {
         let settings = settings.clone();
@@ -990,6 +1020,9 @@ mod tests {
         let settled = |jobs: &Jobs| {
             jobs.report().iter().any(|job| {
                 job.name == "failed-deployments-prune"
+                    || (!retry_failed_enabled
+                        && job.name == "failed-deployments"
+                        && job.progress.is_some())
                     || job.state == crate::jobs::JobState::StoodDown
             })
         };
@@ -1007,8 +1040,96 @@ mod tests {
             .map(|job| job.name)
             .collect();
         names.sort();
-        jobs.shutdown(Duration::from_secs(5)).await;
+        let aborted = jobs.shutdown(Duration::from_secs(5)).await;
+        if !retry_failed_enabled {
+            assert!(aborted.is_empty(), "prune did not stop on cancellation");
+        }
         names
+    }
+
+    #[tokio::test]
+    async fn without_sync_prune_reacquires_after_lease_loss_during_pool_acquire() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let jobs = Arc::new(Jobs::with_leases(
+            pool.clone(),
+            crate::jobs::LeaseSettings {
+                poll: Duration::from_millis(100),
+                ..Default::default()
+            },
+        ));
+        let leases = jobs.leases().unwrap();
+        // Stall the first prune inside acquire, independently of the lease session.
+        // Only cancelling that acquire can free the sole slot for the next owner.
+        let (entered, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+        let first = AtomicBool::new(true);
+        let work = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(60))
+            .after_connect(move |_, _| {
+                let stall = first.swap(false, Ordering::Relaxed);
+                let entered = entered.clone();
+                Box::pin(async move {
+                    if stall {
+                        entered.send(()).unwrap();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                })
+            })
+            .connect_lazy_with((*pool.connect_options()).clone());
+        let (storage, _tmp) = crate::sync_test_support::temp_storage("prune-lease").await;
+        start_failed_deployments(
+            &FailedDeploymentSettings {
+                retry_failed_enabled: false,
+                ..FailedDeploymentSettings::from_config(&config(&[]))
+            },
+            vec!["https://peer.example/content".to_string()],
+            work,
+            storage,
+            crate::sync::test_sync_client(reqwest::Client::new()),
+            SyncValidation::AuthChainOnly,
+            &jobs,
+        );
+        let owner = || {
+            leases
+                .observations()
+                .into_iter()
+                .find(|lease| lease.name == "failed-deployments")
+        };
+        tokio::time::timeout(Duration::from_secs(15), waiting.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let original = owner().unwrap();
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(original.backend_pid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        leases.keepalive_once().await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if owner().is_some_and(|lease| lease.generation > original.generation)
+                    && jobs.report().iter().any(|job| {
+                        job.name == "failed-deployments"
+                            && job.passes == 1
+                            && job
+                                .progress
+                                .as_deref()
+                                .is_some_and(|s| s.starts_with("pruned 0 at "))
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("prune did not resume on a new lease");
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]
@@ -1028,17 +1149,14 @@ mod tests {
     async fn without_sync_a_disabled_retry_still_prunes() {
         assert_eq!(
             failed_deployment_jobs(false, true).await,
-            [
-                "failed-deployments",
-                "failed-deployments-prune",
-                "sync-batch-flush"
-            ]
+            ["failed-deployments"]
         );
     }
 
     #[tokio::test]
     async fn without_sync_a_process_without_fleet_jobs_runs_neither_loop() {
         assert!(failed_deployment_jobs(true, false).await.is_empty());
+        assert!(failed_deployment_jobs(false, false).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

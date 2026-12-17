@@ -4,7 +4,7 @@ use clap::Args;
 
 /// Content: peer sync and its failed-deployment retry, snapshot generation, the history
 /// prune and the chain endpoint local deploys verify contract-wallet signatures against.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ContentConfig {
     /// Comma-separated peer content URLs (`https://host/content`). Plaintext
     /// http:// is accepted for loopback hosts only. Empty: no sync configured.
@@ -547,7 +547,7 @@ impl ContentConfig {
 }
 
 /// The content validator: the access policy of local deploys.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ValidatorConfig {
     // content validator (src/content/validator): the access policy of local
     // deploys (the old catalyrst-server names); its chain checks read

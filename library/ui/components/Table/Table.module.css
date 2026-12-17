@@ -70,6 +70,11 @@
     background: var(--dcl-bg-hover);
   }
 
+  .table .detail {
+    padding: 0;
+    background: var(--dcl-transparencies-black-20);
+  }
+
   .table .empty {
     padding: var(--dcl-space-24);
     text-align: center;

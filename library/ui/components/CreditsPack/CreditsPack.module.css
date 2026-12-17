@@ -65,12 +65,16 @@
     opacity: 0.4;
   }
 
+  /* The native radio covers the whole pack, unseen, so a click, a tap and a screen reader all reach it (as Checkbox's
+     and Radio's do). */
   .input {
     position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
     margin: 0;
-    clip-path: inset(50%);
+    opacity: 0;
+    cursor: inherit;
   }
 
   .credits {
