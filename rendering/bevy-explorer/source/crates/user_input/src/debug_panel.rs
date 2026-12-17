@@ -17,6 +17,7 @@ use serde_json::json;
 use crate::{
     avatar_movement::{
         ActivePlayerComponent, AvatarLocomotionSettings, AvatarMovement, LastMovementStep,
+        ReusedMovementReplies,
     },
     camera_collision::{CameraCollision, CameraCollisionState},
     camera_zoom::CameraZoom,
@@ -83,6 +84,11 @@ impl Plugin for InputDebugPanelPlugin {
                     ("On the ground", "grounded"),
                     ("Height over the ground (m)", "groundHeight"),
                     ("Walk toggled on", "walkToggled"),
+                    (
+                        "Frames on a reused scene reply (of frames a scene moved)",
+                        "reusedReplies",
+                    ),
+                    ("Longest run of reused scene replies", "longestReusedRun"),
                 ],
                 inputs: &[],
                 actions: &[],
@@ -249,6 +255,7 @@ fn movement_state(
     player: Query<(&ActivePlayerComponent<AvatarMovement>, &AvatarDynamicState), With<PrimaryUser>>,
     step: Res<LastMovementStep>,
     walk: Res<WalkToggle>,
+    replies: Res<ReusedMovementReplies>,
 ) {
     let Some(Ok(_)) = cmd.take() else { return };
     let ground_height = player
@@ -281,6 +288,8 @@ fn movement_state(
         "grounded":ground_height.map(landed),
         "groundHeight":ground_height,
         "walkToggled":walk.toggled(),
+        "reusedReplies":format!("{} of {}", replies.reused, replies.frames),
+        "longestReusedRun":replies.longest_run,
         "unavailable":{
             "grounded":"No player movement state.",
             "groundHeight":"No player movement state.",
@@ -308,6 +317,7 @@ mod tests {
             .add_event::<PrintConsoleLine>()
             .init_resource::<LastMovementStep>()
             .init_resource::<WalkToggle>()
+            .init_resource::<ReusedMovementReplies>()
             .add_systems(Update, movement_state);
         app.world_mut().spawn((
             PrimaryUser::default(),
@@ -339,6 +349,7 @@ mod tests {
             .add_event::<PrintConsoleLine>()
             .init_resource::<LastMovementStep>()
             .init_resource::<WalkToggle>()
+            .init_resource::<ReusedMovementReplies>()
             .init_resource::<InputMap>()
             .init_resource::<Time>()
             .init_resource::<ButtonInput<MouseButton>>()
@@ -489,6 +500,7 @@ mod tests {
                 .add_event::<PrintConsoleLine>()
                 .init_resource::<LastMovementStep>()
                 .init_resource::<WalkToggle>()
+                .init_resource::<ReusedMovementReplies>()
                 .add_systems(Update, movement_state);
             app.world_mut().spawn((
                 PrimaryUser::default(),
@@ -530,6 +542,7 @@ mod tests {
             .init_resource::<AvatarMovementInfo>()
             .init_resource::<LastMovementStep>()
             .init_resource::<WalkToggle>()
+            .init_resource::<ReusedMovementReplies>()
             .init_resource::<CentralCollisions>()
             .init_resource::<PenetrationBounds>()
             .init_resource::<ScenePointers>()

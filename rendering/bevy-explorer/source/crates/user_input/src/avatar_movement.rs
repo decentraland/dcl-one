@@ -71,6 +71,7 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<AvatarMovementInfo>();
         app.add_event::<PlayerTeleported>();
         app.init_resource::<LastMovementStep>();
+        app.init_resource::<ReusedMovementReplies>();
         app.register_required_components::<PrimaryUser, LocomotionSpeeds>();
         app.register_required_components::<RendererSceneContext, MovementPeriod>();
         app.init_resource::<CollisionPush>();
@@ -89,6 +90,9 @@ impl Plugin for AvatarMovementPlugin {
                 update_locomotion_speeds
                     .after(ActivePlayerComponent::<AvatarLocomotionSettings>::pick_by_priority),
                 update_priority_scene.after(
+                    ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                ),
+                count_reused_replies.after(
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
                 update_scene_driven_animation
@@ -460,6 +464,43 @@ pub struct LastMovementStep {
     pub actual_velocity: Option<Vector3>,
     /// From SDK forces and impulses.
     pub external_velocity: Option<Vector3>,
+}
+
+/// The frames whose movement is a scene's reply from an earlier frame: the scene missed the frame,
+/// so the engine applies its last reply again. For the Locomotion debug section.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub struct ReusedMovementReplies {
+    /// Frames a scene's reply moves the player.
+    pub frames: u64,
+    /// Of those, the frames that apply a reply again.
+    pub reused: u64,
+    /// The frames in a row up to this one that apply a reply again.
+    pub run: u32,
+    /// The longest such run.
+    pub longest_run: u32,
+}
+
+// Counts this frame's movement into `ReusedMovementReplies`, once the frame's reply is picked.
+fn count_reused_replies(
+    player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    frame: Res<FrameCount>,
+    mut replies: ResMut<ReusedMovementReplies>,
+) {
+    let Ok(movement) = player.single() else {
+        return;
+    };
+    if movement.scene == Entity::PLACEHOLDER {
+        replies.run = 0;
+        return;
+    }
+    replies.frames += 1;
+    if movement.scene_last_update == frame.0 {
+        replies.run = 0;
+    } else {
+        replies.reused += 1;
+        replies.run += 1;
+        replies.longest_run = replies.longest_run.max(replies.run);
+    }
 }
 
 impl<C: Component + FromConfig> FromConfig for ActivePlayerComponent<C> {
@@ -1755,6 +1796,48 @@ mod tests {
         });
         app.update();
         assert_eq!(state(&app), (step, Vec3::ZERO));
+    }
+
+    #[test]
+    fn a_frame_whose_reply_is_from_an_earlier_frame_counts_as_reused() {
+        let mut app = App::new();
+        app.init_resource::<FrameCount>()
+            .init_resource::<ReusedMovementReplies>()
+            .add_systems(Update, count_reused_replies);
+        let scene = app.world_mut().spawn_empty().id();
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
+            ))
+            .id();
+        // no scene moves the player: nothing to count
+        app.update();
+        assert_eq!(
+            *app.world().resource::<ReusedMovementReplies>(),
+            ReusedMovementReplies::default()
+        );
+        // (frame, the frame of the reply it applies): replies on 1, 2 and 6; 3 to 5 and 7 missed
+        for (frame, reply) in [(1, 1), (2, 2), (3, 2), (4, 2), (5, 2), (6, 6), (7, 6)] {
+            app.world_mut().resource_mut::<FrameCount>().0 = frame;
+            let mut movement = app
+                .world_mut()
+                .get_mut::<ActivePlayerComponent<AvatarMovement>>(player)
+                .unwrap();
+            movement.scene = scene;
+            movement.scene_last_update = reply;
+            app.update();
+        }
+        assert_eq!(
+            *app.world().resource::<ReusedMovementReplies>(),
+            ReusedMovementReplies {
+                frames: 7,
+                reused: 4,
+                run: 1,
+                longest_run: 3,
+            }
+        );
     }
 
     /// An app that runs `apply_ground_collider_movement` alone, and its player: it stands on a
