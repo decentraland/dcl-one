@@ -42,6 +42,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tooling/tests -p test_table_edge_check.py
           python3 tooling/table-edge-check.py
+      # development.yml runs every tooling test, but on main only: this runs the tool's tests on each PR.
       - name: Test the public-surface proof tool
         if: success() || failure()
         run: python3 -m unittest discover -s tooling/tests -p test_public_surface_diff.py -v

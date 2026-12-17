@@ -10,6 +10,7 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("psd", Path(__file__).resolve().parents[2] / "services/catalyst/scripts/public-surface-diff.py")
 psd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(psd)
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class Wire(unittest.TestCase):
@@ -35,6 +36,30 @@ class Wire(unittest.TestCase):
     def test_the_fixture_members_are_well_formed(self):
         for member in psd.snapshot_state(1)["members"]:
             self.assertRegex(member["wallet"], r"^0x[0-9a-f]{40}$")
+
+    def test_the_wire_constants_are_the_rust_ones(self):
+        source = (ROOT / "services/catalyst/comms/src/protocol/bus/statistics.rs").read_text(encoding="utf-8")
+        self.assertIn(f'pub const SNAPSHOTS_SUBJECT: &str = "{psd.SNAPSHOTS_SUBJECT}";', source)
+        self.assertEqual(psd.FRAME_LIMIT, eval(re.search(r"const MAX_FRAME_BYTES: usize = ([0-9 *]+);", source)[1]))
+        self.assertEqual(psd.HEADER_BYTES, int(re.search(r"const HEADER_BYTES: usize = (\d+);", source)[1]))
+        self.assertIn('const MAGIC: &[u8; 4] = b"STS2";', source)
+
+    def test_a_challenge_request_and_its_answer(self):
+        frame = psd.ws_frame(b"\x0a\x02ab")
+        header, size, opcode = psd.ws_layout(frame)
+        self.assertEqual((header, size, opcode), (6, 4, 2))
+        mask = frame[2:6]
+        self.assertEqual(bytes(b ^ mask[i % 4] for i, b in enumerate(frame[6:])), b"\x0a\x02ab")
+        self.assertIsNone(psd.ws_layout(b"\x82\x7e\x01"))  # a 16-bit length not read yet
+        nonce = "dcl-" + "ab" * 32
+        answer = psd.field_len(1, psd.field_len(1, nonce.encode()) + psd.field_varint(2, 1))
+        text = psd.ws_message_text(2, answer)
+        self.assertEqual(text, f'binary ServerPacket\n1 {{\n  1: "{nonce}"\n  2: 1\n}}')
+        _, body = psd.normalize({"status": 101, "headers": [], "body": text.encode()}, [], used := set())
+        self.assertIn('1: "dcl-<nonce>"', body)
+        self.assertEqual(used, {"the `/ws` challenge nonce"})
+        self.assertTrue(psd.ws_message_text(2, b"\x0a\x05ab").startswith("binary, not a protobuf message"))
+        self.assertEqual(psd.ws_message_text(8, b"\x03\xefbad"), "close 1007 bad")
 
 
 class Normalization(unittest.TestCase):
@@ -84,6 +109,13 @@ class Normalization(unittest.TestCase):
                                'dcl_http_requests_total{route="/core-status",status_code="200"} <volatile>'])
         self.assertIn("metric series: HTTP request series of 503 answers (seen while polling, in some runs only)", used)
 
+    def test_timing_family_series_are_dropped_and_their_help_stays(self):
+        used = set()
+        text = '# HELP dcl_job_runs_total r\ndcl_job_runs_total{job="a"} 1\nother_total 2\n'
+        out = psd.normalize_metrics(text, used).splitlines()
+        self.assertEqual(out, ["# HELP dcl_job_runs_total r", "other_total 2"])
+        self.assertEqual(len(used), 1)
+
 
 def surface(body, status=200):
     return ([], f"status {status}\n{body}", {"status": status, "body": body.encode()})
@@ -100,7 +132,7 @@ def sides(base, head, base2=None):
 class Comparison(unittest.TestCase):
     def test_equal_surfaces_are_identical(self):
         s = {"GET /a": surface("x")}
-        rows, differences, noisy, _ = psd.compare_surfaces(sides(s, dict(s)))
+        rows, differences, noisy, _, _ = psd.compare_surfaces(sides(s, dict(s)))
         self.assertEqual((differences, noisy), ([], []))
         self.assertTrue(rows[0][3])
 
@@ -108,11 +140,11 @@ class Comparison(unittest.TestCase):
         both = {"GET /a": surface("x")}
         added = dict(both, **{"presence.new (rows)": surface("[]")})
         for base, head in ((both, added), (added, both)):
-            _, differences, _, _ = psd.compare_surfaces(sides(base, head, base))
+            _, differences, _, _, _ = psd.compare_surfaces(sides(base, head, base))
             self.assertEqual(differences, ["presence.new (rows)"])
 
     def test_base_unequal_to_itself_is_noise(self):
-        _, _, noisy, _ = psd.compare_surfaces(sides({"GET /a": surface("1")}, {"GET /a": surface("1")},
+        _, _, noisy, _, _ = psd.compare_surfaces(sides({"GET /a": surface("1")}, {"GET /a": surface("1")},
                                                     {"GET /a": surface("2")}))
         self.assertEqual(noisy, ["GET /a"])
 
@@ -147,13 +179,19 @@ class Comparison(unittest.TestCase):
     def test_no_scrape_on_either_side_is_not_captured(self):
         self.assertEqual(self.row("", base_status=0, head_status=0, base="")[0], "n/a")
 
-    def test_a_scrape_failing_on_both_sides_differs_when_it_is_required(self):
+    def test_a_scrape_failing_on_both_sides_is_no_verdict_when_it_is_required(self):
         out = psd.compare_surfaces(sides({psd.METRICS: metrics("", 0)}, {psd.METRICS: metrics("", 0)}), "", True)
-        self.assertEqual(out[1], [psd.METRICS])
+        self.assertEqual((out[1], out[4]), ([], [psd.METRICS]))
 
-    def test_a_failed_request_on_both_sides_is_a_difference(self):
-        failed = ([], "status error: OSError\n", {"status": "error: OSError", "body": b""})
-        self.assertEqual(psd.compare_surfaces(sides({"GET /a": failed}, {"GET /a": failed}))[1], ["GET /a"])
+    FAILED = ([], "status error: OSError\n", {"status": "error: OSError", "body": b""})
+
+    def test_a_failed_request_on_both_sides_is_no_verdict(self):
+        out = psd.compare_surfaces(sides({"GET /a": self.FAILED}, {"GET /a": self.FAILED}))
+        self.assertEqual((out[1], out[4]), ([], ["GET /a"]))
+
+    def test_a_failed_request_on_one_side_is_a_difference(self):
+        out = psd.compare_surfaces(sides({"GET /a": surface("x")}, {"GET /a": self.FAILED}))
+        self.assertEqual((out[1], out[4]), (["GET /a"], []))
 
     def test_counter_named_count_keeps_its_value_but_histogram_count_does_not(self):
         text = "# TYPE x_count counter\nx_count 3\n# TYPE h histogram\nh_count 3\nh_sum 1\n"
@@ -163,23 +201,52 @@ class Comparison(unittest.TestCase):
 
     def test_port_boundary_and_content_length(self):
         used = set()
-        capture = {"status": 200, "headers": [("content-length", "10")], "body": b'{"a":"h:4512","b":"h:45123"}'}
+        capture = {"status": 200, "headers": [("content-length", "10")],
+                   "body": b'{"a":"127.0.0.1:4512","b":"127.0.0.1:45123","count":4512,"c":"x:4512"}'}
         headers, body = psd.normalize(capture, [4512], used)
-        self.assertIn("h:<port>", body)
-        self.assertIn("h:45123", body)
+        self.assertIn('"127.0.0.1:<port>"', body)
+        self.assertIn("127.0.0.1:45123", body)
+        self.assertIn('"count":4512', body)  # a number that equals a port is a value
+        self.assertIn('"x:4512"', body)
         self.assertEqual(headers, ["content-length: <body-length-dependent>"])
 
     def test_declared_families_include_helper_declarations(self):
-        text = 'CounterFamily::new(\n "a_total"\n) counter("b_total", "h") histogram(\n"c_seconds"'
-        self.assertEqual(set(psd.DECLARATION.findall(text)), {"a_total", "b_total", "c_seconds"})
+        text = ('CounterFamily::new(\n "a_total"\n) counter("b_total", "h") histogram(\n"c_seconds"'
+                ' dcl_metrics::gauge!("d_lag", "h") counter!(\n "e_total")')
+        self.assertEqual(set(psd.DECLARATION.findall(text)), {"a_total", "b_total", "c_seconds", "d_lag", "e_total"})
+
+    def test_the_source_scan_reads_the_linked_crates_only(self):
+        crates = {c.relative_to(ROOT).as_posix() for c in psd.linked_crates(ROOT)}
+        self.assertIn("services/catalyst", crates)
+        self.assertIn("services/catalyst/comms", crates)
+        self.assertIn("library/dcl-metrics", crates)
+        self.assertNotIn("services/catalyst/comms-e2e", crates)
+        self.assertGreater(len(psd.declared_families(ROOT)), 50)
 
     def test_every_route_of_the_statistics_router_is_driven(self):
-        source = (Path(__file__).resolve().parents[2] / "services/catalyst/comms/src/stats/http.rs").read_text(encoding="utf-8")
+        source = (ROOT / "services/catalyst/comms/src/stats/http.rs").read_text(encoding="utf-8")
         driven = {path for _, _, path, _ in psd.HTTP_SURFACES}
-        for literal in re.findall(r'\("(/[a-z/-]+)", Route::\w+\)', source):
+        literals = re.findall(r'\("(/[a-z/-]+)", Route::\w+\)', source)
+        suffixes = re.findall(r'\("([a-z-]+)", Route::(?:Parcels|Peers|Islands)\)', source)
+        self.assertGreaterEqual(len(literals), 8)  # the patterns still match the router's source
+        self.assertEqual(sorted(suffixes), ["islands", "parcels", "peers"])
+        for literal in literals:
             self.assertTrue(any(d == literal or d.endswith(literal) for d in driven), literal)
-        for suffix in re.findall(r'\("([a-z-]+)", Route::(?:Parcels|Peers|Islands)\)', source):
-            self.assertIn("/" + suffix, driven)
+        for prefix in ("", "/comms", "/stats", "/archipelago-ea-stats", "/archipelago-ea-stats/comms"):
+            for suffix in suffixes:
+                self.assertIn(f"{prefix}/{suffix}", driven)
+
+    def test_every_route_of_the_presence_routers_is_driven(self):
+        driven = {path.split("?")[0] for _, _, path, _ in psd.HTTP_SURFACES}
+        for router, mounts in (("services/catalyst/src/presence/mod.rs", ("/presence",)),
+                               ("services/catalyst/comms/src/presence/mod.rs", ("", "/worlds-content-server"))):
+            routes = re.findall(r'\.route\("(/[^"]+)"', (ROOT / router).read_text(encoding="utf-8"))
+            self.assertTrue(routes, router)
+            for route in routes:
+                pattern = re.compile("^" + re.sub(r"\\\{[a-z_]+\\\}", "[^/]+", re.escape(route)) + "$")
+                for mount in mounts:
+                    self.assertTrue(any(pattern.match(d[len(mount):]) for d in driven if d.startswith(mount)),
+                                    mount + route)
 
     def test_the_gap_stages_name_routes_that_are_driven(self):
         driven = {path for _, _, path, _ in psd.HTTP_SURFACES}
@@ -192,6 +259,22 @@ class Comparison(unittest.TestCase):
         self.assertNotEqual(first["discovery"], final["discovery"])
         self.assertNotEqual(first["members"], final["members"])
         self.assertNotEqual(second["peers"], final["peers"])
+
+    def test_the_first_phase_holds_none_of_the_final_counts(self):
+        first = psd.snapshot_state(1, "first")
+        genesis = [m for m in first["members"] if m["realm"] == psd.GENESIS]
+        for count in (len(first["peers"]), len(first["members"]), len(genesis)):
+            self.assertNotIn(count, psd.FINAL_COUNTS)
+
+    def test_every_gap_stage_moves_a_listed_genesis_member(self):
+        # What the statistics routes list: Genesis members with a parcel.
+        listed = lambda members: {(w, tuple(c)) for w, r, _, c in members if r == psd.GENESIS and c}
+        final = listed(psd.MEMBERS)
+        second = listed([(m["wallet"], m["realm"], None, m["parcel"]) for m in psd.snapshot_state(1, "second")["members"]])
+        self.assertNotEqual(second, final)  # the snapshot that ends the gap shows
+        self.assertTrue(listed(psd.BOGUS_MEMBERS) - final)  # what the gap must hide would show
+        self.assertIn(psd.MEMBERS[2], psd.MEMBERS)  # the change after the snapshot restores the final state
+        self.assertEqual(psd.SECOND_MEMBER[0], psd.MEMBERS[2][0])
 
 
 if __name__ == "__main__":

@@ -33,14 +33,14 @@ follow each to its public output:
 
 | Surface | Driven by the script | Handler or source |
 |---|---|---|
-| Statistics routes at the root, under `/comms`, `/stats` and `/archipelago-ea-stats`: `parcels`, `peers`, `islands` (and by id), `hot-scenes`, `core-status`, `status`, `ping`, `stats/health` | yes: GET, HEAD, an `Origin` request, a CORS preflight | `comms/src/stats/http.rs` (`structural_route`, `dispatch`) |
-| `/ws` without an upgrade, and an upgrade's response | yes | `comms/src/stats/http.rs` (`socket_alias`), `comms/src/archipelago/ws.rs` |
+| Statistics routes at the root, under `/comms`, `/stats` and `/archipelago-ea-stats` (also `/archipelago-ea-stats/comms`): `parcels`, `peers`, `islands` (and by id), `hot-scenes`, `core-status`, `status`, `ping`, `stats/health` | yes: GET, HEAD, an `Origin` request, a CORS preflight | `comms/src/stats/http.rs` (`structural_route`, `dispatch`) |
+| `/ws` without an upgrade; an upgrade's response headers and the server's answer to a challenge request for a fixture wallet (the challenge, decoded) | yes | `comms/src/stats/http.rs` (`socket_alias`), `comms/src/archipelago/ws.rs` |
 | `/about`, `/lambdas/explore/realms`, `/realm-provider-ea/*`: `usersCount`, `userCount`, parcels | yes | `content/src/about_comms.rs`, `explore/src/api/realm_provider.rs`, `comms/src/stats/mod.rs` (`CommsCore`) |
-| `/presence/current*`, the presence archive tables | yes: the collector runs every 2 s | `src/presence/collector.rs`, `src/presence/sources.rs` |
-| `/health`, `/live-data` | yes | `src/serve_routes.rs` |
+| `/presence/current*`, `/presence/scenes/history` and `/presence/worlds/history` (the latest pass), the presence archive tables | yes: the collector runs every 2 s | `src/presence/collector.rs`, `src/presence/sources.rs` |
+| `/health`, `/live-data`, `/wallet/{wallet}/connected-world` (at the root and under `/worlds-content-server`) | yes | `src/serve_routes.rs`, `comms/src/presence/mod.rs` |
 | Subjects `serve` publishes on the bus | yes: the set of subjects after startup and seeding (the watcher subscribes then), payloads not compared | `comms/src/gatekeeper/bus.rs` |
-| Metric series | the `/metrics` scrape in Linux mode; declared families from source on a native Windows run | `comms/src/metrics/declarations.rs` |
-| Pulse server and client protocol, `/ws` signed session messages, gatekeeper and social RPC | no | needs its own proof |
+| Metric series | the `/metrics` scrape (Linux mode, or a native Linux run); on a native Windows run, the families declared in the sources of the crates `catalyst` links | `registry()` in `src/serve_lifecycle.rs` |
+| Pulse server and client protocol, `/ws` messages after the challenge, gatekeeper and social RPC | no | needs its own proof |
 
 ## Command
 
@@ -56,7 +56,7 @@ python services/catalyst/scripts/public-surface-diff.py --head <head SHA> \
 - `--base` defaults to the merge base of `origin/main` (`--base-ref`) and the head: what the PR
   would be applied onto.
 - The script makes a detached worktree per revision under `--work` (default `.agent-work/public-surface-diff/work`; keep the path short on
-  Windows; a stale registration is pruned), builds `catalyst` in each (`cargo build -p catalyst --bin catalyst`; later runs
+  Windows; stale registrations are pruned first), builds `catalyst` in each (`cargo build -p catalyst --bin catalyst`; later runs
   reuse the binary stored for that SHA, `--rebuild` forces a build), starts `nats-server` and a
   PostgreSQL container (`postgres:18` on a tmpfs), applies the schema, and runs `catalyst serve`
   for the base, the head and the base a second time.
@@ -64,15 +64,22 @@ python services/catalyst/scripts/public-surface-diff.py --head <head SHA> \
   normalization, the comparison verdicts); the `Repository structure` workflow runs it.
 - It stays on the machine: every listener is published on `127.0.0.1` only (inside the Linux containers the API listens on
   all interfaces of its own namespace), and nothing connects to a deployed
-  or shared environment.
+  or shared environment. `serve` gets an allowlisted environment, and so does a native build (the
+  tool chain, its caches and the Windows basics; no token or database URL). The head's build scripts
+  and proc macros still run on this machine in a native build: read a PR from outside the team
+  before running it, or use `--linux-container`.
 - `--expect-metrics` is a regex the new metric family names must match; a family that does not
   match makes the row differ.
+- `--no-noise-check` skips the second base run. A table made with it is not a proof: exit status 1
+  depends on that run.
 - The run needs about two minutes once the binaries exist; the first builds take as long as a
   catalyst build does.
 - On Windows the script raises the stack reserve of its copy of the debug binary (a debug
   `catalyst serve` overflows the 1 MiB default). The `/metrics` listener of a Windows build does
   not answer, so a native Windows run reads "not captured" for that row and adds a row that
-  compares the metric families declared in the sources of the two revisions.
+  compares the metric families declared in the sources of the two revisions: the crates `catalyst`
+  links, their tests excluded, in every declaration form (`XFamily::new`, the `counter`, `gauge`
+  and `histogram` helpers and the `counter!`, `gauge!` and `histogram!` macros).
 
 ### Linux mode: the real `/metrics` scrape
 
@@ -85,7 +92,9 @@ python services/catalyst/scripts/public-surface-diff.py --linux-container --head
     --expect-metrics <regex>
 ```
 
-- Images: `rust:1.99.1` builds and runs the binary (`--linux-image`), `nats:2.10-alpine`
+- Images: `rust:<channel>` builds and runs the binary (`--linux-image`; the channel is read from
+  `services/catalyst/rust-toolchain.toml`, and the build runs that toolchain only, so the components
+  the file lists for other builds are not downloaded), `nats:2.10-alpine`
   (`--nats-image`) and `postgres:18` (`--pg-image`) serve it. The sources are mounted read-only;
   the target and cargo home are host directories you name, so keep them on the disk with room.
   No NATS binary is needed on the host.
@@ -108,7 +117,7 @@ python services/catalyst/scripts/public-surface-diff.py --linux-container --head
 The script drives only the routes listed in its `HTTP_SURFACES` and the checks above. A route added
 to `stats/http.rs` or `serve_routes.rs` is not captured until it is added to that list, and
 `VOLATILE_*` and the changed-file markers are hand-kept lists: a PR that changes routes or
-normalized fields updates them. The images are floating tags (`rust:1.99.1`, `nats:2.10-alpine`,
+normalized fields updates them. The images are floating tags (`rust:<channel>`, `nats:2.10-alpine`,
 `postgres:18`); both sides of a run use whatever was pulled, so a run is comparable with itself.
 
 ## The input
@@ -116,11 +125,15 @@ normalized fields updates them. The images are floating tags (`rust:1.99.1`, `na
 A producer thread plays Pulse on the bus (`archipelago.statistics.snapshots.v1`) through the whole
 update protocol, so the incremental path shows in the responses and not only the snapshot path:
 
-1. a snapshot of an earlier state, then changes that bring it to the final one (a peer, members, the
-   islands, discovery); only discovery changes follow, as the keepalive;
+1. a snapshot of an earlier state (three peers, seven members), then changes that bring it to the
+   final one (peers, members, the islands, discovery); only discovery changes follow, as the
+   keepalive. None of the final counts occurs in the earlier state, so the run waits for one of them;
 2. after the first captures, a change that skips a revision opens a gap, so the reader must ignore
-   the changes sent during it; a snapshot ends it; one more change then applies again. `/peers`,
-   `/parcels`, `/islands` and `/core-status` are captured after each of the three steps.
+   the peer and member changes sent during it (they would move listed Genesis members); a snapshot
+   ends it and moves a peer and a Genesis member; one more change moves them back. `/peers`,
+   `/parcels`, `/islands` and `/core-status` are captured after each of the three steps: the first
+   after a fixed two seconds (there is nothing to wait for), the others once `/peers` has changed.
+   A base that does not get there stops the run (exit 3); a head that does not is captured as it is.
 
 The final state holds five peers in two islands, eight Pulse sessions in a Genesis realm (`main`),
 two World realms (one with the `.dcl.eth` suffix, one without), a custom realm, a session with no
@@ -134,8 +147,9 @@ the run at the fixed-stream wait (exit 3): the script sends the wire it encodes,
 Only volatile fields are replaced; a body is otherwise compared exactly as served (field order,
 spacing and number spelling included). The run prints every replacement it used (also
 `normalized-fields.txt` in the capture folder): the `date`, `x-request-id`, `x-trace-id` and `traceparent` headers, listener ports in bodies and
-header values (`:<port>` not followed by a digit), the `content-length` of a body that was
-rewritten (a port or a volatile value changed its length), the body fields in `VOLATILE_KEYS` (clock values,
+header values (`:<port>` after `127.0.0.1`, `localhost`, `0.0.0.0` or `[::1]`, never a bare
+number), the `/ws` challenge to sign (`dcl-<nonce>`), the `content-length` of a body that was
+rewritten (a port or a volatile value changed its length), the scalar values of the body fields in `VOLATILE_KEYS` (clock values,
 including `lastPing`, the receipt time the statistics routes report, and snapshot ids; the replacement keeps the value's type, `<volatile:int>`), `_INBOX.*` bus subjects and, in Linux mode, the metric values and series
 named above.
 Presence tables are compared as the rows of the latest complete collector pass, without ids and
@@ -159,7 +173,7 @@ PR) or fix the fixture.
 - A row that differs is a finding. Read `diff.txt`, decide whether the change is intended, and
   either fix it or mark the row intended with the reference that rules it (an ADR, or the PR's
   stated change). Do not widen the normalization to make a row pass.
-- Exit status 1 means the base was not equal to itself, 3 that the run did not complete (a crash, a setup failure or a usage error: no verdict), 2 that the base and the head differ on a surface (including a surface only one side captured, a removed or new label set in an existing metric family, a scrape that failed on one side only, a request that failed, or in Linux mode a scrape that failed on both), 0 that every difference is an expected addition.
+- Exit status 3 means the run did not complete (a crash, a setup failure, a usage error, an interrupt, a `serve` that exited during the capture, or a request or a required scrape that failed on both sides, `FAILED` in the table: no verdict), 1 that the base was not equal to itself, 2 that the base and the head differ on a surface (including a surface only one side captured, a removed or new label set in an existing metric family, or a request or scrape that failed on one side only), 0 that every difference is an expected addition. A scrape is required everywhere but on a native Windows run.
 - Check the "Notes" the script prints for files it does not drive.
 
 ## The PR description table

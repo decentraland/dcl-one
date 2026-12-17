@@ -75,8 +75,10 @@ MEMBERS = [
     (wallet(0xB8), "main", (0.0, 0.0, 0.0), None),
 ]
 # The state the first snapshot holds, which the changes of the first phase bring to the one above: a peer
-# elsewhere, other islands, a smaller population, members in other realms, one that is removed later.
+# elsewhere, two peers not there yet, other islands, a smaller population, members in other realms, one
+# that is removed later.
 FIRST_PEER = (PEERS[0][0], 200.0, 1.0, 200.0)
+FIRST_PEER_COUNT = 3  # the first snapshot holds PEERS[:3]; the changes add the other two
 FIRST_ISLANDS = [
     ("I-fixture-1", [wallet(0xB1), wallet(0xB2)], 100, (0.0, 0.0, 0.0), 90.0),
     ("I-fixture-2", [wallet(0xB3), wallet(0xB5)], 50, (168.0, 0.0, 168.0), 75.0),
@@ -87,11 +89,17 @@ FIRST_MEMBERS = ([MEMBERS[0], (MEMBERS[1][0], "world-two", (16.0, 1.0, 16.0), (1
 # member (the population total) and the Genesis members. None of them occurs in the first phase
 # (3 peers, 7 members, 3 Genesis members), so seeing any one means the first phase has been applied.
 FINAL_COUNTS = sorted({len(PEERS), len(MEMBERS), sum(1 for m in MEMBERS if m[1] == GENESIS)})
-# The second phase: a peer that moves back only through a change that follows a gap.
+# The second phase, for the legacy peers and for the Genesis members (what the statistics routes list):
+# changes sent during a gap move them far away and must not show; the snapshot that ends the gap
+# displaces one of each; a change after it moves them back.
 SECOND_PEER = (PEERS[3][0], -40.0, 1.0, 40.0)
+SECOND_MEMBER = (MEMBERS[2][0], GENESIS, (184.0, 1.0, 168.0), (11, 10))
 BOGUS_PEERS = [(PEERS[4][0], 5000.0, 1.0, 5000.0), (PEERS[1][0], -5000.0, 1.0, 5000.0)]
+BOGUS_MEMBERS = [(MEMBERS[0][0], GENESIS, (5000.0, 1.0, 5000.0), (312, 312)),
+                 (MEMBERS[1][0], GENESIS, (-5000.0, 1.0, 5000.0), (-313, 312))]
 STAGES = ("during a gap", "after the snapshot that ends it", "after a change that follows")
 STAGE_ROUTES = ("/peers", "/parcels", "/islands", "/core-status")
+STAGE_WAIT_SECONDS = 30
 SCENES = [  # (entity id, base parcel, parcels, title)
     ("fixture-scene-origin", "0,0", ["0,0"], "Fixture Origin"),
     ("fixture-scene-ten", "10,10", ["10,10"], "Fixture Ten"),
@@ -150,14 +158,19 @@ def peer_json(peer, index=0):
 
 
 def snapshot_state(now_ms, phase="final"):
-    """`first`: the state the first-phase changes start from; `second`: final, with one peer displaced."""
+    """`first`: the state the first-phase changes start from; `second`: final, with one peer and one
+    Genesis member displaced."""
     peers = [FIRST_PEER if phase == "first" and i == 0 else SECOND_PEER if phase == "second" and i == 3 else p
              for i, p in enumerate(PEERS)]
+    if phase == "first":
+        peers = peers[:FIRST_PEER_COUNT]
+    members = (FIRST_MEMBERS if phase == "first" else
+               [SECOND_MEMBER if phase == "second" and i == 2 else m for i, m in enumerate(MEMBERS)])
     return {
         "peers": [peer_json(p, i) for i, p in enumerate(peers)],
         "islands": list(island_status(FIRST_ISLANDS if phase == "first" else ISLANDS)),
-        "discovery": list(discovery(now_ms, 3 if phase == "first" else len(PEERS))),
-        "members": [member_json(w, r, p, c, now_ms) for w, r, p, c in (FIRST_MEMBERS if phase == "first" else MEMBERS)],
+        "discovery": list(discovery(now_ms, FIRST_PEER_COUNT if phase == "first" else len(PEERS))),
+        "members": [member_json(w, r, p, c, now_ms) for w, r, p, c in members],
         "taken_at_ms": now_ms,
     }
 
@@ -172,27 +185,29 @@ def frames(update, producer, sequence):
 
 
 class Nats:
-    """The few bytes of the NATS text protocol this tool needs: publish, and watch every subject."""
+    """The few bytes of the NATS text protocol this tool needs: publish, and watch every subject. Every
+    connection reads what the server sends, so it answers the server's PINGs and is never dropped as stale."""
 
     def __init__(self, port):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)
         self.file = self.sock.makefile("rb")
         self.file.readline()  # INFO
-        self.send(b'CONNECT {"verbose":false,"pedantic":false,"protocol":0,"echo":false}\r\n')
+        self.sock.settimeout(None)  # the reader blocks until the server sends or the socket closes
         self.lock = threading.Lock()
+        self.send(b'CONNECT {"verbose":false,"pedantic":false,"protocol":0,"echo":false}\r\n')
         self.seen = {}
         self.seen_lock = threading.Lock()
+        threading.Thread(target=self._read, daemon=True).start()
 
     def send(self, data):
-        self.sock.sendall(data)
+        with self.lock:
+            self.sock.sendall(data)
 
     def publish(self, subject, payload):
-        with self.lock:
-            self.send(f"PUB {subject} {len(payload)}\r\n".encode() + payload + b"\r\n")
+        self.send(f"PUB {subject} {len(payload)}\r\n".encode() + payload + b"\r\n")
 
     def watch(self):
         self.send(b"SUB > 1\r\n")
-        threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
         try:
@@ -202,8 +217,7 @@ class Nats:
                     return
                 parts = line.split()
                 if parts and parts[0] == b"PING":
-                    with self.lock:
-                        self.send(b"PONG\r\n")
+                    self.send(b"PONG\r\n")
                 elif parts and parts[0] == b"MSG":
                     subject, length = parts[1].decode(), int(parts[-1])
                     self.file.read(length + 2)
@@ -224,7 +238,7 @@ class Nats:
 
 
 class Feeder(threading.Thread):
-    """Plays the Pulse producer through the whole update protocol.
+    """Plays the Pulse producer: a snapshot, every kind of change, a gap and the snapshot that ends it.
 
     First phase: a snapshot of an earlier state, then the changes that bring it to the final state
     (peer, members, islands, discovery); only discovery changes follow, as the keepalive, so every
@@ -260,6 +274,8 @@ class Feeder(threading.Thread):
         now_ms = int(time.time() * 1000)
         self.snapshot("first")
         self.change({"Peer": peer_json(PEERS[0])})
+        for index in range(FIRST_PEER_COUNT, len(PEERS)):
+            self.change({"Peer": peer_json(PEERS[index], index)})
         self.change({"Members": {
             "taken_at_ms": now_ms,
             "upserts": [member_json(w, r, p, c, now_ms) for w, r, p, c in (MEMBERS[1], MEMBERS[6], MEMBERS[7])],
@@ -270,21 +286,29 @@ class Feeder(threading.Thread):
             if not self.paused.is_set():
                 self.keepalive()
 
+    def members(self, *members):
+        now_ms = int(time.time() * 1000)
+        self.change({"Members": {"taken_at_ms": now_ms, "removes": [],
+                                 "upserts": [member_json(w, r, p, c, now_ms) for w, r, p, c in members]}})
+
     def gap_stages(self, capture):
-        """Open a gap, end it with a snapshot, then send one more change; `capture(stage)` after each."""
+        """Open a gap, end it with a snapshot, then send one more change. `capture(stage, previous)`
+        captures after each; from the second stage on it first waits for `/peers` to change from
+        `previous` (what the snapshot and the change after it must show) and returns what it read."""
         self.paused.set()
         with self.lock:
             pass  # a keepalive in flight has been sent
         self.change({"Peer": peer_json(BOGUS_PEERS[0])}, skip=True)
         self.change({"Peer": peer_json(BOGUS_PEERS[1])})
-        time.sleep(0.8)
-        capture(STAGES[0])
+        self.members(*BOGUS_MEMBERS)
+        # What a reader must ignore has no state to wait for: give it the time it takes to apply one.
+        time.sleep(2)
+        previous = capture(STAGES[0], None)
         self.snapshot("second")
-        time.sleep(0.8)
-        capture(STAGES[1])
+        previous = capture(STAGES[1], previous)
         self.change({"Peer": peer_json(PEERS[3], 3)})
-        time.sleep(0.8)
-        capture(STAGES[2])
+        self.members(MEMBERS[2])
+        capture(STAGES[2], previous)
         self.paused.clear()
 
 
@@ -307,6 +331,8 @@ for prefix in ("", "/comms", "/stats", "/archipelago-ea-stats"):
         if prefix in ("/comms", "/stats") and suffix in ("/hot-scenes", "/core-status", "/status", "/ping"):
             continue
         add(prefix + suffix)
+for suffix in ("/parcels", "/peers", "/islands"):
+    add("/archipelago-ea-stats/comms" + suffix)
 add("/stats/health")
 for probe in ("live", "ready", "startup"):
     add(f"/health/{probe}")
@@ -321,8 +347,15 @@ add("/hot-scenes", "GET", {"Origin": "https://example.com"}, "GET /hot-scenes (O
 for path in ("/about", "/lambdas/explore/realms", "/realm-provider-ea/about", "/realm-provider-ea/main",
              "/realm-provider-ea/main/about", "/realm-provider-ea/realms", "/live-data",
              "/health", "/presence/current", "/presence/current/scenes", "/presence/current/worlds",
-             "/presence/worlds/history?world=world-one.dcl.eth"):
+             # The latest collector pass only: how many passes ran before it differs between runs.
+             "/presence/worlds/history?world=world-one.dcl.eth&limit=1",
+             f"/presence/scenes/history?pointer={SCENES[0][1]}&limit=1"):
     add(path)
+# The worlds presence routes, at the root and under the worlds mount: a World member and a Genesis one.
+for prefix in ("", "/worlds-content-server"):
+    for member in (MEMBERS[3][0], MEMBERS[0][0]):
+        add(f"{prefix}/wallet/{member}/connected-world")
+add("/worlds-content-server/live-data")
 
 # Header names that vary per request, and body fields (any depth, by key) that hold a clock,
 # a counter of time or a process-local value. Every entry is printed by the run.
@@ -332,12 +365,22 @@ VOLATILE_KEYS = {"uptime", "uptimeSecs", "uptime_secs", "uptimeSeconds", "timest
                  "snapshotId", "snapshot_id", "id_ms", "lastPing", "last_ping"}
 # Warnings the run prints about the changed files.
 NOTES = []
+# Part of every container name, so two runs on one Docker daemon never touch each other's containers.
+RUN_ID = secrets.token_hex(4)
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def free_ports(count):
+    """`count` distinct free ports: every probe socket stays bound until all are picked."""
+    probes = []
+    try:
+        for _ in range(count):
+            s = socket.socket()
+            probes.append(s)
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in probes]
+    finally:
+        for s in probes:
+            s.close()
 
 
 def request(port, method, path, headers, timeout=30):
@@ -355,13 +398,116 @@ def request(port, method, path, headers, timeout=30):
         connection.close()
 
 
-def websocket_first_frame(port):
-    """Upgrade `/ws` and read the server's first message (the handshake challenge)."""
-    key = base64.b64encode(secrets.token_bytes(16)).decode()
+# The archipelago handshake: the client opens with `ClientPacket { challenge_request { address } }`
+# (library/protocol/proto/decentraland/kernel/comms/v3/archipelago.proto) and the server answers with
+# `ServerPacket { challenge_response { challenge_to_sign, already_connected } }`. The key is fixed, so
+# `sec-websocket-accept` is the same on every run.
+WS_KEY = base64.b64encode(b"public-surface-d").decode()  # 16 bytes, as RFC 6455 asks
+WS_ADDRESS = wallet(0xC1)
+
+
+def ws_frame(payload, opcode=0x2, mask=b"\x01\x02\x03\x04"):
+    """One final client frame (clients mask what they send)."""
+    size = len(payload)
+    head = bytes([0x80 | opcode])
+    if size < 126:
+        head += bytes([0x80 | size])
+    elif size < 1 << 16:
+        head += bytes([0x80 | 126]) + struct.pack(">H", size)
+    else:
+        head += bytes([0x80 | 127]) + struct.pack(">Q", size)
+    return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+
+def ws_layout(data):
+    """(header length, payload length, opcode) of the frame at the start of `data`, once its header is complete."""
+    if len(data) < 2:
+        return None
+    size, header = data[1] & 0x7F, 2
+    if size == 126:
+        if len(data) < 4:
+            return None
+        size, header = struct.unpack_from(">H", data, 2)[0], 4
+    elif size == 127:
+        if len(data) < 10:
+            return None
+        size, header = struct.unpack_from(">Q", data, 2)[0], 10
+    if data[1] & 0x80:
+        header += 4
+    return header, size, data[0] & 0x0F
+
+
+def protobuf_text(data, depth=0):
+    """A protobuf message as `field: value` lines, nested messages indented. A length-delimited field
+    is a string when it is printable UTF-8 and a message otherwise."""
+    lines, i = [], 0
+
+    def read_varint():
+        nonlocal i
+        value, shift = 0, 0
+        while True:
+            if i >= len(data):
+                raise ValueError("truncated varint")
+            b = data[i]
+            i += 1
+            value |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                return value
+    while i < len(data):
+        key = read_varint()
+        number, kind = key >> 3, key & 7
+        pad = "  " * depth
+        if kind == 0:
+            lines.append(f"{pad}{number}: {read_varint()}")
+        elif kind in (1, 5):
+            width = 8 if kind == 1 else 4
+            if i + width > len(data):
+                raise ValueError("truncated field")
+            lines.append(f"{pad}{number}: 0x{data[i:i + width].hex()}")
+            i += width
+        elif kind == 2:
+            size = read_varint()
+            chunk = data[i:i + size]
+            i += size
+            if len(chunk) < size:
+                raise ValueError("truncated field")
+            try:
+                text = chunk.decode("utf-8")
+                printable = text.isprintable()
+            except UnicodeDecodeError:
+                printable = False
+            if printable:
+                lines.append(f"{pad}{number}: {json.dumps(text)}")
+            else:
+                lines.append(f"{pad}{number} {{")
+                lines.extend(protobuf_text(chunk, depth + 1))
+                lines.append(f"{pad}}}")
+        else:
+            raise ValueError(f"wire type {kind}")
+    return lines
+
+
+def ws_message_text(opcode, payload):
+    if opcode == 0x2:
+        try:
+            return "binary ServerPacket\n" + "\n".join(protobuf_text(payload))
+        except ValueError as error:
+            return f"binary, not a protobuf message ({error}): {payload.hex()}"
+    if opcode == 0x8:
+        code = struct.unpack_from(">H", payload)[0] if len(payload) >= 2 else None
+        return f"close {code} {payload[2:].decode('utf-8', 'replace')}"
+    return f"opcode {opcode}: {payload.decode('utf-8', 'replace')}"
+
+
+def websocket_challenge(port):
+    """Upgrade `/ws`, send a challenge request for a fixture wallet and capture the upgrade response
+    and the server's first message (the challenge, decoded)."""
+    request_packet = field_len(1, field_len(1, WS_ADDRESS.encode()))
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
             s.sendall((f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
-                       f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                       f"Connection: Upgrade\r\nSec-WebSocket-Key: {WS_KEY}\r\n"
                        f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
             data = b""
             while b"\r\n\r\n" not in data:
@@ -369,33 +515,24 @@ def websocket_first_frame(port):
                 if not chunk:
                     break
                 data += chunk
-            head, _, rest = data.partition(b"\r\n\r\n")
-            status = head.split(b"\r\n")[0].decode()
-            frame = rest
-            s.settimeout(3)
-
-            def layout(data):  # (header length, payload length) once the frame header is complete
-                if len(data) < 2:
-                    return None
-                size, header = data[1] & 0x7F, 2
-                if size == 126 and len(data) >= 4:
-                    size, header = struct.unpack_from(">H", data, 2)[0], 4
-                elif size == 127 and len(data) >= 10:
-                    size, header = struct.unpack_from(">Q", data, 2)[0], 10
-                elif size in (126, 127):
-                    return None
-                return header, size
-            try:
-                while (layout(frame) is None) or len(frame) < sum(layout(frame)):
-                    chunk = s.recv(4096)
-                    if not chunk:
-                        break
-                    frame += chunk
-            except OSError:
-                pass
-            shape = layout(frame)
-            payload = frame[shape[0]:shape[0] + shape[1]] if shape else b""
-            return {"status": status, "headers": [], "body": payload}
+            head, _, frame = data.partition(b"\r\n\r\n")
+            head_lines = head.decode("latin-1").split("\r\n")
+            headers = sorted((k.strip().lower(), v.strip())
+                             for k, _, v in (line.partition(":") for line in head_lines[1:]))
+            if head_lines[0].split(" ")[1:2] != ["101"]:
+                return {"status": head_lines[0], "headers": headers, "body": frame}
+            s.sendall(ws_frame(request_packet))
+            while (shape := ws_layout(frame)) is None or len(frame) < shape[0] + shape[1]:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                frame += chunk
+            shape = ws_layout(frame)
+            if shape is None or len(frame) < shape[0] + shape[1]:
+                body = f"no complete message before the socket closed ({len(frame)} bytes)"
+            else:
+                body = ws_message_text(shape[2], frame[shape[0]:shape[0] + shape[1]])
+            return {"status": head_lines[0], "headers": headers, "body": body.encode()}
     except OSError as error:
         return {"status": f"error: {error.__class__.__name__}", "headers": [], "body": b""}
 
@@ -428,6 +565,21 @@ def scrub_text(text, used):
     return pattern.sub(replace, text)
 
 
+# A listener port after a loopback host name, never a bare number (a JSON count may equal a port).
+LOOPBACK = r"(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])"
+# The `/ws` challenge to sign: `dcl-` and 32 random bytes in hex.
+CHALLENGE = re.compile(r"dcl-[0-9a-f]{64}")
+
+
+def replace_ports(text, ports, used):
+    for port in ports:
+        pattern = rf"({LOOPBACK}):{port}(?!\d)"
+        if re.search(pattern, text):
+            used.add("listener port")
+            text = re.sub(pattern, r"\1:<port>", text)
+    return text
+
+
 def normalize(capture, ports, used):
     """Returns (headers, body text) with only the listed volatile parts replaced; the body is otherwise as served."""
     headers = []
@@ -435,18 +587,14 @@ def normalize(capture, ports, used):
         if key in VOLATILE_HEADERS:
             used.add(f"header `{key}`")
             value = "<volatile>"
-        for port in ports:
-            if re.search(rf":{port}(?!\d)", value):
-                used.add("listener port")
-                value = re.sub(rf":{port}(?!\d)", ":<port>", value)
-        headers.append(f"{key}: {value}")
+        headers.append(f"{key}: {replace_ports(value, ports, used)}")
     text = capture["body"].decode("utf-8", "replace")
-    resized = False
-    for port in ports:
-        if re.search(rf":{port}(?!\d)", text):
-            used.add("listener port")
-            text = re.sub(rf":{port}(?!\d)", ":<port>", text)
-            resized = True  # the digits of a port change the length of the body
+    if CHALLENGE.search(text):
+        used.add("the `/ws` challenge nonce")
+        text = CHALLENGE.sub("dcl-<nonce>", text)
+    ported = replace_ports(text, ports, used)
+    resized = len(ported) != len(text)  # the digits of a port change the length of the body
+    text = ported
     scrubbed = scrub_text(text, used)
     resized = resized or len(scrubbed) != len(text)
     text = scrubbed
@@ -456,21 +604,49 @@ def normalize(capture, ports, used):
     return headers, text
 
 
-# `XFamily::new("name"`, and the helpers `counter("name"`, `gauge("name"` and `histogram("name"`.
+# `XFamily::new("name"`, the helpers `counter("name"`, `gauge("name"` and `histogram("name"`, and the
+# macros `counter!("name"`, `gauge!("name"` and `histogram!("name"` (also as `dcl_metrics::counter!`).
 DECLARATION = re.compile(
-    r'(?:(?:Counter|Gauge|Histogram)Family(?:<\d+>)?::new|\b(?:counter|gauge|histogram))\(\s*"([a-z0-9_]+)"')
+    r'(?:(?:Counter|Gauge|Histogram)Family(?:<\d+>)?::new|\b(?:counter|gauge|histogram)!?)\(\s*"([a-z0-9_]+)"')
+
+
+def linked_crates(tree):
+    """The source folders of `catalyst` and of every path dependency it links (not dev-dependencies),
+    followed through each crate's own manifest: the code `serve`'s metrics registry can hold."""
+    import tomllib
+    start = tree / "services" / "catalyst"
+    workspace = tomllib.loads((start / "Cargo.toml").read_text(encoding="utf-8")).get("workspace", {}).get("dependencies", {})
+    seen, queue = set(), [start]
+    while queue:
+        crate = Path(os.path.normpath(queue.pop()))
+        if crate in seen or not (crate / "Cargo.toml").exists():
+            continue
+        seen.add(crate)
+        manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+        tables = [manifest.get("dependencies", {})] + [t.get("dependencies", {}) for t in manifest.get("target", {}).values()]
+        for deps in tables:
+            for name, spec in deps.items():
+                if not isinstance(spec, dict):
+                    continue
+                if spec.get("workspace") and isinstance(workspace.get(name), dict) and "path" in workspace[name]:
+                    queue.append(start / workspace[name]["path"])
+                elif "path" in spec:
+                    queue.append(crate / spec["path"])
+    return sorted(seen)
 
 
 def declared_families(tree):
-    """Metric family names declared in the sources of a checkout (see DECLARATION)."""
+    """Metric family names declared in the sources of the crates `catalyst` links (see DECLARATION)."""
     names = set()
-    pattern = DECLARATION
-    for path in (tree / "services" / "catalyst").rglob("*.rs"):
-        if "target" in path.parts:
-            continue
-        names.update(pattern.findall(path.read_text(encoding="utf-8", errors="replace")))
-    for path in (tree / "library" / "dcl-metrics").rglob("*.rs"):
-        names.update(pattern.findall(path.read_text(encoding="utf-8", errors="replace")))
+    for crate in linked_crates(tree):
+        for folder, dirs, files in os.walk(crate):
+            # Skip build output, test-only code and crates of their own nested in this folder.
+            dirs[:] = [d for d in dirs if not (Path(folder) / d / "Cargo.toml").exists() and not (
+                Path(folder) == crate and d in ("target", "tests", "benches", "examples")) and d != "node_modules"]
+            for file in files:
+                if file.endswith(".rs"):
+                    text = (Path(folder) / file).read_text(encoding="utf-8", errors="replace")
+                    names.update(DECLARATION.findall(text))
     return names
 
 
@@ -498,6 +674,39 @@ def raise_windows_stack(binary, size=256 << 20):
         f.write(struct.pack("<Q", size))
 
 
+def toolchain_channel():
+    """The Rust pin of the catalyst workspace (`services/catalyst/rust-toolchain.toml`)."""
+    import tomllib
+    text = (ROOT / "services" / "catalyst" / "rust-toolchain.toml").read_text(encoding="utf-8")
+    return tomllib.loads(text)["toolchain"]["channel"]
+
+
+# What a native build may see of the shell: the tool chain, its caches and the Windows basics. The head's
+# build scripts and proc macros run on this machine, so no token, agent socket or database URL reaches them.
+BUILD_ENV_NAMES = {"PATH", "PATHEXT", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+                   "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+                   "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+                   "COMMONPROGRAMFILES(X86)", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+                   "PROTOC", "PROTOC_INCLUDE", "LIBCLANG_PATH", "PKG_CONFIG_PATH", "CC", "CXX", "AR",
+                   "LD_LIBRARY_PATH", "INCLUDE", "LIB", "LIBPATH", "RUSTC", "RUSTC_WRAPPER", "RUSTFLAGS",
+                   "RUSTDOCFLAGS", "SCCACHE_DIR"}
+BUILD_ENV_PREFIXES = ("CARGO_", "RUSTUP_", "OPENSSL_", "VCPKG_", "VS", "VCTOOLS", "WINDOWSSDK", "UCRT")
+
+
+def build_env(worktree):
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() in BUILD_ENV_NAMES or k.upper().startswith(BUILD_ENV_PREFIXES)}
+    env["DCL_ONE_ROOT"] = str(worktree)
+    return env
+
+
+def store_binary(built, binary):
+    """Copy a built binary into the store under a temporary name first, so an aborted copy is never reused."""
+    partial = binary.with_name(binary.name + ".partial")
+    shutil.copy2(built, partial)
+    os.replace(partial, binary)
+
+
 def build(worktree, sha, store, args):
     binary = store / f"catalyst-{sha[:12]}{EXE}"
     if binary.exists() and not args.rebuild:
@@ -507,12 +716,12 @@ def build(worktree, sha, store, args):
         return binary
     print(f"  cargo build -p catalyst --bin catalyst at {sha[:12]} (first build is slow)")
     cargo = ["cargo", "build", "-p", "catalyst", "--bin", "catalyst", "-j", str(args.jobs)]
-    run(cargo, cwd=worktree / "services" / "catalyst", env=dict(os.environ, DCL_ONE_ROOT=str(worktree)))
+    run(cargo, cwd=worktree / "services" / "catalyst", env=build_env(worktree))
     target = Path(os.environ.get("CARGO_TARGET_DIR") or worktree / "services" / "catalyst" / "target")
     built = target / "debug" / f"catalyst{EXE}"
     if not built.exists():  # a workspace-level target
         built = worktree / "target" / "debug" / f"catalyst{EXE}"
-    shutil.copy2(built, binary)
+    store_binary(built, binary)
     if os.name == "nt":
         raise_windows_stack(binary)
     return binary
@@ -532,12 +741,19 @@ def build_linux(worktree, sha, store, args):
     # revisions at one path would let the second reuse the first one's build.
     src = f"/src/{sha[:12]}"
     user = ["--user", f"{os.getuid()}:{os.getgid()}"] if os.name != "nt" else []
-    run(["docker", "run", "--rm", *user, "-v", f"{worktree}:{src}:ro", "-v", f"{target}:/target", "-v", f"{cargo_home}:/cargo",
-         "-e", "CARGO_HOME=/cargo", "-e", "CARGO_TARGET_DIR=/target", "-e", "CARGO_INCREMENTAL=0",
-         "-e", f"DCL_ONE_ROOT={src}", "-w", f"{src}/services/catalyst",
-         args.linux_image, "cargo", "build", "-p", "catalyst", "--bin", "catalyst", "-j", str(args.jobs)],
-        env=dict(os.environ, MSYS_NO_PATHCONV="1"))
-    shutil.copy2(target / "debug" / "catalyst", binary)
+    name = f"psd-build-{sha[:12]}-{RUN_ID}"
+    try:
+        # RUSTUP_TOOLCHAIN: the image's own toolchain, so the components and targets that
+        # rust-toolchain.toml lists for other builds are not downloaded into each container.
+        run(["docker", "run", "--rm", "--name", name, *user, "-v", f"{worktree}:{src}:ro", "-v", f"{target}:/target",
+             "-v", f"{cargo_home}:/cargo", "-e", "CARGO_HOME=/cargo", "-e", "CARGO_TARGET_DIR=/target",
+             "-e", "CARGO_INCREMENTAL=0", "-e", f"RUSTUP_TOOLCHAIN={toolchain_channel()}",
+             "-e", f"DCL_ONE_ROOT={src}", "-w", f"{src}/services/catalyst",
+             args.linux_image, "cargo", "build", "-p", "catalyst", "--bin", "catalyst", "-j", str(args.jobs)],
+            env=dict(os.environ, MSYS_NO_PATHCONV="1"))
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+    store_binary(target / "debug" / "catalyst", binary)
     return binary
 
 
@@ -545,6 +761,10 @@ def ensure_worktree(sha, work):
     path = work / sha[:12]
     if (path / ".git").exists():
         return path
+    # A registration whose folder is gone would refuse the add; a folder left without `.git` is replaced.
+    run(["git", "-C", str(ROOT), "worktree", "prune"])
+    if path.exists():
+        shutil.rmtree(path)
     run(["git", "-C", str(ROOT), "-c", "core.longpaths=true", "worktree", "add", "--force", "--quiet", "--detach", str(path), sha],
         stdout=subprocess.DEVNULL)
     return path
@@ -566,8 +786,8 @@ class Services:
         if self.args.linux_container:  # one PostgreSQL per side, in that side's network namespace
             self.admin_url = "postgres://postgres@127.0.0.1:5432/postgres"
             return
-        self.container = f"psd-pg-{os.getpid()}"
-        self.pg_port = free_port()
+        self.container = f"psd-pg-{RUN_ID}"
+        [self.pg_port] = free_ports(1)
         run(["docker", "run", "-d", "--name", self.container, "--tmpfs", "/var/lib/postgresql",
              "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", f"127.0.0.1:{self.pg_port}:5432",
              self.args.pg_image, "-c", "fsync=off", "-c", "max_connections=300"],
@@ -615,10 +835,10 @@ def wait_for(check, seconds, what):
 def capture_side(label, binary, services, args, out):
     """One serve process fed the fixed stream; returns the raw capture of every surface."""
     work = Path(tempfile.mkdtemp(prefix=f"psd-{label}-", dir=args.scratch))
-    nats_port, api, metrics = free_port(), free_port(), free_port()
+    nats_port, api, metrics = free_ports(3)
     database = f"psd_{label}".replace("-", "_")
     linux = args.linux_container
-    suffix = f"{label}-{os.getpid()}"
+    suffix = f"{label}-{RUN_ID}"
     containers, procs = [], []
     log = watcher = publisher = feeder = None
     try:
@@ -666,7 +886,9 @@ def capture_side(label, binary, services, args, out):
             containers.append(serve_name)
             flags = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
             mount = ["-v", f"{binary.parent}:/bin-store:ro"]
-            schema = subprocess.run(["docker", "run", "--rm", "--network", f"container:{nats_name}", *mount, *flags,
+            containers.append(f"psd-schema-{suffix}")
+            schema = subprocess.run(["docker", "run", "--rm", "--name", f"psd-schema-{suffix}",
+                                     "--network", f"container:{nats_name}", *mount, *flags,
                                      args.linux_image, f"/bin-store/{binary.name}", "schema", "apply"],
                                     capture_output=True, text=True, env=dict(os.environ, MSYS_NO_PATHCONV="1"))
         else:
@@ -713,11 +935,21 @@ def capture_side(label, binary, services, args, out):
         for name, method, path, headers in HTTP_SURFACES:
             if not path.startswith("/presence"):  # asked once the first pass has run, below
                 raw[name] = request(api, method, path, headers)
-        raw["WebSocket upgrade /ws (first server message)"] = websocket_first_frame(api)
+        raw["WebSocket /ws: upgrade, then the answer to a challenge request"] = websocket_challenge(api)
 
-        def capture_stage(stage):
+        def capture_stage(stage, previous):
+            # A stage that must change `/peers` is read once it has (the base must get there; a head
+            # that never does is captured as it is and differs). Never on a fixed delay alone.
+            if previous is not None:
+                end = time.time() + STAGE_WAIT_SECONDS
+                while request(api, "GET", "/peers", {})["body"] == previous and time.time() < end:
+                    time.sleep(0.25)
+                if request(api, "GET", "/peers", {})["body"] == previous and label != "head":
+                    raise RuntimeError(f"{label}: /peers did not change {STAGE_WAIT_SECONDS} s into the stage "
+                                       f"'{stage}', so the stage would prove nothing")
             for route in STAGE_ROUTES:
                 raw[f"GET {route} ({stage})"] = request(api, "GET", route, {})
+            return raw[f"GET /peers ({stage})"]["body"]
         feeder.gap_stages(capture_stage)
         marker = services.psql(database, "SELECT (now() at time zone 'utc')::text;").strip()
         # The presence archive: wait for the collector's pass, then read the routes and the tables.
@@ -759,6 +991,8 @@ def capture_side(label, binary, services, args, out):
         subjects = {re.sub(r"^_INBOX\..*", "_INBOX.<id>", s): n for s, n in watcher.snapshot().items()
                     if s != SNAPSHOTS_SUBJECT}
         raw["NATS subjects serve published"] = {"status": 200, "headers": [], "body": json.dumps(sorted(subjects)).encode()}
+        # A serve that died during the capture answered errors that are not a verdict.
+        healthy()
         watcher.close()
         publisher.close()
         return raw, [api, metrics, nats_port]
@@ -889,10 +1123,13 @@ def metrics_row(b, h, expect, require=False):
 
 
 def compare_surfaces(norm, expect_metrics="", require_metrics=False):
-    """Rows (surface, before, after, same, note), the differing surfaces and those where the base is not
-    equal to itself, over the union of surfaces any side captured: one captured by a side only differs."""
+    """Rows (surface, before, after, same, note), the differing surfaces, those where the base is not
+    equal to itself, the added metric series and the surfaces no side captured (a request or a required
+    scrape that failed on both sides: no verdict), over the union of surfaces any side captured: one
+    captured by a side only differs."""
     names = list(dict.fromkeys(n for label in ("base", "head", "base2") for n in norm.get(label, {})))
-    rows, differences, noisy, metrics_added = [], [], [], []
+    rows, differences, noisy, metrics_added, failed = [], [], [], [], []
+    errored = lambda x: str(x[2]["status"]).startswith("error")
     for name in names:
         b, h = norm["base"].get(name, ABSENT), norm["head"].get(name, ABSENT)
         if "base2" in norm and (b[0], b[1]) != (norm["base2"].get(name, ABSENT)[0], norm["base2"].get(name, ABSENT)[1]):
@@ -900,16 +1137,22 @@ def compare_surfaces(norm, expect_metrics="", require_metrics=False):
         same, note = (b[0], b[1]) == (h[0], h[1]), ""
         if name == METRICS and b is not ABSENT and h is not ABSENT:
             before, after, same, note, metrics_added = metrics_row(b, h, expect_metrics, require_metrics)
+            if note == "the scrape failed on both sides":
+                same = "failed"
             rows.append((name, before, after, same, note))
         else:
             if b is ABSENT or h is ABSENT:
                 note = "captured on one side only"
-            elif any(str(x[2]["status"]).startswith("error") for x in (b, h)):
-                same, note = False, "the request failed"
+            elif errored(b) and errored(h):
+                same, note = "failed", "the request failed on both sides"
+            elif errored(b) or errored(h):
+                same, note = False, "the request failed on one side"
             rows.append((name, summary(*b), summary(*h), same, note))
-        if same is not True and same != "n/a":
+        if same == "failed":
+            failed.append(name)
+        elif same is not True and same != "n/a":
             differences.append(name)
-    return rows, differences, noisy, metrics_added
+    return rows, differences, noisy, metrics_added, failed
 
 
 def main():
@@ -929,7 +1172,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--linux-container", action="store_true",
                         help="build and run catalyst in Linux containers (a real /metrics scrape, also on Windows)")
-    parser.add_argument("--linux-image", default="rust:1.99.1", help="image that builds and runs the binary")
+    parser.add_argument("--linux-image", help="image that builds and runs the binary "
+                                              "(default rust:<channel of services/catalyst/rust-toolchain.toml>)")
     parser.add_argument("--nats-image", default="nats:2.10-alpine")
     parser.add_argument("--pg-image", default="postgres:18")
     parser.add_argument("--linux-target", help="host dir for the container's cargo target (default <work>/cargo-target-linux)")
@@ -938,6 +1182,11 @@ def main():
     parser.add_argument("--no-noise-check", action="store_true", help="skip the second base run")
     parser.add_argument("--expect-metrics", default="", help="regex of series names the head is expected to add")
     args = parser.parse_args()
+    try:
+        re.compile(args.expect_metrics)
+    except re.error as error:
+        parser.error(f"--expect-metrics is not a valid regex: {error}")
+    args.linux_image = args.linux_image or f"rust:{toolchain_channel()}"
 
     def rev(ref):
         return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", ref + "^{commit}"],
@@ -947,6 +1196,8 @@ def main():
         ["git", "-C", str(ROOT), "merge-base", args.base_ref, head], capture_output=True, text=True, check=True).stdout.strip()
     out = Path(args.out) / f"{base[:12]}..{head[:12]}"
     out.mkdir(parents=True, exist_ok=True)
+    for label in ("base", "head", "base2"):  # a capture of an earlier run is never read as this run's
+        shutil.rmtree(out / label, ignore_errors=True)
     work = Path(args.work or ROOT / ".agent-work" / "public-surface-diff" / "work")
     work.mkdir(parents=True, exist_ok=True)
     args.linux_target = args.linux_target or str(work / "cargo-target-linux")
@@ -956,13 +1207,15 @@ def main():
     print(f"base {base}\nhead {head}")
     changed = subprocess.run(["git", "-C", str(ROOT), "diff", "--name-only", base, head], capture_output=True,
                              text=True, check=True).stdout.split()
-    (out / "changed-files.txt").write_text("\n".join(changed) + "\n")
+    (out / "changed-files.txt").write_text("\n".join(changed) + "\n", encoding="utf-8")
+    catalyst = "services/catalyst/"
     for marker, reason in (("comms/src/pulse/", "Pulse server and client protocol (not run here)"),
-                           ("comms/src/archipelago/ws", "the /ws message protocol beyond its first message"),
+                           ("comms/src/archipelago/ws", "the /ws message protocol beyond its challenge"),
                            ("comms/src/gatekeeper/", "gatekeeper routes (not driven here)"),
                            ("social/", "social RPC streams (not driven here)"),
-                           ("protocol/bus/", "bus payload types: the feeder sends the wire this script encodes, not the head's; a changed wire stops the run at the fixed-stream wait")):
-        hit = [f for f in changed if marker in f]
+                           ("comms/src/protocol/bus/", "bus payload types: the feeder sends the wire this script encodes, not the head's; a changed wire stops the run at the fixed-stream wait")):
+        # Path prefixes; the gatekeeper's bus subjects are driven (the subjects row).
+        hit = [f for f in changed if f.startswith(catalyst + marker) and f != catalyst + "comms/src/gatekeeper/bus.rs"]
         if hit:
             NOTES.append(f"changed files touch {reason}: {hit[0]}{' and others' if len(hit) > 1 else ''}; add proof for it")
 
@@ -996,8 +1249,10 @@ def main():
     for label, raw in raws.items():
         norm[label], u = normalized(raw, ports)
         used |= u
-    rows, differences, noisy, metrics_added = compare_surfaces(norm, args.expect_metrics, args.linux_container)
-    (out / "metrics-added.txt").write_text("\n".join(metrics_added) + "\n")
+    # Only a Windows build has no metrics listener: anywhere else a scrape that fails on both sides is no verdict.
+    rows, differences, noisy, metrics_added, failed = compare_surfaces(
+        norm, args.expect_metrics, args.linux_container or os.name != "nt")
+    (out / "metrics-added.txt").write_text("\n".join(metrics_added) + "\n", encoding="utf-8")
     scraped = any(r[0] == "GET /metrics (series)" and r[3] != "n/a" for r in rows)
     before_f, after_f = declared_families(trees[base]), declared_families(trees[head])
     added_f, removed_f = sorted(after_f - before_f), sorted(before_f - after_f)
@@ -1009,39 +1264,43 @@ def main():
         if not ok:
             differences.append("Declared metric families (source scan)")
     table = ["| Surface | Before (%s) | After (%s) | Same? | Notes |" % (base[:10], head[:10]), "|---|---|---|---|---|"]
+    def verdict(same, note):
+        same = str(same)
+        return {"n/a": "n/a", "failed": "FAILED", "False": "NO"}.get(same, "identical" if not note else "yes")
     for name, before, after, same, note in rows:
-        verdict = "identical" if same is True and not note else ("n/a" if same == "n/a" else ("yes" if same else "NO"))
-        table.append(f"| `{name}` | {before} | {after} | {verdict} | {note} |")
-    (out / "table.md").write_text("\n".join(table) + "\n")
+        table.append(f"| `{name}` | {before} | {after} | {verdict(same, note)} | {note} |")
+    (out / "table.md").write_text("\n".join(table) + "\n", encoding="utf-8")
     # The same table with the rows that hold equal digests (route aliases) joined into one.
     grouped = {}
     for name, before, after, same, note in rows:
         grouped.setdefault((before, after, str(same), note), []).append(name)
     compact = [table[0], table[1]]
     for (before, after, same, note), members in grouped.items():
-        verdict = "identical" if same == "True" and not note else ("n/a" if same == "n/a" else ("yes" if same == "True" else "NO"))
-        compact.append(f"| {'<br>'.join('`' + m + '`' for m in members)} | {before} | {after} | {verdict} | {note} |")
-    (out / "table-compact.md").write_text("\n".join(compact) + "\n")
+        compact.append(f"| {'<br>'.join('`' + m + '`' for m in members)} | {before} | {after} | {verdict(same, note)} | {note} |")
+    (out / "table-compact.md").write_text("\n".join(compact) + "\n", encoding="utf-8")
     import difflib
-    with (out / "diff.txt").open("w") as f:
+    with (out / "diff.txt").open("w", encoding="utf-8") as f:
         for name in differences:
             b, h = norm["base"].get(name, ABSENT), norm["head"].get(name, ABSENT)
             f.write(f"=== {name}\n")
             f.write("\n".join(difflib.unified_diff(b[0] + b[1].split("\n"), h[0] + h[1].split("\n"),
                                                     "base", "head", lineterm="")) + "\n")
-    (out / "normalized-fields.txt").write_text("\n".join(sorted(used)) + "\n")
+    (out / "normalized-fields.txt").write_text("\n".join(sorted(used)) + "\n", encoding="utf-8")
     meta = {"base": base, "head": head, "surfaces": len(rows), "different": differences, "noisy": noisy,
-            "normalized": sorted(used), "notes": NOTES, "seconds": round(time.time() - started)}
-    (out / "result.json").write_text(json.dumps(meta, indent=1) + "\n")
+            "failed": failed, "normalized": sorted(used), "notes": NOTES, "seconds": round(time.time() - started)}
+    (out / "result.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
     print("\n".join(compact))
     print(f"\nnormalized: {', '.join(sorted(used)) or 'nothing'}")
     for note in NOTES:
         print("note:", note)
     if noisy:
         print("NOISE: base differs from itself on", noisy, "- extend the volatile lists, the comparison is not trustworthy")
+    if failed:
+        print("FAILED: no side captured", failed, "- the run did not complete, there is no verdict")
     print(f"captures: {out}\nelapsed {meta['seconds']} s; different surfaces: {len(differences)}")
-    # 1: the base differs from itself (the comparison is not trustworthy); 2: base and head differ
-    return 1 if noisy else (2 if differences else 0)
+    # 3: a surface no side captured (no verdict); 1: the base differs from itself (the comparison is
+    # not trustworthy); 2: base and head differ
+    return 3 if failed else (1 if noisy else (2 if differences else 0))
 
 
 class SetupError(Exception):
@@ -1052,6 +1311,9 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))  # run the cleanup in `finally`
     try:
         sys.exit(main())
+    except KeyboardInterrupt:  # the cleanup in `finally` has run
+        print("interrupted: no verdict", file=sys.stderr)
+        sys.exit(3)
     except Exception:  # a crash is not "the base differs from itself"
         import traceback
         traceback.print_exc()
