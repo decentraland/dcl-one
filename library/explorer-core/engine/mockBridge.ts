@@ -557,8 +557,8 @@ const defaultBindings = (): BindingEntry[] => [
 // sticks for the rest of the session — the real bridge gets the same effect by folding the save
 // into its catalyst cache.
 const ownEdits: SaveProfileRequest[] = []
-/** The returning mock user holds two NAMEs; a guest holds none. */
-const ownedNamesOf = (o: MockOptions): string[] => (o.hasPreviousLogin ? ['Mojito', 'MojitoDCL'] : [])
+/** The returning mock user holds two NAMEs; a guest, or a player with `mocknoname`, holds none. */
+const ownedNamesOf = (o: MockOptions): string[] => (o.hasPreviousLogin && !mockNoName() ? ['Mojito', 'MojitoDCL'] : [])
 const ownProfile = (o: MockOptions): Profile =>
   ownEdits.reduce<Profile>(
     (p, edit) => applyProfileEdit(p, edit, ownedNamesOf(o)),

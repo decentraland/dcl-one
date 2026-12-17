@@ -181,6 +181,7 @@ describe('GalleryPage', () => {
     })
     expect(screen.queryByRole('note', { name: 'Your Gallery is full' })).toBeNull()
     expect(screen.getByText('Storage 2/2 photos taken')).toBeInTheDocument()
+    expect(mark).toHaveFocus()
     // A pointer press opens it with no focus left on the warning.
     await userEvent.click(mark)
     expect(screen.getByRole('note', { name: 'Your Gallery is full' })).not.toHaveFocus()

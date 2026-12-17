@@ -438,8 +438,13 @@ function GalleryFullNotice({
       if (!root.current?.contains(event.target as Node)) onOpenChange(false)
     }
     document.addEventListener('pointerdown', away, true)
-    // Escape closes the card, not the Gallery under it.
-    const unregister = registerCancelLayer(() => onOpenChange(false))
+    // Escape closes the card, not the Gallery under it, and gives a focus held inside back to the warning. A press
+    // elsewhere leaves the focus to what it pressed.
+    const unregister = registerCancelLayer(() => {
+      const inside = card.current?.contains(document.activeElement) === true
+      onOpenChange(false)
+      if (inside) root.current?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus()
+    })
     return () => {
       document.removeEventListener('pointerdown', away, true)
       unregister()
@@ -466,7 +471,7 @@ function GalleryFullNotice({
       >
         <MaskIcon src={warningIcon} size={20} />
       </ControlButton>
-      {open && <GalleryFullCard ref={card} id={id} className={styles.fullCard} nameExtra={nameExtra} onGetName={onGetName} />}
+      {open && <GalleryFullCard ref={card} id={id} className={styles.fullCard} offer={nameExtra != null ? { extra: nameExtra, onGetName } : undefined} />}
     </div>
   )
 }

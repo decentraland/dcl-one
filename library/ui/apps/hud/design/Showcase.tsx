@@ -256,9 +256,9 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
 
   GalleryFull: () => (
     <div style={{ display: 'grid', gap: 24, justifyItems: 'start' }}>
-      <GalleryFullCard nameExtra={500} onGetName={() => {}} />
+      <GalleryFullCard offer={{ extra: 500, onGetName: () => {} }} />
       <GalleryFullCard />
-      <GalleryFullMessage nameExtra={500} onGetName={() => {}} />
+      <GalleryFullMessage offer={{ extra: 500, onGetName: () => {} }} />
       <GalleryFullMessage />
     </div>
   ),

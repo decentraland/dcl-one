@@ -6,24 +6,27 @@ import galleryFullArt from '../assets/camera-reel/gallery-full.png'
 import { GetNameButton } from './GetNameButton'
 import styles from './GalleryFull.module.css'
 
+export interface GalleryFullOffer {
+  /** The photos a NAME adds to the Gallery. */
+  extra: number
+  onGetName: () => void
+}
+
 export interface GalleryFullProps {
-  /** The photos a NAME adds to the Gallery; unset for a player who holds a NAME already. */
-  nameExtra?: number
-  /** Opens the page where a NAME is claimed. */
-  onGetName?: () => void
+  /** The NAME pitch: the photos a NAME adds and the press that opens the page where one is claimed. Unset for a player
+   *  who can't claim one (holds a NAME already, or is a guest). */
+  offer?: GalleryFullOffer
 }
 
 const CLEAR_SPACE = 'Clear space from your Gallery to keep capturing moments.'
 
 /** The card beside the storage warning, its arrow pointing left at it. */
 export function GalleryFullCard({
-  nameExtra,
-  onGetName,
+  offer,
   id,
   className,
   ref
 }: GalleryFullProps & { id?: string; className?: string; ref?: React.Ref<HTMLDivElement> }): React.JSX.Element {
-  const offer = nameExtra != null
   return (
     <div ref={ref} tabIndex={-1} id={id} className={className ? `${styles.card} ${className}` : styles.card} role="note" aria-labelledby={id != null ? `${id}-title` : undefined}>
       <img className={styles.art} src={galleryFullArt} alt="" width={228} height={140} />
@@ -32,16 +35,16 @@ export function GalleryFullCard({
           Your Gallery is full
         </p>
         <p className={styles.cardText}>
-          {offer ? (
+          {offer != null ? (
             <>
-              <span className={styles.brand}>GET A NAME</span> to <strong className={styles.strong}>unlock {nameExtra}</strong> extra photos or clear space
+              <span className={styles.brand}>GET A NAME</span> to <strong className={styles.strong}>unlock {offer.extra}</strong> extra photos or clear space
               from your Gallery to keep capturing moments.
             </>
           ) : (
             CLEAR_SPACE
           )}
         </p>
-        {offer && <GetNameButton onClick={onGetName} />}
+        {offer != null && <GetNameButton onClick={offer.onGetName} />}
       </div>
     </div>
   )
@@ -49,22 +52,20 @@ export function GalleryFullCard({
 
 /** The centred lines in Shoot's place while the Gallery is full. */
 export function GalleryFullMessage({
-  nameExtra,
-  onGetName,
+  offer,
   className,
   role = 'status'
 }: GalleryFullProps & { className?: string; /** `alert` where it appears in answer to a photo the player just took. */ role?: 'status' | 'alert' }): React.JSX.Element {
-  const offer = nameExtra != null
   return (
     <div className={className ? `${styles.message} ${className}` : styles.message} role={role}>
       <p className={styles.messageTitle}>Your Gallery is full</p>
       <p className={styles.messageText}>
-        {offer ? (
+        {offer != null ? (
           <>
-            <button type="button" className={styles.link} onClick={onGetName}>
+            <button type="button" className={styles.link} onClick={offer.onGetName}>
               GET A NAME
             </button>{' '}
-            to <strong className={styles.light}>unlock {nameExtra}</strong> extra photos or clear space from your Gallery to keep capturing moments.
+            to <strong className={styles.light}>unlock {offer.extra}</strong> extra photos or clear space from your Gallery to keep capturing moments.
           </>
         ) : (
           CLEAR_SPACE

@@ -1,51 +1,36 @@
-/* Figma shoot-button: 220x46, action/primary (hover and pressed its own shades), radius/md; the label in button/md over
-   the shortcut in body/xs-caps at 70%. Disabled is the button at 40%. */
+/* Figma shoot-button: the primary Button at 220x46, the label in button/md over the shortcut in xs caps at 70%. The
+   Button draws the fill, its hover, press and disabled shades and the focus ring; this adds the size and the spring. */
 .root {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
   inline-size: 220px;
   block-size: 46px;
+  min-height: 0;
   padding: 6px 0;
-  border: 0;
-  border-radius: var(--dcl-radius-md);
-  background: var(--dcl-action-primary);
-  color: var(--dcl-text-primary);
-  cursor: pointer;
   transition:
     background-color var(--dur-fast) ease,
     transform var(--dur-mid) var(--ease-spring); /* springs back past its size on release */
 }
 .root:hover:not([aria-disabled='true']) {
-  background: var(--dcl-action-primary-hover);
   transform: scale(1.04);
 }
 .root:active:not([aria-disabled='true']) {
-  background: var(--dcl-action-primary-pressed);
   transform: scale(0.94);
 }
-.root[aria-disabled='true'] {
-  opacity: 0.4;
-  cursor: default;
-}
-.root:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 .label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--dcl-font-size-button-md);
-  font-weight: 700;
   line-height: 1.25;
   letter-spacing: 0.5px;
   text-transform: uppercase;
 }
 .shortcut {
   font-size: var(--dcl-font-size-label-xs-caps);
+  font-weight: 400; /* regular, under the Button's bold label; no token */
   line-height: 1.5;
   letter-spacing: 0.5px;
   text-transform: uppercase;

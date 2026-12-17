@@ -13865,7 +13865,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/package.json",
-      "sha256": "f5317d9fc99f4e475d729215e7e848cdddf2b78e3f525215ff37dd97272b3188"
+      "sha256": "4fcc950ecf0a42b413857234a52ecc10e470b0f06ba010f0c891516a9c9fd860"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
@@ -14773,7 +14773,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "d04161525970878b57bbf3568c278c53af642f837cfdb28f9f5724a68cefab6e"
+      "sha256": "674f52db86235d50bc6cb3b3c972c374c39f27c0c4a5d546563111c8f4becccd"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -17265,7 +17265,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/GalleryFull.tsx",
-      "sha256": "43661c3e064eba61425dd0f8fda5aecacad0e2233014513ef27f8c6708deb4b4"
+      "sha256": "90e9ef0670e8d9f8e695edcf510cb2d590dd03c69a3fc9938c88ea4edce4d7e3"
     },
     {
       "path": "library/ui/apps/hud/design/GetNameButton.module.css",
@@ -17333,15 +17333,15 @@
     },
     {
       "path": "library/ui/apps/hud/design/ShootButton.module.css",
-      "sha256": "524edddea6c0c55d6dccc66108184177ca982130bfe11323fc1daf6ff1d8711b"
+      "sha256": "544c463d0b1dcde64906cd0edb503f778c6fda5b86272561709c57af25e08f0a"
     },
     {
       "path": "library/ui/apps/hud/design/ShootButton.tsx",
-      "sha256": "6206a50f025969e89bf729a22da118a8c34331c8b244e80845625673ebc8cfef"
+      "sha256": "6edfec500f1e6a406b8089dc92f775e3f1ba56ef9be57f2e006a4c4b40f65213"
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "9f0db78eed6ae03d908594bfc60157040264ee4ab2c6a6d629088beb571731cd"
+      "sha256": "edbee746f8aba38950eef34ea216e095152f609acfd0907fdddd8e3572d5d6ce"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
@@ -17389,7 +17389,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/index.ts",
-      "sha256": "36f6d1e8a970c55a64ce74a1dfa20541b615a8d9c4eaca1941f5d492a6aa9d7a"
+      "sha256": "b529c7cf9165f6fc5da89022470f1744cb46925260c9455dc156f6628fe9d8c0"
     },
     {
       "path": "library/ui/apps/hud/design/popups.tsx",
@@ -17925,7 +17925,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "sha256": "a5ef440b149bb895ee389400dfe1943816c47d246d7b0500f09fd94faf2e6fd6"
+      "sha256": "06df7230bd90d27db315965127b325ef61a9ac39c588da628c275a20b022f79c"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PassportPhotos.module.css",
@@ -17945,7 +17945,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PhotoPersonRow.tsx",
-      "sha256": "ff01f88a70557d4938fa3d314457057ae279d22d2b02cdedbfe6831c0eea8511"
+      "sha256": "fe9d7e31f5867ecda96fd433e2056ca4d54fa1bd208bacdbc259c555df36915d"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/ReelGrid.module.css",
@@ -18389,7 +18389,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "sha256": "3250b97f2e43e3ff02e83a8f512475a78292395e7db23e07b047535fe3e17efb"
+      "sha256": "5ed69aa1458f75f036ffb6f270e2c601f3558e2d8ac8f07573039da42fa817c7"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
@@ -19353,7 +19353,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.page.test.tsx",
-      "sha256": "b4b709513b6eb137147eee40648ca02cff9d27c25921a99af2c6996bc22d65ab"
+      "sha256": "07b03b70efe1125c44ede0ecbe95c917bbe420a844bd475d16341649b3b18701"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.test.tsx",
@@ -19753,7 +19753,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/photoDetail.test.tsx",
-      "sha256": "a5cea164dbdad9f2191ddf4beedf37c67c914789079ff010682e43c770c4ad7a"
+      "sha256": "55fdb6c66cb66546054ab1a97ce1b4231a992c312f62c16a7c0c878d9e08feb6"
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
@@ -29045,21 +29045,6 @@
     {
       "from": "library/ui/apps/hud/design/ShootButton.tsx",
       "to": "library/ui/apps/hud/design/ShootButton.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/ShootButton.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/ShootButton.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/design/ShootButton.tsx",
-      "to": "library/ui/apps/hud/lib/pressedWith.ts",
       "kind": "test:runtime"
     },
     {

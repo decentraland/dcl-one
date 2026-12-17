@@ -185,7 +185,7 @@ export function PhotoModeOverlay({ photoMode, onOpenGallery, nameExtra }: Props)
             </div>
             <div className={`${styles.slot} ${styles.center}`}>
               {storageFull ? (
-                <GalleryFullMessage className={styles.full} role="alert" nameExtra={nameExtra} onGetName={getName} />
+                <GalleryFullMessage className={styles.full} role="alert" offer={nameExtra != null ? { extra: nameExtra, onGetName: getName } : undefined} />
               ) : (
                 <ShootButton
                   shortcut={shootKey(snap)}

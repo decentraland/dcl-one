@@ -713,7 +713,7 @@ owns the mode as a surface. Expectations:
   screen dimension in 16:9 on 60% black, 4px white corners 90px long and a 2px thirds grid at 20%
   white, the shared filled `CloseButton` top right, and under the frame `GALLERY [K]` and
   `CAMERA CONTROLS` (the shared `Button`, `secondaryDark`, `md`) either side of `design/ShootButton`
-  (220x46, the shortcut under the label). The controls are drawn at their reference size and scaled
+  (the shared primary `Button` at 220x46, the shortcut under the label). The controls are drawn at their reference size and scaled
   by `--ui-scale` from the corner they hold to; the frame follows the window. Shoot grows on hover
   and springs back on release (off under reduced motion); a pointer press leaves no focus on any of
   the three, so Space, the shoot key, never presses one again. The camera controls panel is

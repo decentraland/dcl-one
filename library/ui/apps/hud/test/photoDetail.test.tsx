@@ -245,6 +245,11 @@ describe('PhotoDetail', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: "Show Alice's wearables" }))
     expect(await screen.findByText("Couldn't load the wearables. Please try again!")).toBeInTheDocument()
+    expect(loadWearables).toHaveBeenCalledTimes(1)
+    // Closed and opened again, it reads them again.
+    await userEvent.click(screen.getByRole('button', { name: "Hide Alice's wearables" }))
+    await userEvent.click(screen.getByRole('button', { name: "Show Alice's wearables" }))
+    expect(loadWearables).toHaveBeenCalledTimes(2)
   })
 
   it("says so when the photo's details fail, and reads them again when the photo is opened again", async () => {

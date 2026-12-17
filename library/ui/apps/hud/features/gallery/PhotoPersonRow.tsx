@@ -34,7 +34,7 @@ export function PhotoPersonRow({
   const color = userColor(person.address, person.name, profile?.hasClaimedName, profile?.nameColor)
   const interactive = person.isGuest !== true
   const [open, setOpen] = useState(false)
-  // undefined: not read yet; null: the read failed. Read once, on first open.
+  // undefined: not read yet; null: the read failed. Read on first open, and again on an open after a failure.
   const [wearables, setWearables] = useState<Wearable[] | null | undefined>(undefined)
   const urns = person.wearables
 
@@ -87,7 +87,11 @@ export function PhotoPersonRow({
             aria-label={open ? `Hide ${person.name}'s wearables` : `Show ${person.name}'s wearables`}
             aria-expanded={open}
             aria-controls={listId}
-            onClick={() => setOpen((v) => !v)}
+            onClick={() => {
+              // Collapsing after a failed read clears it, so the next open is the toast's "try again".
+              if (open && wearables === null) setWearables(undefined)
+              setOpen((v) => !v)
+            }}
           >
             <MaskIcon src={arrowDown} width={14} height={9} className={open ? styles.expandOpen : styles.expandIcon} />
           </button>
