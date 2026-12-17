@@ -40,6 +40,9 @@ LINUX_ONLY = ('apps/sites/**', 'apps/bevy-explorer/src/play/**', 'apps/creator-h
 # dev-test.sh runs. A pull request runs the Rust tests only when it changes one of these or a named path.
 RUST_INPUTS = ('services/catalyst/**', 'apps/dcl-scene-cli/Cargo.toml', 'library/dcl-*/**', 'library/vendor/rusty_enet/**',
                'library/vendor/basisu/**',
+               'rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Regular.ttf',
+               'rendering/bevy-explorer/source/crates/ui_core/src/fonts/NotoSans-Bold.ttf',
+               'rendering/bevy-explorer/source/crates/ui_core/src/fonts/OFL.txt',
                'schemas/**', 'library/protocol/**', 'library/catalyst-api/**',
                '.cargo/**', '**/rust-toolchain*', 'flake.nix', 'flake.lock', 'Makefile',
                'infra/dev/**', 'infra/packages/**',

@@ -1,4 +1,4 @@
-//! PDF pages to video frames.
+//! PDF and PPTX slides to video frames.
 //!
 //! The renderer is [hayro](https://github.com/LaurenzV/hayro) 0.9 (Apache-2.0
 //! OR MIT), pure Rust: it needs no native library, so the Nix build of the
@@ -28,7 +28,9 @@ use hayro::{RenderCache, RenderSettings, render_into};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
-use super::wire::{Geometry, SlideVideo};
+use super::wire::{FileType, Geometry, SlideVideo};
+
+mod pptx;
 
 const FULL_HD_LONG_SIDE: f64 = 1920.0;
 const FULL_HD_SHORT_SIDE: f64 = 1080.0;
@@ -204,20 +206,43 @@ fn paint_video_placeholders(rgba: &mut [u8], width: u32, height: u32, boxes: &[G
     }
 }
 
-/// A loaded PDF.
-pub struct PdfDocument {
-    pdf: Pdf,
+/// One loaded deck. Both formats use the bounded render pool.
+pub struct PdfDocument(Deck);
+
+enum Deck {
+    Pdf(Pdf),
+    Pptx(pptx::Presentation),
 }
 
 impl PdfDocument {
-    /// Parses the file; an unreadable or encrypted PDF is an error.
+    /// The route already checked that the file extension matches its magic bytes.
     pub fn load(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.starts_with(b"PK\x03\x04") {
+            return pptx::Presentation::load(bytes).map(|deck| Self(Deck::Pptx(deck)));
+        }
         let pdf = Pdf::new(bytes).map_err(|e| format!("Invalid PDF: {e:?}"))?;
-        Ok(Self { pdf })
+        Ok(Self(Deck::Pdf(pdf)))
+    }
+
+    pub fn file_type(&self) -> FileType {
+        match self.0 {
+            Deck::Pdf(_) => FileType::Pdf,
+            Deck::Pptx(_) => FileType::Pptx,
+        }
     }
 
     pub fn page_count(&self) -> usize {
-        self.pdf.pages().len()
+        match &self.0 {
+            Deck::Pdf(pdf) => pdf.pages().len(),
+            Deck::Pptx(deck) => deck.page_count(),
+        }
+    }
+
+    pub fn embedded_video(&self, url: &str) -> Option<bytes::Bytes> {
+        match &self.0 {
+            Deck::Pdf(_) => None,
+            Deck::Pptx(deck) => deck.embedded_video(url),
+        }
     }
 
     /// The slide at `index`, with its video links drawn, and those links.
@@ -226,8 +251,11 @@ impl PdfDocument {
         reason = "fit_render_size caps each side at 1920 px"
     )]
     pub fn render(&self, index: usize) -> Result<(Frame, Vec<SlideVideo>), String> {
-        let page = self
-            .pdf
+        let pdf = match &self.0 {
+            Deck::Pptx(deck) => return deck.render(index),
+            Deck::Pdf(pdf) => pdf,
+        };
+        let page = pdf
             .pages()
             .get(index)
             .ok_or_else(|| format!("Failed to render slide {index}: no such page"))?;
@@ -289,3 +317,6 @@ impl ToKurbo for hayro::hayro_syntax::transform::Transform {
         self.to_kurbo()
     }
 }
+
+#[cfg(test)]
+pub(super) mod pptx_tests;

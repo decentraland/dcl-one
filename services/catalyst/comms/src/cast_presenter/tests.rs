@@ -2080,6 +2080,18 @@ async fn the_route_answers_upstreams_errors() {
 }
 
 #[tokio::test]
+async fn a_multipart_pptx_upload_reports_the_deck_type_and_slide_count() {
+    let presenter = Presenter::new(FakeLauncher::new(json!({})), target(), 1, None);
+    let deck = super::render::pptx_tests::deck();
+    let (ct, mp) = multipart(Some(("slides.pptx", &deck)), &creds());
+    let (status, body) = post(super::router(Some(presenter)), &ct, mp).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["fileType"], "pptx");
+    assert_eq!(body["slideCount"], 2);
+    assert_eq!(body["currentSlide"], 0);
+}
+
+#[tokio::test]
 async fn a_multipart_upload_creates_a_presentation() {
     let launcher = FakeLauncher::new(json!({}));
     let presenter = Presenter::new(launcher.clone(), target(), 1, None);
