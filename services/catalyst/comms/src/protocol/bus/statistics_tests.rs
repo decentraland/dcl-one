@@ -319,6 +319,56 @@ fn a_5000_member_checkpoint_transfers_in_chunks() {
 fn a_snapshot_without_a_member_table_is_refused() {
     let old = r#"{"Snapshot":{"revision":3,"state":{"peers":[],"islands":[],"discovery":[]}}}"#;
     assert!(serde_json::from_str::<Update>(old).is_err());
+    // Through the assembler it is counted, and its producer never becomes active: a valid
+    // change from it afterwards is not accepted.
+    let producer = uuid::Uuid::from_u128(8);
+    let change = serde_json::json!({"Change": {"revision": 4, "change": {"Members": {
+        "taken_at_ms": 2, "upserts": [member(1)], "removes": []}}}});
+    let (rendered, accepted) = refused_count(|assembler| {
+        let now = std::time::Instant::now();
+        assert!(
+            assembler
+                .receive_update(&raw_frame(producer, 3, old.as_bytes()), now)
+                .is_none()
+        );
+        assembler
+            .receive_update(
+                &raw_frame(producer, 4, &serde_json::to_vec(&change).unwrap()),
+                now,
+            )
+            .is_some()
+    });
+    assert!(
+        !accepted,
+        "a refused snapshot does not make its producer active"
+    );
+    assert!(
+        rendered.contains("comms_statistics_updates_refused_total 1"),
+        "{rendered}"
+    );
+}
+/// One complete transfer of `payload` from `producer`.
+fn raw_frame(producer: uuid::Uuid, sequence: u64, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::new();
+    frame.extend_from_slice(MAGIC);
+    frame.extend_from_slice(producer.as_bytes());
+    for field in [sequence, 0, 1] {
+        frame.extend_from_slice(&field.to_le_bytes());
+    }
+    frame.extend_from_slice(payload);
+    frame
+}
+/// Runs `f` on a fresh assembler and renders what the comms families recorded.
+fn refused_count<T>(f: impl FnOnce(&mut Assembler) -> T) -> (String, T) {
+    let recorder = dcl_metrics::Registry::new(&[crate::metrics::FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let mut assembler = Assembler::default();
+    let out = dcl_metrics::with_local_recorder(&recorder, || f(&mut assembler));
+    (handle.render(), out)
 }
 
 /// What a Pulse from before the retirement sends: snapshots that carry the member table
@@ -327,14 +377,7 @@ fn a_snapshot_without_a_member_table_is_refused() {
 fn an_old_producer_snapshot_is_accepted_and_its_peer_changes_are_refused_and_counted() {
     let producer = uuid::Uuid::from_u128(7);
     let frame = |sequence: u64, update: &serde_json::Value| {
-        let mut frame = Vec::new();
-        frame.extend_from_slice(MAGIC);
-        frame.extend_from_slice(producer.as_bytes());
-        for field in [sequence, 0, 1] {
-            frame.extend_from_slice(&field.to_le_bytes());
-        }
-        frame.extend_from_slice(&serde_json::to_vec(update).unwrap());
-        frame
+        raw_frame(producer, sequence, &serde_json::to_vec(update).unwrap())
     };
     let peer = serde_json::json!({"address": wallet(2), "position": [0, 0, 0], "time": 1});
     let mut state = serde_json::to_value(Snapshot {
@@ -356,14 +399,12 @@ fn an_old_producer_snapshot_is_accepted_and_its_peer_changes_are_refused_and_cou
         5,
         &serde_json::json!({"Change": {"revision": 5, "change": {"Remove": wallet(2)}}}),
     );
-    let recorder = dcl_metrics::Registry::new(&[crate::metrics::FAMILIES])
-        .unwrap()
-        .builder(dcl_metrics::PrometheusBuilder::new())
-        .unwrap()
-        .build_recorder();
-    let handle = recorder.handle();
-    let mut assembler = Assembler::default();
-    dcl_metrics::with_local_recorder(&recorder, || {
+    let members = frame(
+        6,
+        &serde_json::json!({"Change": {"revision": 6, "change": {"Members": {
+            "taken_at_ms": 2, "upserts": [member(3)], "removes": []}}}}),
+    );
+    let (rendered, ()) = refused_count(|assembler| {
         let now = std::time::Instant::now();
         match assembler.receive_update(&snapshot, now) {
             Some((_, Update::Snapshot { state, .. })) => assert_eq!(state.members, [member(1)]),
@@ -371,8 +412,13 @@ fn an_old_producer_snapshot_is_accepted_and_its_peer_changes_are_refused_and_cou
         }
         assert!(assembler.receive_update(&peer_change, now).is_none());
         assert!(assembler.receive_update(&remove, now).is_none());
+        // The refusals leave the sequence alone: the next member change is still delivered
+        // (the reader then sees its skipped revisions as a gap).
+        assert!(matches!(
+            assembler.receive_update(&members, now),
+            Some((_, Update::Change { revision: 6, .. }))
+        ));
     });
-    let rendered = handle.render();
     assert!(
         rendered.contains("comms_statistics_updates_refused_total 2"),
         "{rendered}"
