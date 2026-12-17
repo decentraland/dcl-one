@@ -73,7 +73,8 @@
 //! passed since the switch or the last rebuild, whichever came later (default 0).
 //! `--job-timeout-ms` bounds the run by elapsed time (default 180,000 ms), so faster loading
 //! frames still give slow downloads the same time to finish. An explicit `--max-frames`
-//! uses a frame limit instead. A readback gets at least 30 frames after it is requested.
+//! uses a frame limit instead. The profile-images worker supplies its batch timeout through
+//! `DCL_AVATAR_RENDER_TIMEOUT_MS`. A readback gets at least 30 frames after it is requested.
 //! Exits 0 once every file is written, and:
 //! - 3 ([`EXIT_INCOMPLETE_AVATAR`]), writing no file, when an avatar could not be drawn
 //!   complete for a reason a retry cannot fix: a failure listed above that is not one of exit
@@ -148,9 +149,11 @@ use std::{
 use avatar::{
     avatar_texture::{BoothInstance, PhotoBooth},
     AvatarDefinition, AvatarFailedImages, AvatarLoadFailures, AvatarProcessed, AvatarShape,
+    PreviousAvatar,
 };
 use bevy::{
     diagnostic::FrameCount,
+    platform::time::Instant,
     prelude::*,
     render::{
         camera::RenderTarget,
@@ -161,7 +164,6 @@ use bevy::{
         },
         Render, RenderApp, RenderSet,
     },
-    time::Real,
 };
 use common::{
     profile::{AvatarWireFormat, SerializedProfile},
@@ -228,6 +230,7 @@ struct Jobs {
     jobs: Vec<Job>,
     settle_frames: u32,
     limit: RenderLimit,
+    started: Instant,
 }
 
 enum RenderLimit {
@@ -255,12 +258,9 @@ struct LiveBooth {
     booth: BoothInstance,
 }
 
-/// Identifies this camera's shot in the immutable `Jobs` resource.
+/// The full-size image this camera switches to before capture.
 #[derive(Component)]
-struct ShotCamera {
-    job_index: usize,
-    shot_index: usize,
-}
+struct ShotCamera(Handle<Image>);
 
 /// What the render world last drew: the main world's frame it extracted and how many pipelines
 /// were still compiling after it. Shared by the two worlds; the render world writes it.
@@ -415,13 +415,17 @@ fn usage(message: &str) -> AppExit {
 }
 
 fn main() -> AppExit {
+    let started = Instant::now();
     let mut args = pico_args::Arguments::from_env();
     let Ok(payload_path) = args.value_from_str::<_, PathBuf>("--avatars") else {
         return usage("--avatars <payload.json> is required");
     };
     let realm: Option<String> = args.opt_value_from_str("--realm").ok().flatten();
     let content_server: Option<String> = args.opt_value_from_str("--content-server").ok().flatten();
-    let settle_frames: u32 = args.value_from_str("--settle-frames").unwrap_or(0);
+    let settle_frames: u32 = match args.opt_value_from_str("--settle-frames") {
+        Ok(value) => value.unwrap_or(0),
+        Err(error) => return usage(&error.to_string()),
+    };
     let max_frames: Option<u32> = match args.opt_value_from_str("--max-frames") {
         Ok(value) => value,
         Err(error) => return usage(&error.to_string()),
@@ -433,9 +437,18 @@ fn main() -> AppExit {
     let limit = match (max_frames, timeout_ms) {
         (Some(_), Some(_)) => return usage("use one of --max-frames and --job-timeout-ms"),
         (Some(frames), None) => RenderLimit::Frames(frames),
-        (None, timeout_ms) => RenderLimit::Elapsed(Duration::from_millis(
-            timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
-        )),
+        (None, Some(ms)) => RenderLimit::Elapsed(Duration::from_millis(ms)),
+        (None, None) => {
+            let ms = match std::env::var("DCL_AVATAR_RENDER_TIMEOUT_MS") {
+                Ok(value) => match value.parse() {
+                    Ok(ms) => ms,
+                    Err(error) => return usage(&format!("DCL_AVATAR_RENDER_TIMEOUT_MS: {error}")),
+                },
+                Err(std::env::VarError::NotPresent) => DEFAULT_TIMEOUT_MS,
+                Err(error) => return usage(&format!("DCL_AVATAR_RENDER_TIMEOUT_MS: {error}")),
+            };
+            RenderLimit::Elapsed(Duration::from_millis(ms))
+        }
     };
     let rest = args.finish();
     if !rest.is_empty() {
@@ -565,6 +578,7 @@ fn main() -> AppExit {
         jobs,
         settle_frames,
         limit,
+        started,
     });
     app.init_resource::<RenderState>();
     let report = PipelinesReport::default();
@@ -597,14 +611,14 @@ fn setup(mut booth: PhotoBooth, jobs: Res<Jobs>, config: Res<AppConfig>, mut com
         depth_or_array_layers: 1,
     };
     let mut booths = Vec::new();
-    for (job_index, job) in jobs.jobs.iter().enumerate() {
+    for job in &jobs.jobs {
         booths.push(LiveBooth {
             entity: job.entity.clone(),
             booth: booth
                 .spawn_booth(job.layer.clone(), job.shape.clone(), placeholder)
                 .frozen(&mut commands),
         });
-        for (shot_index, shot) in job.shots.iter().enumerate() {
+        for shot in &job.shots {
             commands.spawn((
                 Camera3d::default(),
                 Camera {
@@ -614,10 +628,7 @@ fn setup(mut booth: PhotoBooth, jobs: Res<Jobs>, config: Res<AppConfig>, mut com
                     target: RenderTarget::Image(shot.warm.clone().into()),
                     ..default()
                 },
-                ShotCamera {
-                    job_index,
-                    shot_index,
-                },
+                ShotCamera(shot.target.clone()),
                 shot.projection.clone(),
                 // the engine's tonemapping, grading and bloom, and a flat ambient; no light is
                 // spawned
@@ -649,19 +660,18 @@ fn drive_capture(
     jobs: Res<Jobs>,
     booths: Res<Booths>,
     frame: Res<FrameCount>,
-    time: Res<Time<Real>>,
     builds: Query<
         (&ChildOf, Has<AvatarProcessed>, Option<&AvatarFailedImages>),
         With<AvatarDefinition>,
     >,
-    failures: Query<&AvatarLoadFailures>,
+    avatar_status: Query<(Option<&AvatarLoadFailures>, Has<PreviousAvatar>)>,
     pipelines: Res<PipelinesReport>,
     images: Res<Assets<Image>>,
     mut cameras: Query<(&mut Camera, &mut Projection, &ShotCamera)>,
     mut exit: EventWriter<AppExit>,
 ) {
     let expected: usize = jobs.jobs.iter().map(|job| job.shots.len()).sum();
-    let elapsed = time.elapsed();
+    let elapsed = jobs.started.elapsed();
     let limit_reached = jobs.limit.reached(elapsed, frame.0);
     if state.captured {
         let written = state.written.lock_ignore_poison();
@@ -717,11 +727,13 @@ fn drive_capture(
     let mut failed = Vec::new();
     for live in &booths.live {
         let avatar = *live.booth.avatar;
-        let built = builds
-            .iter()
-            .any(|(parent, processed, _)| parent.parent() == avatar && processed);
         // the body and the wearables whose model failed, and the wearables whose fetch failed
-        let files = failures.get(avatar).ok();
+        let (files, rebuilding) = avatar_status.get(avatar).unwrap_or_default();
+        // The previous build stays visible during replacement, but capture needs the new one.
+        let built = !rebuilding
+            && builds
+                .iter()
+                .any(|(parent, processed, _)| parent.parent() == avatar && processed);
         // the images that failed, face textures and masks and textures of materials: a build
         // says so when it starts and when it is done
         let images: Vec<&AvatarFailedImages> = builds
@@ -754,9 +766,8 @@ fn drive_capture(
 
     let full_size_at = state.full_size_at;
     let size_mismatch = full_size_at.and_then(|_| {
-        cameras.iter().find_map(|(camera, _, shot_camera)| {
-            let shot = &jobs.jobs[shot_camera.job_index].shots[shot_camera.shot_index];
-            let expected_size = images.get(&shot.target).map(Image::size);
+        cameras.iter().find_map(|(camera, _, target)| {
+            let expected_size = images.get(&target.0).map(Image::size);
             let actual_size = camera.physical_target_size();
             (expected_size.is_none() || actual_size != expected_size)
                 .then_some((actual_size, expected_size))
@@ -777,7 +788,7 @@ fn drive_capture(
             .map_or_else(|| "unknown".to_owned(), |(_, waiting)| waiting.to_string());
         eprintln!(
             "avatar_render: {entities:?} reached its limit after {:.1}s ({} frames) \
-             while {phase}; pipelines still compiling: {waiting}",
+             while {phase}; pipelines waiting: {waiting}",
             elapsed.as_secs_f32(),
             frame.0
         );
@@ -798,9 +809,8 @@ fn drive_capture(
         // The first render that specializes the built avatars' materials can be one frame
         // after the build.
         if pipelines.compiled_at_or_after(ready.saturating_add(1)) {
-            for (mut camera, mut projection, shot_camera) in cameras.iter_mut() {
-                let shot = &jobs.jobs[shot_camera.job_index].shots[shot_camera.shot_index];
-                camera.target = RenderTarget::Image(shot.target.clone().into());
+            for (mut camera, mut projection, target) in cameras.iter_mut() {
+                camera.target = RenderTarget::Image(target.0.clone().into());
                 // Bevy's `camera_system` recomputes the size it renders at when the projection,
                 // the viewport or the target image's asset changes, not when the target is
                 // swapped: without this the views keep the warm size and the upscaling pass

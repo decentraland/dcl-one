@@ -80,6 +80,8 @@ fn fault_of(
 
 /// What each avatar after the first adds to a run's time limit.
 const ENTRY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Time to collect the renderer's deadline diagnostic before killing the process group.
+const RENDERER_EXIT_GRACE: Duration = Duration::from_secs(1);
 /// A run's work directory older than this was left by a run that never
 /// cleaned up (its worker was killed); far past any run's time limit at the
 /// default settings. [`stale_workdir_age`] raises it for longer limits.
@@ -270,6 +272,7 @@ impl AvatarRenderer {
         }
         args.extend(self.cfg.extra_args.iter().cloned());
 
+        let limit = self.time_limit(entries.len());
         let mut cmd = renderer_command(&bin);
         cmd.args(&args)
             .current_dir(self.cfg.work_root.as_deref().map_or(workdir, Path::new))
@@ -280,6 +283,13 @@ impl AvatarRenderer {
             cmd.env("DISPLAY", display);
         }
         if self.cfg.backend == RenderBackend::Bevy {
+            let grace = RENDERER_EXIT_GRACE.min(limit / 10);
+            let renderer_timeout_ms =
+                u64::try_from((limit - grace).as_millis()).unwrap_or(u64::MAX);
+            cmd.env(
+                "DCL_AVATAR_RENDER_TIMEOUT_MS",
+                renderer_timeout_ms.to_string(),
+            );
             // The engine keeps its settings and the wearables it downloaded
             // under `DCL_PROFILE_DIR`, on every platform, instead of the
             // user's own directories. Every run of this worker shares one
@@ -301,7 +311,6 @@ impl AvatarRenderer {
         // this future, where kill_on_drop reaches the process alone.
         let mut group = Group(child.id());
 
-        let limit = self.time_limit(entries.len());
         let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
             Ok(Ok(output)) => {
                 group.0 = None;
@@ -538,6 +547,56 @@ fn tail_of(stderr: &[u8], stdout: &[u8]) -> String {
 
 #[cfg(all(test, unix))]
 mod render_command_tests {
+    #[tokio::test]
+    async fn the_bevy_renderer_gets_the_workers_budget_for_each_batch() {
+        use super::{AvatarRenderer, Entry, RenderBackend, RenderSettings, Scratch};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root =
+            std::env::temp_dir().join(format!("render-budget-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&root).unwrap();
+        let _scratch = Scratch(root.clone());
+        let bin = root.join("avatar_render");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%s\\n' \"$DCL_AVATAR_RENDER_TIMEOUT_MS\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let renderer = AvatarRenderer {
+            cfg: RenderSettings {
+                backend: RenderBackend::Bevy,
+                bin: bin.to_string_lossy().into_owned(),
+                work_root: None,
+                rendering_method: String::new(),
+                rendering_driver: String::new(),
+                dclenv: None,
+                display: None,
+                extra_args: Vec::new(),
+                timeout_seconds: 120,
+                batch: 8,
+                workdir_root: root.to_string_lossy().into_owned(),
+            },
+            content_base: String::new(),
+        };
+        let entries: Vec<_> = (0..8)
+            .map(|index| Entry {
+                entity: index.to_string(),
+                avatar: serde_json::Value::Null,
+            })
+            .collect();
+
+        for (count, expected_ms) in [(1, "119000"), (8, "224000")] {
+            let run = renderer
+                .run(&entries[..count], &root.join(count.to_string()))
+                .await
+                .unwrap();
+            let error = run.error.unwrap();
+            assert!(error.ends_with(&format!(": {expected_ms}")), "{error}");
+            assert_eq!(run.fault, None);
+        }
+    }
+
     // On a host whose hard core limit is already 0 (common on Linux CI), this
     // test passes even without `disable_core_dumps`.
     #[tokio::test]
