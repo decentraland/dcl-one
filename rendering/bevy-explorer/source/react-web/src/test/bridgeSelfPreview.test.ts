@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
 import type { SelfPreviewOptions } from '@explorer-core/engine/generated'
 import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
@@ -15,6 +15,10 @@ vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () =
 vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId: '0xme', emotes: [] }) }))
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => {} }))
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: [], emotes: [], skipped: [] }
 const def = (id: string, name: string, category: string) => ({ id, name, rarity: 'epic', data: { category } })
@@ -94,8 +98,8 @@ describe('self-preview wearables', () => {
   it('keeps the randomizer on the owned and base catalogs', async () => {
     const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:a'] })
     getJson.mockResolvedValue({ elements: [], totalAmount: 0 })
-    await wearables.fetchWearablesPage('0xme', { ...page, collectionTypes: ['base-wearable'] })
-    await wearables.fetchWearablesPage('0xme', { ...page, category: 'hat', collectionTypes: ['on-chain', 'third-party'], includeEntities: false })
+    await wearables.fetchWearablesPage('0xme', { ...page, ownedOnly: true, collectionTypes: ['base-wearable'] })
+    await wearables.fetchWearablesPage('0xme', { ...page, category: 'hat', ownedOnly: true, collectionTypes: ['on-chain', 'third-party'], includeEntities: false })
     const urls = getJson.mock.calls.map(([url]) => url)
     expect(urls).toHaveLength(2)
     expect(urls.every((url) => url.includes('/explorer/0xme/wearables?'))).toBe(true)
@@ -107,6 +111,18 @@ describe('self-preview wearables', () => {
     getJson.mockRejectedValueOnce(new Error('lambdas down'))
     const result = await wearables.fetchWearablesPage('0xme', page)
     expect(result).toEqual({ items: [], total: 0, failed: true })
+  })
+
+  it('reads no catalog while the engine cannot say whether this is a preview', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { wearables, emotes } = await load(NONE)
+    api.BevyApi.getSelfPreview = async () => { throw new Error('engine busy') }
+    await expect(wearables.fetchWearablesPage('0xme', page)).rejects.toThrow('engine busy')
+    const { sent, ask } = ctxFor(emotes.registerEmotes)
+    await ask('getEmotes')
+    const message = sent.find((m) => m.kind === 'emotes')
+    expect(message?.kind === 'emotes' && message.emotes.length > 0 && message.emotes.every((e) => e.rarity === 'base')).toBe(true)
+    expect(getJson).not.toHaveBeenCalled()
   })
 
   it('reads the owned catalog outside a self-preview session', async () => {
@@ -126,11 +142,13 @@ describe('self-preview emotes', () => {
   })
 
   it('lists the base emotes and the launch urns, with no owned catalog read', async () => {
-    const { emotes } = await load({ ...NONE, active: true, emotes: ['urn:emote:x'] })
+    const { emotes } = await load({ ...NONE, active: true, emotes: ['urn:emote:x', 'urn:decentraland:off-chain:base-emotes:wave'] })
     getJson.mockResolvedValueOnce({ emotes: [{ id: 'urn:emote:x', name: 'Dance', rarity: 'rare' }] })
     const { sent, ask } = ctxFor(emotes.registerEmotes)
     await ask('getEmotes')
-    expect(getJson.mock.calls.map(([url]) => url).some((url) => url.includes('/explorer/'))).toBe(false)
+    // one lookup, without the base emote the list already holds
+    expect(getJson).toHaveBeenCalledTimes(1)
+    expect(getJson.mock.calls[0][0]).toMatch(/\/lambdas\/collections\/emotes\?emoteId=urn%3Aemote%3Ax$/)
     const message = sent.find((m) => m.kind === 'emotes')
     expect(message?.kind === 'emotes' && message.emotes.at(-1)).toMatchObject({ urn: 'urn:emote:x', name: 'Dance', rarity: 'rare' })
     expect(message?.kind === 'emotes' && message.emotes.slice(0, -1).every((e) => e.rarity === 'base')).toBe(true)

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 
-use crate::config::Config;
+use crate::config::{Config, FleetRequirement};
 use crate::content::sync::{SyncSettings, worker};
 use crate::social::{badges, communities};
 use crate::{
@@ -211,6 +211,79 @@ mod metrics_tests {
     }
 }
 
+// Install the wallet observer before a job can start the shared listener.
+fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::Jobs>> {
+    let jobs = crate::settings::jobs_from_config(config, pool, config.node.runs_fleet_jobs())?
+        .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
+            config.node.comms_cleanup_standby,
+        ));
+    let jobs = if config.shop.credits_wallet_flags_api_only {
+        jobs.with_channel_observer(
+            shop::credits::wallet_flags::CHANNEL,
+            shop::credits::wallet_flags::observe_stray,
+        )
+    } else {
+        jobs
+    };
+    Ok(Arc::new(jobs))
+}
+
+#[cfg(test)]
+mod wallet_flags_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn serve_jobs_counts_wallet_flag_notifications_on_an_api_only_replica() {
+        let Some(pool) = db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let jobs_for = |api_only| {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres://unused@127.0.0.1:1/postgres"),
+                ("FLEET_JOBS_ENABLED", "false"),
+                ("CREDITS_WALLET_FLAGS_API_ONLY", api_only),
+            ])
+            .unwrap();
+            serve_jobs(&config, &pool).unwrap()
+        };
+        let legacy = jobs_for("false");
+        assert!(!legacy.report().iter().any(|job| job.name == "job-wakes"));
+        assert!(legacy.shutdown(Duration::from_secs(1)).await.is_empty());
+
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let jobs = jobs_for("true");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            // Wait until LISTEN has committed before sending the two messages.
+            while !jobs
+                .report()
+                .iter()
+                .any(|job| job.name == "job-wakes" && job.progress.as_deref() == Some("listening"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            sqlx::query(
+                "SELECT pg_notify('credits.wallet_flags', 'first'),
+                                pg_notify('credits.wallet_flags', 'second')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            while !handle
+                .render()
+                .lines()
+                .any(|line| line == "credits_wallet_flags_ignored_total 2")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the API-only observer should count both wallet flag messages");
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+}
+
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
@@ -328,11 +401,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "general fleet jobs stand down on this API replica"
         );
     }
-    let jobs = crate::settings::jobs_from_config(&config, &pool, config.node.runs_fleet_jobs())?
-        .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
-            config.node.comms_cleanup_standby,
-        ));
-    let jobs = Arc::new(jobs);
+    let jobs = serve_jobs(&config, &pool)?;
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // Every process mirrors the sync leader's state from the database into its
@@ -458,7 +527,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         };
     if config.explore.events_mirror_adopt && config.explore.events_mirror_upstream {
         anyhow::bail!(
-            "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: unset EVENTS_MIRROR_UPSTREAM first"
+            "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: set EVENTS_MIRROR_UPSTREAM=false first"
         );
     }
     let configured_public_base =
@@ -542,8 +611,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .trim_end_matches('/')
             .to_string(),
         jump_in_site_url: config
-            .explore
-            .jump_in_site_url
+            .jump_in_site_url()
             .trim()
             .trim_end_matches('/')
             .to_string(),
@@ -657,8 +725,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     let worlds_mirror = worlds::MirrorSettings::from_config(&config, &local_urls)?;
     // The live world presence: ONE map the gatekeeper's LiveKit webhook
-    // feeds, read by its world mints, its own routes, worlds' status and the
-    // presence archive.
+    // feeds, read by its world mints, its own routes and worlds' status.
     let live_presence = Arc::new(comms::presence::Presence::new());
     let worlds = Arc::new(
         worlds::WorldsState::new(
@@ -680,33 +747,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // (`shop::market::DataWrites`, the social switch's twin).
     shop::market::catalog::install_served_chains(&market_settings.market.indexes);
     let market = Arc::new(
-        shop::market::MarketplaceState::new(
-            pool.clone(),
-            http_client.clone(),
-            market_settings,
-        )
-        .with_eip1654(eip1654.clone())
-        .with_read_through(read_through.clone())
-        .with_denylist(storage.denylist().clone())
-        .with_feature_flags(shop::market::features::Source {
-            url: config.shop.shop_feature_flags_url.clone(),
-            origin: if config.shop.shop_feature_flags_origin.is_empty() {
-                // The service answers by Referer: an origin it cannot name asks for no site, and every flag reads off.
-                match url::Url::parse(&config.shop.shop_base_url).map(|u| u.origin()) {
-                    Ok(origin) if origin.is_tuple() => origin.ascii_serialization(),
-                    _ => {
-                        tracing::warn!(
-                            shop_base_url = %config.shop.shop_base_url,
-                            "SHOP_FEATURE_FLAGS_ORIGIN is empty and SHOP_BASE_URL names no origin: the dapps flags are asked for no site, so they read off"
-                        );
-                        String::new()
-                    }
-                }
-            } else {
-                config.shop.shop_feature_flags_origin.clone()
-            },
-            refresh: Duration::from_secs(config.shop.shop_feature_flags_refresh_secs),
-        }),
+        shop::market::MarketplaceState::new(pool.clone(), http_client.clone(), market_settings)
+            .with_eip1654(eip1654.clone())
+            .with_read_through(read_through.clone())
+            .with_denylist(storage.denylist().clone())
+            .with_feature_flags(shop::market::features::Source {
+                enabled: !config.shop.shop_feature_flags_url.trim().is_empty(),
+                refresh: Duration::from_secs(config.shop.shop_feature_flags_refresh_secs),
+            }),
     );
     market.spawn_api_jobs(&jobs);
 
@@ -722,6 +770,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // Its jobs start once the tile grid's sources are attached, so the first
     // build does not record them as missing.
     explorer_api.spawn_jobs(&jobs);
+    match explore::api::flag_publisher::Publisher::new(&explorer_api.settings, config.flag_inputs())
+    {
+        Ok(plan) => plan.spawn(&explorer_api, &jobs),
+        Err(error) if !jobs.fleet_jobs() => {
+            tracing::warn!(%error, "ignoring invalid publisher settings on a reader-only replica");
+        }
+        Err(error) => return Err(error),
+    }
 
     // The content server's local write path (src/content/{create_entity,
     // unpublish_scene,land_publish}): the write deployer over the ONE pool
@@ -1006,7 +1062,30 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .public_url
         .clone()
         .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
-    let camera_reel = Arc::new(camera_reel::State::new(
+    // The operator plane and the remaining services (the old
+    // catalyrst-credits, -rpc and -bvimposters units): every one over the
+    // same pool, client, blob store, validator and job lifecycle. The credits
+    // ledger is local authority behind OPS_WRITES_ENABLED (the social
+    // switch's twin).
+    // One analytics client: Social posts under `ANALYTICS_CONTEXT`, the
+    // credits revenue events under credits-server's context.
+    let analytics = social_analytics(&config, &http_client)?;
+    let stage5_ops = ops_states(
+        &config,
+        &pool,
+        &http_client,
+        &jobs,
+        OpsSources {
+            market: &market,
+            price: &price,
+            economy: &economy_state,
+            eip1654: eip1654.clone(),
+            public_url: &public_url,
+            analytics: analytics.as_ref(),
+        },
+    )
+    .await?;
+    let mut camera_reel = camera_reel::State::new(
         pool.clone(),
         storage.clone(),
         camera_reel::Settings {
@@ -1022,25 +1101,33 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             places_cache_max_size: config.create.camera_reel_places_cache_max_size,
         },
         eip1654.clone(),
-    ));
+    );
+    // Trial startup also requires Credits writes. Both upload and leased
+    // ranking repair can publish, even when this replica accepts no uploads.
+    let credits = &stage5_ops.credits;
+    if credits.settings.trial.is_some() && credits.settings.writes_enabled {
+        camera_reel
+            .db
+            .attach_photo_receipt(|conn, photo, event, owner, created| {
+                Box::pin(shop::credits::goals::record_trial_photo(
+                    conn, photo, event, owner, created,
+                ))
+            });
+    }
+    if !shop::credits::goals::can_skip_photo_scan(
+        credits,
+        config.shop.credits_trial_photo_scan_disabled,
+    )
+    .await
+    {
+        shop::credits::goals::spawn_job(credits, &jobs);
+    }
+    let camera_reel = Arc::new(camera_reel);
     let withheld = camera_reel
         .load_withheld()
         .await
         .context("loading camera_reel.withheld_blobs")?;
-    let camera_projection = camera_reel.clone();
-    jobs.spawn_periodic(
-        "camera-withheld-reload",
-        jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
-        move |_ctx| {
-            let state = camera_projection.clone();
-            async move {
-                tokio::time::timeout(Duration::from_secs(5), state.load_withheld())
-                    .await
-                    .context("camera moderation reload timed out")??;
-                Ok(())
-            }
-        },
-    );
+    camera_reel.watch_withheld(&jobs);
     camera_reel.spawn_ranking_job(&jobs);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
@@ -1090,29 +1177,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // The operator plane and the remaining services (the old
-    // catalyrst-credits, -rpc and -bvimposters units): every one over the
-    // same pool, client, blob store, validator and job lifecycle. The credits
-    // ledger is local authority behind OPS_WRITES_ENABLED (the social
-    // switch's twin).
-    // One analytics client: Social posts under `ANALYTICS_CONTEXT`, the
-    // credits revenue events under credits-server's context.
-    let analytics = social_analytics(&config, &http_client)?;
-    let stage5_ops = ops_states(
-        &config,
-        &pool,
-        &http_client,
-        &jobs,
-        OpsSources {
-            market: &market,
-            price: &price,
-            economy: &economy_state,
-            eip1654: eip1654.clone(),
-            public_url: &public_url,
-            analytics: analytics.as_ref(),
-        },
-    )
-    .await?;
+    let mut files = jobs::file_maintenance::FileMaintenance::default();
+    explorer_api.register_file_maintenance(&mut files);
+    stage5_ops.imposters.register_file_maintenance(&mut files);
+    files.spawn(&jobs);
     stage5_ops
         .credits
         .attach_publications(Arc::new(adapters::BuilderPublications(builder.clone())));
@@ -1175,6 +1243,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_name_deny_list(worlds.names.clone())
             .with_name_authority(market.authorizing_names.clone()),
     );
+    config
+        .node
+        .check_world_owner_sources(market.authorizing_names.is_some(), policy.ens_enabled())?;
     worlds.attach_policy(policy.clone());
     // A world read-through holds each mirrored scene's signer to this policy and shares the
     // content read-through's download bound.
@@ -1274,11 +1345,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         referral_settings(&config),
     ));
     // `client-login` sits behind the social writes switch; so does this credit.
-    let logins: Arc<dyn comms::interfaces::LoginRecorder> = if config.writes.social_writes_enabled {
-        referral.clone()
-    } else {
-        Arc::new(comms::interfaces::NoLoginRecorder)
-    };
+    let logins = config
+        .writes
+        .social_writes_enabled
+        .then(|| referral.clone() as Arc<dyn comms::interfaces::LoginRecorder>);
     let comms_stage = comms_states(
         &config,
         &pool,
@@ -1382,6 +1452,15 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         analytics,
         referral,
     )?;
+    let mail = &social.notifications.email;
+    config.node.check_fleet_requirement(
+        FleetRequirement::NotificationMail,
+        mail.notifications_configured() && mail.has_signing_key(),
+    )?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::PurchaseReceipts,
+        stage5_ops.credits.settings.writes_enabled && mail.html_configured(),
+    )?;
     social
         .rpc
         .start_topology(&jobs, comms_stage.archipelago.feed.topology.clone());
@@ -1404,7 +1483,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         outfits.eip1654.clone(),
     ));
     subscriptions.spawn_jobs(&jobs);
-    stage5_ops.credits.credits.spawn_packs_reload(&jobs);
+    stage5_ops.credits.credits.watch_packs(&jobs);
     stage5_ops.credits.start_receipts(
         shop::credits::receipts::Sender {
             mailer: Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
@@ -1421,8 +1500,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
     explore
         .live
-        .set_participants(Arc::new(adapters::CommsParticipants(
-            comms_stage.gatekeeper.clone(),
+        .set_population(Arc::new(adapters::CommsPopulation::new(
+            comms_stage.archipelago.statistics.population(),
         )));
     social
         .communities
@@ -1446,17 +1525,38 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     social
         .communities
         .set_explorer_flags(explorer_api.flags.clone());
-    social.communities.load_flags().await?;
-    if let Err(error) = social
-        .communities
-        .refresh_flags_at_start(&explorer_api)
-        .await
     {
-        tracing::warn!(%error,"initial DAPPS flags refresh failed; retaining the stored document");
+        let communities = social.communities.clone();
+        let market = market.clone();
+        let credits = stage5_ops.credits.clone();
+        let reload = move || {
+            let (communities, market, credits) =
+                (communities.clone(), market.clone(), credits.clone());
+            async move {
+                let (social, shop, goals) = tokio::join!(
+                    communities.load_flags(),
+                    market.refresh_feature_flags(),
+                    credits.goal_flags.refresh()
+                );
+                social?;
+                shop?;
+                goals?;
+                Ok(())
+            }
+        };
+        if let Err(error) = reload().await {
+            // Moderation requires its initial local read. The purchase and
+            // reward gates can instead remain closed until the next reload.
+            social.communities.load_flags().await?;
+            tracing::warn!(%error, "initial feature flag read incomplete");
+        }
+        explore::api::flag_publisher::subscribe(
+            &explorer_api,
+            &jobs,
+            Duration::from_secs(5),
+            reload,
+        );
     }
-    social
-        .communities
-        .spawn_flags_job(&jobs, explorer_api.clone());
     if social.communities.flags_configured() {
         comms_stage
             .gatekeeper
@@ -1480,8 +1580,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     social
         .communities
         .set_world_access_revocation(Arc::new(WorldsCommunityAccess(stage5.core.clone())));
-    // The presence archive reads archipelago, comms and the worlds core as
-    // module calls (the old ARCHIPELAGO_URL / COMMS_URL / WORLDS_SERVER_URL hops).
+    // The presence archive samples the population view in process.
     let presence = Arc::new(presence::PresenceState::new(
         pool.clone(),
         presence::Settings::from_switches(
@@ -1490,7 +1589,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         )
         .with_knobs(
             config.presence.presence_snapshot_interval_secs,
-            Some(&config.presence.presence_genesis_realm),
             config.presence.presence_retention_days,
         ),
         presence::sources::ModuleSources::new(
@@ -1500,21 +1598,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 denylist: content.denylist.clone(),
             }),
             statistics_settings.content_url.clone(),
-            comms_stage.gatekeeper.clone(),
-            stage5.core.clone(),
         ),
     ));
     presence.spawn_jobs(&jobs);
     social.notifications.spawn_jobs(&jobs);
-    let catalog = social.badges.clone();
-    jobs.spawn("badges-catalog-check", move |ctx| async move {
-        tokio::select! {
-            _ = ctx.cancel.cancelled() => Ok(()),
-            checked = catalog.badges.warn_ahead_of_code() => {
-                checked.map(drop).context("badge catalog check failed")
-            }
-        }
-    });
     comms_stage.gatekeeper.spawn_jobs(&jobs);
     authority::spawn(
         &jobs,
@@ -1538,9 +1625,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if config.writes.social_writes_enabled {
         badges::jobs::spawn(&social.badges, &jobs);
         let communities = social.communities.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_delivery(
             "social-referral-rewards",
-            jobs::PeriodicCfg::every(Duration::from_secs(60)),
+            jobs::PeriodicCfg::every(Duration::from_secs(60))
+                .with_wake(crate::shared::notifications::wake::REFERRAL),
             move |_ctx| {
                 let communities = communities.clone();
                 async move {
@@ -1566,16 +1654,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &config.social.communities_upstream_url,
         "COMMUNITIES_UPSTREAM_URL",
     )? {
-        let thumbnail_base =
-            explore::MirrorSource::checked(&config.social.communities_mirror_thumbnail_url, &local)
-                .context("COMMUNITIES_MIRROR_THUMBNAIL_URL")?;
         social.communities.set_mirror_source(upstream.base());
         communities::mirror::spawn_job(
             social.communities.clone(),
             http_client.clone(),
             communities::mirror::MirrorConfig {
                 source: upstream,
-                thumbnail_base,
                 interval: Duration::from_secs(
                     config.social.communities_mirror_interval_secs.max(1),
                 ),
@@ -1637,14 +1721,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
     };
@@ -1772,7 +1856,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         },
     );
     jobs.verify_lease_names().await?;
-    run_http(addr, app, connector_lifecycle, &jobs).await
+    jobs.start_expiry_dispatcher();
+    jobs.start_notification_dispatcher();
+    run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
 }
 
 /// Shared rate limit buckets that are full again, deleted by one process.
@@ -1800,38 +1886,35 @@ fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use storage::gc::handoff;
     const MAX_BATCHES: usize = 20;
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         handoff::SWEEP_JOB,
         jobs::PeriodicCfg::every(handoff::SWEEP_INTERVAL),
-        move |_ctx| {
+        move |ctx| {
             let pool = pool.clone();
             async move {
+                let mut deleted = 0;
                 for _ in 0..MAX_BATCHES {
-                    if handoff::sweep(&pool).await? < handoff::SWEEP_BATCH.unsigned_abs() {
+                    let count = handoff::sweep(&pool).await?;
+                    deleted += count;
+                    if count < handoff::SWEEP_BATCH.unsigned_abs() {
                         break;
                     }
                 }
+                ctx.progress(format!("{deleted} expired handoff pins deleted"));
                 Ok(())
             }
         },
     );
 }
 
-/// Staging files of blob writers that died before their rename, swept by one
-/// process per store on every CID tree it binds (the content and item-files
-/// trees): every pod sharing the store would otherwise list all of its shards.
+/// A new lease holder checks each CID tree's last completed walk before listing shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
-    jobs.spawn_periodic_leased(
+    jobs.spawn_periodic_leased_with_delay(
         storage::STAGING_SWEEP_JOB,
         jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
-        move |_ctx| {
+        move |ctx| {
             let storage = storage.clone();
-            async move {
-                for tree in storage.cid_trees() {
-                    tree.sweep_stale_staging().await;
-                }
-                Ok(())
-            }
+            async move { Ok(storage.sweep_due_staging(ctx.cancel).await) }
         },
     );
 }

@@ -30,5 +30,7 @@ export const MOCK_SWITCHES = [
   'mockreel',
   'mockphotos',
   // a self-preview session (`on`), and one with a builder collection it could not load (`failed`)
-  'mockSelfPreview'
+  'mockSelfPreview',
+  // every World's access answer: password, denied or invited
+  'mockaccess'
 ] as const

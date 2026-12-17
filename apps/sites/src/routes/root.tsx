@@ -78,6 +78,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const docsBase = (typeof process !== "undefined" && process.env.DOCS_BASE) || "";
   const commitHash = (typeof process !== "undefined" && process.env.COMMIT_HASH) || "";
   const pulseServer = (typeof process !== "undefined" && process.env.PUBLIC_PULSE_SERVER) || "";
+  // The base /play reads asset-bundle generator output from, for a deployment whose converter publishes under its own.
+  const abgenCdn = (typeof process !== "undefined" && process.env.PUBLIC_ABGEN_CDN) || "";
   const catalystBase = browserCatalystBase();
   const requestUrl = new URL(request.url);
   const forwardedScheme = request.headers.get("x-forwarded-proto");
@@ -104,6 +106,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     docsBase,
     commitHash,
     pulseServer,
+    abgenCdn,
     /** The Intercom workspace of the Create pages' help chat; empty when the deployment turned it off. */
     intercomAppId: intercomAppId(),
     /** The node's Ethereum network id, where the Creator Hub's environment follows it. */
@@ -139,6 +142,9 @@ let rootNamesNoVisitor = false;
 export function noteRootSid(sid: string | null | undefined): void {
   rootNamesNoVisitor = sid === null;
 }
+
+/** @dcl/one-ui's cascade layers, lowest first: the reset, the foundations (tokens, text styles), the components. */
+const LAYER_ORDER = "@layer dcl.reset, dcl.foundations, dcl.components;";
 
 // Case-insensitive, as React Router matches routes.
 const CREATOR_PATH = /^\/(create|creator-hub)(\/|$)/i;
@@ -218,7 +224,7 @@ export function RouteHeadScripts() {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData("root") as
-    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale; holidayDecorationsOff?: boolean }
+    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; abgenCdn?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale; holidayDecorationsOff?: boolean }
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
@@ -239,6 +245,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     docsBase: data?.docsBase ?? "",
     commitHash: data?.commitHash ?? "",
     pulseServer: data?.pulseServer ?? "",
+    abgenCdn: data?.abgenCdn ?? "",
     nodeNetworkId: data?.nodeNetworkId,
     nodeLambdasUrl: data?.nodeLambdasUrl,
   }).replace(/</g, "\\u003c");
@@ -254,6 +261,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        {/* The shared cascade layer order, before every stylesheet <Links /> adds: the browser orders layers by their
+            first mention, and the bundler decides which chunk a page links first. It changes together with the order
+            @dcl/one-ui's stylesheets state, the capture page's (src/captures/index.html) and their tests
+            (root.layers.browser.test.ts, src/captures/buy.browser.test.ts). */}
+        <style>{LAYER_ORDER}</style>
         <script
           // eslint-disable-next-line react/no-danger
           dangerouslySetInnerHTML={{

@@ -415,7 +415,7 @@ describe('the Backpack in a builder session', () => {
       [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat'), { ...wearable(ITEM_B, 'Rare Hat'), rarity: 'epic' })
     })
     http.getJson.mockResolvedValue({ elements: [owned('urn:o1')], totalAmount: 1 })
-    const randomizer = await wearables.fetchWearablesPage('0xme', { page: 0, pageSize: 10, collectionTypes: ['base-wearable'] })
+    const randomizer = await wearables.fetchWearablesPage('0xme', { page: 0, pageSize: 10, ownedOnly: true, collectionTypes: ['base-wearable'] })
     expect(randomizer.items.map((w) => w.urn)).toEqual(['urn:o1'])
     expect(http.signedBody).not.toHaveBeenCalled()
     const collectibles = await wearables.fetchWearablesPage('0xme', { page: 0, pageSize: 10, collectiblesOnly: true })

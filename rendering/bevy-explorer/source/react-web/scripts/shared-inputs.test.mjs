@@ -1197,3 +1197,17 @@ describe('the actual compiler and Vite shared-source contract', () => {
     await assert.rejects(generateSharedInputs({ root }), /Untracked shared/)
   })
 })
+
+it('keeps shared input bytes stable with core.autocrlf enabled', () => {
+  const { controls, files } = JSON.parse(readFileSync(path.join(repository, MANIFEST), 'utf8'))
+  const paths = [...controls, ...files].map((entry) => entry.path)
+  const attrs = execFileSync('git', ['-C', repository, 'check-attr', '-z', '--stdin', 'text', 'eol'], {
+    input: paths.join('\0') + '\0',
+    encoding: 'utf8',
+    maxBuffer: 4 * 1024 * 1024
+  }).split('\0')
+  for (const [index, file] of paths.entries()) {
+    const [, , text, , , eol] = attrs.slice(index * 6, index * 6 + 6)
+    assert.ok(text === 'unset' || eol === 'lf', file)
+  }
+})

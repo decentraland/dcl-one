@@ -424,6 +424,34 @@ fn changing_the_genesis_realm_reclassifies() {
 }
 
 #[test]
+fn same_members_holds_until_a_placement_or_the_genesis_realm_changes() {
+    let view = hand_built();
+    let before = view.read();
+    view.touch(Instant::now());
+    view.open_gap();
+    assert!(!Arc::ptr_eq(&before, &view.read()));
+    assert!(before.same_members(&view.read()));
+    // A repeated checkpoint, with every member in the same place, builds a new state but keeps
+    // the placements.
+    view.replace(
+        &snapshot(before.members().cloned().collect(), 2),
+        Instant::now(),
+    );
+    assert!(!Arc::ptr_eq(&before, &view.read()));
+    assert!(before.same_members(&view.read()));
+    view.apply_members(
+        3,
+        &[member(9, Some("main"), Some((2, 2)))],
+        &[],
+        Instant::now(),
+    );
+    assert!(!before.same_members(&view.read()));
+    let before = view.read();
+    view.set_genesis_realm("foo");
+    assert!(!before.same_members(&view.read()));
+}
+
+#[test]
 fn a_reader_sees_the_old_state_or_the_new_one_never_a_mix() {
     // Every change moves all 200 members between two parcels at once. A mixed read would
     // show members on both parcels, a wrong total, or indexes that disagree.
@@ -880,6 +908,10 @@ fn publish_metrics_sets_state_age_and_member_classes() {
     );
     assert!(before_any.contains("comms_population_state{state=\"fresh\"} 0"));
     assert!(
+        before_any.contains("comms_population_known 0"),
+        "{before_any}"
+    );
+    assert!(
         !before_any.contains("comms_population_age_seconds "),
         "{before_any}"
     );
@@ -905,6 +937,7 @@ fn publish_metrics_sets_state_age_and_member_classes() {
     );
     assert!(out.contains("comms_population_state{state=\"fresh\"} 0"));
     assert!(out.contains("comms_population_age_seconds 12"), "{out}");
+    assert!(out.contains("comms_population_known 1"), "{out}");
     assert!(
         out.contains("comms_population_members{realm_class=\"genesis\"} 1"),
         "{out}"
@@ -925,6 +958,7 @@ fn publish_metrics_sets_state_age_and_member_classes() {
     // Past the stale window the member series read 0, and the state series says why.
     clock.advance(Duration::from_secs(30));
     let out = render(&view);
+    assert!(out.contains("comms_population_known 0"), "{out}");
     assert!(
         out.contains("comms_population_state{state=\"unavailable\"} 1"),
         "{out}"

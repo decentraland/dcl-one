@@ -9,33 +9,24 @@ use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use builder::PreviewCollections;
 use collectibles::{emotes::EmoteUrn, wearables::WearableUrn};
-use common::{inputs::SystemAction, self_preview::SelfPreview};
+use common::self_preview::SelfPreview;
 use comms::profile::{outfits::OutfitsState, CurrentUserProfile};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use input_manager::SystemActionStreams;
 use ipfs::IpfsResource;
+use scene_runner::{HudFocus, HudFullscreen};
 use serde_json::json;
 use system_bridge::{SelfPreviewOptions, SystemApi};
 use wallet::Wallet;
+
+use crate::explorer_ui::{track_explorer_ui, ExplorerUiState};
 
 pub(crate) struct SelfPreviewPlugin;
 
 impl Plugin for SelfPreviewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SystemActionStreams>()
-            .init_resource::<SelfPreview>()
-            .init_resource::<PreviewCollections>()
+        app.init_resource::<PreviewCollections>()
             .init_resource::<builder::EventSenders>()
-            .add_systems(
-                Update,
-                (
-                    answer_self_preview,
-                    force_open_backpack,
-                    builder::set_preview_collection,
-                    builder::drive_grants,
-                    builder::answer_thumbnails,
-                ),
-            )
             .add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
             .add_console_command::<SelfPreviewCommand, _>(self_preview_command)
             .add_debug_section(DebugSection {
@@ -62,7 +53,24 @@ impl Plugin for SelfPreviewPlugin {
                 ],
                 actions: &[("Sign grants again now", "/self_preview renew")],
                 inputs: &[],
-            });
+            })
+            .add_systems(
+                Update,
+                (
+                    answer_self_preview,
+                    // only on a HUD report: until the first one, the resources' defaults read as
+                    // a world shown with nothing over it
+                    force_open_backpack
+                        .run_if(
+                            resource_exists::<ForceOpenBackpack>
+                                .and(resource_changed::<HudFullscreen>),
+                        )
+                        .after(track_explorer_ui),
+                    builder::set_preview_collection,
+                    builder::drive_grants,
+                    builder::answer_thumbnails,
+                ),
+            );
     }
 }
 
@@ -72,8 +80,8 @@ pub struct ForceOpenBackpack {
     sent: bool,
 }
 
-/// The session from the launch options: each URN must parse as a wearable or an emote. Returns
-/// a warning for each value left out.
+/// The session from the launch options, with a warning for each value left out. Both lists take any
+/// item URN: the form does not tell a wearable from an emote.
 pub fn from_launch(
     collections: Option<&str>,
     wearables: Option<&str>,
@@ -131,39 +139,16 @@ fn answer_self_preview(mut events: EventReader<SystemApi>, preview: Res<SelfPrev
     }
 }
 
-/// Whether to send the Backpack edge now: not sent yet, a HUD listening, and the world shown with
-/// nothing over it, since the HUD drops an edge in any other state.
-fn opens_now(sent: bool, listening: bool, covered: bool, ui: bool, menu_open: bool) -> bool {
-    !sent && listening && !covered && !ui && !menu_open
-}
-
 fn force_open_backpack(
-    mut events: EventReader<SystemApi>,
-    force: Option<ResMut<ForceOpenBackpack>>,
+    mut force: ResMut<ForceOpenBackpack>,
+    mut explorer_ui: ResMut<ExplorerUiState>,
     streams: Res<SystemActionStreams>,
+    fullscreen: Res<HudFullscreen>,
+    focus: Res<HudFocus>,
+    time: Res<Time>,
 ) {
-    let Some(mut force) = force else {
-        events.clear();
-        return;
-    };
-    for event in events.read() {
-        let SystemApi::SetUiFocus {
-            covered, ui, menu, ..
-        } = event
-        else {
-            continue;
-        };
-        if !opens_now(
-            force.sent,
-            !streams.is_empty(),
-            *covered,
-            *ui,
-            menu.is_some(),
-        ) {
-            continue;
-        }
-        streams.send_edge(SystemAction::Backpack);
-        force.sent = true;
+    if !force.sent && !fullscreen.0 && !focus.0 {
+        force.sent = explorer_ui.open_backpack(&streams, time.elapsed_secs());
     }
 }
 
@@ -178,8 +163,8 @@ fn self_preview_state(
     collections: Res<PreviewCollections>,
     ipfs: Res<IpfsResource>,
     force: Option<Res<ForceOpenBackpack>>,
-    profile: Option<Res<CurrentUserProfile>>,
-    outfits: Option<Res<OutfitsState>>,
+    profile: Res<CurrentUserProfile>,
+    outfits: Res<OutfitsState>,
 ) {
     let Some(Ok(_)) = input.take() else {
         return;
@@ -195,8 +180,8 @@ fn self_preview_state(
         "registeredItems": builder::registered_items(&collections),
         "privateReads": [reads.ok, reads.denied],
         "forceOpenBackpack": [force.is_some(), force.as_deref().is_some_and(|f| f.sent)],
-        "localEdits": profile.as_deref().map_or(0, |p| p.local_edits),
-        "refusedOutfits": outfits.as_deref().map_or(0, |o| o.refused),
+        "localEdits": profile.local_edits,
+        "refusedOutfits": outfits.refused,
     });
     builder::diagnostics(
         &collections,
@@ -321,42 +306,5 @@ mod tests {
         let options = answer(SelfPreview::default());
         assert_eq!(options, SelfPreviewOptions::default());
         assert!(!options.active);
-    }
-
-    #[test]
-    fn the_backpack_opens_once_with_the_world_shown_and_a_listener() {
-        assert!(opens_now(false, true, false, false, false));
-        assert!(!opens_now(true, true, false, false, false), "already sent");
-        assert!(
-            !opens_now(false, false, false, false, false),
-            "no HUD listens"
-        );
-        assert!(
-            !opens_now(false, true, true, false, false),
-            "loading or lobby"
-        );
-        assert!(
-            !opens_now(false, true, false, true, false),
-            "a popup or panel"
-        );
-        assert!(!opens_now(false, true, false, false, true), "a menu page");
-    }
-
-    #[test]
-    fn the_request_is_kept_until_a_hud_listens() {
-        let mut app = App::new();
-        app.add_event::<SystemApi>()
-            .init_resource::<SystemActionStreams>()
-            .init_resource::<ForceOpenBackpack>()
-            .add_systems(Update, force_open_backpack);
-        app.world_mut().send_event(SystemApi::SetUiFocus {
-            ui: false,
-            text: false,
-            scroll: false,
-            covered: false,
-            menu: None,
-        });
-        app.update();
-        assert!(!app.world().resource::<ForceOpenBackpack>().sent);
     }
 }

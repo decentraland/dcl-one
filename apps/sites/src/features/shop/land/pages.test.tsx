@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Whether the node sells MANA by card: off unless a test says so, so Buy MANA leads to the wallets by default.
 const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
+const readEstateAsShown = vi.hoisted(() => vi.fn());
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 // The card dialog itself is tested in its own file; here only what the notice opens it with matters.
 vi.mock("../mana/BuyManaModal", () => ({
@@ -20,7 +22,6 @@ vi.mock("../mana/BuyManaModal", () => ({
 }));
 
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
-import { estateRegistryAbi } from "@shop/land/estate";
 import { estateResult, nameResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, saleOrder, TENANT } from "./fixtures";
 import LandsPage from "./LandsPage";
 import ManageAsset from "./ManageAsset";
@@ -637,6 +638,45 @@ describe("/shop/lands", () => {
     }
   });
 
+  it("keeps the focus on the view switch through its arrows, and leaves it alone when the view changes otherwise", async () => {
+    const user = userEvent.setup();
+    let navigate!: ReturnType<typeof useNavigate>;
+    const Probe = () => ((navigate = useNavigate()), null);
+    render(
+      <ShopHarness session="web3" path="/shop/lands" route="/shop/lands">
+        <button>Elsewhere</button>
+        <Probe />
+        <LandsPage client={stubClient({ "GET /shop-api/v1/nfts": nfts([]) })} loadTiles={() => new Promise(() => {})} />
+      </ShopHarness>,
+    );
+    const shown = async (name: string) => {
+      await waitFor(() => expect(screen.getByRole("radio", { name })).toBeChecked());
+      expect(within(screen.getByRole("radiogroup", { name: "View" })).getAllByRole("radio").filter((r) => r.tabIndex === 0)).toEqual([screen.getByRole("radio", { name })]);
+      return screen.getByRole("radio", { name });
+    };
+    // The page opens without taking the focus.
+    const grid = await shown("Grid");
+    expect(document.body).toHaveFocus();
+    act(() => grid.focus());
+    await user.keyboard("{ArrowRight}");
+    expect(await shown("Map")).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(await shown("Grid")).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(await shown("Map")).toHaveFocus();
+
+    // Back changes the view with nothing focused, and then with the focus elsewhere: the switch doesn't take it.
+    act(() => (document.activeElement as HTMLElement).blur());
+    act(() => void navigate(-1));
+    await shown("Grid");
+    expect(document.body).toHaveFocus();
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    act(() => void navigate(1));
+    await shown("Map");
+    expect(elsewhere).toHaveFocus();
+  });
+
   it("shows the atlas image while the map waits for its tiles", async () => {
     renderLands("web3", "/shop/lands?isMap=true", {}, () => new Promise(() => {}));
     const map = await screen.findByRole("region", { name: /LAND map: drag/ });
@@ -729,7 +769,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     );
     const history = await screen.findByRole("region", { name: "Latest rentals" });
     expect(within(history).getAllByRole("row")).toHaveLength(13);
-    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(3));
     const last = reads[reads.length - 1]!;
     expect(last.get("history")).toBe("true");
@@ -755,7 +795,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     );
     const history = await screen.findByRole("region", { name: "Latest rentals" });
     expect(within(history).getAllByRole("row")).toHaveLength(13);
-    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(firstPageReads).toBe(2));
     await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(13));
   });
@@ -778,11 +818,11 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     );
     const history = await screen.findByRole("region", { name: "Latest rentals" });
     expect(within(history).getAllByRole("row")).toHaveLength(13);
-    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(reads.filter((offset) => offset === "0")).toHaveLength(2));
     const back = await screen.findByRole("region", { name: "Latest rentals" });
     await waitFor(() => expect(within(back).getAllByRole("row")).toHaveLength(13));
-    expect(within(back).getByRole("button", { name: "Next" })).toBeInTheDocument();
+    expect(within(back).getByRole("button", { name: "Next page" })).toBeInTheDocument();
   });
 
   it("steps back one page from an empty last page, and stops on the page before it once its rows answer", async () => {
@@ -802,14 +842,14 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
       fakeWallet({ account: OWNER, chainId: 1 }),
     );
     let history = await screen.findByRole("region", { name: "Latest rentals" });
-    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(history).getByRole("button", { name: "Next page" }));
     history = await screen.findByRole("region", { name: "Latest rentals" });
     await waitFor(() => expect(reads).toEqual(["0", "12"]));
-    fireEvent.click(within(await screen.findByRole("region", { name: "Latest rentals" })).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(await screen.findByRole("region", { name: "Latest rentals" })).getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(reads).toEqual(["0", "12", "24", "12"]));
     history = await screen.findByRole("region", { name: "Latest rentals" });
     expect(within(history).getAllByRole("row")).toHaveLength(13);
-    expect(within(history).getByRole("button", { name: "Previous" })).toBeEnabled();
+    expect(within(history).getByRole("button", { name: "Previous page" })).toBeEnabled();
     // and it stays there: no second step back to the first page
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -943,15 +983,38 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     const dialog = await screen.findByRole("dialog", { name: "List for Rent" });
     await within(dialog).findByLabelText(/Price per day/);
     expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
-    fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: "25" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "30 days" }));
+    // A price with a comma stays as it was typed and lists nothing: it never becomes 15, or 1.0005.
+    for (const typed of ["1,5", "1.000,50"]) {
+      fireEvent.change(within(dialog).getByLabelText(/Price per day/), { target: { value: typed } });
+      expect(within(dialog).getByLabelText(/Price per day/)).toHaveValue(typed);
+      expect(within(dialog).getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    }
+    // Pasted as a person does, so a limit on the field's length would cut it: neither one may lose its end.
+    const user = userEvent.setup();
+    const paste = async (text: string) => {
+      const field = within(dialog).getByLabelText(/Price per day/);
+      await user.clear(field);
+      await user.click(field);
+      await user.paste(text);
+      expect(field).toHaveValue(text);
+    };
+    await paste("1.000000000000000000,50");
+    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    await paste(`1${"0".repeat(58)}`);
+    expect(within(dialog).getByText("This amount is too large.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "List for rent" })).toBeDisabled();
+    await paste("12.123456789123456789");
+    expect(within(dialog).queryByText(/with a point for decimals/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "List for rent" }));
     const confirmation = await screen.findByRole("dialog", { name: "Confirm Listing" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("Parcel 12,-4 is listed for rent.")).toBeInTheDocument();
     const post = client.requests.find((r) => r.method === "POST")!;
-    expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: (25n * MANA).toString() }]);
+    expect(JSON.parse(post.body!).periods).toEqual([{ minDays: 30, maxDays: 30, pricePerDay: "12123456789123456789" }]);
     expect(wallet.signed).toHaveLength(1);
+    expect(JSON.stringify(wallet.signed[0])).toContain('"pricePerDay":["12123456789123456789"]');
   });
 
   it("asks for the Rentals operator approval before the listing form", async () => {
@@ -1029,10 +1092,30 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     renderRent("web3", renting(), { wallet });
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
     fireEvent.click(await enabledButton("Rent"));
-    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "13" } });
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    for (const other of ["13", "14.000000000000000001", "14,0", "0x0e"]) {
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: other } });
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    }
+    expect(screen.getByLabelText("Price (MANA)")).toHaveValue("0x0e");
+    expect(screen.getByText(/with a point for decimals, such as 2\.5/)).toBeInTheDocument();
+    for (const same of ["14.", "14"]) {
+      fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: same } });
+      expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    }
+  });
+
+  it("shows a listing whose total no contract can take, and doesn't offer to rent it", async () => {
+    // A balance no price it can name is over: what holds the button is the total, not the MANA.
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "balanceOf", answer: () => 2n ** 256n - 1n }] });
+    const result = renting();
+    const periods = [{ minDays: 7, maxDays: 7, pricePerDay: MANA.toString() }, { minDays: 30, maxDays: 30, pricePerDay: (10n ** 76n).toString() }];
+    renderRent("web3", { ...result, rental: { ...result.rental!, periods } }, { wallet });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    await enabledButton("Rent");
+    fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
+    expect(screen.getByRole("button", { name: "Rent" })).toBeDisabled();
+    expect(screen.getByText("This LAND can't be rented: its price is too large.")).toBeInTheDocument();
+    expect(screen.queryByText(/Try again in a moment/)).toBeNull();
   });
 
   it("says a web3 wallet does not hold enough MANA", async () => {
@@ -1096,15 +1179,18 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     expect(screen.getByRole("button", { name: "Rent" })).toBeDisabled();
   });
 
-  it("binds an estate rental to the registry fingerprint", async () => {
+  it.each([
+    ["rents an Estate with the fingerprint of the parcels it shows", true],
+    ["says that an Estate's parcels changed, and asks the wallet for nothing", false],
+  ])("%s", async (_what, asShown) => {
     const fp = `0x${"cd".repeat(32)}`;
+    readEstateAsShown.mockReset().mockResolvedValue({ fingerprint: fp, asShown });
     const wallet = fakeWallet({
       account: TENANT,
       chainId: 1,
       reads: [
         { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
         { abi: erc20Abi, name: "allowance", answer: () => 100n * MANA },
-        { abi: estateRegistryAbi, name: "getFingerprintV2", answer: () => fp },
       ],
       writes: [rentalsAbi],
     });
@@ -1114,8 +1200,14 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     fireEvent.click(await enabledButton("Rent"));
     fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    if (!asShown) {
+      expect(await screen.findByText(/This Estate's parcels changed, so it isn't the one this page shows/)).toBeInTheDocument();
+      expect(wallet.sent).toEqual([]);
+      return;
+    }
     await screen.findByRole("heading", { name: "LAND rented" });
     expect((wallet.sent[0]!.args as unknown[])[4]).toBe(fp);
+    expect(readEstateAsShown).toHaveBeenCalledWith(expect.anything(), NET.estate, "4213", [{ x: 10, y: 10 }, { x: 11, y: 10 }, { x: 10, y: 11 }]);
   });
 
   it("shows a declined wallet request as an answer, with a way back", async () => {

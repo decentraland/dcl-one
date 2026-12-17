@@ -309,28 +309,13 @@
   font-size: var(--dcl-font-size-body-xs);
 }
 
-.mk-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-variant-numeric: tabular-nums;
-}
-
-.mk-table th,
-.mk-table td {
-  padding: 8px 10px;
-  border-bottom: 1px solid rgba(255,255,255,.08);
-  text-align: left;
-}
-
-.mk-table th {
-  color: var(--dcl-transparencies-white-60);
-  font-size: var(--dcl-font-size-body-xs);
-  font-weight: 600;
-}
-
-.mk-table td.mk-num,
-.mk-table th.mk-num {
-  text-align: right;
+/* An open collection's items, under its row in the table. */
+.mk-store-items {
+  display: grid;
+  gap: var(--dcl-space-8);
+  margin: 0;
+  padding: var(--dcl-space-12) var(--dcl-space-16);
+  list-style: none;
 }
 
 .mk-stats {

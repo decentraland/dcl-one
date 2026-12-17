@@ -1,11 +1,13 @@
 //! The self-preview session: launch options that list chosen items in the Backpack. Fixed when
-//! the client starts; a wearable or emote list keeps every profile and outfits change of the
+//! the client starts; any list keeps every profile and outfits change of the
 //! session local, so a look made of items nobody else can load is never published.
 
 use bevy::prelude::Resource;
 
-/// The most values each launch list keeps.
+/// The most values read from each launch list, invalid ones included.
 const MAX_ENTRIES: usize = 50;
+/// The most characters kept of an invalid value: a link's text is not trusted.
+const MAX_SKIPPED_CHARS: usize = 100;
 
 /// The session's self-preview lists, checked once at launch.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
@@ -18,7 +20,7 @@ pub struct SelfPreview {
     pub wearables: Vec<String>,
     /// Emote URNs that passed the launch check, normalised.
     pub emotes: Vec<String>,
-    /// Launch values left out, for `getSelfPreview` and the debug panel's count.
+    /// Launch values left out as invalid, cut short, for `getSelfPreview` and the debug panel's count.
     pub skipped: Vec<String>,
 }
 
@@ -32,8 +34,8 @@ pub fn lowercase_uuid(value: &str) -> Option<String> {
 /// Checks one launch value, returning its normal form, or `None` to skip it.
 type Check<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// The lists from the three launch options, each capped at [`MAX_ENTRIES`], with a warning for each
-/// value left out. A list of only invalid values still makes the session active.
+/// The lists from the three launch options, each read up to [`MAX_ENTRIES`] values, with a warning
+/// for each value left out. A list of only invalid values still makes the session active.
 pub fn parse(
     collections: Option<&str>,
     wearables: Option<&str>,
@@ -49,22 +51,20 @@ pub fn parse(
     let mut skipped = Vec::new();
     let mut split = |option: &str, raw: Option<&str>, check: &dyn Fn(&str) -> Option<String>| {
         let mut kept: Vec<String> = Vec::new();
-        for value in raw.unwrap_or_default().split(',').map(str::trim) {
-            if value.is_empty() {
-                continue;
+        let values = raw.unwrap_or_default().split(',').map(str::trim);
+        for (i, value) in values.filter(|value| !value.is_empty()).enumerate() {
+            if i == MAX_ENTRIES {
+                warnings.push(format!(
+                    "{option}: only the first {MAX_ENTRIES} values are read"
+                ));
+                break;
             }
             let Some(value) = check(value) else {
-                warnings.push(format!("{option}: `{value}` is not valid, skipped"));
-                skipped.push(value.to_owned());
-                continue;
-            };
-            if kept.len() == MAX_ENTRIES {
-                warnings.push(format!(
-                    "{option}: more than {MAX_ENTRIES} values, `{value}` skipped"
-                ));
+                let value: String = value.chars().take(MAX_SKIPPED_CHARS).collect();
+                warnings.push(format!("{option}: {value:?} is not valid, skipped"));
                 skipped.push(value);
                 continue;
-            }
+            };
             if !kept.contains(&value) {
                 kept.push(value);
             }
@@ -162,7 +162,18 @@ mod tests {
         let (preview, warnings) = lists(None, None, Some(&many));
         assert_eq!(preview.emotes.len(), MAX_ENTRIES);
         assert_eq!(preview.emotes[0], "urn:0");
-        assert_eq!(preview.skipped.len(), 2);
-        assert_eq!(warnings.len(), 2);
+        assert!(preview.skipped.is_empty());
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn invalid_values_are_capped_cut_short_and_escaped() {
+        let long = "x".repeat(MAX_SKIPPED_CHARS + 1);
+        let many = format!("forged\nline,{long}{}", ",x".repeat(MAX_ENTRIES));
+        let (preview, warnings) = lists(None, Some(&many), None);
+        assert_eq!(preview.skipped.len(), MAX_ENTRIES);
+        assert_eq!(preview.skipped[1].len(), MAX_SKIPPED_CHARS);
+        assert_eq!(warnings.len(), MAX_ENTRIES + 1);
+        assert!(warnings.iter().all(|warning| !warning.contains('\n')));
     }
 }

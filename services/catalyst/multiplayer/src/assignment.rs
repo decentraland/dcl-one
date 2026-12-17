@@ -25,10 +25,13 @@ pub const ANNOTATION_URN: &str = "multiplayer.decentraland.org/urn";
 pub const ANNOTATION_BASE_PARCEL: &str = "multiplayer.decentraland.org/base-parcel";
 pub const ANNOTATION_PARCELS: &str = "multiplayer.decentraland.org/parcels";
 pub const ANNOTATION_EXECUTION_ID: &str = "multiplayer.decentraland.org/execution-id";
+pub const ANNOTATION_LOGGED_RESTARTS: &str = "multiplayer.decentraland.org/logged-restarts";
 pub const ANNOTATION_ROOM_EMPTY_SINCE: &str = "multiplayer.decentraland.org/room-empty-since";
 /// The images the pod was created with; the mint accepts a pod whose spec still names them.
 pub const ANNOTATION_ENGINE_IMAGE: &str = "multiplayer.decentraland.org/engine-image";
 pub const ANNOTATION_SUPERVISOR_IMAGE: &str = "multiplayer.decentraland.org/supervisor-image";
+/// Requested engine mode for rollout audits. The engine reports actual enforcement.
+pub const ANNOTATION_SCENE_HOST_SANDBOX: &str = "multiplayer.decentraland.org/scene-host-sandbox";
 /// When the controller found the pod failed; the pod is kept, and minting refused, until the
 /// failure cooldown ends. Added once, never changed.
 pub const ANNOTATION_FAILED_AT: &str = "multiplayer.decentraland.org/failed-at";

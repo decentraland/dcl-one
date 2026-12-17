@@ -1,2 +1,2 @@
-import InfoTooltip from './InfoTooltip';
-export { InfoTooltip };
+import InfoTooltip, { INFO_TOOLTIP_GAP } from './InfoTooltip';
+export { InfoTooltip, INFO_TOOLTIP_GAP };

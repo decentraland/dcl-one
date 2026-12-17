@@ -551,10 +551,10 @@ State, in every build:
   variant formats this build takes and those it does not), `manifestCounts` (manifests loaded,
   none, failed, not eligible and pending), `manifests` (each entity's manifest state: scene,
   wearable or emote), `served` (variants downloaded and read from the cache), `loadsByKind`
-  (per scene, wearable and emote: the textures and `.glb` models whose latest read a variant
-  answered, of all such files, each counted once and with variants off too, where `served`
+  (per scene, wearable and emote: the textures and `.glb` models, and on web the audio clips,
+  whose latest read a variant answered, of all such files, each counted once and with variants off too, where `served`
   counts every serve, reloads included), `servedByFormat`
-  (the same per format: `ktx2-bc`, `glb`, and `glb-br` on web), `fallbacks` (files that loaded
+  (the same per format: `ktx2-bc`, `glb`, and `glb-br` and `ogg-mono` on web), `fallbacks` (files that loaded
   their original instead), `fallbacksByFormat` (those whose chosen variant failed, per format)
   and `recentFallbacks` (the last 20, with the file, its entity and the reason).
 - `/scene_topics`: the **Scene messages** debug section's routing, topic-traffic and policy
@@ -576,8 +576,9 @@ State, in every build:
   `closed` event is still to come; such a scene's next request is `WAS_ALREADY_OPEN`). No price,
   balance, wallet or scene-written text appears. `/item_purchase_cancel` drops the request in flight: an open one reports
   `Dismissed` to its scene, and the HUD's confirmation stays up with its later reports ignored.
-- `/explorer_ui_state`: the menu pages scenes open (`openExplorerUi` with a fullscreen panel) as
-  JSON, the Scene-opened menu pages debug section's source: `open` (the menu page the HUD reports,
+- `/explorer_ui_state`: the menu pages scenes open (`openExplorerUi` with a fullscreen panel), and
+  the Backpack `--force-open-backpack` opens (its `scene` is `engine`), as JSON, the Scene-opened
+  menu pages debug section's source: `open` (the menu page the HUD reports,
   `Shop` included), `keyListeners` (HUDs taking the key actions that open the other pages; with
   none, those pages are answered `REJECTED_FEATURE_DISABLED`) and `shopListeners` (HUDs
   subscribed to Shop requests; with none, `EU_SHOP` and `EU_SHOP_NAMES` are answered

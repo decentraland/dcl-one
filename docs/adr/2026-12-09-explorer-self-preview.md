@@ -27,9 +27,9 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 | `--force-open-backpack` | `forceOpenBackpack` | `force-open-backpack=true` | flag |
 
 - A session whose launch lists name any value is a **self-preview session**, even when every value
-  is invalid. Each list keeps at most 50 entries; a malformed UUID, or a URN that does not parse or
-  holds characters outside `[A-Za-z0-9._-]` in a segment, is skipped with a warning and counted
-  (`skipped`). The lists are checked once, at launch.
+  is invalid. Only the first 50 values of each list are read; a malformed UUID, or a URN that does
+  not parse or holds characters outside `[A-Za-z0-9._-]` in a segment, is skipped with a warning and
+  counted (`skipped`). The lists are checked once, at launch.
 - **Builder collections list their unpublished items.** The HUD's bridge reads each collection's
   items from the builder service (`GET /v1/collections/{id}/items`, signed by the account) and
   hands the collection id and the complete item list to the engine
@@ -84,6 +84,10 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   announcing the profile it held when the session's first edit was made; a realm read during the
   session replaces that profile and keeps the local look. Signing in with another account ends the
   local view.
+- **Photos record the published profile.** A photo can be taken and uploaded as usual; its metadata
+  names the local player and their wearables from the profile peers see, as a photo by another
+  player would. The picture itself shows the previewed look. An account that has never published a
+  profile is recorded as `Unknown`, with no wearables.
 - An account that has never published a profile stays unpublished: its first deploy is refused
   like any other, and comms announces no profile for it during the session.
 - Emotes are not filtered: playing a preview emote sends its URN to peers like any emote, and a
@@ -92,11 +96,12 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 - The HUD says so twice: a sticky, dismissible toast on landing, and a notice under the Backpack
   while it is open ("You are previewing unpublished items. Changes to your avatar and profile are
   not saved.").
-- `forceOpenBackpack` opens the Backpack once, on the first frame the world is shown with no menu
-  open and a HUD listening for system actions.
+- `forceOpenBackpack` opens the Backpack once, when a HUD that listens for system actions first
+  reports the world shown with nothing over it. It takes the route of a scene's `openExplorerUi`,
+  so the two never toggle each other's page off.
 - A running client receives no place link: on desktop the OS starts a new client for one. The
   test command `/open_deep_link` applies a link to the running client; it refuses one that names
-  other lists than the running ones ("fixed when the client starts"), routes one naming the same
+  other values than the running ones ("fixed when the client starts"), routes one naming the same
   lists, and ignores `force-open-backpack`.
 - The engine answers the session to scenes with SystemApi rights through
   `BevyExplorerApi.getSelfPreview()` (`SelfPreviewOptions`); `setPreviewCollection` and

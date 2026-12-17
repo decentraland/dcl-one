@@ -4,14 +4,11 @@
   display: flex;
   flex-direction: column;
 }
-/* The passport's rimmed handle, in the margin right of the photos where the other tabs draw theirs. */
+/* The dark scroll handle, in the margin right of the photos where the other tabs draw theirs: 8px from the panel's
+   edge, which is 36px right of the photos, and ending 37px over the panel's bottom edge as theirs does. */
 .thumb {
-  right: -25px;
-}
-.thumb > span {
-  background: transparent;
-  border-width: 1.5px;
-  border-radius: 7px;
+  right: -28px;
+  bottom: 37px;
 }
 .center {
   display: flex;

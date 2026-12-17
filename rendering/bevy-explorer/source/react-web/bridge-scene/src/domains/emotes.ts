@@ -144,7 +144,8 @@ export function registerEmotes(ctx: Ctx): void {
   ctx.on('equipEmote', async (msg) => {
     const me = getPlayer()
     if (me == null) return
-    const previewing = (await previewEmoteUrns()) != null || (await previewBuilderCollections()) != null
+    const previewing =
+      (await previewEmoteUrns().catch(() => null)) != null || (await previewBuilderCollections().catch(() => null)) != null
     if (!previewing && !isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
     const look = currentLook()
     if (look == null) return
@@ -178,26 +179,23 @@ export function registerEmotes(ctx: Ctx): void {
       slot: slotByItem.get(itemUrn(urn))
     }))
 
-    const previewUrns = await previewEmoteUrns()
-    const builderCollections = await previewBuilderCollections()
+    // an unanswered read lists the base emotes alone, never the owned ones a preview replaces
+    const previewUrns = await previewEmoteUrns().catch((): string[] => [])
+    const builderCollections = await previewBuilderCollections().catch(() => null)
     if (previewUrns != null || builderCollections != null) {
+      const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
       const drafts = (builderCollections != null ? await builderDrafts(builderCollections, 'emote') : []).map(
         (d): Emote => ({ urn: d.urn, name: d.name, description: d.description, rarity: d.rarity, thumbnail: d.def.thumbnailUrl, slot: slotByItem.get(d.urn) })
       )
-      const items = [...new Set((previewUrns ?? []).map(itemUrn))]
+      for (const draft of drafts) seen.add(draft.urn)
+      const items = [...new Set((previewUrns ?? []).map(itemUrn))].filter((urn) => !seen.has(urn))
       const defs = await resolveDefsByUrn('emotes', base, items)
       const previewed = items.flatMap((urn): Emote[] => {
         const def = defs.get(urn)
         if (def == null) return []
         return [{ urn, name: def.name ?? baseEmoteName(urn), rarity: def.rarity ?? 'base', thumbnail: thumbnailUrl(base, urn), slot: slotByItem.get(urn) }]
       })
-      const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
-      const listed = [...drafts, ...previewed].filter((e) => {
-        if (seen.has(e.urn)) return false
-        seen.add(e.urn)
-        return true
-      })
-      ctx.send({ kind: 'emotes', emotes: [...baseEmotes, ...listed] })
+      ctx.send({ kind: 'emotes', emotes: [...baseEmotes, ...drafts, ...previewed] })
       return
     }
 

@@ -3,8 +3,6 @@
   position: relative;
   width: 100%;
   overflow: hidden;
-  touch-action: pan-y;
-  cursor: grab;
   --carousel-slide-width: calc(100% - var(--dcl-space-32));
   --carousel-gap: var(--dcl-space-32);
 }
@@ -32,6 +30,10 @@
 }
 .track[data-animated='true'] {
   transition: transform 0.4s ease;
+}
+.carousel[data-dragging] {
+  touch-action: pan-y;
+  cursor: grab;
 }
 .carousel[data-dragging='true'] {
   cursor: grabbing;

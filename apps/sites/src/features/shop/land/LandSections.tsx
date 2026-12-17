@@ -5,14 +5,18 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 import { useEffect, useMemo, useState } from "react";
 
-import { Button } from "@dcl/one-ui";
+import { Button, ShopActivityRentals } from "@dcl/one-ui";
+import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import { shortAddress } from "@shop/model/address";
+import { parseManaWei } from "@shop/model/money";
 import type { ShopClient } from "@shop/api/shop";
 import { nodeMapImage } from "@web-core/thumbnail";
 import { landData, landParcels } from "@shop/land/api";
 import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
-import { dateText, epochMs, Mana } from "./format";
+import { dateText, epochMs } from "./format";
+import { accountHref, ActivityLink } from "../detail/components/ItemActivity";
+import { saleWhen } from "../detail/components/TradeHistory";
 import LandMap from "./LandMap";
 import MapGridAge from "./MapGridAge";
 import { distanceText, estateProximity, parcelProximity, proximityIndex, PROXIMITY_TITLE, type ProximityKind } from "@shop/land/proximity";
@@ -177,51 +181,32 @@ export function RentalHistory({ contractAddress, tokenId, client }: { contractAd
   useEffect(() => {
     if (emptyLater) setPage(Math.min(pages, page - 1));
   }, [emptyLater, pages, page]);
+  const profiles = useProfiles(rows.flatMap((r) => [r.lessor, r.tenant]));
   if (!current || rows.length === 0) return null;
   return (
     <section className="shop-land-box" aria-labelledby="shop-land-rentals">
       <h3 id="shop-land-rentals">Latest rentals</h3>
-      <table className="shop-land-table">
-        <thead>
-          <tr>
-            <th scope="col">Lessor</th>
-            <th scope="col">Tenant</th>
-            <th scope="col">Started at</th>
-            <th scope="col">Price</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const period = r.periods.find((p) => p.maxDays === r.rentedDays) ?? r.periods[0];
-            return (
-              <tr key={r.id}>
-                <td>{r.lessor ? shortAddress(r.lessor) : "-"}</td>
-                <td>{r.tenant ? shortAddress(r.tenant) : "-"}</td>
-                <td>{r.startedAt ? dateText(r.startedAt) : "-"}</td>
-                <td>
-                  {period ? (
-                    <>
-                      {r.rentedDays ?? period.maxDays} days at <Mana wei={period.pricePerDay} suffix="/day" />
-                    </>
-                  ) : (
-                    "-"
-                  )}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {pages > 1 ? (
-        <div className="shop-land-actions">
-          <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-            Previous
-          </Button>
-          <Button size="sm" variant="secondary" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>
-            Next
-          </Button>
-        </div>
-      ) : null}
+      <ShopActivityRentals
+        rows={rows.map((r) => {
+          const period = r.periods.find((p) => p.maxDays === r.rentedDays) ?? r.periods[0];
+          return {
+            key: r.id,
+            lessor: r.lessor ?? null,
+            tenant: r.tenant ?? null,
+            started: r.startedAt ? saleWhen(r.startedAt) : "—",
+            days: period ? `${r.rentedDays ?? period.maxDays} days` : "—",
+            mana: period ? parseManaWei(period.pricePerDay) : null,
+            network: r.network === "MATIC" ? "polygon" : "ethereum",
+          };
+        })}
+        page={page - 1}
+        total={Math.max(total, (page - 1) * HISTORY_PAGE + rows.length)}
+        pageSize={HISTORY_PAGE}
+        onPage={(p) => setPage(p + 1)}
+        Link={ActivityLink}
+        accountHref={accountHref}
+        profiles={profiles}
+      />
     </section>
   );
 }
