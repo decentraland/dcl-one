@@ -18,7 +18,6 @@ type Props = {
 export function EditorPreviewLaunch({ collectionId, itemCount, reviewing }: Props) {
   const { t } = useTranslation()
   const [isLaunching, setLaunching] = useState(false)
-  // Until the flag answers, the deep link: the flag reader fails closed.
   const target = usePreviewTarget()
 
   return (
@@ -26,12 +25,12 @@ export function EditorPreviewLaunch({ collectionId, itemCount, reviewing }: Prop
       className={styles.launch}
       type="button"
       variant="dark"
-      disabled={itemCount === 0}
+      disabled={itemCount === 0 || target === null}
       loading={isLaunching}
       data-testid="editor-preview"
       onClick={() => {
-        // Only the deep link waits to see whether a client took over; a new tab opens at once.
-        if (target === 'desktop') setLaunching(true)
+        if (target === null) return
+        setLaunching(true)
         void previewCollection(collectionId, target)
           .then(launched =>
             reviewing

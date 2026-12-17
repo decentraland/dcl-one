@@ -125,6 +125,8 @@ describe('previewCollectionFromDetail', () => {
 
   it('opens /play from the collection page with the web flag, and tracks it as a web launch', async () => {
     previewCollectionFromDetail('col-2', 4, 'web')
+    previewCollectionFromDetail('col-2', 4, 'web')
+    expect(openExternal).toHaveBeenCalledTimes(1)
     expect(openExternal).toHaveBeenCalledWith(buildCollectionPreviewUrl('col-2'))
     expect(openProtocolLink).not.toHaveBeenCalled()
     await vi.runAllTimersAsync()

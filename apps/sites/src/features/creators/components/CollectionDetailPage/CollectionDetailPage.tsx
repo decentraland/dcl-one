@@ -813,7 +813,7 @@ const CollectionDetailPage = () => {
                 <CollectionActionsMenu
                   collection={collection}
                   address={address}
-                  onPreviewInWorld={hasItems ? () => previewCollectionFromDetail(collection.id, total, previewTarget) : undefined}
+                  onPreviewInWorld={hasItems && previewTarget ? () => previewCollectionFromDetail(collection.id, total, previewTarget) : undefined}
                   items={allItems}
                   showActivity={autoCuration && !!curationAddress && !!standardCollection?.isPublished}
                   commentAs={commentAs}

@@ -81,10 +81,10 @@ suite drives these pages with every service faked; see its README.
 - **Preview in World** opens the collection's self-preview in the per-environment preview world with the Backpack
   open. With the `builder-preview-in-world-web` flag on it opens the web Explorer at `/play` in a new tab, which
   reads the builder from its own base domain and saves nothing to the profile. The drafts load only where that
-  builder serves preview grants (`GET /v1/collections/{id}/preview-access` and its granted file route); elsewhere the Backpack says the
-  collection could not be loaded. With the flag off, unreadable or
-  still loading, it opens the desktop explorer through a `decentraland://` link; if the tab keeps focus for about
-  750ms, the download page opens. Both are hidden at 900px and below.
+  builder serves preview grants (`GET /v1/collections/{id}/preview-access` and its granted file route); elsewhere
+  the Backpack says the collection could not be loaded. With the flag off or unreadable, it opens the desktop
+  explorer through a `decentraland://` link; if the tab keeps focus for about 750ms, the download page opens. The
+  action waits for the flag's answer. Both are hidden at 900px and below.
 - **Items are filtered and paged in the browser**: builder-api cannot filter items by type.
 - **Item status column** shows only on collections approved on chain and only while a row says more than Published.
   Tags and a wearable's metrics are ignored when comparing an item with its Catalyst entity (the Shop reads tags from

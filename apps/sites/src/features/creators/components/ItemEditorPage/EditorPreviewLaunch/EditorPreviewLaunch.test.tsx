@@ -72,13 +72,12 @@ describe('EditorPreviewLaunch', () => {
     )
   })
 
-  it('opens the web Explorer with the flag on, without waiting on a client', async () => {
+  it('opens the web Explorer with the flag on', async () => {
     setFeatureFlags(FeatureFlag.PREVIEW_IN_WORLD_WEB)
     const { queryClient } = renderLaunch()
     await flagRead(queryClient)
     fireEvent.click(screen.getByTestId('editor-preview'))
     expect(state.previewCollection).toHaveBeenCalledWith('c1', 'web')
-    expect(screen.getByTestId('editor-preview')).not.toHaveAttribute('aria-busy')
     await waitFor(() =>
       expect(state.track).toHaveBeenCalledWith('bd_preview_in_world_opened', {
         collection_id: 'c1',
@@ -90,7 +89,16 @@ describe('EditorPreviewLaunch', () => {
     )
   })
 
-  it('shows it is busy while a desktop launch settles', async () => {
+  it('launches nothing until the flag is read', async () => {
+    const { queryClient } = renderLaunch()
+    expect(screen.getByTestId('editor-preview')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('editor-preview'))
+    expect(state.previewCollection).not.toHaveBeenCalled()
+    await flagRead(queryClient)
+    expect(screen.getByTestId('editor-preview')).toBeEnabled()
+  })
+
+  it('shows it is busy while a launch settles', async () => {
     let settle!: (launched: boolean) => void
     state.previewCollection.mockReturnValue(new Promise<boolean>(resolve => (settle = resolve)))
     const { queryClient } = renderLaunch()

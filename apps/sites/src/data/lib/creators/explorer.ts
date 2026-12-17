@@ -93,13 +93,18 @@ export function launchCollectionPreview(
   })
 }
 
+/** A web launch settles after this, so a double click opens one tab. */
+const WEB_SETTLE_MS = 1000
+
 /**
- * Opens the collection preview on `target` and resolves whether it opened. The web tab opens before any await so
- * the browser counts the click; the desktop falls back to the download page when no client takes over.
+ * Opens the collection preview on `target` and resolves whether it opened: always `true` for the web, whose tab
+ * can't be observed. The web tab opens before any await so the browser counts the click; the desktop falls back to
+ * the download page when no client takes over.
  */
 export async function previewCollection(collectionId: string, target: PreviewTarget): Promise<boolean> {
   if (target === 'web') {
     openExternal(buildCollectionPreviewUrl(collectionId))
+    await new Promise(resolve => setTimeout(resolve, WEB_SETTLE_MS))
     return true
   }
   const launched = await launchCollectionPreview(collectionId)

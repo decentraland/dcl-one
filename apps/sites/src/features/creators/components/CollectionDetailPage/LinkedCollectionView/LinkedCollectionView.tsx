@@ -522,7 +522,7 @@ export function LinkedCollectionView({ collection, thirdParty, session, page, on
             collection={collection}
             address={address}
             showRoles={false}
-            onPreviewInWorld={total > 0 ? () => previewCollectionFromDetail(collection.id, total, previewTarget) : undefined}
+            onPreviewInWorld={total > 0 && previewTarget ? () => previewCollectionFromDetail(collection.id, total, previewTarget) : undefined}
             onPreviewItems={() => navigate(`/create/collections/editor?collection=${collection.id}`)}
             onEditUrn={canEditCollection ? () => setUrnOpen(true) : undefined}
             onEditContract={

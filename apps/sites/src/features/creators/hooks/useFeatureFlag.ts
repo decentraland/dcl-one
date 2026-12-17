@@ -30,7 +30,9 @@ export function useFeatureFlag(flag: FeatureFlag, { enabled = true }: Options = 
   return { enabled: query.data === true, isLoading: query.isLoading }
 }
 
-/** Where Preview in World opens: the web Explorer while its flag is on, else the desktop client. */
-export function usePreviewTarget(): PreviewTarget {
-  return useFeatureFlag(FeatureFlag.PREVIEW_IN_WORLD_WEB).enabled ? 'web' : 'desktop'
+/** Where Preview in World opens: the web Explorer while its flag is on, else the desktop client; null while the flag is being read. */
+export function usePreviewTarget(): PreviewTarget | null {
+  const { enabled, isLoading } = useFeatureFlag(FeatureFlag.PREVIEW_IN_WORLD_WEB)
+  if (isLoading) return null
+  return enabled ? 'web' : 'desktop'
 }
