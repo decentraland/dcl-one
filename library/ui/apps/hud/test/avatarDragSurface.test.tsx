@@ -10,7 +10,7 @@ import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@e
 function surface() {
   const onRotate = vi.fn()
   const onZoom = vi.fn()
-  const view = render(<AvatarDragSurface onRotate={onRotate} onZoom={onZoom} />)
+  const view = render(<AvatarDragSurface onRotate={onRotate} onZoom={onZoom} wideClassName="wideView" />)
   const el = view.container.firstElementChild as HTMLElement
   return { el, onRotate, onZoom, view }
 }
@@ -101,6 +101,9 @@ describe('AvatarDragSurface', () => {
     expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(PREVIEW_MIN_ZOOM)
     for (let i = 0; i < 20; i++) fireEvent.wheel(el, { deltaY: 500 })
     await waitFor(() => expect(onZoom.mock.calls.at(-1)![0]).toBe(PREVIEW_MIN_ZOOM))
+    const wide = view.getByRole('button', { name: 'Wide avatar view' })
+    expect(wide).toHaveAttribute('aria-pressed', 'true')
+    expect(wide).toHaveAttribute('data-active')
     const calls = onZoom.mock.calls.length
     fireEvent.wheel(el, { deltaY: 500 })
     await frame()
@@ -112,6 +115,8 @@ describe('AvatarDragSurface', () => {
     onZoom.mockClear()
     fireEvent.wheel(el, { deltaY: -200 })
     await waitFor(() => expect(onZoom).toHaveBeenCalled())
+    expect(wide).toHaveAttribute('aria-pressed', 'false')
+    expect(wide).not.toHaveAttribute('data-active')
     const zoomed = onZoom.mock.calls.at(-1)![0] as number
     expect(zoomed).toBeGreaterThan(1)
     expect(zoomed).toBeLessThan(PREVIEW_MAX_ZOOM)

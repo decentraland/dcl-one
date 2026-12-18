@@ -30,11 +30,17 @@ describe("the in-world Shop's avatar stage", () => {
       expect(blockOf(css, rule)).toContain(`url('./assets/${image}') 0 100% / 1920px 1080px no-repeat,`)
     }
     // the window's hole and the avatar in it: 573×942, on the foot too
-    expect(blockOf(css, '.cutout')).toContain('linear-gradient(var(--black), var(--black)) 0 100% / 573px 942px no-repeat')
+    expect(blockOf(css, '.cutout')).toContain('0 100% / 573px 942px no-repeat')
     const preview = blockOf(css, '.preview')
     expect(preview).toContain('bottom: 0;')
     expect(preview).not.toMatch(/\btop:/)
     expect(preview).toContain('height: 942px;')
+  })
+
+  it('fades both sides of the avatar window into the stage', () => {
+    const cutout = blockOf(css, '.cutout')
+    expect(cutout).toContain('linear-gradient(to right, transparent, var(--black) 32px calc(100% - 32px), transparent)')
+    expect(cutout).toContain('mask-composite: exclude')
   })
 
   it("stretches an item's panel over the whole row, 20px short of its foot, with no height of its own", () => {

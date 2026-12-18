@@ -717,6 +717,7 @@ export function BackpackPage({
               <AvatarDragSurface
                 onRotate={backpack.rotate}
                 onZoom={backpack.zoom}
+                wideClassName={styles.wideView}
                 framePreview={framePreview}
                 onScroll={tab === 'wearables' ? backpack.scroll : undefined}
                 onPan={tab === 'wearables' ? backpack.pan : undefined}

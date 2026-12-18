@@ -1,6 +1,6 @@
-// AvatarDragSurface — the page's own hold on the engine's preview avatar: a transparent layer over it that
-// turns the avatar while it is dragged, coasting after it (avatarTurner), and passes the wheel on to its
-// camera. The scene's drag-lock (the bridge scene's onMouseDragLocked) doesn't reach the preview in every host,
+// AvatarDragSurface — the page's own hold on the engine's preview avatar: a drag layer and optional
+// wide-view control, both positioned by the page. The layer turns the avatar on drag, lets it
+// coast after release (avatarTurner), and passes the wheel to the camera. The scene's drag-lock (the bridge scene's onMouseDragLocked) doesn't reach the preview in every host,
 // so the page drives these and the scene applies them. It sends at most once a frame.
 //
 // The scene handles Backpack scroll and pan. Both pages use onZoom for wide view, and the Shop uses it
@@ -9,7 +9,7 @@
 // and framing.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { GeneralZoomIn, GeneralZoomOut } from '@dcl/one-ui'
+import { GeneralZoomIn, GeneralZoomOut, Tooltip } from '@dcl/one-ui'
 import { ControlButton } from '../../design/ControlButton'
 import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
 import { createAvatarTurner, type AvatarTurner } from './avatarTurner'
@@ -31,6 +31,7 @@ const cancelFrame = (id: number): void => {
 export function AvatarDragSurface({
   onRotate,
   onZoom,
+  wideClassName,
   framePreview,
   onScroll,
   onPan,
@@ -41,6 +42,8 @@ export function AvatarDragSurface({
   /** Zooms the camera to this many times the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the height
    *  `anchor` of the camera's view (0 its top, 1 its bottom) where it is (the scene widens a zoomed-out view about the feet). */
   onZoom?: (zoom: number, anchor: number) => void
+  /** Supply the position of the wide-view control to show it. */
+  wideClassName?: string
   /** The Backpack normally frames the selected category. Wide view always frames the whole body. */
   framePreview?: (wide: boolean) => void
   /** The wheel turned by `delta`: PREVIEW_SCROLL_PER_NOTCH a notch, positive to zoom in. Given, the wheel goes
@@ -124,7 +127,7 @@ export function AvatarDragSurface({
       aria-hidden="true"
       data-testid="avatar-drag-surface"
       onPointerDown={(e) => {
-        const pan = e.button === 2 && handlers.current.onPan != null
+        const pan = e.button === 2 && !wide && handlers.current.onPan != null
         if (e.button !== 0 && !pan) return
         if (drag.current != null) return
         drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, pan }
@@ -134,6 +137,7 @@ export function AvatarDragSurface({
       onPointerMove={(e) => {
         const d = drag.current
         if (d == null || d.pointer !== e.pointerId) return
+        if (d.pan && wide) return
         if (d.pan) {
           // The page may be drawn at a scale (a transform): the drag is counted in the pixels it is laid out in.
           const drawn = e.currentTarget.getBoundingClientRect().height
@@ -154,6 +158,12 @@ export function AvatarDragSurface({
         if (handlers.current.onScroll != null) {
           const notches = e.deltaMode === 1 ? e.deltaY / WHEEL_LINES_PER_NOTCH : e.deltaY / WHEEL_PX_PER_NOTCH
           if (notches === 0) return
+          // Wide view is already at the widest framing. The first inward notch restores
+          // the category before the scene takes over the wheel again.
+          if (wide) {
+            if (notches < 0) toggleWide()
+            return
+          }
           // Wheel up (a negative deltaY) zooms in.
           pending.current.wheel -= notches * PREVIEW_SCROLL_PER_NOTCH
           schedule()
@@ -175,18 +185,12 @@ export function AvatarDragSurface({
   return (
     <>
       {surface}
-      {onZoom && (
-        <ControlButton
-          className={styles.wide}
-          size="lg"
-          variant="solid"
-          aria-label="Wide avatar view"
-          aria-pressed={wide}
-          title={wide ? 'Restore avatar view' : 'View wide wearables'}
-          onClick={toggleWide}
-        >
-          {wide ? <GeneralZoomIn size={20} /> : <GeneralZoomOut size={20} />}
-        </ControlButton>
+      {onZoom && wideClassName && (
+        <Tooltip appearance="hud" side="right" label="Wide avatar view" className={wideClassName}>
+          <ControlButton size="lg" variant="solid" aria-label="Wide avatar view" active={wide} onClick={toggleWide}>
+            {wide ? <GeneralZoomIn size={20} /> : <GeneralZoomOut size={20} />}
+          </ControlButton>
+        </Tooltip>
       )}
     </>
   )

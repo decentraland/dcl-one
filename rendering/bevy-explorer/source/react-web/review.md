@@ -293,6 +293,12 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       the avatar on its podium, with nothing of the lobby stage or the world in between and nothing
       of the preview outside the modal; closing hands the live stage back. Jump In loads the world
       (the hold is released) and a failed trip returns to the lobby.
+- [ ] **Backpack and Shop previews**. Check the full pages and the lobby modals with large wings.
+      The sides fade before the controls. Wide avatar view shows the whole body and keeps that
+      framing when a category changes. The next press or inward Backpack scroll restores the
+      selected category. Closing the page resets the zoom. On first open Shop shows a closable
+      loading panel. Then its backdrop covers the preview until the engine signals readiness or
+      the three-second fallback expires. Switching menu tabs must never reveal the world.
 - [ ] **Passport avatar** (`bridge-scene/src/domains/passportPreview.tsx`,
       `library/ui/apps/hud/features/profile/PassportAvatar.tsx`): a passport, yours or another
       player's, shows a spinner in its left column, then the live avatar fading in and waving once,

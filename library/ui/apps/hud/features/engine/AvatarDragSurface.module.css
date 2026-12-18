@@ -11,9 +11,3 @@
 .surface:active {
   cursor: grabbing;
 }
-.wide.wide {
-  position: absolute;
-  top: 20px;
-  left: 20px;
-  pointer-events: auto;
-}

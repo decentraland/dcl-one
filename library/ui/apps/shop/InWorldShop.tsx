@@ -30,8 +30,7 @@ import { splitName } from '@explorer-core/lib/identity'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
 import { AvatarDragSurface } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
-import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
-import { BackpackModal } from '@hud/features/backpack/BackpackModal'
+import { ShopShell } from '@hud/features/shop/ShopShell'
 import type { ProfileState, ShopState, TravelOutcome } from '@hud/features/session/useEngineSession'
 import allIcon from '@hud/assets/category-icons/all.png'
 import upperBodyIcon from '@hud/assets/category-icons/upper_body.png'
@@ -1232,26 +1231,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         onOpenOnWeb={resaleShown.priceWei != null ? () => openNameResale(resaleShown) : undefined}
       />
     ) : null
-  const shell = (body: React.ReactNode): React.JSX.Element =>
-    modal ? (
-      <BackpackModal label="Shop" size="wide" onClose={shop.toggle}>
-        {body}
-      </BackpackModal>
-    ) : (
-      <MainMenuShell
-        active="shop"
-        profileName={p?.name}
-        profilePicture={p?.picture}
-        profileAddress={p?.address}
-        profileClaimed={p?.hasClaimedName}
-        onNavigate={onNavigate}
-        onClose={shop.toggle}
-        transparentBody
-      >
-        {body}
-      </MainMenuShell>
-    )
-  return shell(
+  return (
+    <ShopShell profile={profile} onNavigate={onNavigate} onClose={shop.toggle} modal={modal}>
       <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page} data-theme={holidays ? 'holidays' : undefined}>
         <div ref={backdrop} className={`${styles.backdrop} ${avatarShown ? '' : styles.landBackdrop} ${noEngine || !avatarShown || !previewReady ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         {holidays && (
@@ -1434,6 +1415,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 <AvatarDragSurface
                   onRotate={rotate}
                   onZoom={zoom}
+                  wideClassName={styles.wideView}
                 />
               )}
             </div>
@@ -1719,6 +1701,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           </div>
         )}
       </div>
+    </ShopShell>
   )
 }
 

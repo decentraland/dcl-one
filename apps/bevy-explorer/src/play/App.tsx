@@ -4,8 +4,7 @@ import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { HudApp, type HudShopProps } from '@hud/App'
 import { Spinner } from '@dcl/one-ui'
-import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
-import { BackpackModal } from '@hud/features/backpack/BackpackModal'
+import { ShopShell } from '@hud/features/shop/ShopShell'
 import { ShopPage } from '@hud/features/shop/ShopPage'
 import { BridgeClient } from '@explorer-core/engine/bridge'
 import { EngineDriver } from '@explorer-core/engine/EngineDriver'
@@ -37,28 +36,12 @@ function Providers({ children }: { children: ReactNode }): React.JSX.Element {
 // Keep the menu and its close action available while the first Shop chunk loads.
 function ShopLoading({ session, onNavigate, modal }: HudShopProps): React.JSX.Element | null {
   if (!session.shop.open) return null
-  const profile = session.profile.data
-  const loading = (
-    <div className={styles.loading} role="status" aria-label="Loading Shop">
-      <Spinner variant="thick" size={64} />
-    </div>
-  )
-  return modal ? (
-    <BackpackModal label="Shop" size="wide" onClose={() => session.shop.toggle()}>
-      {loading}
-    </BackpackModal>
-  ) : (
-    <MainMenuShell
-      active="shop"
-      profileName={profile?.name}
-      profilePicture={profile?.picture}
-      profileAddress={profile?.address}
-      profileClaimed={profile?.hasClaimedName}
-      onNavigate={onNavigate}
-      onClose={() => session.shop.toggle()}
-    >
-      {loading}
-    </MainMenuShell>
+  return (
+    <ShopShell profile={session.profile} onNavigate={onNavigate} onClose={session.shop.toggle} modal={modal}>
+      <div className={styles.loading} role="status" aria-label="Loading Shop">
+        <Spinner variant="thick" size={64} />
+      </div>
+    </ShopShell>
   )
 }
 

@@ -5726,6 +5726,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopShell.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "whereShopOpens.ts",
           "kind": "regular"
         }
@@ -17439,11 +17443,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "2e404630f711bf66fb1dd999cb217765364defe7a2c78c09744a32fc1bd08abd"
+      "sha256": "932a764e6b5d39da725845c58dc0649d799c4672ac631d9e1c12bab378a7841e"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "b1b905a36eb545a17d631ddee529960b2a0a5eab4b29167e88f4d53b4de1cd8e"
+      "sha256": "f210a2c718a7561fd1ac4a3d568745e68b6f57a85d429d22556b10e69890b552"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17747,11 +17751,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
-      "sha256": "47f426cb8b115b249678db3c54afeb2a6bfa83229ce5fbf9dbe558bd4df3074e"
+      "sha256": "b7b03d39a37fcd83667999f63670512f70cc892370ec27abef9434351ecc6425"
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "3f0524620603388bb4d17318fdc4c21420ebee11bc7350cfb7142e4070db2a6b"
+      "sha256": "f9017bdd1eb4421a0eef90b669bd96d5887ed644831b46109e192803e604634a"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -18662,6 +18666,10 @@
       "sha256": "5d3b7a531b15f4fa3bb9f0e26c37fa8507b28bf37bb06d23e002d2999488907f"
     },
     {
+      "path": "library/ui/apps/hud/features/shop/ShopShell.tsx",
+      "sha256": "8dd2fa16efa36bf748b54505724876b55979195ea2da774cc00f54a4962847f2"
+    },
+    {
       "path": "library/ui/apps/hud/features/shop/whereShopOpens.ts",
       "sha256": "9672c3f27444e5dac4ac2e81f997f3e8c44ea66653d863d79ae415780f70b90e"
     },
@@ -18939,7 +18947,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/avatarDragSurface.test.tsx",
-      "sha256": "3a9e46a32b296de69d948fa55347d07bd52f73d43bcd24f6c55cfc6759bb0b18"
+      "sha256": "b1692ff15bf43a863f5feb5883f89f3c43f18e6f520086ee693f87950693a34c"
     },
     {
       "path": "library/ui/apps/hud/test/avatarTurner.test.ts",
@@ -19603,7 +19611,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
-      "sha256": "3ca1cf572e6f6ad3eb2f112a47d4440170b0f78b70891752a814a35636eea68e"
+      "sha256": "e1a59d7d5518e40d0494e0ce7d2c6580c94ebb038ce47103dd1128da23b5cabc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
@@ -52149,6 +52157,36 @@
     {
       "from": "library/ui/apps/hud/features/shop/ShopPage.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/shop/ShopShell.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/shop/ShopShell.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/shop/ShopShell.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/shop/ShopShell.tsx",
+      "to": "library/ui/apps/hud/features/menu/MainMenuShell.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/shop/ShopShell.tsx",
+      "to": "library/ui/apps/hud/features/menu/MainMenuShell.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/shop/ShopShell.tsx",
+      "to": "library/ui/apps/hud/features/menu/MainMenuShell.tsx",
       "kind": "test:runtime"
     },
     {
@@ -98409,6 +98447,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/shop/ShopPage.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/shop/ShopShell.tsx",
       "kind": "type"
     },
     {

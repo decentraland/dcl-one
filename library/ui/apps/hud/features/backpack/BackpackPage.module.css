@@ -201,6 +201,12 @@
   width: calc(50cqw - 960px + var(--card-left));
   height: 942px;
 }
+.avatarDrag .wideView {
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  pointer-events: auto;
+}
 .hints {
   position: absolute;
   left: calc(500px - 25cqw);
