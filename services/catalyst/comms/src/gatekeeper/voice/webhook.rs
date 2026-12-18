@@ -157,12 +157,20 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         at: event.at,
     };
     if let Some(community) = community {
+        // The provider can deliver events from an expired room after the same
+        // people have rejoined. Check the full physical name before taking a
+        // membership snapshot or mutating the new room's presence.
+        lock_scopes(conn, true, &[target]).await?;
+        let generation: Option<Option<Uuid>> = sqlx::query_scalar("SELECT room_generation FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address LIMIT 1 FOR UPDATE")
+            .bind(community).fetch_optional(&mut *conn).await?;
+        if generation.is_none_or(|id| crate::rooms::community_room(community, id) != p.room) {
+            return Ok(());
+        }
         if event.joined() {
             sqlx::query("UPDATE social.community_voice_chat_users SET status='connected',sid=$3,status_updated_at=$4 WHERE community_id=$1 AND address=$2")
                 .bind(community).bind(&p.voice_address).bind(&p.sid).bind(now_utc()).execute(&mut *conn).await?;
             return Ok(());
         }
-        lock_scopes(conn, true, &[target]).await?;
         let mut rows = Vec::new();
         {
             let mut stream = sqlx::query_as::<_,(Option<String>,bool,String,chrono::NaiveDateTime,chrono::NaiveDateTime,Option<String>)>("SELECT CASE WHEN octet_length(address)+COALESCE(octet_length(sid),0)<=$2 THEN address END,is_moderator,status,joined_at,status_updated_at,CASE WHEN octet_length(sid)<=$2 THEN sid END FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address FOR UPDATE")
@@ -234,6 +242,11 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         if calls.len() == limit {
             return Err(ApiError::http(503, "Private call snapshot too large"));
         }
+        if let Some(generation) = private_generation_on(conn, target).await?
+            && crate::rooms::private_room(target, generation) != p.room
+        {
+            return Ok(());
+        }
         plan.scopes = calls;
         plan.members = members_on(conn, false, &plan.scopes).await?;
         let (interrupted, initial) = state.voice_db.config().sql_cutoffs();
@@ -251,13 +264,20 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
                 ));
             }
             if old != target {
-                deletion_rooms.push(private_voice_chat_room_name(&old));
+                let generation = private_generation_on(conn, old).await?.flatten();
+                deletion_rooms.push(crate::rooms::private_room(old, generation));
             }
             plan.status = Some("connected".into());
             plan.scopes.retain(|id| *id == old || *id == target);
             plan.members.retain(|m| plan.scopes.contains(&m.scope));
         }
     } else {
+        if private_generation_on(conn, target)
+            .await?
+            .is_none_or(|generation| crate::rooms::private_room(target, generation) != p.room)
+        {
+            return Ok(());
+        }
         if reason == Some(DisconnectReason::RoomDeleted) {
             plan.delete_rows = true;
         } else {
@@ -294,6 +314,18 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         serde_json::to_value(plan).map_err(|_| ApiError::internal("voice plan encoding failed"))?;
     durable::put_effect(conn, &event.id, "voice_plan", &payload).await?;
     Ok(())
+}
+
+async fn private_generation_on(
+    conn: &mut PgConnection,
+    target: Uuid,
+) -> sqlx::Result<Option<Option<Uuid>>> {
+    sqlx::query_scalar(
+        "SELECT room_generation FROM social.private_voice_chats WHERE id=$1 FOR UPDATE",
+    )
+    .bind(target)
+    .fetch_optional(conn)
+    .await
 }
 
 async fn plan_current_on(conn: &mut PgConnection, plan: &Plan) -> Result<bool, sqlx::Error> {

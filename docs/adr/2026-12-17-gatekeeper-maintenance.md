@@ -19,11 +19,55 @@ work to one eligible writer. Verify a cleanup standby takes only its allowed
 operations and that the oldest due cleanup age recovers after a provider
 outage. A rollback leaves queued work until an upgraded owner returns.
 
-Expiry commits a durable deletion intent. The remote deletion has a
-five-second bound and is retried after process loss. A name can be reused
-for community rooms. Check the current users while excluding new admissions
-during deletion. The admission insert trigger and cleanup share a transaction
-advisory lock per community. A provider failure rolls back just that room
-and leaves its retry due time intact. Database expiry keeps its cadence. The provider accepts a room name without a generation
-condition. A request already sent when the network fails may complete
-after our deadline. PostgreSQL cannot fence that provider-side interval.
+## Voice room generations
+
+LiveKit deletes by name. The deadline on the HTTP request cannot stop a
+remote request that has already arrived. Reusing a community or caller-supplied
+private ID for a new conversation could let that delayed request evict its
+participants. Separate the logical ID sent over HTTP and social RPC from
+the physical name in a LiveKit grant. Consumers of those grants must use
+the supplied room. The name is visible to clients and operators.
+
+With the switch enabled, append a colon and a fresh UUID to the original
+room name. Keep that UUID for the lifetime of the private call or until the
+last community participant row disappears. The first participant chooses
+a generation under the admission lock. Concurrent joins, speaker actions,
+kicks and endings use the stored value. The credential writer mints locally
+before commit. A mint failure rolls back the admission. Existing legacy rooms
+keep their names through the transition.
+
+Webhook admission compares the complete physical name while the target rows
+are locked. A delayed event for another generation cannot update presence.
+Deferred effects retain the physical room, session and membership versions.
+Expiry saves the original scope and generation in the deletion intent.
+Generated cleanup holds no PostgreSQL connection while awaiting LiveKit.
+A failed or interrupted delete remains due and a successful delete acknowledges
+only its own revision. The worker takes a background room permit first.
+The six permits apply to one serving process. Interactive grants and webhooks
+do not need them. The expiry loop still allows at most four concurrent deletes.
+No new scheduled job is needed.
+
+### Deployment and rollback
+
+1. Apply the additive schema before deploying. Leave
+   `social.voice_room_generation_mode` empty. Confirm code that consumes
+   grants treats the full room as opaque. Deploy every API replica, webhook
+   receiver, worker and standby. Drain legacy versions including rollback
+   pools and prevent their automatic restart. They construct unqualified
+   room names and cannot consume generated cleanup intents.
+2. After that check, run
+   `INSERT INTO social.voice_room_generation_mode(enabled) VALUES(true) ON CONFLICT DO NOTHING`.
+   Verify a new room has a suffix, a second join uses the same room, and
+   reconnecting after expiry uses a different room. Watch failed deletes,
+   due queue age and pool waits. Existing unsuffixed rooms retain their
+   admission lock during cleanup and can wait for the five-second RPC.
+3. To stop creating new generations, remove the switch row with
+   `DELETE FROM social.voice_room_generation_mode` on a quiet fleet.
+   Existing generated rooms still work with this binary. Before a binary
+   downgrade, quiesce admissions, drain generated sessions and their
+   webhook effects and wait for generated cleanup to finish. Confirm no
+   non-null `room_generation` remains in either voice table and no
+   non-null `logical_scope` remains in the queue. Let previous grants and
+   any outstanding legacy deletes expire before resuming name reuse.
+   Where delivery remains uncertain, keep the generation-aware binary and
+   switch enabled. A downgrade restores the risk of late legacy deletes.

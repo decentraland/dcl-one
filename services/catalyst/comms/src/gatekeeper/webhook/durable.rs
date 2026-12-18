@@ -1240,6 +1240,171 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generated_community_cleanup_frees_the_only_connection_and_ignores_late_webhooks() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let (url, entered, resume, server) = delayed_room_service().await;
+        let mut first = state(pool.clone());
+        first.livekit.api_url = url;
+        first.livekit.configured = true;
+        let second = state(replica(&pool).await);
+        let legacy = community(&pool).await;
+        let id = crate::rooms::community_id_from_room_name(&legacy).unwrap();
+        let wallet = crate::Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let other = crate::Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Opt-in preserves pre-existing names until the last member leaves.
+        second
+            .voice_db
+            .join_user_to_community_room(id, &other, false)
+            .await
+            .unwrap();
+        assert_eq!(second.voice_db.community_room(id).await.unwrap(), legacy);
+        sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (a, b) = tokio::join!(
+            first
+                .voice_db
+                .join_user_to_community_room(id, &wallet, false),
+            second
+                .voice_db
+                .join_user_to_community_room(id, &other, false)
+        );
+        a.unwrap();
+        b.unwrap();
+        let old = first.voice_db.community_room(id).await.unwrap();
+        assert_ne!(old, legacy);
+        assert_eq!(crate::rooms::community_id_from_room_name(&old), Some(id));
+        let generations:i64=sqlx::query_scalar("SELECT count(DISTINCT room_generation) FROM social.community_voice_chat_users WHERE community_id=$1").bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(generations, 1);
+        let cleanup = crate::gatekeeper::voice::expire_community_voice_chats(&first);
+        let rejoin = async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+                .await
+                .unwrap();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                first
+                    .voice_db
+                    .join_user_to_community_room(id, &wallet, true),
+            )
+            .await
+            .expect("no connection or advisory lock during DeleteRoom")
+            .unwrap();
+            let new = second.voice_db.community_room(id).await.unwrap();
+            assert_ne!(new, old);
+            let now = chrono::Utc::now().timestamp_millis();
+            for (name, room) in [("legacy", &legacy), ("retired", &old)] {
+                admit(
+                    &second,
+                    &event(name, room, "PA_stale", true, now, 0),
+                    crate::casts::unix_secs() + 300,
+                )
+                .await
+                .unwrap();
+            }
+            let sid: Option<String> = sqlx::query_scalar(
+                "SELECT sid FROM social.community_voice_chat_users WHERE community_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(sid.is_none());
+            admit(
+                &second,
+                &event("fresh", &new, "PA_current", true, now + 1, 0),
+                crate::casts::unix_secs() + 300,
+            )
+            .await
+            .unwrap();
+            resume.notify_one();
+        };
+        let (result, ()) = tokio::join!(cleanup, rejoin);
+        result.unwrap();
+        let sid: String = sqlx::query_scalar(
+            "SELECT sid FROM social.community_voice_chat_users WHERE community_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sid, "PA_current");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn generated_private_calls_rotate_rooms_even_for_repeated_external_call_ids() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let first = state(pool.clone());
+        let caller = crate::Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let callee = crate::Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let id = Uuid::new_v4();
+        let open = || async {
+            first
+                .voice_db
+                .create_private_call(id, &caller, &callee)
+                .await
+                .unwrap();
+            let generation: Uuid = sqlx::query_scalar(
+                "SELECT room_generation FROM social.private_voice_chats WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            crate::rooms::private_room(id, Some(generation))
+        };
+        let old = open().await;
+        assert_eq!(crate::rooms::private_call_id_from_room_name(&old), Some(id));
+        assert_eq!(old, open().await);
+        sqlx::query("UPDATE social.private_voice_chat_participants SET joined_at=now()-interval '1 hour' WHERE call_id=$1").bind(id).execute(&pool).await.unwrap();
+        assert_eq!(
+            first.voice_db.delete_expired_private_calls().await.unwrap(),
+            vec![id]
+        );
+        let queued:Uuid=sqlx::query_scalar("SELECT room_id FROM social.voice_room_cleanup WHERE NOT community AND logical_scope=$1").bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(old, crate::rooms::private_room(id, Some(queued)));
+        let new = open().await;
+        assert_ne!(old, new);
+        let now = chrono::Utc::now().timestamp_millis();
+        admit(
+            &first,
+            &event("late-private", &old, "PA_old", false, now, 5),
+            crate::casts::unix_secs() + 300,
+        )
+        .await
+        .unwrap();
+        assert!(
+            effect_payload(&pool, "late-private", "voice_plan", true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(first.voice_db.participants_in(id).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn a_delayed_delete_response_cannot_remove_the_new_join_and_holds_no_checkout() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;

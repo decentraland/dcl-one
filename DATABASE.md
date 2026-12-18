@@ -5890,13 +5890,19 @@ Voice expiry inserts `social.voice_room_cleanup` in the same statement that
 removes the expired rows. The key is `(community, room_id)`. A due index
 orders each kind by `due_at` then room ID. A bounded page claimed with
 `SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
-The media worker holds at most four cleanup transactions concurrently.
-Each deletes the matching revision and commits after the bounded provider
-call. Rollback restores the retry. For a reusable name, a transaction
-advisory lock keyed by community serializes deletion with the voice admission
-insert trigger, including older writers. Other foreign keys remain independent. A fresh check
-for existing users retires obsolete cleanup without deleting the new room.
-Community joins may wait for the five-second provider deadline. Unconfigured
+An empty `social.voice_room_generation_mode` is the rolling-upgrade default.
+The single allowed row enables fresh UUIDs after draining old binaries.
+See [deployment and rollback](docs/adr/2026-12-17-gatekeeper-maintenance.md).
+The nullable `room_generation` belongs to each private call and to all
+members of one community room. The community advisory lock serializes the
+first admission with expiry, which rechecks a bounded set after locking.
+A generated intent stores its UUID in `room_id` and original community or call
+ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
+outside a transaction and successful completion removes only its own revision.
+Legacy entries keep a null scope. A transaction advisory lock excludes legacy
+admissions until each deletion returns. A reoccupied name discards the stale
+obligation. Up to four legacy transactions may wait for the five-second
+provider deadline. Unconfigured
 workers leave queue entries for a configured successor. Failed deletions
 roll back individually without delaying the next database expiry pass.
 After five seconds the current page starts no more provider calls.

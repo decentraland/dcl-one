@@ -495,6 +495,8 @@ crate::shared::send_sync_once! {
         pub moderation: Moderation,
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
+        // Shared across background room operations, never interactive requests.
+        background_rooms: tokio::sync::Semaphore,
         metadata_cursor: Mutex<Option<String>>,
         authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
@@ -556,6 +558,13 @@ crate::shared::send_sync_once! {
 pub type SharedState = Arc<CommsState>;
 
 impl CommsState {
+    async fn background_room(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.background_rooms
+            .acquire()
+            .await
+            .expect("the room budget is never closed")
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the state takes each shared service it wires"
@@ -576,6 +585,7 @@ impl CommsState {
             moderation: Moderation::with_social(pool.clone(), social.clone()),
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
+            background_rooms: tokio::sync::Semaphore::new(6),
             metadata_cursor: Mutex::new(None),
             authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),

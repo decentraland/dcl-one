@@ -231,7 +231,27 @@ async fn private_voice_chat_room_credentials(
         .platform_ban_decision(user_addresses)
         .await
         .into_result()?;
-    let room_name = private_voice_chat_room_name(&call_id);
+    let (tx, room_name) = if pending_only {
+        state
+            .voice_db
+            .prepare_pending_call(call_id, caller, callee)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Private voice chat intent not found"))?
+    } else {
+        match state
+            .voice_db
+            .prepare_private_call(call_id, caller, callee)
+            .await
+        {
+            Ok(admission) => admission,
+            Err(db::CreatePrivateCallError::PartiesDiffer) => {
+                return Err(super::super::errors::conflict(
+                    "Private voice chat room belongs to other participants",
+                ));
+            }
+            Err(db::CreatePrivateCallError::Db(e)) => return Err(e.into()),
+        }
+    };
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
     for addr in user_addresses {
         let mut grants = join_grants(&room_name);
@@ -242,29 +262,7 @@ async fn private_voice_chat_room_credentials(
             serde_json::json!({ "connection_url": connection_url }),
         );
     }
-    if pending_only {
-        if !state
-            .voice_db
-            .accept_pending_private_call(call_id, caller, callee)
-            .await?
-        {
-            return Err(ApiError::not_found("Private voice chat intent not found"));
-        }
-    } else {
-        match state
-            .voice_db
-            .create_private_call(call_id, caller, callee)
-            .await
-        {
-            Ok(_) => {}
-            Err(db::CreatePrivateCallError::PartiesDiffer) => {
-                return Err(super::super::errors::conflict(
-                    "Private voice chat room belongs to other participants",
-                ));
-            }
-            Err(db::CreatePrivateCallError::Db(e)) => return Err(e.into()),
-        }
-    }
+    tx.commit().await?;
     Ok(out)
 }
 
@@ -331,7 +329,7 @@ pub async fn end_private_call(
         Err(DeleteRoomError::RoomDoesNotExist) => return Ok(None),
         Err(DeleteRoomError::Db(e)) => return Err(e.into()),
     };
-    let room_name = private_voice_chat_room_name(&ended.call.id);
+    let room_name = crate::rooms::private_room(ended.call.id, ended.generation);
     if let Err(e) = state.room_service().delete_room(&room_name).await {
         tracing::warn!(error = %e, room = %room_name, "failed to delete livekit private voice room");
     }

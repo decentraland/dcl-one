@@ -80,30 +80,42 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
     // Every unattempted revision becomes eligible on its own due_at.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let outcomes = stream::iter(page)
-        .map(|(id, revision)| async move {
+        .map(|(id, revision, scope)| async move {
+            let Ok(_permit) = tokio::time::timeout_at(deadline, state.background_room()).await else {
+                return Ok::<_, ApiError>(());
+            };
             if tokio::time::Instant::now() >= deadline {
                 return Ok(());
             }
-            let Some(tx) = state
-                .voice_db
-                .begin_room_cleanup(community, id, revision)
-                .await?
-            else {
-                return Ok::<_, ApiError>(());
-            };
-            let room = if community {
-                crate::rooms::community_voice_chat_room_name(&CommunityId::from_uuid(id))
+            // Only legacy names can be reused. Keep admission locked until the
+            // response for those rooms during the rolling upgrade.
+            let legacy = if scope.is_none() {
+                let Some(tx) = state.voice_db.begin_room_cleanup(community, id, revision).await? else {
+                    return Ok(());
+                };
+                Some(tx)
             } else {
-                private_voice_chat_room_name(&id)
+                None
             };
-            if let Err(error) = delete_webhook_room(state, &room).await {
-                // Only the failed room retries. A provider outage must never
-                // back off the database expiry of unrelated calls.
-                tracing::warn!(%id, community, reason = %error.message, "expired room delete will retry");
-                tx.rollback().await?;
+            let logical = scope.unwrap_or(id);
+            let generation = scope.map(|_| id);
+            let room = if community {
+                crate::rooms::community_room(CommunityId::from_uuid(logical), generation)
+            } else {
+                crate::rooms::private_room(logical, generation)
+            };
+            if tokio::time::Instant::now() >= deadline {
                 return Ok(());
             }
-            tx.commit().await?;
+            if let Err(error) = delete_webhook_room(state, &room).await {
+                tracing::warn!(%id, community, reason = %error.message, "expired room delete will retry");
+                return Ok(());
+            }
+            if let Some(tx) = legacy {
+                tx.commit().await?;
+            } else {
+                state.voice_db.finish_room_cleanup(community, id, revision).await?;
+            }
             Ok(())
         })
         .buffer_unordered(KICK_CONCURRENCY.min(4))
@@ -136,11 +148,12 @@ async fn finish_webhook_community(
     event_id: &str,
     delete_media: bool,
 ) -> Result<(), ApiError> {
+    let generation = state.voice_db.community_generation(community_id).await?;
     let users = state.voice_db.community_users_in_room(community_id).await?;
     if delete_media {
         delete_webhook_room(
             state,
-            &crate::rooms::community_voice_chat_room_name(&community_id),
+            &crate::rooms::community_room(community_id, generation),
         )
         .await?;
     }
@@ -160,7 +173,7 @@ async fn finish_webhook_community(
     }
     state
         .voice_db
-        .delete_community_voice_chat(community_id)
+        .delete_community_voice_chat(community_id, generation)
         .await?;
     state.social.community_voice_rooms_closed().await;
     Ok(())
@@ -285,7 +298,8 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
     community_id: CommunityId,
     what: &'static str,
 ) -> Result<(), ApiError> {
-    let room_name = crate::rooms::community_voice_chat_room_name(&community_id);
+    let generation = state.voice_db.community_generation(community_id).await?;
+    let room_name = crate::rooms::community_room(community_id, generation);
     let room_service = state.room_service();
     let (livekit, deleted) = tokio::join!(
         async {
@@ -295,7 +309,9 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
                 Ok(())
             }
         },
-        state.voice_db.delete_community_voice_chat(community_id),
+        state
+            .voice_db
+            .delete_community_voice_chat(community_id, generation),
     );
     if let Err(e) = livekit {
         tracing::warn!(error = %e, room = %room_name, "failed to delete {what}");
