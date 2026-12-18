@@ -12,6 +12,7 @@ import {
   Button,
   ShopCard,
   ShopCardPrice,
+  ShopCardSkeleton,
   Spinner,
   Tabs,
   TabsBar,
@@ -197,7 +198,8 @@ export function useCategoryTabs<T extends string | null>(
 }
 
 export type CollectiblesState =
-  | { kind: 'loading'; label: string }
+  /** `cards` draws that many card skeletons in the grid while loading; without it, a spinner. */
+  | { kind: 'loading'; label: string; cards?: number }
   /** A read failed: say so, with the way to try again. Never shown as an empty list. */
   | { kind: 'error'; message: string; action?: ReactNode }
   /** Nothing to list: an empty message, announced by its title, or a one-line note. */
@@ -277,7 +279,9 @@ export function CollectiblesPanel({
         <p className={countShown ? styles.count : styles.status} role="status">
           {state.kind === 'loading' ? (
             <>
-              <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
+              {state.cards ? null : (
+                <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
+              )}
               <span className={styles.visuallyHidden}>{state.label}</span>
             </>
           ) : state.kind === 'error' ? (
@@ -299,6 +303,15 @@ export function CollectiblesPanel({
           <div className={styles.errorAction} data-error-action="">
             {state.action}
           </div>
+        ) : null}
+        {state.kind === 'loading' && state.cards ? (
+          <ul className={styles.grid} aria-hidden="true">
+            {Array.from({ length: state.cards }, (_, index) => (
+              <li key={index} className={styles.item}>
+                <ShopCardSkeleton variant="catalogue" />
+              </li>
+            ))}
+          </ul>
         ) : null}
         {state.kind === 'empty' ? <div className={styles.empty}>{state.children}</div> : null}
         {list ? (

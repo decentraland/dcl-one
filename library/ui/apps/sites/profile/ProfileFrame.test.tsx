@@ -97,7 +97,7 @@ describe('ProfileFrame phone navigation', () => {
 describe('ProfileMenuAction', () => {
   it('runs its action when pressed', () => {
     const onClick = vi.fn()
-    render(<ProfileMenuAction label="Logout" icon="logout" divided onClick={onClick} />)
+    render(<ProfileMenuAction label="Logout" onClick={onClick} />)
     fireEvent.click(screen.getByRole('button', { name: 'Logout' }))
     expect(onClick).toHaveBeenCalledTimes(1)
   })

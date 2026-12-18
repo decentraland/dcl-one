@@ -1,12 +1,4 @@
-import {
-  Button,
-  CommunityCard,
-  CopyFeedback,
-  EmptyState,
-  JumpInCTA,
-  Spinner,
-  Tag
-} from '../../../index'
+import { Button, CommunityCard, CopyFeedback, EmptyState, JumpInCTA, Tag } from '../../../index'
 import { GeneralCheck, GeneralCopy, NavbarCommunities } from '../../../foundations/icons'
 
 import styles from './ProfileCommunities.module.css'
@@ -81,6 +73,9 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
   )
 }
 
+/** One desktop row of the five-column grid. */
+const LOADING_CARDS = 5
+
 export function ProfileCommunities({
   own,
   communities,
@@ -104,10 +99,7 @@ export function ProfileCommunities({
         {failed ? (
           'Communities are unavailable right now.'
         ) : !communities ? (
-          <>
-            <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
-            <span className={styles.visuallyHidden}>Loading communities</span>
-          </>
+          <span className={styles.visuallyHidden}>Loading communities</span>
         ) : communities.length > 0 ? (
           countLabel(communities.length, total ?? communities.length)
         ) : own ? (
@@ -134,6 +126,15 @@ export function ProfileCommunities({
           subtitle="Jump into Decentraland and join the community that better aligns with you. You can also create your own!"
           actions={<JumpInCTA href={exploreHref} size="lg" label="Explore communities" />}
         />
+      ) : null}
+      {!failed && !communities ? (
+        <ul className={styles.grid} aria-hidden="true">
+          {Array.from({ length: LOADING_CARDS }, (_, index) => (
+            <li key={index}>
+              <CommunityCard loading />
+            </li>
+          ))}
+        </ul>
       ) : null}
       {communities?.length ? (
         <ul className={styles.grid}>

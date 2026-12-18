@@ -81,17 +81,9 @@
   width: 100%;
 }
 
-.close {
-  display: none;
-}
-
 @media (min-width: 768px) {
   .root {
     padding: 0 var(--dcl-space-32);
-  }
-
-  .close {
-    display: inline-flex;
   }
 }
 

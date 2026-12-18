@@ -18,8 +18,6 @@ type ProfileHeaderProps = {
   avatarUrl?: string
   /** Buttons on the right: the owner's calls to action, or a member's. */
   actions?: ReactNode
-  /** After the actions from 768px: the control that leaves the profile. A phone has the menu's Back row. */
-  close?: ReactNode
 }
 
 /** Avatar, name and address on the left, actions on the right; stacked on narrow screens. */
@@ -30,8 +28,7 @@ export function ProfileHeader({
   nameColor,
   hasClaimedName,
   avatarUrl,
-  actions,
-  close
+  actions
 }: ProfileHeaderProps) {
   return (
     <header className={styles.root} style={{ '--name-color': nameColor } as CSSProperties}>
@@ -55,12 +52,7 @@ export function ProfileHeader({
           </div>
         </div>
       </div>
-      {actions || close ? (
-        <div className={styles.actions}>
-          {actions}
-          {close ? <span className={styles.close}>{close}</span> : null}
-        </div>
-      ) : null}
+      {actions ? <div className={styles.actions}>{actions}</div> : null}
     </header>
   )
 }

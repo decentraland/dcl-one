@@ -82,6 +82,9 @@ function tryAgain<T>(query: CollectiblesQuery<T>, focus: FocusRows): ReactNode {
   );
 }
 
+/** Two desktop rows of the card grid, drawn as skeletons while the first page loads. */
+const LOADING_CARDS = 8;
+
 /**
  * The state of a list before it has rows to show: the first read failed (with no data yet, a Try
  * again refetch puts the query back to pending, so it shows as loading), is loading, or brought a
@@ -97,7 +100,7 @@ export function unreadyState<T extends { id: string }>(
   if (query.isError && !query.data) {
     return { kind: "error", message: copy.unavailable, action: tryAgain(query, focus) };
   }
-  if (!query.data) return { kind: "loading", label: `Loading ${copy.noun}` };
+  if (!query.data) return { kind: "loading", label: `Loading ${copy.noun}`, cards: LOADING_CARDS };
   if (rows.length === 0 && receivedAny(query.data)) {
     // The status line says when the reader's Try again is reading and when it failed; a refetch they
     // did not ask for (e.g. on window focus) keeps the first result's copy.

@@ -1,11 +1,10 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useLocation } from "react-router";
 
 import SitesLayout from "../components/chrome/SitesLayout";
 
 import {
   Button,
-  CloseButton,
   GeneralColorPalette,
   GeneralFavoritesFilled,
   GeneralGallery,
@@ -81,7 +80,6 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
   const { identity, disconnect } = useAuth();
   const dialog = useContext(ProfileDialogNavigation);
   const location = useLocation();
-  const navigate = useNavigate();
   const menuHref = profileHref(profile.address);
   // The server never sees the fragment, so the first render matches it and the fragment counts once mounted.
   const [mounted, setMounted] = useState(false);
@@ -92,11 +90,6 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
     : active !== "overview" || (mounted && location.hash === OVERVIEW_SECTION_HASH)
       ? "section"
       : "menu";
-  /** Back to where the visitor came from; a profile opened directly leaves to the home page. */
-  const leave = () => {
-    if ((window.history.state as { idx?: number } | null)?.idx) navigate(-1);
-    else navigate("/");
-  };
   const actions = own ? (
     <>
       {profile.hasClaimedName ? (
@@ -141,8 +134,7 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
         title: tabs.find((tab) => tab.id === active)?.label ?? "",
         menuHref,
         onMenu: () => dialog?.showMenu(),
-        lead: own || dialog ? undefined : <ProfileMenuAction label="Back" onClick={leave} />,
-        footer: own ? <ProfileMenuAction label="Logout" icon="logout" divided onClick={() => void disconnect()} /> : undefined,
+        footer: own ? <ProfileMenuAction label="Logout" onClick={() => void disconnect()} /> : undefined,
       }}
       aside={aside}
       header={
@@ -154,7 +146,6 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
           hasClaimedName={profile.hasClaimedName}
           avatarUrl={profile.avatarUrl || undefined}
           actions={actions}
-          close={own || dialog ? undefined : <CloseButton variant="filled" appearance="cover" aria-label="Close profile" onClick={leave} />}
         />
       }
     >

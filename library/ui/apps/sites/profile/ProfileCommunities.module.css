@@ -23,11 +23,6 @@
   font-style: italic;
 }
 
-.spinner {
-  display: block;
-  margin: var(--dcl-space-24) 0;
-}
-
 .visuallyHidden {
   position: absolute;
   overflow: hidden;

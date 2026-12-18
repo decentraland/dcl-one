@@ -94,22 +94,19 @@
   min-width: 0;
 }
 
-/* A row that is a button: Back and Logout, 36px as the design draws them. */
+/* Logout: a row that is a button, 36px under a rule, as the design draws it. */
 .menuAction {
+  position: relative;
   width: 100%;
   min-height: 36px;
+  margin-top: var(--dcl-space-12);
   border: 0;
   background: none;
   text-align: start;
   cursor: pointer;
 }
 
-.divided {
-  margin-top: var(--dcl-space-12);
-  position: relative;
-}
-
-.divided::before {
+.menuAction::before {
   content: '';
   position: absolute;
   inset: calc(-1 * var(--dcl-space-12)) 0 auto;
@@ -117,11 +114,7 @@
 }
 
 .head {
-  padding: var(--dcl-space-8) var(--dcl-space-16) 0;
-}
-
-.head > .menuAction {
-  margin-bottom: var(--dcl-space-8);
+  padding: var(--dcl-space-24) var(--dcl-space-16) 0;
 }
 
 .sectionRow {
@@ -174,10 +167,6 @@
   .root[data-mobile-view] .head {
     display: block;
     padding: 0;
-  }
-
-  .head > .menuAction {
-    display: none;
   }
 
   .root[data-mobile-view] .body {

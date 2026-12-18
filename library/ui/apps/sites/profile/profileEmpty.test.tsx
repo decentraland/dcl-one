@@ -75,3 +75,49 @@ describe('when the owner has no NAME yet', () => {
     ).toEqual([])
   })
 })
+
+describe('when a profile tab is loading', () => {
+  it('draws community card skeletons and announces the loading once', () => {
+    const { container } = render(
+      <ProfileCommunities
+        own
+        communities={undefined}
+        failed={false}
+        retry={() => {}}
+        exploreHref="/social"
+      />
+    )
+    expect(screen.getByRole('status').textContent).toBe('Loading communities')
+    const grid = container.querySelector('ul[aria-hidden="true"]') as HTMLElement
+    expect(grid.querySelectorAll('[aria-busy="true"]')).toHaveLength(5)
+  })
+
+  it('draws no community skeleton once the read failed', () => {
+    const { container } = render(
+      <ProfileCommunities
+        own
+        communities={undefined}
+        failed
+        retry={() => {}}
+        exploreHref="/social"
+      />
+    )
+    expect(container.querySelector('ul')).toBeNull()
+    expect(screen.getByRole('status').textContent).toBe('Communities are unavailable right now.')
+  })
+
+  it('draws the asked number of item card skeletons in the collectibles grid', () => {
+    const { container } = render(
+      <CollectiblesPanel state={{ kind: 'loading', label: 'Loading assets', cards: 8 }} />
+    )
+    expect(screen.getByRole('status').textContent).toBe('Loading assets')
+    expect(container.querySelectorAll('ul[aria-hidden="true"] > li')).toHaveLength(8)
+  })
+
+  it('keeps the spinner for a loading list that asks for no skeleton', () => {
+    const { container } = render(
+      <CollectiblesPanel state={{ kind: 'loading', label: 'Loading photos' }} />
+    )
+    expect(container.querySelector('ul')).toBeNull()
+  })
+})

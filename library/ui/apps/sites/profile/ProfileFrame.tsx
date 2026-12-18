@@ -17,8 +17,6 @@ export type ProfileMobileNav = {
   title: string
   menuHref: string
   onMenu: () => void
-  /** Above the header: the way out of the profile. */
-  lead?: ReactNode
   /** Under the rows, at the foot of the menu. */
   footer?: ReactNode
 }
@@ -28,34 +26,14 @@ function isPlainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
 }
 
-/**
- * A menu row that acts instead of opening a section: Back, with the chevron, above the header, and
- * Logout, with its icon under a rule, at the menu's foot.
- */
-export function ProfileMenuAction({
-  label,
-  icon,
-  divided,
-  onClick
-}: {
-  label: string
-  icon?: 'logout'
-  divided?: boolean
-  onClick: () => void
-}) {
+/** A menu row that acts instead of opening a section: Logout, with its icon under a rule, at the menu's foot. */
+export function ProfileMenuAction({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button
-      type="button"
-      className={`${styles.menuRow} ${styles.menuAction}${divided ? ` ${styles.divided}` : ''}`}
-      onClick={onClick}
-    >
-      {icon === 'logout' ? (
-        <span className={styles.menuIcon} aria-hidden="true">
-          <GeneralLogout size={20} />
-        </span>
-      ) : null}
+    <button type="button" className={`${styles.menuRow} ${styles.menuAction}`} onClick={onClick}>
+      <span className={styles.menuIcon} aria-hidden="true">
+        <GeneralLogout size={20} />
+      </span>
       <span className={styles.menuLabel}>{label}</span>
-      {icon ? null : <GeneralRightArrow size={20} aria-hidden="true" />}
     </button>
   )
 }
@@ -91,10 +69,7 @@ export function ProfileFrame({
   return (
     <div className={styles.root} data-dialog={inDialog || undefined} data-mobile-view={mobile.view}>
       <div className={styles.content}>
-        <div className={styles.head}>
-          {mobile.lead}
-          {header}
-        </div>
+        <div className={styles.head}>{header}</div>
         <TabsBar
           label="Profile sections"
           variant="compact"
