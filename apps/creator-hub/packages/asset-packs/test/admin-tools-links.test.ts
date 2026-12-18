@@ -113,7 +113,12 @@ function join(wallet: string) {
     add: (id: string, name = id, hidden = false) =>
       run(() => sync.post({ id, name, url: `https://example.com/${name}`, hidden })),
     remove: (id: string) => run(() => sync.remove(id)),
-    keep: () => run(() => sync.keep(sync.reported())),
+    // Keeps the reported version of a link that has this name, as the panel's Keep does.
+    keep: (name: string) =>
+      run(() => {
+        const { players: _players, ...link } = sync.reported().find(each => each.name === name)!;
+        return sync.post(link);
+      }),
   };
   clients.push(client);
   return client;
@@ -197,18 +202,18 @@ describe('when an admin posts links', () => {
     expect(ana.add('extra')).toBe(true);
   });
 
-  it(`should show the same ${MAX_LINKS} oldest links everywhere when two admins add at once`, () => {
+  it(`should show the same ${MAX_LINKS} newest links everywhere when two admins add at once`, () => {
     const [ana, bo, player] = [join('0xAna'), join('0xBo'), join('0xPlayer')];
     for (let i = 0; i < 6; i++) {
       expect(ana.add(`1-${i}`, `Ana${i}`)).toBe(true);
       expect(bo.add(`2-${i}`, `Bo${i}`)).toBe(true);
     }
     deliver();
-    const oldest = [0, 1, 2, 3, 4, 5].map(i => `Ana${i}`).concat(['Bo0', 'Bo1', 'Bo2', 'Bo3']);
-    for (const client of [ana, bo, player]) expect(client.links()).toEqual(oldest);
+    const newest = [2, 3, 4, 5].map(i => `Ana${i}`).concat([0, 1, 2, 3, 4, 5].map(i => `Bo${i}`));
+    for (const client of [ana, bo, player]) expect(client.links()).toEqual(newest);
     const late = join('0xLate');
     deliver();
-    expect(late.links()).toEqual(oldest);
+    expect(late.links()).toEqual(newest);
   });
 });
 
@@ -225,7 +230,7 @@ describe('when an admin reloads', () => {
     expect(bo.links()).toEqual(['Slido']);
   });
 
-  it('should list the links that only players still hold, and manage them once kept', () => {
+  it('should list the links that only players still hold, and manage each one once kept', () => {
     const [ana, player] = [join('0xAna'), join('0xPlayer')];
     ana.add('1', 'Slido');
     ana.add('2', 'Tickets', true);
@@ -235,10 +240,15 @@ describe('when an admin reloads', () => {
     deliver();
     expect(back.reported()).toEqual(['Slido', 'Tickets']);
 
-    back.keep();
+    expect(back.keep('Slido')).toBe(true);
+    deliver();
+    expect(back.reported()).toEqual(['Tickets']);
+    expect(back.links()).toEqual(['Slido']);
+    back.keep('Tickets');
     deliver();
     expect(back.reported()).toEqual([]);
     expect(back.links()).toEqual(['Slido', 'Tickets']);
+    expect(back.sync.links()[1].hidden).toBe(true);
     back.remove('1');
     deliver();
     expect(player.links()).toEqual(['Tickets']);
@@ -270,7 +280,7 @@ describe('when an admin reloads', () => {
     expect(player.links()).toEqual(['Slido', 'Tickets']);
   });
 
-  it("should never pass on a player's made-up link, and list the version most players hold", () => {
+  it("should never pass on a player's made-up link, and list every version apart", () => {
     const [ana, player, other] = [join('0xAna'), join('0xPlayer'), join('0xOther')];
     ana.add('1', 'Slido');
     deliver();
@@ -280,12 +290,23 @@ describe('when an admin reloads', () => {
     back.run(() => back.handlers.get('admin:links-sync')!({ links: [fake] }, '0xEvil'));
     deliver();
     expect(back.sync.reported()).toEqual([
-      { id: '1', name: 'Slido', url: 'https://example.com/Slido', hidden: false },
+      { id: '1', name: 'Slido', url: 'https://example.com/Slido', hidden: false, players: 2 },
+      { id: '1', name: 'Slido', url: 'https://evil.example', hidden: false, players: 1 },
     ]);
     const late = join('0xLate');
     deliver();
     for (const client of [back, late]) expect(client.links()).toEqual([]);
     for (const client of [player, other, late]) expect(client.reported()).toEqual([]);
+
+    // Keeping one version posts only that one, and the other is no longer listed.
+    back.run(() =>
+      back.sync.post({ id: '1', name: 'Slido', url: 'https://example.com/Slido', hidden: false }),
+    );
+    deliver();
+    expect(back.sync.reported()).toEqual([]);
+    for (const client of [player, other, late]) {
+      expect(client.sync.links().map(link => link.url)).toEqual(['https://example.com/Slido']);
+    }
   });
 
   it('should forget what a player reported once they leave', () => {
@@ -300,7 +321,7 @@ describe('when an admin reloads', () => {
     expect(back.reported()).toEqual([]);
   });
 
-  it('should let a visitor fill the list only for the admin, until the admin removes them', () => {
+  it("should list a visitor's made-up links only for the admin, and never block Add", () => {
     const [ana, player] = [join('0xAna'), join('0xPlayer')];
     const fakes = Array.from({ length: MAX_LINKS }, (_, i) => ({
       id: `fake-${i}`,
@@ -311,25 +332,57 @@ describe('when an admin reloads', () => {
     }));
     ana.run(() => ana.handlers.get('admin:links-sync')!({ links: fakes }, '0xEvil'));
     expect(ana.reported()).toHaveLength(MAX_LINKS);
-    expect(ana.add('1', 'Slido')).toBe(false);
     deliver();
     expect(player.links()).toEqual([]);
-    for (const fake of fakes) ana.remove(fake.id);
-    expect(ana.reported()).toEqual([]);
     expect(ana.add('1', 'Slido')).toBe(true);
     deliver();
     expect(player.links()).toEqual(['Slido']);
+    for (const fake of fakes) ana.remove(fake.id);
+    expect(ana.reported()).toEqual([]);
   });
 
-  it('should count the reported links towards the limit', () => {
-    const ana = join('0xAna');
-    join('0xPlayer');
+  it(`should keep the ${MAX_LINKS} newest when it adds a link while players hold ${MAX_LINKS}`, () => {
+    const [ana, player] = [join('0xAna'), join('0xPlayer')];
     for (let i = 0; i < MAX_LINKS; i++) ana.add(`${i}`);
     deliver();
     leave(ana);
     const back = join('0xAna');
     deliver();
-    expect(back.add('extra')).toBe(false);
+    expect(back.reported()).toHaveLength(MAX_LINKS);
+    expect(back.add('extra')).toBe(true);
+    deliver();
+    expect(player.links()).toHaveLength(MAX_LINKS);
+    expect(player.links()).toContain('extra');
+    expect(player.links()).not.toContain('0');
+  });
+
+  it("should still remember a real link's removal after removing many made-up links", () => {
+    const [ana, player] = [join('0xAna'), join('0xPlayer')];
+    ana.add('1', 'Slido');
+    deliver();
+    ana.remove('1');
+    // The player misses the removal, so it still holds the link.
+    deliver(message => message === 'admin:link-remove');
+    expect(player.links()).toEqual(['Slido']);
+    const fakes = Array.from({ length: 60 }, (_, i) => ({
+      id: `fake-${i}`,
+      name: `Fake ${i}`,
+      url: 'https://evil.example',
+      hidden: false,
+      at: 1,
+    }));
+    ana.run(() => ana.handlers.get('admin:links-sync')!({ links: fakes }, '0xEvil'));
+    for (const fake of fakes) ana.remove(fake.id);
+    deliver();
+    const stale = {
+      id: '1',
+      name: 'Slido',
+      url: 'https://example.com/Slido',
+      hidden: false,
+      at: 1,
+    };
+    ana.run(() => ana.handlers.get('admin:links-sync')!({ links: [stale] }, '0xPlayer'));
+    expect(ana.reported()).toEqual([]);
   });
 });
 
@@ -470,6 +523,34 @@ describe('when the links are drawn', () => {
     await p.tick();
     expect(p.fields()).toEqual(['Slido', 'https://slido.com']);
     expect(p.texts()).toContain('<b>Save</b>');
+  });
+
+  it('should show each reported version with the whole host it opens', async () => {
+    const p = draw(true);
+    const host = 'www.sli.do.event-login.attacker.example';
+    const report = (sender: string, url: string) =>
+      p.run(() =>
+        p.handlers.get('admin:links-sync')!(
+          { links: [{ id: '1', name: 'Slido', url, hidden: false, at: 1 }] },
+          sender,
+        ),
+      );
+    report('0xPlayer', 'https://slido.com/event/123');
+    report('0xOther', 'https://slido.com/event/123');
+    report('0xEvil', `https://${host}/login`);
+    await p.tick();
+    const texts = p.texts();
+    expect(texts).toEqual(
+      expect.arrayContaining([
+        'slido.com',
+        '/event/123',
+        host,
+        '/login',
+        'Reported by 2 players · 2 different versions',
+        'Reported by 1 player · 2 different versions',
+      ]),
+    );
+    expect(texts.filter(text => text === '<b>Keep</b>')).toHaveLength(2);
   });
 
   it('should refuse a name over its limit instead of counting past it', async () => {

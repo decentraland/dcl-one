@@ -10,9 +10,13 @@ import { send } from '~system/CommunicationsController';
 //   a link wins, and removals travel too, so a client that knows only some links never clears the
 //   others.
 // - An admin's client also lists what players report (`ReportedLinks`), so an admin who reloads
-//   finds what players still see, and posts it again with one press. A report reaches nobody else.
+//   finds what players still see. A report reaches nobody else: the admin keeps or removes each
+//   link, after checking where it goes.
+// - Every client shows at most `MAX_LINKS` links, the newest ones.
 
 export type LinkButton = { id: string; name: string; url: string; hidden: boolean };
+/** A version of a link that players report, and how many of them report it. */
+export type ReportedLink = LinkButton & { players: number };
 
 export const MAX_LINKS = 10;
 export const MAX_LINK_NAME_LENGTH = 24;
@@ -20,6 +24,8 @@ export const MAX_LINK_URL_LENGTH = 512;
 const MAX_LINK_ID_LENGTH = 64;
 // Players whose reports an admin's client keeps at most.
 const MAX_REPORTERS = 100;
+// Reported versions that the admin's panel lists at most, the ones most players hold first.
+const MAX_REPORTED = 2 * MAX_LINKS;
 // A report cannot date a link further ahead than this: the next change has to be newer.
 const MAX_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 // Removed links that a client remembers, to pass the removal on to one that missed it.
@@ -47,6 +53,9 @@ const TEXT_TAG = /<[^>]*>|[<>]/g;
 /** A link with the time of its last change: the newest change of a link wins on every client. */
 type VersionedLink = LinkButton & { at: number };
 type RemovedLink = { id: string; at: number };
+// `held`: this client had the link. A removal of a link it never had is forgotten first, so made-up
+// links that an admin removes do not push out the removals of real ones.
+type Removal = { at: number; held: boolean };
 
 export function isValidLinkUrl(value: string): boolean {
   const url = value.trim();
@@ -67,6 +76,14 @@ export function parseLinkButton(value: Partial<LinkButton> | null | undefined): 
   return { id: value.id, name, url: value.url.trim(), hidden: !!value.hidden };
 }
 
+/** The host that the link opens, in full: what an admin checks before keeping a reported link. */
+export function linkHost(url: string): string {
+  return url
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split(/[/?#]/)[0];
+}
+
 /** Ids start with the time a link was added, so every client shows the links in that order. */
 export function byId(a: LinkButton, b: LinkButton): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -77,9 +94,9 @@ export function newLinkId(): string {
 }
 
 /**
- * The links that players say they hold. A player can make a link up, so these are only listed in
- * an admin's panel: they reach nobody else until an admin keeps them. Where reports of a link
- * differ, the version that most players hold is listed.
+ * The links that players say they hold. A player can make a link up, or report a real link with
+ * another URL, so these are only listed in an admin's panel, every version apart: they reach
+ * nobody else until an admin keeps one.
  */
 export class ReportedLinks {
   private readonly bySender = new Map<string, Map<string, VersionedLink>>();
@@ -103,6 +120,11 @@ export class ReportedLinks {
     this.bySender.delete(sender.toLowerCase());
   }
 
+  /** Drops a removed link from every report, so it is not listed again once its removal is forgotten. */
+  drop(id: string): void {
+    for (const links of this.bySender.values()) links.delete(id);
+  }
+
   /** The newest change of the link that a player reported, 0 for none. */
   version(id: string): number {
     let newest = 0;
@@ -110,40 +132,40 @@ export class ReportedLinks {
     return newest;
   }
 
-  /** At most `limit` links that are not `known`, the ones most players hold first. */
-  list(known: (id: string) => boolean, limit: number): LinkButton[] {
-    const votes = new Map<string, { link: LinkButton; count: number }>();
+  /**
+   * At most `limit` versions of links that are not `known`, the ones most players hold first, then
+   * listed in the order the links were added.
+   */
+  list(known: (id: string) => boolean, limit: number): ReportedLink[] {
+    const versions = new Map<string, ReportedLink>();
     for (const links of this.bySender.values()) {
       for (const { at: _at, ...link } of links.values()) {
         if (known(link.id)) continue;
         const key = JSON.stringify([link.id, link.name, link.url, link.hidden]);
-        const vote = votes.get(key);
-        if (vote) vote.count += 1;
-        else votes.set(key, { link, count: 1 });
+        const version = versions.get(key);
+        if (version) version.players += 1;
+        else versions.set(key, { ...link, players: 1 });
       }
     }
-    const listed = new Map<string, LinkButton>();
-    for (const { link } of [...votes.values()].sort((a, b) => b.count - a.count)) {
-      if (listed.size >= limit) break;
-      if (!listed.has(link.id)) listed.set(link.id, link);
-    }
-    return [...listed.values()].sort(byId);
+    return [...versions.values()]
+      .sort((a, b) => b.players - a.players)
+      .slice(0, limit)
+      .sort((a, b) => byId(a, b) || b.players - a.players);
   }
 }
 
 export type LinkSync = {
   /** The posted links, the oldest first. */
   links(): LinkButton[];
-  /** Links that players hold and this admin's client does not know, for the panel to list. */
-  reported(): LinkButton[];
+  /** Versions of links that players hold and this admin's client does not know. */
+  reported(): ReportedLink[];
   /**
-   * Posts a link, or a change to one. `false`: nothing was posted, because the link has no name or
-   * usable URL, or the scene already has the most links it can show.
+   * Posts a link, or a change to one; keeping a reported link posts it the same way. `false`:
+   * nothing was posted, because the link has no name or usable URL, or the scene already has the
+   * most links it can show.
    */
   post(link: LinkButton): boolean;
   remove(id: string): void;
-  /** Posts links that players hold again, as this admin's. */
-  keep(links: LinkButton[]): void;
   stop(): void;
 };
 
@@ -166,10 +188,10 @@ export function startLinkSync(
   adminsLoaded: () => boolean,
 ): LinkSync {
   const links = new Map<string, VersionedLink>();
-  const removed = new Map<string, number>();
+  const removed = new Map<string, Removal>();
   const reportedLinks = new ReportedLinks();
   let sorted: LinkButton[] = [];
-  let reported: LinkButton[] = [];
+  let reported: ReportedLink[] = [];
   let stopped = false;
   // A reply from another admin: the request below stops.
   let answered = false;
@@ -200,11 +222,11 @@ export function startLinkSync(
 
   function update() {
     sorted = Array.from(links.values(), ({ at: _at, ...link }) => link).sort(byId);
-    reported = reportedLinks.list(id => links.has(id) || removed.has(id), MAX_LINKS - links.size);
+    reported = reportedLinks.list(id => links.has(id) || removed.has(id), MAX_REPORTED);
   }
 
   function version(id: string): number {
-    return links.get(id)?.at ?? removed.get(id) ?? 0;
+    return links.get(id)?.at ?? removed.get(id)?.at ?? 0;
   }
 
   /** The time of a change this client makes: newer than any it knows, even with a slow clock. */
@@ -218,20 +240,25 @@ export function startLinkSync(
     if (!link || typeof at !== 'number' || !(at > version(link.id))) return;
     removed.delete(link.id);
     links.set(link.id, { ...link, at });
-    // Two admins can each add a link at once. Every client then drops the newest ones, the same
-    // ones everywhere, since an id starts with the time its link was added.
+    // Two admins can add links at once, or one who reloaded can add a link while players still
+    // see others. Every client then drops the oldest ones, the same ones everywhere, since an id
+    // starts with the time its link was added.
     while (links.size > MAX_LINKS) {
-      links.delete([...links.keys()].reduce((a, b) => (a > b ? a : b)));
+      links.delete([...links.keys()].reduce((a, b) => (a < b ? a : b)));
     }
   }
 
   function removeLink(value: Partial<RemovedLink>) {
     const { id, at } = value ?? {};
     if (typeof id !== 'string' || typeof at !== 'number' || !(at > version(id))) return;
-    links.delete(id);
+    const held = links.delete(id) || !!removed.get(id)?.held;
+    reportedLinks.drop(id);
     removed.delete(id);
-    removed.set(id, at);
-    if (removed.size > MAX_REMOVED_LINKS) removed.delete(removed.keys().next().value!);
+    removed.set(id, { at, held });
+    if (removed.size > MAX_REMOVED_LINKS) {
+      const forget = [...removed].find(([, removal]) => !removal.held) ?? [...removed][0];
+      removed.delete(forget[0]);
+    }
   }
 
   on(MSG.SET, (payload, sender) => {
@@ -274,7 +301,7 @@ export function startLinkSync(
     }
     emit(MSG.SYNC, {
       links: Array.from(links.values()),
-      removed: Array.from(removed, ([id, at]) => ({ id, at })),
+      removed: Array.from(removed, ([id, { at }]) => ({ id, at })),
     });
   }
 
@@ -319,17 +346,12 @@ export function startLinkSync(
     post(button) {
       const link = parseLinkButton(button);
       if (!link) return false;
-      if (!links.has(link.id) && links.size + reported.length >= MAX_LINKS) return false;
+      if (!links.has(link.id) && links.size >= MAX_LINKS) return false;
       emit(MSG.SET, { ...link, at: nextVersion(link.id) }, true);
       return true;
     },
     remove(id) {
       emit(MSG.REMOVE, { id, at: nextVersion(id) }, true);
-    },
-    keep(buttons) {
-      for (const button of buttons.slice(0, MAX_LINKS - links.size)) {
-        emit(MSG.SET, { ...button, at: nextVersion(button.id) }, true);
-      }
     },
     stop() {
       stopped = true;

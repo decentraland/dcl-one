@@ -20,7 +20,9 @@ import {
 import {
   type LinkButton,
   type LinkSync,
+  type ReportedLink,
   isValidLinkUrl,
+  linkHost,
   linkName,
   MAX_LINK_NAME_LENGTH,
   MAX_LINKS,
@@ -33,7 +35,7 @@ import {
 const EDGE_MARGIN = 16;
 // Below the button that opens the admin panel, which on a phone is at the top of the same area.
 const MOBILE_ADMIN_TOP = 78;
-const URL_PREVIEW_LENGTH = 34;
+const PATH_PREVIEW_LENGTH = 34;
 const HOVER_RING_GAP = 3;
 type UiChildren = Ui.JSX.ReactNode;
 
@@ -319,7 +321,7 @@ export function LinkButtonsControl({ sync }: { sync: LinkSync }) {
         key={`link-form-${form.formKey}`}
         sync={sync}
         links={links}
-        full={links.length + reported.length >= MAX_LINKS}
+        full={links.length >= MAX_LINKS}
       />
 
       {reported.length > 0 && (
@@ -328,23 +330,24 @@ export function LinkButtonsControl({ sync }: { sync: LinkSync }) {
           <SectionHeader
             title="Already in the scene"
             right={
-              <PillButton
-                id="link_buttons_control_keep"
-                label="Keep"
-                uiTransform={{ height: 30 }}
-                onClick={() => sync.keep(reported)}
+              <Label
+                value={`${reported.length} reported`}
+                fontSize={TYPE.label}
+                color={COLORS.textSecondary}
               />
             }
           />
           <Note
-            text="Players have these links. Check them, then keep them to edit or hide them."
+            text="Players say they have these links, and anyone can make one up. Keep only a link you posted, after checking the site it opens."
             color={COLORS.textSecondary}
           />
           {reported.map(link => (
-            <LinkRow
-              key={link.id}
+            <ReportedRow
+              key={`${link.id}-${link.url}-${link.name}-${link.hidden}`}
               sync={sync}
               link={link}
+              versions={reported.filter(other => other.id === link.id).length}
+              full={links.length >= MAX_LINKS}
             />
           ))}
         </UiEntity>
@@ -531,9 +534,109 @@ function RowAction({ name, onClick }: { name: string; onClick: () => void }) {
   );
 }
 
-function urlPreview(url: string) {
-  const bare = url.replace(/^https?:\/\//i, '');
-  return bare.length > URL_PREVIEW_LENGTH ? `${bare.slice(0, URL_PREVIEW_LENGTH - 1)}…` : bare;
+// The site a link opens, in full and wrapped, then the start of its path. A host is never cut:
+// cutting it can hide the domain that actually opens.
+function UrlLines({ url }: { url: string }) {
+  const host = linkHost(url);
+  const rest = url
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .slice(host.length);
+  return (
+    <UiEntity uiTransform={{ width: '100%', flexDirection: 'column', alignItems: 'flex-start' }}>
+      <Label
+        value={host}
+        fontSize={TYPE.small}
+        color={COLORS.textSecondary}
+        textAlign="middle-left"
+        textWrap="wrap"
+        uiTransform={{ width: '100%' }}
+      />
+      {rest.length > 1 && (
+        <Label
+          value={
+            rest.length > PATH_PREVIEW_LENGTH ? `${rest.slice(0, PATH_PREVIEW_LENGTH - 1)}…` : rest
+          }
+          fontSize={TYPE.small}
+          color={COLORS.textTertiary}
+          textAlign="middle-left"
+        />
+      )}
+    </UiEntity>
+  );
+}
+
+// One version of a link that players report. Keeping it posts it as this admin's link, so each
+// one is kept on its own, after the admin has seen the site it opens.
+function ReportedRow({
+  sync,
+  link,
+  versions,
+  full,
+}: {
+  key?: string;
+  sync: LinkSync;
+  link: ReportedLink;
+  versions: number;
+  full: boolean;
+}) {
+  const players = link.players === 1 ? '1 player' : `${link.players} players`;
+  return (
+    <UiEntity
+      uiTransform={{
+        width: '100%',
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderRadius: RADIUS.lg,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        padding: { left: SPACING.xl, right: SPACING.sm, top: SPACING.xs, bottom: SPACING.xs },
+        margin: { top: SPACING.md },
+      }}
+      uiBackground={{ color: COLORS.surface }}
+    >
+      <UiEntity
+        uiTransform={{
+          flexGrow: 1,
+          flexBasis: 0,
+          minWidth: 0,
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+        }}
+      >
+        <Label
+          value={`<b>${link.name}</b>${link.hidden ? ' (hidden)' : ''}`}
+          fontSize={TYPE.body}
+          color={COLORS.textPrimary}
+          textAlign="middle-left"
+        />
+        <UrlLines url={link.url} />
+        <Label
+          value={
+            versions > 1
+              ? `Reported by ${players} · ${versions} different versions`
+              : `Reported by ${players}`
+          }
+          fontSize={TYPE.small}
+          color={versions > 1 ? COLORS.danger : COLORS.textTertiary}
+          textAlign="middle-left"
+        />
+      </UiEntity>
+      <PillButton
+        id={`link_buttons_control_keep_${link.id}_${link.players}`}
+        label="Keep"
+        disabled={full}
+        uiTransform={{ height: 30, margin: { left: SPACING.sm } }}
+        onClick={() =>
+          sync.post({ id: link.id, name: link.name, url: link.url, hidden: link.hidden })
+        }
+      />
+      <RowAction
+        name="trash"
+        onClick={() => sync.remove(link.id)}
+      />
+    </UiEntity>
+  );
 }
 
 function LinkRow({
@@ -576,11 +679,7 @@ function LinkRow({
           fontSize={TYPE.body}
           color={link.hidden ? COLORS.textSecondary : COLORS.textPrimary}
         />
-        <Label
-          value={urlPreview(link.url)}
-          fontSize={TYPE.small}
-          color={COLORS.textSecondary}
-        />
+        <UrlLines url={link.url} />
       </UiEntity>
       {editable && (
         <RowAction
