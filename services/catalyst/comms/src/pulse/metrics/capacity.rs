@@ -200,7 +200,7 @@ pub const FAMILIES: &[Descriptor] = &[
         RECOVERY_BLOCKED,
         "1 while recovery capacity blocks credential eligibility, as of the last cluster pass: \
          a wallet was refused because the recovery ledger is full, or a record is blocked behind \
-         its pending takeovers. 0 otherwise. Retained recovery history is never evicted to admit \
+         its pending takeovers while its wallet is still assigned. 0 otherwise. Retained recovery history is never evicted to admit \
          new wallets.",
         None,
         &[],

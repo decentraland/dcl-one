@@ -2,9 +2,9 @@
 
 Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND` (default
 `127.0.0.1:5005`). Prometheus scrapes it as the `catalyst-pulse` job, one target per Pulse process.
-Every family on this page renders from start-up, before its first event. The largest is
-`pulse_peer_rtt_seconds`: 14 transport and region pairs of 13 series each (182 series). The shared
-`process_*` families come besides.
+Every family on this page except `pulse_enet_socket_errors_total` (below) renders from start-up,
+before its first event. The largest is `pulse_peer_rtt_seconds`: 14 transport and region pairs of
+13 series each (182 series). The shared `process_*` families are extra.
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
@@ -219,7 +219,7 @@ The `foundation-apis` image carries pinned copies in `share/dcl-one/geo` and set
 fetched with `pkgs.fetchurl` by hash:
 
 - The npm package at one version. The URL is
-  `https://registry.npmjs.org/@ip-location-db/geo-whois-asn-country/-/geo-whois-asn-country-<version>.tgz`;
+  `https://registry.npmjs.org/@ip-location-db/geo-whois-asn-country/-/geo-whois-asn-country-<version>.tgz`.
   Update the version in the file name and URL, and set `hash` to the value that
   `nix store prefetch-file <url>` prints for the `.tgz`. Upstream has deprecated npm publishing:
   the package's README opens with a notice about data bugs. The data at the pinned version is what
@@ -270,8 +270,8 @@ rather than as overruns.
 `pulse_recovery_pending_operations` is the takeover operations still awaiting completion across the
 retained recovery records, and `pulse_recovery_capacity_blocked` is 1 while recovery capacity blocks
 credential eligibility: a wallet was refused because the ledger is full, or a record is blocked
-behind its pending takeovers while its wallet is still assigned. Both are set at the end of each cluster pass. Retained recovery
-history is never evicted to admit a new wallet.
+behind its pending takeovers while its wallet is still assigned. Both are set at the end of each
+cluster pass. Retained recovery history is never evicted to admit a new wallet.
 
 `pulse_cluster_lookups_refused_total{reason}` counts lookup requests that the server received and
 answered with nothing, for every lookup subject it serves: cluster lookups, selection view requests,
@@ -279,9 +279,9 @@ fenced lookups and selection retirement lookups. `reason` is `generation_lost` (
 was revoked), `reply_subject` (the request named no private reply inbox), `view_mismatch` and
 `no_view_page` (a selection view request for another generation, or with no page to serve),
 `fenced_generation` (a fenced lookup for another generation), `not_found` (nothing recorded for the
-wallet and session), `decode_failed` (the subject or payload did not decode). Every reply is bounded where it is built, so a lookup
-whose reply would exceed the 64 KiB limit counts as `not_found`, and a view page as
-`no_view_page`. A lookup that is answered is counted by `pulse_cluster_lookup_submitted_total`,
+wallet and session) and `decode_failed` (the subject or payload did not decode). Every reply is
+bounded where it is built, so a lookup whose reply would exceed the 64 KiB limit counts as
+`not_found`, and a view page as `no_view_page`. A lookup that is answered is counted by `pulse_cluster_lookup_submitted_total`,
 not here.
 
 `pulse_runtime_workers`, `pulse_runtime_alive_tasks` and `pulse_runtime_global_queue_depth` are the
@@ -328,14 +328,14 @@ parts), `process_resident_memory_bytes` (the working set on Windows) and
 | `clusters`, `cluster_peers`, `cluster_size`, `cluster_size_max`, `cluster_passes_total`, `cluster_pass_duration_us_total`, `cluster_reassignments_total`, `cluster_takeovers_total` | `pulse_` plus the same name | same meaning | |
 | `cluster_recovery_retained_wallets` | `pulse_recovery_wallets` | replaced | Renamed. |
 | `cluster_recovery_pending_operations` | `pulse_recovery_pending_operations` | same meaning | Takeover operations not yet completed, summed over every retained record. Set at the end of each cluster pass. |
-| `cluster_recovery_capacity_blocked` | `pulse_recovery_capacity_blocked` | same meaning | 1 while a wallet was refused for capacity in the last pass or a record is blocked behind pending takeovers. `pulse_recovery_refused_total` counts the admissions refused for capacity. |
+| `cluster_recovery_capacity_blocked` | `pulse_recovery_capacity_blocked` | same meaning | 1 while a wallet was refused for capacity in the last pass or a record is blocked behind pending takeovers while its wallet is still assigned. `pulse_recovery_refused_total` counts the admissions refused for capacity. |
 | `nats_published_total`, `nats_publish_failed_total`, `nats_dropped_total`, `nats_superseded_total`, `nats_reconnects_total`, `nats_connected` | `pulse_` plus the same name | same meaning | |
 | `nats_assignment_requests_rejected_total` | `pulse_cluster_lookups_refused_total{reason="reply_subject"}` | replaced | A lookup request with a missing or non-inbox reply subject, as in C#, but for every lookup subject the server serves (cluster lookups, selection view, fenced and retirement requests), where C# counted only `peer.*.cluster_assignment` requests. The same family counts the other reasons a lookup gets no answer. |
 | `nats_assignment_requests_throttled_total` | none | not carried | The Rust server has no rate limit on lookup requests. |
 | `ip_limit_whitelist_bypass_total` | `pulse_ip_limiter_whitelist_bypass_total{class}` | replaced | Split by `player` and `scene_listener`; sum over `class` for the old total. Both count a whitelisted connection admitted at its cap, while the limit is enforced. |
 | `ip_limit_tracked_ips` | `pulse_ip_limiter_tracked_ips` | same meaning | Source addresses holding at least one connection. |
 | `tick_duration_us` | `pulse_simulation_tick_duration_seconds` | replaced | Seconds, not microseconds. One sample per server base tick, timing the whole tick (relay maintenance, delivery, `run_tick` and listener grants); C# recorded one per simulation worker per tick, timing only `SimulateTick`. Buckets run from 1 millisecond to 5 seconds, where C# ran from 50 microseconds to 100 milliseconds. `pulse_simulation_tick_delay_seconds`, the lateness of the tick's start, has no C# counterpart. |
-| `tick_overruns_total` | `pulse_simulation_tick_overruns_total` | replaced | One count per server base tick whose whole tick took strictly longer than the base tick; C# counted per simulation worker, timing only `SimulateTick`, so a rate migrated from C# reads up to the worker count lower. |
+| `tick_overruns_total` | `pulse_simulation_tick_overruns_total` | replaced | One count per server base tick whose whole tick took strictly longer than the base tick; C# counted per simulation worker, timing only `SimulateTick`, so the counts are not directly comparable (see the prose above). |
 | `interest_snapshot_evicted_total` | none | not carried | The simulation keeps no accepted sequence per interest entry and reads each subject's latest snapshot in the same tick it collects interest, so there is no fallback to count. Misses in the snapshot ring are not counted. |
 | `process_working_set_bytes` | `process_resident_memory_bytes` | replaced | The shared process family: the working set on Windows, resident memory on Linux. |
 | `process_private_memory_bytes` | none | not carried | `process_heap_bytes` and `process_virtual_memory_bytes` are the nearest. |
