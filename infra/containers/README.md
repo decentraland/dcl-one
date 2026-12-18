@@ -183,6 +183,32 @@ are external. Explorer images: pipeline.
   corresponding source is Chromium's `third_party/ffmpeg` at the revision the `DEPS` of WebRTC
   commit `a545de4` pins (the archive's tag, `webrtc-a545de4-prefixed-2`). `cast-bot` itself is
   built from this tree, so it can be relinked against a modified libwebrtc.
+- Cast media uses the image's `CAST_FFMPEG_BIN` and `CAST_FFPROBE_BIN` for
+  clips embedded in PPTX. The headless FFmpeg executables come from the
+  locked nixpkgs input. They provide container probing and local audio and
+  video decoding in a separate process. The statically linked WebRTC codecs
+  do not provide these executables. The standalone FFmpeg 9.0.2 bin closure
+  measured 218 MiB on arm64 Darwin with `nix path-info -Sh`. Shared runtime
+  dependencies and platform differences affect the Linux image size.
+  The bot needs writable temporary storage for one
+  anonymous clip per playing session (up to 100 MiB each). Allow room for the
+  decoder and its audio and video tracks when setting `MAX_CONCURRENT_PRESENTATIONS`.
+  The presenter renders slides on demand. Complex Office effects can differ.
+  The primary answers `GET /cast-presenter-service/ping` with plain text `/ping`
+  even if all slots are occupied. Use an actual presentation to check media readiness.
+- The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
+  a single forward byte range for a public video active in a presentation.
+  An operator can authorize additional public file IDs with the comma-separated
+  `DRIVE_VIDEO_ALLOWED_FILE_IDS` or `DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE`.
+  Leave this empty to require playback. Session grants expire after 60 seconds
+  of pause and are checked throughout a transfer. The URL contains no room
+  token. Anyone with the ID can request the video during that window.
+  Only video MIME types are accepted. Forward ranges are capped at 8 MiB.
+  The node allows 64 concurrent transfers with up to eight per IPv4 address
+  or IPv6 /64. Preserve trusted client IP information through the proxy.
+  Transfers close after 30 seconds without progress.
+  `DRIVE_VIDEO_CORS_ORIGIN` optionally restricts browser reads to one origin.
+  Preserve Range and Content-Range through the edge and bypass shared caches.
 - Cast client composition: `CAST_PRESENTER_PUBLIC_URL=https://cast-presenter-service.<base domain>`
   on the APIs lets a client that composes the slides fetch the slide pictures (the Unity
   Explorer fetches them only from that host); unset or blank, clients show the bot's slide
@@ -552,6 +578,8 @@ do not contend for these jobs.
 - For a collection-only Credits index with `CREDITS_USAGE_INDEX_ENABLED=true`
   and `OPS_WRITES_ENABLED=false`, declare `credits-usage-collect`.
 
+Run `catalyst schema migrate` before rolling out index workers to create `meta.index_head`. Deploy the [index alerts](../monitoring/README.md#index-alerts) and verify that an upgraded worker has recorded a head for each active endpoint and chain. Older writers leave observations empty. A rollback can retain the table.
+
 Event poster upgrade: run `catalyst schema migrate` before deploying the API. Step `0050_explore_poster_avif` allows mirrored AVIF posters to be stored with their detected media type and preserves existing poster rows.
 
 Sign-in identity upgrade: run `catalyst schema migrate` before deploying the API. Step `0051_explore_auth_identity_request_id` adds the nullable `auth_request_id` that binds a parked identity to its deep-link request; parked identities stay unbound. Sites binds only Creator Hub sign-ins, whose pickup must then send `x-identity-verifier`.
@@ -857,7 +885,9 @@ and lowercases the rest, then adds and validates a check that keeps place ids lo
 holds an exclusive lock on the table for its first run and is safe to run again.
 Keep the pre-run database backup: rollback must restore it.
 
-Rental listing status upgrade: run `catalyst schema migrate` before deploying the API. Step `0056_signatures_rental_cancel_reason` adds the nullable `signatures.rentals.cancel_reason`, which the `rentals` index fold, the `rental-listing-status` job and the listing refresh route read and write; existing cancellations keep no reason.
+Run `catalyst schema migrate` before deploying the [rental offer changes](../../docs/adr/2026-12-18-rental-offer-lifecycle.md). Deploy index workers first. Verify the LAND owner can drain `signatures.rental_recheck` before replacing the old API workers.
+
+Rental listing status upgrade: run `catalyst schema migrate` before deploying the API. Step `0056_signatures_rental_cancel_reason` adds the nullable `signatures.rentals.cancel_reason`, which the `rentals` index fold, the ownership checks and the listing refresh route read and write; existing cancellations keep no reason.
 
 World-admission upgrade: the release script
 `schemas/releases/world-scene-ban-keys.sql` requires a maintenance window. Stop old API and

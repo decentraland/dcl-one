@@ -317,6 +317,7 @@ impl ProfileImagesState {
     /// Check retention hourly even without a renderer. Continue promptly
     /// when any category filled its batch.
     pub fn spawn_jobs(&self, jobs: &crate::jobs::Jobs) {
+        self.producer.attach_shutdown(jobs.root_token());
         let pool = self.pool.clone();
         jobs.register_expiry_with_delay(
             "profile-image-jobs-retention",

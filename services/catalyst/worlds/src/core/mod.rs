@@ -539,7 +539,7 @@ impl CoreState {
     /// fleet-wide hourly `worlds-scene-eviction` of expired retired scenes;
     /// the fleet-wide `worlds-owner-reconcile` ([`owners`]) on replicas with
     /// an ENS resolver or authorizing NAME reader, and the
-    /// fleet-wide `worlds-partial-upload-cleanup` of expired partial uploads.
+    /// fleet-wide `worlds-partial-upload-cleanup` registered before file maintenance starts.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if self.policy.can_reconcile_owners() {
             let state = self.clone();
@@ -564,16 +564,20 @@ impl CoreState {
             );
         }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_file_sweep(
             "worlds-partial-upload-cleanup",
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_millis(
-                self.settings.partial_uploads.cleanup_interval_ms,
-            )),
-            move |_ctx| {
+            crate::jobs::file_maintenance::partial_upload_schedule(
+                std::time::Duration::from_millis(self.settings.partial_uploads.cleanup_interval_ms),
+            ),
+            move |ctx| {
                 let state = state.clone();
                 async move {
-                    partial::delete_expired_uploads(&state).await;
-                    Ok(())
+                    let report = partial::delete_expired_uploads(&state).await;
+                    ctx.progress(format!(
+                        "{} expired uploads removed, {} failed ({})",
+                        report.removed, report.failed, report.outcome
+                    ));
+                    report.check_outcome()
                 }
             },
         );

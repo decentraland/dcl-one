@@ -343,6 +343,7 @@ pub struct Jobs {
     wakes: wake::Wakes,
     caches: Mutex<shared_cache::Caches>,
     deliveries: Mutex<dispatch::Deliveries>,
+    media: Mutex<dispatch::Routes>,
     files: Mutex<dispatch::FileOperations>,
     expiries: Mutex<dispatch::Expiries>,
 }
@@ -368,6 +369,7 @@ impl Jobs {
             wakes: wake::Wakes::default(),
             caches: Mutex::default(),
             deliveries: Mutex::default(),
+            media: Mutex::default(),
             files: Mutex::default(),
             expiries: Mutex::default(),
         }
@@ -390,6 +392,7 @@ impl Jobs {
             wakes: wake::Wakes::default(),
             caches: Mutex::default(),
             deliveries: Mutex::default(),
+            media: Mutex::default(),
             files: Mutex::default(),
             expiries: Mutex::default(),
         }

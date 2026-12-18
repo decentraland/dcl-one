@@ -1,78 +1,66 @@
+/* The design's confirmation modal on the Explorer modal card: the header, the line under it and the buttons 32px
+   apart (layout/section-gap), as tall as its content. The desktop size at every window width: the HUD and the shell
+   draw their dialogs on the scaled 1920 by 1080 stage, where the card's narrow-viewport size would only squeeze it. */
 .card {
-  /* the buttons grow past the column under the pointer */
-  overflow-x: hidden;
-}
-
-/* 18px above the centre of a card whose lines keep their 48px: it stays under the picture when the card grows. */
-.light {
-  position: absolute;
-  left: 50%;
-  top: calc(175.5px + var(--confirmation-light-faces, 0px) + var(--confirmation-light-sub, 0px));
-  width: 380px;
-  max-width: 100%;
-  height: 114px;
-  transform: translate(-50%, -50%);
-  background: url('../assets/confirmation/picture-light.png') center / 100% 100% no-repeat;
-  pointer-events: none;
-}
-.light[data-faces] {
-  --confirmation-light-faces: -10px;
-}
-.light[data-sub] {
-  --confirmation-light-sub: 36.5px;
-}
-
-.column {
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 25px;
+  gap: var(--dcl-space-32);
+  width: 600px;
+  padding: var(--dcl-space-48) var(--dcl-space-64);
 }
 
-/* The rim is the slot's 2.5px around the picture. */
-.picture {
+/* The illustration over the question, 16px apart (space/16). */
+.header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-16);
+}
+
+/* The design's modal-illustration: a 93px slot. */
+.illustration {
   position: relative;
   flex: none;
-  box-sizing: border-box;
-  width: 80px;
-  height: 80px;
-  padding: 2.5px;
-  border-radius: 14.5px;
+  width: 93px;
+  height: 93px;
 }
-.picture[data-rim] {
-  background: var(--dcl-neutrals-white);
-}
-.pictureImage {
-  display: block;
-  width: 75px;
-  height: 75px;
-  border-radius: var(--dcl-radius-md);
-  object-fit: cover;
-}
-.pictureImage[data-fit='contain'] {
-  object-fit: contain;
-}
-.badge {
-  position: absolute;
-  right: -2px;
-  bottom: -4.7px;
-  width: 36px;
-  height: 36px;
-}
-.badge > img {
+.picture {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: cover;
+}
+.picture[data-fit='contain'] {
+  object-fit: contain;
+}
+/* A community's picture: 86px in the slot, with 16px corners and a 4px rim inside its edge. */
+.picture[data-rim] {
+  box-sizing: border-box;
+  width: 86px;
+  height: 86px;
+  margin: 3.5px;
+  border: 4px solid var(--dcl-neutrals-snow);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-neutrals-snow);
+}
+/* The leave mark: a 28px disc with its 2.7px rim and its shadow, 63px down and 64px across the slot. */
+.badge {
+  position: absolute;
+  left: 58.5px;
+  top: 60.5px;
+  width: 36px;
+  height: 36px;
 }
 
+/* Who it is about: 60px pictures, the second 15px over the first. */
 .faces {
   display: flex;
   flex: none;
   height: 60px;
 }
 .faces > * + * {
-  margin-left: -11px;
+  margin-left: -15px;
 }
 .face {
   position: relative;
@@ -87,6 +75,7 @@
   --avatar-ring-width: 3px;
   --avatar-ring: color-mix(in srgb-linear, var(--dcl-neutrals-white) 20%, var(--confirmation-face, var(--fill-4)));
 }
+/* The mark on the picture: a 20px disc with its 2px rim and its shadow, in the bottom right corner. */
 .mark {
   position: absolute;
   right: -0.5px;
@@ -95,57 +84,30 @@
   height: 25px;
 }
 
-.text,
-.subText {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
+/* A long name with no space still wraps. */
+.text {
   width: 100%;
-  min-height: 48px;
-  margin: 0;
-  color: var(--dcl-text-primary);
-  text-align: center;
   overflow-wrap: anywhere;
 }
-.text {
-  /* two lines are 48.4px and take 48px of the column */
-  min-height: 48.4px;
-  margin-block: -0.2px;
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1.21;
-}
-.subText {
-  font-size: var(--dcl-font-size-body-md);
-  font-weight: 400;
-  line-height: 1.21;
-}
-.subText[data-block] {
-  display: block;
-}
 
+/* Two equal buttons 24px apart, the row 10px lower than the gap (its space/10 top padding; no token). */
 .buttons {
-  display: flex;
-  gap: 16px;
-  width: 100%;
-  /* a 1px spacer row and one more gap */
-  margin-top: 26px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--dcl-space-24);
+  padding-top: 10px;
 }
 .button {
-  flex: 1 1 0;
   min-width: 0;
-  padding-inline: 8px;
 }
 
-/* Inside the card's bottom padding. */
+/* Not in the design: a link under the buttons, inside the card's bottom padding. */
 .link {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 8.8px;
-  height: 50px;
+  bottom: 14px;
+  width: fit-content;
   margin: 0 auto;
   padding: 0;
   border: 0;
@@ -155,7 +117,6 @@
   line-height: 1.21;
   color: var(--confirmation-link);
   cursor: pointer;
-  width: fit-content;
 }
 .link:hover {
   text-decoration: underline;
