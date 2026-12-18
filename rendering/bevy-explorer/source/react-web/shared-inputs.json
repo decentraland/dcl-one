@@ -18886,7 +18886,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "6039cc89db078fd65cc82604e834c0c5e3823f57b97cbf6640f07e281a58e9a2"
+      "sha256": "a99f3d7636155c33eeb3c4ec5e73e7f291474f991eebdf098a01c745a962636c"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
