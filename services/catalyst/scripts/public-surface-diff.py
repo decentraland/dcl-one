@@ -46,17 +46,8 @@ def wallet(n):
     return "0x" + f"{n:040x}"
 
 
-# (wallet, x, y, z) for the legacy statistics peers (what /peers, /parcels and /islands show). They are
-# Pulse members below, as on a real node: three Genesis members and two World members, so a revision
-# that lists Genesis members only keeps part of each island.
-PEERS = [
-    (wallet(0xB1), 8.0, 1.0, 8.0),        # parcel 0,0
-    (wallet(0xB2), 9.5, 1.0, 9.5),        # parcel 0,0
-    (wallet(0xB3), 168.0, 1.0, 168.0),    # parcel 10,10
-    (wallet(0xB4), -24.0, 1.0, 40.0),     # parcel -2,2
-    (wallet(0xB5), 1608.0, 1.0, -1608.0),  # parcel 100,-101
-]
-# (id, peers, max_peers, centre, radius)
+# (id, peers, max_peers, centre, radius): each island holds Genesis and World members, so a
+# revision that lists Genesis members only keeps part of each island.
 ISLANDS = [
     ("I-fixture-1", [wallet(0xB1), wallet(0xB2), wallet(0xB4)], 100, (0.0, 0.0, 0.0), 150.0),
     ("I-fixture-2", [wallet(0xB3), wallet(0xB5)], 50, (168.0, 0.0, 168.0), 75.0),
@@ -74,27 +65,26 @@ MEMBERS = [
     (wallet(0xB7), None, (8.0, 1.0, 8.0), (0, 0)),
     (wallet(0xB8), "main", (0.0, 0.0, 0.0), None),
 ]
-# The state the first snapshot holds, which the changes of the first phase bring to the one above: a peer
-# elsewhere, two peers not there yet, other islands, a smaller population, members in other realms, one
-# that is removed later.
-FIRST_PEER = (PEERS[0][0], 200.0, 1.0, 200.0)
-FIRST_PEER_COUNT = 3  # the first snapshot holds PEERS[:3]; the changes add the other two
+# The state the first snapshot holds, which the changes of the first phase bring to the one above:
+# other islands, another beacon, members in other realms, one that is removed later.
 FIRST_ISLANDS = [
     ("I-fixture-1", [wallet(0xB1), wallet(0xB2)], 100, (0.0, 0.0, 0.0), 90.0),
     ("I-fixture-2", [wallet(0xB3), wallet(0xB5)], 50, (168.0, 0.0, 168.0), 75.0),
 ]
 FIRST_MEMBERS = ([MEMBERS[0], (MEMBERS[1][0], "world-two", (16.0, 1.0, 16.0), (1, 1))] + MEMBERS[2:6]
                  + [(wallet(0xB9), "main", (32.0, 1.0, 32.0), (2, 2))])
-# The fixed state's count under each rule a revision may use: the legacy peers, every online
-# member (the population total) and the Genesis members. None of them occurs in the first phase
-# (3 peers, 7 members, 3 Genesis members), so seeing any one means the first phase has been applied.
-FINAL_COUNTS = sorted({len(PEERS), len(MEMBERS), sum(1 for m in MEMBERS if m[1] == GENESIS)})
-# The second phase, for the legacy peers and for the Genesis members (what the statistics routes list):
-# changes sent during a gap move them far away and must not show; the snapshot that ends the gap
-# displaces one of each; a change after it moves them back.
-SECOND_PEER = (PEERS[3][0], -40.0, 1.0, 40.0)
+# The users count of the discovery beacon, first and final: no count reads it.
+FIRST_BEACON_USERS, BEACON_USERS = 3, 5
+# The fixed state's count under each rule a revision may use: every online member (the population
+# total) and the Genesis members. Neither occurs in the first phase (7 members, 3 Genesis members), so
+# seeing either one means the first phase has been applied.
+FINAL_COUNTS = sorted({len(MEMBERS), sum(1 for m in MEMBERS if m[1] == GENESIS)})
+# The population gauge the `/metrics` scrape waits for: it differs between the phases.
+FINAL_GENESIS_GAUGE = f'comms_population_members{{realm_class="genesis"}} {sum(1 for m in MEMBERS if m[1] == GENESIS)}\n'
+# The second phase, for the Genesis members (what the statistics routes list): changes sent during a
+# gap move them far away and must not show; the snapshot that ends the gap displaces one; a change
+# after it moves it back.
 SECOND_MEMBER = (MEMBERS[2][0], GENESIS, (184.0, 1.0, 168.0), (11, 10))
-BOGUS_PEERS = [(PEERS[4][0], 5000.0, 1.0, 5000.0), (PEERS[1][0], -5000.0, 1.0, 5000.0)]
 BOGUS_MEMBERS = [(MEMBERS[0][0], GENESIS, (5000.0, 1.0, 5000.0), (312, 312)),
                  (MEMBERS[1][0], GENESIS, (-5000.0, 1.0, 5000.0), (-313, 312))]
 STAGES = ("during a gap", "after the snapshot that ends it", "after a change that follows")
@@ -152,24 +142,16 @@ def member_json(wallet_, realm, position, parcel, updated_ms):
             "parcel": list(parcel) if parcel else None, "updated_ms": updated_ms}
 
 
-def peer_json(peer, index=0):
-    address, x, y, z = peer
-    return {"address": address, "position": bits((x, y, z)), "time": 1_700_000_000_000 + index}
-
-
 def snapshot_state(now_ms, phase="final"):
-    """`first`: the state the first-phase changes start from; `second`: final, with one peer and one
-    Genesis member displaced."""
-    peers = [FIRST_PEER if phase == "first" and i == 0 else SECOND_PEER if phase == "second" and i == 3 else p
-             for i, p in enumerate(PEERS)]
-    if phase == "first":
-        peers = peers[:FIRST_PEER_COUNT]
+    """`first`: the state the first-phase changes start from; `second`: final, with one Genesis member
+    displaced. `peers` stays empty: a revision from before the heartbeat population was deleted needs
+    the field, and a later one ignores it."""
     members = (FIRST_MEMBERS if phase == "first" else
                [SECOND_MEMBER if phase == "second" and i == 2 else m for i, m in enumerate(MEMBERS)])
     return {
-        "peers": [peer_json(p, i) for i, p in enumerate(peers)],
+        "peers": [],
         "islands": list(island_status(FIRST_ISLANDS if phase == "first" else ISLANDS)),
-        "discovery": list(discovery(now_ms, FIRST_PEER_COUNT if phase == "first" else len(PEERS))),
+        "discovery": list(discovery(now_ms, FIRST_BEACON_USERS if phase == "first" else BEACON_USERS)),
         "members": [member_json(w, r, p, c, now_ms) for w, r, p, c in members],
         "taken_at_ms": now_ms,
     }
@@ -241,7 +223,7 @@ class Feeder(threading.Thread):
     """Plays the Pulse producer: a snapshot, every kind of change, a gap and the snapshot that ends it.
 
     First phase: a snapshot of an earlier state, then the changes that bring it to the final state
-    (peer, members, islands, discovery); only discovery changes follow, as the keepalive, so every
+    (members, islands, discovery); only discovery changes follow, as the keepalive, so every
     surface shows what the changes made. Second phase (`gap_stages`): a change that skips a revision
     opens a gap, which makes the reader ignore changes until a snapshot arrives; the snapshot ends it
     and a change after it must apply again."""
@@ -268,14 +250,11 @@ class Feeder(threading.Thread):
         self.send({"Change": {"change": change}}, skip)
 
     def keepalive(self):
-        self.change({"Discovery": list(discovery(int(time.time() * 1000), len(PEERS)))})
+        self.change({"Discovery": list(discovery(int(time.time() * 1000), BEACON_USERS))})
 
     def run(self):
         now_ms = int(time.time() * 1000)
         self.snapshot("first")
-        self.change({"Peer": peer_json(PEERS[0])})
-        for index in range(FIRST_PEER_COUNT, len(PEERS)):
-            self.change({"Peer": peer_json(PEERS[index], index)})
         self.change({"Members": {
             "taken_at_ms": now_ms,
             "upserts": [member_json(w, r, p, c, now_ms) for w, r, p, c in (MEMBERS[1], MEMBERS[6], MEMBERS[7])],
@@ -286,10 +265,11 @@ class Feeder(threading.Thread):
             if not self.paused.is_set():
                 self.keepalive()
 
-    def members(self, *members):
+    def members(self, *members, skip=False):
         now_ms = int(time.time() * 1000)
         self.change({"Members": {"taken_at_ms": now_ms, "removes": [],
-                                 "upserts": [member_json(w, r, p, c, now_ms) for w, r, p, c in members]}})
+                                 "upserts": [member_json(w, r, p, c, now_ms) for w, r, p, c in members]}},
+                    skip)
 
     def gap_stages(self, capture):
         """Open a gap, end it with a snapshot, then send one more change. `capture(stage, previous)`
@@ -298,15 +278,13 @@ class Feeder(threading.Thread):
         self.paused.set()
         with self.lock:
             pass  # a keepalive in flight has been sent
-        self.change({"Peer": peer_json(BOGUS_PEERS[0])}, skip=True)
-        self.change({"Peer": peer_json(BOGUS_PEERS[1])})
-        self.members(*BOGUS_MEMBERS)
+        self.members(BOGUS_MEMBERS[0], skip=True)
+        self.members(BOGUS_MEMBERS[1])
         # What a reader must ignore has no state to wait for: give it the time it takes to apply one.
         time.sleep(2)
         previous = capture(STAGES[0], None)
         self.snapshot("second")
         previous = capture(STAGES[1], previous)
-        self.change({"Peer": peer_json(PEERS[3], 3)})
         self.members(MEMBERS[2])
         capture(STAGES[2], previous)
         self.paused.clear()
@@ -315,7 +293,7 @@ class Feeder(threading.Thread):
 # ---------------------------------------------------------------------------------------------
 # Surfaces.
 # ---------------------------------------------------------------------------------------------
-PEER = PEERS[0][0]
+PEER = MEMBERS[0][0]
 ISLAND = ISLANDS[0][0]
 HTTP_SURFACES = []  # (name, method, path, headers)
 
@@ -969,11 +947,16 @@ def capture_side(label, binary, services, args, out):
                 body, _, code = got.stdout.rpartition(b"\n")
                 return {"status": int(code or 0), "headers": [], "body": body}
             return request(metrics, "GET", "/metrics", {}, timeout=8)
-        # The connector gauges are refreshed on a tick: scrape once they show the fed stream.
+        # The gauges are refreshed on ticks: the population's every second, the connector's every
+        # 15 s. Scrape once the Genesis members show the final state (3 in the first phase, 4 at
+        # the end; both revisions export the series) and a connector tick has seen the fed islands
+        # (the connector gauges read the same in both phases).
         end = time.time() + 60
+        def settled(body: bytes) -> bool:
+            return FINAL_GENESIS_GAUGE.encode() in body \
+                and f"dcl_connector_islands {len(ISLANDS)}\n".encode() in body
         scrape = scrape_once()
-        while scrape["status"] == 200 and f"dcl_connector_peers {len(PEERS)}\n".encode() not in scrape["body"] \
-                and time.time() < end:
+        while scrape["status"] == 200 and not settled(scrape["body"]) and time.time() < end:
             time.sleep(2)
             scrape = scrape_once()
         raw["GET /metrics (series)"] = {"status": scrape["status"], "headers": [], "body": scrape["body"]}

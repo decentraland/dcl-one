@@ -39,8 +39,7 @@
   font-size: 17px;
   line-height: 26px;
 }
-.shop-ta .assetaction__subtitle b,
-.shop-ta .shop-ta-subtitle b {
+.shop-ta .assetaction__subtitle b {
   color: var(--ta-text);
   font-weight: 700;
 }
@@ -52,35 +51,6 @@
   background: none;
 }
 
-.shop-ta .shop-ta-subtitle {
-  margin: 0 0 32px;
-  color: var(--ta-secondary);
-  font-size: 17px;
-  line-height: 26px;
-}
-.shop-ta .shop-ta-subtitle--error,
-.shop-ta .shop-ta-subtitle--error b {
-  color: var(--ta-danger);
-}
-
-.shop-ta .shop-ta-form {
-  max-width: 420px;
-}
-.shop-ta .shop-ta-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 420px;
-  max-width: 100%;
-  margin-bottom: 24px;
-}
-
-.shop-ta .shop-ta-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-top: 20px;
-}
 .shop-ta .shop-ta-done {
   display: flex;
   flex-direction: column;
@@ -107,14 +77,6 @@
   .shop-ta .mk-action-layout__media {
     width: 100%;
   }
-  .shop-ta .shop-ta-fields,
-  .shop-ta .shop-ta-form {
-    width: 100%;
-    max-width: none;
-  }
-  .shop-ta .shop-ta-buttons > * {
-    flex: 1 1 0;
-  }
 }
 
 .shop-ta-confirm .shop-ta-confirm__hint {
@@ -132,34 +94,4 @@
 .shop-ta-confirm .shop-ta-confirm__hint a {
   color: inherit;
   text-decoration: underline;
-}
-
-.shop-ta-signin .shop-land-signin {
-  padding: 40px 0;
-}
-.shop-ta-signin .shop-land-signin__header {
-  font-weight: 400;
-}
-.shop-ta-signin .shop-land-signin__icon {
-  background-color: #2a1238;
-}
-.shop-ta-signin .shop-land-signin__icon svg {
-  stroke: #fff;
-}
-.shop-ta-signin .shop-land-signin__message {
-  margin: 0 0 16px;
-  font-size: 16px;
-}
-.shop-ta-signin .shop-land-signin__message a {
-  color: #fff;
-  text-decoration: underline;
-}
-.shop-ta-signin .shop-land-signin__connect {
-  min-width: 128px;
-  height: 44px;
-  padding: 13px 32px;
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
-  letter-spacing: 0.6px;
 }

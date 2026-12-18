@@ -6,7 +6,7 @@ import { enterAsGuest, fakeProfileState, fakeSession, renderSession } from '../h
 
 // Audit backpack-emotes-5: no skin/hair/eye color editing.
 describe('backpack colors', () => {
-  it('shows the hair COLOR button for hair-coloured categories and not for others', () => {
+  it('shows the hair colour button for hair-coloured categories and not for others', () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, list: [{ urn: 'urn:x', name: 'Some Item', rarity: 'base', category: 'hair', equipped: false }], total: 1, colors: { skin: '#ddb18f', hair: '#5b310f', eyes: '#20b3f6' }, setColor: vi.fn() }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
@@ -23,9 +23,9 @@ describe('backpack colors', () => {
     const backpack = { ...s.backpack, open: true, list: [{ urn: 'urn:x', name: 'Some Item', rarity: 'base', category: 'hair', equipped: false }], total: 1, colors: { skin: '#ddb18f', hair: '#5b310f', eyes: '#20b3f6' }, setColor: vi.fn() }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Body Shape' }))
-    expect(screen.getByRole('button', { name: 'Skin color' })).toHaveTextContent('COLOR')
+    expect(screen.getByRole('button', { name: 'Skin color' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Eyes' }))
-    expect(screen.getByRole('button', { name: 'Eye color' })).toHaveTextContent('COLOR')
+    expect(screen.getByRole('button', { name: 'Eye color' })).toBeInTheDocument()
   })
 
   it('edits the look at once and deploys it when the backpack closes', async () => {

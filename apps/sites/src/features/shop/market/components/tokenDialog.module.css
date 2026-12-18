@@ -1,0 +1,75 @@
+/* What the dialogs of one token draw beside the purchase modal's own screens: a form, the account that receives it, and the
+   success, laid out as "Offer sent!". */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-12);
+  padding: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-40);
+}
+
+.accountText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-4);
+  min-width: 0;
+}
+
+.label {
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+
+.name,
+.address {
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md-strong);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.addressUnder {
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+
+/* The whole address, in as many lines as it takes: it is what there is to check. */
+.name,
+.address,
+.addressUnder {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.strong {
+  color: var(--dcl-text-primary);
+  font-weight: 600;
+}
+
+.done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-24);
+}
+
+.illustration {
+  display: block;
+}
+
+.doneText {
+  margin: 0;
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+  text-align: center;
+}

@@ -38,7 +38,8 @@ export const PREF = {
   performanceIssuePromptDismissed: 'hud.performanceIssuePromptDismissed',
   loginMusicMuted: 'hud.loginMusicMuted',
   askBeforeLeaving: 'hud.askBeforeLeaving',
-  launchAllowed: 'hud.launchAllowed'
+  launchAllowed: 'hud.launchAllowed',
+  shopSkipWebRedirect: 'shop.skipWebRedirect'
 } as const
 
 const DB = 'hud-prefs'

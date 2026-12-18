@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { AddIcon, CloseIcon, RemoveIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
-import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import type { Friend } from '@/data/lib/creators/friends'
 import type { Item } from '@/data/lib/creators/items'
 import {
@@ -15,7 +14,7 @@ import {
 } from '@/data/lib/creators/mint'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import { Checkbox } from '../../Checkbox'
-import { ItemThumbnail } from '../../ItemThumbnail'
+import { ItemFileThumbnail } from '../../ItemThumbnail'
 import { BeneficiaryInput } from '../SellItemFlow/BeneficiaryInput'
 import styles from './SendItemsModal.module.css'
 
@@ -201,8 +200,9 @@ export function TransferCard({
                 <span className={styles.srOnly}>{t('send_items_modal.select_item', { name: item.name })}</span>
               </Checkbox>
               <div className={styles.thumb}>
-                <ItemThumbnail
-                  src={thumbnailHash ? getContentsStorageUrl(thumbnailHash) : null}
+                <ItemFileThumbnail
+                  item={item}
+                  hash={thumbnailHash}
                   rarity={item.rarity}
                   testId={`${testId}-item-${item.id}-thumb`}
                 />

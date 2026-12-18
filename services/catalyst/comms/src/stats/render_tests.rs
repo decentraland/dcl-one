@@ -4,9 +4,10 @@ use crate::protocol::pulse::decentraland::{
     kernel::comms::v3::{IslandData, IslandStatusMessage, ServiceDiscoveryMessage, ServiceStatus},
 };
 use prost::Message;
+use render::{Peer, Roster};
 
-fn sample() -> Snapshot {
-    Snapshot {
+fn sample() -> Roster {
+    Roster {
         peers: vec![
             Peer {
                 address: "B".into(),
@@ -99,12 +100,11 @@ fn islands_keep_geometry_member_repeats_and_first_exact_id() {
 }
 #[test]
 fn discovery_uses_absolute_strict_age_and_advertised_count() {
-    let mut s = sample();
     assert_eq!(
-        render::core_status(&s, 100),
+        render::core_status(&[], 100),
         r#"{"healthy":false,"userCount":0}"#
     );
-    s.discovery = ServiceDiscoveryMessage {
+    let discovery = ServiceDiscoveryMessage {
         server_name: "core".into(),
         status: Some(ServiceStatus {
             current_time: 100000,
@@ -120,7 +120,7 @@ fn discovery_uses_absolute_strict_age_and_advertised_count() {
         (190000, false),
     ] {
         assert_eq!(
-            render::core_status(&s, now),
+            render::core_status(&discovery, now),
             format!(r#"{{"healthy":{healthy},"userCount":4294967295}}"#)
         );
     }
@@ -139,7 +139,7 @@ fn javascript_numbers_keep_boundaries_and_nonfinite_parcel_keys() {
     ] {
         assert_eq!(render::number(n), want);
     }
-    let s = Snapshot {
+    let s = Roster {
         peers: vec![Peer {
             address: "N".into(),
             position: [f64::NAN, f64::INFINITY, -0.],
@@ -167,7 +167,7 @@ fn numeric_serialization_uses_javascript_shortest_tie_breaking() {
 
 #[test]
 fn f32_position_extremes_and_receipt_rounding_keep_exact_public_bytes() {
-    let mut s = Snapshot {
+    let mut s = Roster {
         peers: [
             ("negative", [-0.5, 0., 0.], 1_700_000_000_123),
             (

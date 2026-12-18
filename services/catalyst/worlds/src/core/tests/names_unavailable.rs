@@ -67,7 +67,6 @@ async fn a_publish_the_names_index_cannot_answer_now_is_a_retryable_503() {
             pool,
             PersonalWorldsPolicy::disabled(),
             None,
-            None,
             test_settings(),
             "",
             Some(Arc::new(Unanswered(error))),
@@ -183,7 +182,6 @@ async fn a_grantee_whose_owner_lookup_changes_is_refused_as_the_check_is() {
         let f = fixture_with_names(
             pool,
             PersonalWorldsPolicy::disabled(),
-            None,
             None,
             test_settings(),
             "",

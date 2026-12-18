@@ -139,6 +139,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         name_route_rate_tolerance_bps: config.shop.credits_name_route_rate_tolerance_bps,
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
+        trial_all_buyers: config.shop.credits_trial_all_buyers,
         shop_base_url: config.shop.shop_base_url.clone(),
         iap: shop::credits::iap::RawSettings {
             bundle_id: non_empty(&config.shop.apple_bundle_id),

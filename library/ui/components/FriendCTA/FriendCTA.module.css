@@ -1,5 +1,5 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
-/* Figma `FriendCTA` (Property 1, viewport): 170px wide, 40px high (48px on mobile), radius 10px, a
+/* Figma `FriendCTA` (Property 1, viewport): 170px wide, 40px high (48px on mobile), radius 12px, a
  * 20px icon 6px before a button/sm label. The capture's 35px side padding is narrower than its
  * longest label, so the width is a minimum here and the padding is 16px. */
 @layer dcl.components {
@@ -15,14 +15,14 @@
     margin: 0;
     padding: 0 var(--dcl-space-16);
     border: 0;
-    border-radius: 10px;
+    border-radius: var(--dcl-radius-md);
     background: var(--dcl-transparencies-black-40);
     color: var(--dcl-neutrals-snow);
     cursor: pointer;
   }
 
   .root[data-viewport='mobile'] {
-    height: 48px;
+    height: var(--dcl-space-48);
   }
 
   /* `fixedWidth`: the capture's 170px, kept for every text. 8px at the sides leaves room for the longest pair of
@@ -116,7 +116,7 @@
   /* Blocked: the capture's dark red (#510d0d) has no token. */
   .root[data-status='blocked'] {
     background: #510d0d;
-    box-shadow: inset 0 0 0 2px var(--dcl-primary-primary);
+    box-shadow: inset 0 0 0 2px var(--dcl-system-red);
   }
 
   .root[data-status='sent'][data-armed],
@@ -125,7 +125,7 @@
   .root[data-status='friend'][data-armed],
   .root[data-status='friend'][data-loading],
   .root[data-status='friend']:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--dcl-primary-primary);
+    box-shadow: inset 0 0 0 2px var(--dcl-system-red);
   }
 
   /* The capture draws the label of a cancel in progress at white 50%. */
@@ -162,7 +162,7 @@
 
     .root[data-status='sent']:hover:not(:disabled),
     .root[data-status='friend']:hover:not(:disabled) {
-      box-shadow: inset 0 0 0 2px var(--dcl-primary-primary);
+      box-shadow: inset 0 0 0 2px var(--dcl-system-red);
     }
 
     .root:hover:not(:disabled) .stateOnly {

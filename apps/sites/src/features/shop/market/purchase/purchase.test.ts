@@ -2,7 +2,7 @@
 import "../../test-setup";
 import { decodeFunctionData, encodeFunctionData, getAddress, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole, type ManaWei } from "@shop/model/money";
@@ -21,11 +21,12 @@ import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChanged
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/mana";
-import { metaTransactionTypedData } from "../lib/metaTx";
+import { MetaTransactionError, metaTransactionTypedData } from "../lib/metaTx";
 import { APPROVAL_REVERTED, purchaseFailure, TxPendingError, TxRevertedError, type WaitOptions } from "../lib/tx";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
+import { OutcomeUnknownError } from "./outcome";
 import { transferItem, transferProblem } from "./transfer";
 
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
@@ -735,6 +736,41 @@ describe("transfers", () => {
     wallet.chainId = CHAIN.ETHEREUM;
     await transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait });
     expect(decodeFunctionData({ abi: ERC721_ABI, data: wallet.sent[0]!.data }).functionName).toBe("transferFrom");
+  });
+});
+
+describe("a relayed transfer that fails", () => {
+  const send = (wallet: ReturnType<typeof fakeWallet>, relayOnly = false) =>
+    transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, relayOnly, wait: noWait });
+  const relay = (answer: () => Response | Promise<Response>) => {
+    const before = globalThis.fetch;
+    globalThis.fetch = (async () => answer()) as typeof fetch;
+    onTestFinished(() => void (globalThis.fetch = before));
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    return fakeWallet({ chainId: CHAIN.POLYGON });
+  };
+  const refusal = () => new Response(JSON.stringify({ ok: false, message: "no", error: "quota_reached", not_sent: true }), { status: 429 });
+
+  it("asks the wallet to send it once the relay says that it sent nothing, and never a signer that sends nothing", async () => {
+    const wallet = relay(refusal);
+    await send(wallet);
+    expect(wallet.sent).toHaveLength(1);
+    await expect(send(wallet, true)).rejects.toBeInstanceOf(MetaTransactionError);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it.each<[string, () => Response | Promise<Response>]>([
+    ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a gateway's answer", () => new Response("<html>502</html>", { status: 502 })],
+    ["an answer with no hash", () => new Response(JSON.stringify({ ok: true }), { status: 200 })],
+    ["a refusal that may have landed", () => new Response(JSON.stringify({ ok: false, error: "relay_unknown" }), { status: 409 })],
+    ["a refusal after a timeout", () => new Response(JSON.stringify({ ok: false, error: "relay_unknown" }), { status: 504 })],
+    ["a bare refusal", () => new Response(JSON.stringify({ message: "no" }), { status: 400 })],
+  ])("sends nothing more after %s, which doesn't say whether it went out", async (_what, answer) => {
+    const wallet = relay(answer);
+    await expect(send(wallet)).rejects.toBeInstanceOf(OutcomeUnknownError);
+    await expect(send(wallet, true)).rejects.toBeInstanceOf(OutcomeUnknownError);
+    expect(wallet.sent).toHaveLength(0);
   });
 });
 

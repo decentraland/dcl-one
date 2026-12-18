@@ -122,7 +122,7 @@ async fn send(
         occurred_at: now,
         metadata,
     };
-    let n = crate::shared::notifications::insert_keyed_notification(
+    let n = crate::shared::notifications::insert_keyed_shop_notification(
         &state.credits.pool,
         key,
         &notification,

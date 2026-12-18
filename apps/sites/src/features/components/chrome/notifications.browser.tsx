@@ -67,8 +67,12 @@ const creditsRows = (
 // every Sites page. `#empty` draws the panel with no notifications, `#figma` with Figma's sample list, `#closed` starts with the panel closed.
 function Fixture() {
   const [open, setOpen] = useState(location.hash !== "#closed");
+  const [failed, setFailed] = useState(location.hash === "#error");
+  const [read, setRead] = useState<string[]>([]);
   const sample =
-    location.hash === "#empty" ? [] : location.hash === "#figma" ? figmaRows : location.hash === "#credits" ? creditsRows : rows;
+    location.hash === "#long" ? Array.from({ length: 50 }, (_, i) => ({ ...rows[i % rows.length], id: String(i) })) :
+    location.hash === "#empty" || failed ? [] : location.hash === "#figma" ? figmaRows : location.hash === "#credits" ? creditsRows : rows;
+  const items = sample.map(row => ({ ...row, unread: row.unread && !read.includes(row.id) }));
   return (
     <header aria-label="Decentraland" className={styles.root}>
       <NavBar
@@ -76,15 +80,18 @@ function Fixture() {
         mobileSections={mobile}
         account={{ address: "0x0000000000000000000000000000000000000001", name: "Fixture" }}
         notifications={{
-          count: 2,
+          count: items.filter(row => row.unread).length,
           expanded: open,
           onSelect: () => setOpen((value) => !value),
           panel: open ? (
             <SitesNotificationsDialog
               presentation="popover"
               onClose={() => setOpen(false)}
-              state="ready"
-              rows={sample}
+              state={failed ? "error" : "ready"}
+              pageLimit={50}
+              rows={items}
+              onRetry={() => setFailed(false)}
+              onMarkRead={(ids) => setRead(previous => [...previous, ...ids])}
               Link={Link}
             />
           ) : null,

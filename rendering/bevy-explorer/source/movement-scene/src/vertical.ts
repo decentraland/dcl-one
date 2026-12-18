@@ -126,8 +126,10 @@ function leaveEdge() {
 var currentJumpHeight = 0;
 // Feet height at launch while the jump rises, else undefined.
 export var jumpStartHeight: number | undefined = undefined;
-// From an air jump's press until the landing or a glide.
+// From an air jump's press until the jumps are given back (a landing, or a bounce near the ground) or a glide.
 export var isDoubleJump = false;
+// A legacy impulse gave the jumps back this tick (handOver).
+export var jumpsGivenBack = false;
 // The glider prop (glide-prop.ts).
 export { GlideProp };
 export var glideProp = GlideProp.CLOSED;
@@ -249,8 +251,7 @@ function vstep(
   }
   if (onGround) {
     s.lastGroundedEnd = s.t;
-    s.jumpCount = 0;
-    s.airLaunchT = NEVER; // the landing cancels an air jump that has not launched
+    giveJumpsBack(s);
   }
   s.groundedLast = onGround || sliding;
   // the ground for an air jump: a steep face the casts find under the feet is none (stuck there, the avatar is on the
@@ -512,6 +513,21 @@ export function vadvance(
   }
 }
 
+// The jumps given back, by a landing or by an upward legacy impulse near the ground: the jumps count from none again,
+// and an air jump is cancelled, whether it holds the height or has launched.
+function giveJumpsBack(s: VState) {
+  s.jumpCount = 0;
+  s.airLaunchT = NEVER;
+}
+
+// Hands the model to the legacy pushes before its tick (handOver); an upward impulse near the ground gives the jumps
+// back (giveJumpsBack). Returns whether it did.
+export function legacyHandOver(s: VState, groundDistance: number): boolean {
+  const back = handOver(s, groundDistance);
+  if (back) giveJumpsBack(s);
+  return back;
+}
+
 // On the ground, or on a steep face, the model stands where the avatar stands, at `y`, unless it rises.
 export function standOnGround(s: VState, onGround: boolean, slope: Slope, y: number) {
   if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = y;
@@ -543,7 +559,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     || Vector3.lengthSquared(movementAxis) > 0);
 
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
-  handOver(vstate, groundDistance);
+  jumpsGivenBack = legacyHandOver(vstate, groundDistance);
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);

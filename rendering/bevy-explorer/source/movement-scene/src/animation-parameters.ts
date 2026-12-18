@@ -50,7 +50,10 @@ export type ModelState = {
   verticalSpeed: number;
   grounded: boolean;
   jumpCount: number; // jumps since the ground, as the model counts them
-  isDoubleJump: boolean; // from an air jump's press until the landing or a glide
+  isDoubleJump: boolean; // from an air jump's press until the jumps are given back or a glide
+  // an upward legacy impulse near the ground gave the jumps back this tick, which may come before the model counts the
+  // landing: from the first such tick the jumps count from none again, so the bounce's own jump starts a jump state
+  jumpsGivenBack: boolean;
   jumpStartHeight: number | undefined; // defined while a jump rises
   glideProp: GlideProp;
   stunned: boolean; // stunned, or the landing the model is about to count stuns
@@ -85,6 +88,8 @@ export class AnimationParameters {
   // The glider prop last tick: the glide starts when the prop starts opening.
   private prevGlideProp = GlideProp.CLOSED;
   private prevJumpStartHeight: number | undefined = undefined;
+  // The jumps were given back last tick: repeated ticks of it count from none only once.
+  private prevJumpsGivenBack = false;
   // The locomotion clip of the last tick.
   private prevLocomotion: string | undefined = undefined;
   // The gait phase the last stop left off at, moved on while Idle plays; the next start from Idle opens after the next
@@ -111,7 +116,10 @@ export class AnimationParameters {
     const gait = m.engineMoveSpeed === undefined ? m.gait : engineMoveGait(m.engineMoveSpeed);
     const horizontalSpeed = m.engineMoveSpeed ?? m.horizontalSpeed;
     this.updateMoveBlend(gait, horizontalSpeed, dt);
-    const { jumps, trigger } = countJumps(this.jumps, m.jumpCount, m.isDoubleJump, m.jumpStartHeight, newJump);
+    // not while a jump of the player's own rises: the model counts it again on the same tick
+    const restart = m.jumpsGivenBack && !this.prevJumpsGivenBack && m.jumpStartHeight === undefined;
+    this.prevJumpsGivenBack = m.jumpsGivenBack;
+    const { jumps, trigger } = countJumps(restart ? 0 : this.jumps, m.jumpCount, m.isDoubleJump, m.jumpStartHeight, newJump);
     this.jumps = jumps;
     // drawn only for the air jump, the one state that reads it
     if (trigger && jumps > 1) this.jumpVariation = this.random() < 0.5 ? 0 : 1;
@@ -284,7 +292,8 @@ function playedPhase(prev: string, played: PlayedClip | undefined, stepTime: num
 // A jump starts when the model counts one more jump since the ground, or launches one it has not counted yet. An air
 // jump counts from its press. A walk off a ledge counts once the coyote window has passed, because from then on the
 // model allows no ground jump, so the fall starts the jump states as a jump does.
-// `seen`: the jumps the animation counted last tick. Returns this tick's count and whether a jump state starts.
+// `seen`: the jumps the animation counted last tick, or none on the first tick the jumps are given back without a
+// landing. Returns this tick's count and whether a jump state starts.
 export function countJumps(
   seen: number, modelJumps: number, isDoubleJump: boolean, jumpStartHeight: number | undefined, newJump: boolean,
 ): { jumps: number; trigger: boolean } {
