@@ -17,11 +17,11 @@ synchronous projection attempt. A failed attempt returns an error and leaves
 repair work durable. Repeating the edit is safe. SQL and provider failures do not
 supply an empty authority set.
 
-Every serve runs metadata recovery independently of fleet job leases. Due work
-runs every five seconds after its prior pass; a separate rotating inventory job
-runs every sixty seconds after its own pass. Their four-projection limits are
-independent, allowing up to eight overlapping projections per serve across these
-jobs. A successful complete absence may
+Each LiveKit-configured serve runs one local `comms-room-recovery` dispatcher
+independently of fleet job leases. The metadata operation runs five seconds
+after its prior pass. The inventory operation runs sixty seconds after its own
+pass. Both retain their own deadlines, retries, and per-operation metrics.
+Each admits four projections, allowing eight to overlap per serve. A successful complete absence may
 park only unchanged captured schedules, preserving the incarnation, grants and
 initialization. Explicit edits and inventory rediscovery wake them again;
 absence never becomes authority to delete or reseed facts. Errors remain retryable.

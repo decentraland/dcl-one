@@ -1,4 +1,4 @@
-//! Separate dispatchers for notifications, file maintenance and expiry. Modules register a
+//! Separate dispatchers for notifications, file maintenance, local groups and expiry. Modules register a
 //! bounded pass over durable work, never a task or a private scheduling loop.
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 
@@ -55,7 +55,7 @@ impl Routes {
 }
 
 #[derive(Clone)]
-struct Handler {
+pub(super) struct Handler {
     fleet_wide: bool,
     name: String,
     registered: std::time::Instant,
@@ -87,7 +87,45 @@ impl JobContext {
     }
 }
 
+/// One process-local dispatcher with independent periodic operations.
+/// Each operation keeps its own deadlines, metrics, errors and panic boundary.
+#[must_use]
+pub struct LocalGroup<'a> {
+    jobs: &'a Jobs,
+    routes: parking_lot::Mutex<Routes>,
+}
+
+impl LocalGroup<'_> {
+    pub fn register<F, Fut>(&mut self, name: &'static str, cfg: PeriodicCfg, body: F)
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let pass = fixed_periodic_body(cfg.interval, body);
+        self.jobs
+            .register_route(&self.routes, Scope::Local, name.into(), cfg, pass);
+    }
+
+    pub fn spawn(mut self, name: &'static str) {
+        let routes = self.routes.get_mut();
+        routes.report_operations();
+        self.jobs.local_handlers.lock().append(&mut routes.handlers);
+        self.jobs.start_dispatcher(name, &self.routes);
+    }
+}
+
 impl Jobs {
+    pub fn local_group(&self) -> LocalGroup<'_> {
+        LocalGroup {
+            jobs: self,
+            routes: parking_lot::Mutex::default(),
+        }
+    }
+
+    pub fn local_group_reports(&self) -> Vec<super::JobReport> {
+        Self::handler_reports(&self.local_handlers.lock())
+    }
+
     /// Register a notification source or channel before starting the dispatcher.
     pub fn register_delivery<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, body: F)
     where
@@ -251,9 +289,11 @@ impl Jobs {
     }
 
     fn reports(group: &parking_lot::Mutex<Routes>) -> Vec<super::JobReport> {
-        group
-            .lock()
-            .handlers
+        Self::handler_reports(&group.lock().handlers)
+    }
+
+    fn handler_reports(handlers: &[Handler]) -> Vec<super::JobReport> {
+        handlers
             .iter()
             .map(|h| {
                 let t = h.trace.lock();

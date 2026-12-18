@@ -40,6 +40,7 @@
 //! guard (a durable claim on the row, a compare against a value read).
 
 mod dispatch;
+pub use dispatch::LocalGroup;
 pub mod file_maintenance;
 mod instrumentation;
 pub mod shared_cache;
@@ -344,6 +345,7 @@ pub struct Jobs {
     caches: Mutex<shared_cache::Caches>,
     deliveries: Mutex<dispatch::Deliveries>,
     files: Mutex<dispatch::FileOperations>,
+    local_handlers: Mutex<Vec<dispatch::Handler>>,
     expiries: Mutex<dispatch::Expiries>,
 }
 
@@ -369,6 +371,7 @@ impl Jobs {
             caches: Mutex::default(),
             deliveries: Mutex::default(),
             files: Mutex::default(),
+            local_handlers: Mutex::default(),
             expiries: Mutex::default(),
         }
     }
@@ -391,6 +394,7 @@ impl Jobs {
             caches: Mutex::default(),
             deliveries: Mutex::default(),
             files: Mutex::default(),
+            local_handlers: Mutex::default(),
             expiries: Mutex::default(),
         }
         .with_wake_pool(pool);

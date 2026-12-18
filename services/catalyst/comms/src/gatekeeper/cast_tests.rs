@@ -5595,6 +5595,12 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
         .with_first_pass_now(true);
     let began = std::time::Instant::now();
     metadata::spawn_recovery(&h.state, &jobs);
+    let tasks = jobs.report();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].name, "comms-room-recovery");
+    assert!(!tasks[0].fleet_wide);
+    assert_eq!(jobs.local_group_reports().len(), 2);
+    assert!(jobs.local_group_reports().iter().all(|op| !op.fleet_wide));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while h.livekit.metadata(&scene.room) != desired {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -6744,7 +6750,7 @@ async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty
             if h.livekit.full_inventory_calls.load(Ordering::SeqCst) == 1
                 && h.livekit.metadata(&room)["presenters"] == json!([])
                 && jobs
-                    .report()
+                    .local_group_reports()
                     .iter()
                     .any(|job| job.name == "comms-room-metadata" && job.passes == 1)
             {
@@ -6756,14 +6762,14 @@ async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty
     .await
     .expect("due repair completes while the full inventory response is held");
     assert!(
-        jobs.report()
+        jobs.local_group_reports()
             .iter()
             .any(|job| job.name == "comms-room-inventory" && job.passes == 0)
     );
     gate.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !jobs
-            .report()
+            .local_group_reports()
             .iter()
             .any(|job| job.name == "comms-room-inventory" && job.passes == 1)
         {
@@ -6778,7 +6784,7 @@ async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty
         tokio::time::advance(std::time::Duration::from_millis(5001)).await;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let report = jobs.report();
+            let report = jobs.local_group_reports();
             let due_finished = report
                 .iter()
                 .any(|job| job.name == "comms-room-metadata" && job.passes > tick);
@@ -6928,7 +6934,7 @@ async fn complete_inventory_absence_parks_then_rediscovery_repairs_but_errors_ne
     metadata::spawn_recovery(&h.state, &jobs);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !jobs
-            .report()
+            .local_group_reports()
             .iter()
             .any(|job| job.name == "comms-room-metadata" && job.passes == 1)
         {

@@ -16829,12 +16829,12 @@ and a thirty-second cooperative claim. Claim expiry permits recovery but cannot
 cancel an already executing LiveKit request. Conditional acknowledgement cannot
 clear a newer edit; every apparently successful room remains due for readback.
 
-Each serve drains up to sixteen due rooms every five seconds after work, with
-at most four projections concurrently. A separate job checks the rotating
-inventory every sixty seconds after its own work, so inventory I/O cannot block
-the due callback. Each job admits at most four projections concurrently; the
-two independent jobs can overlap, for at most eight across these jobs per serve.
-Both run independently of fleet leases. Complete inventory
+Each LiveKit-configured serve runs one local `comms-room-recovery` dispatcher.
+It drains up to sixteen due rooms five seconds after the previous repair
+pass finishes and checks the rotating inventory sixty seconds after its own
+previous pass. The dispatcher polls both operations concurrently, so waiting
+for inventory I/O leaves repair free to run. Each allows four simultaneous
+projections, for up to eight per serve. Neither takes a fleet lease. Complete inventory
 absence can park the unchanged projection and logical-header schedules at
 infinity; exact captured-row comparisons prevent parking a concurrent edit.
 Parking retains SID, grants, initialization and moderation facts. Errors remain
