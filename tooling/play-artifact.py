@@ -130,7 +130,7 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
         # script), not compiled into it.
         if engine_only and (path.startswith((SOURCE + 'react-web/', SOURCE + 'movement-scene/')) or path in (
                 SOURCE + 'deploy/web/package.json', SOURCE + 'deploy/web/package-lock.json',
-                SOURCE + 'scripts/scene-export.mjs')):
+                SOURCE + 'scripts/scene-export.mjs', SOURCE + 'scripts/lfs-pointer.mjs')):
             # Web npm metadata still invalidates the assembled artifact, not WASM.
             return False
         if not engine_only and path.startswith(SCENE_RUNTIME):

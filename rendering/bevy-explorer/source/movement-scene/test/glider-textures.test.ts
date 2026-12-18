@@ -1,0 +1,40 @@
+import { hashV1 } from '@dcl/hashing'
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { isLfsPointer } from '../../scripts/lfs-pointer.mjs'
+
+test('gliding clips share the same four texture files by scene path and content hash', async (t) => {
+  const dir = join('assets', 'animations')
+  const files = readdirSync(dir)
+  const clips = files.filter((file) => /^Gliding_.*\.glb$/.test(file))
+  const textures = files.filter((file) => /^baf[a-z2-7]+\.png$/.test(file)).sort()
+  assert.equal(clips.length, 7)
+  assert.equal(textures.length, 4)
+
+  const assets = [...clips, ...textures].map((file) => ({ file, bytes: readFileSync(join(dir, file)) }))
+  const missing = assets.filter(({ bytes }) => isLfsPointer(bytes))
+  if (!process.env.CI && missing.length === assets.length) {
+    t.diagnostic('Git LFS pointers only. Run with Git LFS assets to check the image references.')
+    return
+  }
+  assert.equal(missing.length, 0, `Fetch Git LFS content for ${missing.map(({ file }) => file).join(', ')}`)
+
+  for (const { file, bytes } of assets) {
+    if (file.endsWith('.png')) {
+      assert.equal(bytes.readUInt32BE(0), 0x89504e47, file)
+      // A remote clip loaded by hash resolves its sibling URI as a content hash.
+      assert.equal(file, (await hashV1(bytes)) + '.png')
+      continue
+    }
+    assert.equal(bytes.toString('ascii', 0, 4), 'glTF', file)
+    assert.equal(bytes.toString('ascii', 16, 20), 'JSON', file)
+    const { images } = JSON.parse(bytes.toString('utf8', 20, 20 + bytes.readUInt32LE(12)))
+    const paths = images.map((image: { uri: string; bufferView?: number }) => {
+      assert.equal(image.bufferView, undefined, file)
+      return image.uri
+    })
+    assert.deepEqual(paths.sort(), textures, file)
+  }
+})
