@@ -62,6 +62,7 @@ ban_block = { workspace = true, optional = true }
 bevy = { workspace = true }
 bevy_kira_audio = { workspace = true }
 serde_json = { workspace = true }
+web-time = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 bevy_console = { workspace = true }

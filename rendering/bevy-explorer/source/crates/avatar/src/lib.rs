@@ -100,6 +100,9 @@ mod outline_emission;
 mod replication_sim;
 #[cfg(feature = "explorer")]
 mod self_replica;
+// measurement build only, not for merge
+#[cfg(feature = "explorer")]
+mod live_trace;
 #[cfg(test)]
 mod tests;
 
@@ -268,6 +271,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(PointAtMarkerPlugin);
         app.add_plugins(pause_hidden::PauseHiddenAvatarsPlugin);
         app.add_plugins(self_replica::SelfReplicaPlugin);
+        live_trace::build(app);
         app.add_plugins(max_avatars::MaxAvatarsPlugin);
         app.add_systems(
             Update,

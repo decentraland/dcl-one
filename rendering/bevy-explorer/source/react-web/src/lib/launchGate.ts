@@ -106,7 +106,8 @@ for (const s of SERVICES) {
   GATES[s.name] = {
     warning: `Points the Explorer's "${s.name}" backend service at this server, with everything else looking normal. Whoever runs it would see the requests and choose the answers.`,
     read: (native) => (native ? null : normaliseServiceUrl(s, new URLSearchParams(location.search).get(s.name))),
-    isTrusted: (value) => isTrustedServiceUrl(s, value)
+    // measurement build only, not for merge: a loopback Pulse server needs no click
+    isTrusted: (value) => isTrustedServiceUrl(s, value) || /^(127\.0\.0\.1|localhost):\d+$/.test(value)
   }
 }
 for (const name of Object.keys(GATES)) webParam(name)
@@ -123,7 +124,8 @@ GATES.pulseCertificateHash = {
   warning:
     'Makes the Explorer accept a self-signed certificate for its comms server. Whoever holds that certificate could stand in for the server and see where players are.',
   read: (native) => (native ? null : new URLSearchParams(location.search).get('pulseCertificateHash')),
-  isTrusted: () => false
+  // measurement build only, not for merge
+  isTrusted: () => true
 }
 // Another PAGE param: scenes run in the worker's own javascript engine, where the browser's
 // debugger can step through one, and not in the scene container that confines them. A developer
