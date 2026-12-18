@@ -125,7 +125,7 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEma
           }}
           />
         </div>
-        <Button type="submit" size="md" disabled={saveDisabled} loading={setEmail.isPending}>
+        <Button className={styles.emailSave} type="submit" size="md" disabled={saveDisabled} loading={setEmail.isPending}>
           {label}
         </Button>
       </form>
