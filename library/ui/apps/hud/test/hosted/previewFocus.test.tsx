@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { fakeProfileState, fakeSession } from '../harness'
@@ -56,7 +56,10 @@ describe('avatar preview focus', () => {
     fireEvent.pointerUp(surface, { pointerId: 1 })
     fireEvent.wheel(surface, { deltaY: 100 })
     expect(wide).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.wheel(surface, { deltaY: -100 })
+    act(() => {
+      for (let i = 0; i < 4; i++) fireEvent.wheel(surface, { deltaY: -3 })
+    })
+    expect(backpack.zoom).toHaveBeenCalledTimes(2)
     expect(wide).toHaveAttribute('aria-pressed', 'false')
     expect(backpack.focus).toHaveBeenLastCalledWith('head')
     expect(backpack.zoom).toHaveBeenLastCalledWith(1, 0.5)

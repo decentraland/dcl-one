@@ -97,6 +97,14 @@ each domain. Config: `playwright.visual.config.ts` (headless, 1600×900, `maxDif
 `panel-notifications` · `panel-emote-wheel` · `panel-communities` · `panel-map` ·
 `minimap-settings` · `backpack-wearables` · `backpack-emotes` · `passport-edit` · `name-edit`.
 
+The `backpack-wearables` and `backpack-emotes` baselines need a refresh for Wide avatar view
+and the preview fade. Tier 1 covers the camera and mask in `library/ui/apps/hud/test/hosted`
+(`previewFocus.test.tsx` and `backpackPreviewHole.test.tsx`).
+
+The Shop loading panel has no visual baseline yet. The play host's
+`test/inWorldShopWiring.test.tsx` checks the loading announcement, navigation and Close
+button in the menu and lobby. `test/inWorldShop.test.tsx` checks when the preview opens.
+
 Not yet baselined: the Events page (`library/ui/apps/hud/features/events`: the calendar, a day's
 grid, the event detail). Mock mode serves it a week of events around now
 (`library/explorer-core/engine/mockEvents.ts`; `?mock=1&mockEvents=error` fails every read), so a
@@ -296,9 +304,9 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
 - [ ] **Backpack and Shop previews**. Check the full pages and the lobby modals with large wings.
       The sides fade before the controls. Wide avatar view shows the whole body and keeps that
       framing when a category changes. The next press or inward Backpack scroll restores the
-      selected category. Closing the page resets the zoom. On first open Shop shows a closable
-      loading panel. Then its backdrop covers the preview until the engine signals readiness or
-      the three-second fallback expires. Switching menu tabs must never reveal the world.
+      selected category. Closing the page resets the zoom. The Shop backdrop covers the preview
+      until the engine signals readiness or the three-second fallback expires. Switching menu
+      tabs must never reveal the world.
 - [ ] **Passport avatar** (`bridge-scene/src/domains/passportPreview.tsx`,
       `library/ui/apps/hud/features/profile/PassportAvatar.tsx`): a passport, yours or another
       player's, shows a spinner in its left column, then the live avatar fading in and waving once,

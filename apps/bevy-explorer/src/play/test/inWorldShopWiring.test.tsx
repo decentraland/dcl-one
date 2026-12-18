@@ -50,6 +50,7 @@ describe('when the HUD mounts the Shop page', () => {
     session.lobbyPage.open = lobby
     await renderApp('', session)
     const loading = await screen.findByRole('status', { name: 'Loading Shop' })
+    expect(loading.querySelector('[role="status"]')).toBeNull()
     if (lobby) expect(screen.getByRole('dialog', { name: 'Shop' })).toContainElement(loading)
     else expect(document.querySelector('nav [data-page="shop"]')).toHaveAttribute('aria-current', 'page')
     const shop = lobby ? within(screen.getByRole('dialog', { name: 'Shop' })) : screen

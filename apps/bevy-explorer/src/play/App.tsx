@@ -12,7 +12,7 @@ import { IN_WORLD_SHOP } from '@dcl/one-ui/apps/shop/entry'
 import { inShell } from '@explorer-core/lib/shell'
 import type { ItemPurchaseItem } from '@explorer-core/engine/generated'
 import type { OpenItemPurchase } from '@hud/features/session/useEngineSession'
-import styles from './styles/ShopLoading.module.css'
+import styles from './App.module.css'
 
 // The in-world Shop, loaded only when it is first opened. lazy() keeps a failed load, so a crash
 // swaps in a fresh one for the next open.
@@ -38,8 +38,8 @@ function ShopLoading({ session, onNavigate, modal }: HudShopProps): React.JSX.El
   if (!session.shop.open) return null
   return (
     <ShopShell profile={session.profile} onNavigate={onNavigate} onClose={session.shop.toggle} modal={modal}>
-      <div className={styles.loading} role="status" aria-label="Loading Shop">
-        <Spinner variant="thick" size={64} />
+      <div className={styles.loading}>
+        <Spinner variant="thick" size={64} label="Loading Shop" />
       </div>
     </ShopShell>
   )

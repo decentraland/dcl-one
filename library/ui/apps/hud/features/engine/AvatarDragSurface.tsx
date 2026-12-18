@@ -1,7 +1,8 @@
 // AvatarDragSurface — the page's own hold on the engine's preview avatar: a drag layer and optional
 // wide-view control, both positioned by the page. The layer turns the avatar on drag, lets it
-// coast after release (avatarTurner), and passes the wheel to the camera. The scene's drag-lock (the bridge scene's onMouseDragLocked) doesn't reach the preview in every host,
-// so the page drives these and the scene applies them. It sends at most once a frame.
+// coast after release (avatarTurner), and passes the wheel to the camera.
+// The bridge scene's onMouseDragLocked doesn't reach the preview in every host, so the page
+// batches drag and wheel motion once a frame and the scene applies it.
 //
 // The scene handles Backpack scroll and pan. Both pages use onZoom for wide view, and the Shop uses it
 // for wheel zoom too. Unmounting gives back the last zoom sent, even with a change waiting for its frame.
@@ -161,7 +162,8 @@ export function AvatarDragSurface({
           // Wide view is already at the widest framing. The first inward notch restores
           // the category before the scene takes over the wheel again.
           if (wide) {
-            if (notches < 0) toggleWide()
+            // A trackpad can send several events before React commits the restored view.
+            if (notches < 0 && zoom.current === PREVIEW_MIN_ZOOM) toggleWide()
             return
           }
           // Wheel up (a negative deltaY) zooms in.

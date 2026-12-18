@@ -17755,7 +17755,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "f9017bdd1eb4421a0eef90b669bd96d5887ed644831b46109e192803e604634a"
+      "sha256": "2672dedbfff6e981f517dc5265a8f88055e437db7617926a0e1c28f6c20b4564"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -19611,7 +19611,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
-      "sha256": "e1a59d7d5518e40d0494e0ce7d2c6580c94ebb038ce47103dd1128da23b5cabc"
+      "sha256": "a78e4b011c8a7f1ecb86d71a729e569f5e74ea06c76e6991d4ad06def7af705e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
