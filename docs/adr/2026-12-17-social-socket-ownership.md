@@ -6,7 +6,7 @@ Voice-capable servers register each socket in PostgreSQL before admitting it.
 Each process creates a random generation on first admission. The RPC server
 renews one row every 30 seconds while it has sockets. It sleeps after the
 last token and any abandoned registrations are gone. This keeps renewal
-writes proportional to active replicas. Admission still writes one token and
+writes proportional to active replicas. Admission writes a token and its owner mapping and
 requires a live generation within five seconds. Shutdown blocks new admission
 before ending sockets. Normal releases can finish during the drain.
 The database is the serialization point for registrations, normal release and
@@ -24,7 +24,7 @@ allows ten seconds for timer delay and clock skew. A lost or expired row
 cannot be renewed. Recovery requires a new random generation. Admission and
 release use shared owner locks to serialize against renewal and cleanup.
 The release transaction uses the database clock. A release has two seconds
-including pool acquisition and commit. PostgreSQL limits each lock wait to
+including pool acquisition and commit. For admission, renewal and release, PostgreSQL limits each lock wait to
 500 milliseconds, each statement to 1.5 seconds and transaction idle time
 to two seconds. Stricter settings still apply. A blocked call must release the shared generation lock
 promptly so other wallets can renew. A failed or ambiguous release leaves
@@ -33,8 +33,10 @@ the token queued for cleanup and never triggers a second cancellation attempt.
 A failed admission before commit simply rolls back. After commit begins,
 an abandoned token stays queued until the heartbeat confirms removal or
 the generation retires. Each renewal deletes at most 1,024 abandoned tokens.
-At that backlog, new admissions receive 1013 until the queue falls below
-the threshold. Only existing reservations can grow the queue further.
+At that backlog, maintenance wakes immediately and drains successive
+batches through the final partial batch. Failed attempts retain the normal
+three-second backoff. New admissions receive 1013 only while the queue
+remains at or above the threshold. Only existing reservations can grow the queue further.
 Cleanup never cancels calls. Legacy token owners remain
 visible through their individual deadlines. See the [migration and rollback
 steps](../../DATABASE.md#rolling-upgrade-from-independent-socket-deadlines).

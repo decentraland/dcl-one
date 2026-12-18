@@ -211,7 +211,7 @@ CREATE TABLE social.voice_socket (
 ) WITH (fillfactor=45);
 CREATE INDEX voice_socket_address ON social.voice_socket (address);
 
--- Older writers only insert a token and its own finite deadline.
+-- Generation-backed tokens use this mapping. Unmapped tokens carry finite deadlines.
 CREATE TABLE social.voice_socket_owner (
     token uuid PRIMARY KEY REFERENCES social.voice_socket (token) ON DELETE CASCADE,
     generation uuid NOT NULL REFERENCES social.voice_generation (id)

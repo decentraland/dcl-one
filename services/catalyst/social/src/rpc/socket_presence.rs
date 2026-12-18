@@ -96,6 +96,9 @@ impl Presence {
                 if g.abandoned.len() >= CLEANUP_BATCH {
                     return Err(unavailable());
                 }
+                if g.sockets.is_empty() {
+                    self.wake.notify_one();
+                }
                 g.sockets.insert(token, Arc::downgrade(close));
                 return Ok(g.id);
             }
@@ -119,6 +122,7 @@ impl Presence {
             sockets: HashMap::from([(token, Arc::downgrade(close))]),
             abandoned: VecDeque::new(),
         });
+        self.wake.notify_one();
         Ok(id)
     }
 
@@ -149,19 +153,16 @@ impl Drop for Membership {
             && self.commit_started
         {
             g.abandoned.push_back(self.token);
-            presence.wake.notify_one();
+            if g.abandoned.len() == CLEANUP_BATCH {
+                presence.wake.notify_one();
+            }
         }
     }
 }
 
-enum Operation {
-    Admission,
-    Release,
-}
-
 // A client deadline cannot release server locks on a stalled connection.
 // Only tighten disabled or looser limits, and only for this transaction.
-async fn cap_release_waits(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
+async fn cap_presence_waits(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT set_config(setting, cap_ms::text || 'ms', true)
          FROM (VALUES ('lock_timeout', 500),
@@ -175,18 +176,12 @@ async fn cap_release_waits(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<(
     Ok(())
 }
 
-async fn serialized<'a>(
-    pool: &'a PgPool,
-    wallet: &str,
-    operation: Operation,
-) -> sqlx::Result<Transaction<'a, Postgres>> {
+async fn serialized<'a>(pool: &'a PgPool, wallet: &str) -> sqlx::Result<Transaction<'a, Postgres>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
-    if matches!(operation, Operation::Release) {
-        cap_release_waits(&mut tx).await?;
-    }
+    cap_presence_waits(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('private-voice:' || $1))")
         .bind(wallet)
         .execute(&mut *tx)
@@ -196,6 +191,7 @@ async fn serialized<'a>(
 
 async fn renew(pool: &PgPool, id: Uuid, abandoned: &[Uuid]) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
+    cap_presence_waits(&mut tx).await?;
     // Check expiry *after* waiting for admissions and releases. A delayed
     // renewal must never revive an expired generation. This also orders an
     // ambiguous admission commit before abandoned-token cleanup.
@@ -257,9 +253,7 @@ impl Context {
             generation,
             ctx: self.clone(),
         };
-        presence.wake.notify_one();
-        let mut tx =
-            serialized(self.db().pool(), &membership.address, Operation::Admission).await?;
+        let mut tx = serialized(self.db().pool(), &membership.address).await?;
         // Legacy owners still read valid_until, so they see every new token
         // as a peer until it is removed. New readers check the owner row.
         if sqlx::query(
@@ -309,24 +303,34 @@ impl Context {
     pub(super) async fn maintain_voice_presence(&self) {
         let presence = &self.0.voice_presence;
         let mut retry = None;
+        let mut draining = None;
         loop {
             let work = {
                 let mut state = presence.state.lock();
                 state
                     .live()
                     .filter(|g| !g.sockets.is_empty() || !g.abandoned.is_empty())
-                    .map(|g| (g.id, g.confirmed))
+                    .map(|g| (g.id, g.confirmed, g.abandoned.len()))
             };
-            let Some((id, confirmed)) = work else {
+            let Some((id, confirmed, queued)) = work else {
                 presence.wake.notified().await;
                 continue;
             };
             let deadline = confirmed + STOP_AFTER;
-            let due = retry
-                .take()
-                .filter(|(owner, _)| *owner == id)
-                .map_or(confirmed + PERIOD, |(_, at)| at);
-            tokio::time::sleep_until(due.min(deadline)).await;
+            // Once a full batch blocks admission, drain through the tail
+            // without a 30-second pause per batch. Never skip failure backoff.
+            if queued >= CLEANUP_BATCH {
+                draining = Some(id);
+            }
+            if let Some((_, at)) = retry.take().filter(|(owner, _)| *owner == id) {
+                tokio::time::sleep_until(deadline.min(at)).await;
+            } else if draining != Some(id) || queued == 0 {
+                draining = None;
+                tokio::select! {
+                    _ = tokio::time::sleep_until((confirmed + PERIOD).min(deadline)) => {}
+                    _ = presence.wake.notified() => continue,
+                }
+            }
             let abandoned = {
                 let mut state = presence.state.lock();
                 let Some(g) = state.live().filter(|g| g.id == id) else {
@@ -334,6 +338,11 @@ impl Context {
                 };
                 if g.sockets.is_empty() && g.abandoned.is_empty() {
                     continue;
+                }
+                // Flush a partial tail once. Ongoing low-rate churn must
+                // not turn a completed recovery into continuous polling.
+                if g.abandoned.len() < CLEANUP_BATCH {
+                    draining = None;
                 }
                 g.abandoned
                     .iter()
@@ -388,7 +397,7 @@ impl Membership {
     }
 
     async fn release_transaction(&self) -> sqlx::Result<Option<PrivateVoiceChatRow>> {
-        let mut tx = serialized(self.ctx.db().pool(), &self.address, Operation::Release).await?;
+        let mut tx = serialized(self.ctx.db().pool(), &self.address).await?;
         // Wait out in-flight legacy renewals and generation renewals before
         // taking the snapshot that decides whether this wallet has peers.
         sqlx::query("SELECT token FROM social.voice_socket WHERE address=$1 AND valid_until <> 'infinity' FOR SHARE")
@@ -490,6 +499,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_disconnect_wave_drains_before_the_next_heartbeat_period() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let ctx = voice_context(&pool);
+        let close = Arc::new(SocketClose::default());
+        let active = ctx
+            .enter_voice_presence("active", &close)
+            .await
+            .unwrap()
+            .unwrap();
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "WITH abandoned AS (
+                INSERT INTO social.voice_socket(token,address,valid_until)
+                SELECT gen_random_uuid(), 'departed', 'infinity' FROM generate_series(1,10000)
+                RETURNING token
+             )
+             INSERT INTO social.voice_socket_owner(token,generation)
+             SELECT token,$1 FROM abandoned RETURNING token",
+        )
+        .bind(active.generation)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+
+        // Poll the real loop into its normal sleep before the wave arrives.
+        tokio::time::pause();
+        let maintenance = ctx.maintain_voice_presence();
+        tokio::pin!(maintenance);
+        tokio::select! {
+            biased;
+            _ = &mut maintenance => panic!("heartbeat stopped"),
+            _ = tokio::task::yield_now() => {}
+        }
+        {
+            let mut state = ctx.0.voice_presence.state.lock();
+            let g = state.current.as_mut().unwrap();
+            g.sockets.extend(ids.iter().map(|id| (*id, Weak::new())));
+        }
+        for token in ids {
+            drop(Membership {
+                ctx: ctx.clone(),
+                generation: active.generation,
+                token,
+                address: "departed".into(),
+                commit_started: true,
+            });
+        }
+        assert!(ctx.enter_voice_presence("new", &close).await.is_err());
+        let started = Instant::now();
+        let wall = std::time::Instant::now();
+        // Keep virtual time fixed during database I/O. The wall deadline
+        // catches a loop waiting for another period or retrying forever.
+        tokio::select! {
+            _ = &mut maintenance => panic!("heartbeat stopped"),
+            _ = async {
+                while !ctx.0.voice_presence.state.lock().current.as_ref().unwrap().abandoned.is_empty() {
+                    assert!(wall.elapsed() < Duration::from_secs(15));
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        tokio::time::resume();
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>("SELECT token FROM social.voice_socket")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            active.token
+        );
+        let next = ctx
+            .enter_voice_presence("new", &close)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.generation, active.generation);
+        assert!(!close.is_ended());
+    }
+
+    #[tokio::test]
     async fn release_preserves_stricter_operator_timeouts() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
@@ -503,7 +593,7 @@ mod tests {
         .execute(&mut *tx)
         .await
         .unwrap();
-        cap_release_waits(&mut tx).await.unwrap();
+        cap_presence_waits(&mut tx).await.unwrap();
         let preserved: bool = sqlx::query_scalar(
             "SELECT current_setting('lock_timeout')::interval=interval '200ms'
             AND current_setting('statement_timeout')::interval=interval '800ms'
