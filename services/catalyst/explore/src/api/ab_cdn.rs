@@ -2306,18 +2306,21 @@ impl Cache {
     }
 }
 
+fn holding_sweep_schedule() -> crate::jobs::PeriodicCfg {
+    crate::jobs::PeriodicCfg::every(HOLDING_SWEEP_INTERVAL)
+        .with_jitter(Duration::from_secs(300))
+        .after_first_interval()
+}
+
 /// The holding sweep changes published content and requires the fleet lease.
 pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
-    use crate::jobs::PeriodicCfg;
     if state.ab_cdn.published.is_none() {
         return;
     }
     let state = state.clone();
     jobs.register_file_sweep(
         HOLDING_SWEEP_JOB,
-        PeriodicCfg::every(HOLDING_SWEEP_INTERVAL)
-            .with_jitter(Duration::from_secs(300))
-            .after_first_interval(),
+        holding_sweep_schedule(),
         move |ctx| {
             let state = state.clone();
             async move {
@@ -2611,6 +2614,13 @@ mod tests {
     use crate::publication::manifests::MemoryManifests;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[test]
+    fn holding_sweep_waits_for_the_first_hourly_interval() {
+        let schedule = holding_sweep_schedule();
+        assert_eq!(schedule.interval, Duration::from_secs(3600));
+        assert!(!schedule.run_on_start);
+    }
 
     #[test]
     fn object_keys_are_the_upstream_paths_of_the_three_families_and_refuse_the_rest() {

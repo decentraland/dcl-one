@@ -348,8 +348,8 @@ deadlines and reports. A slow mount delays only its own next pass.
   their own deadlines so a long storage walk can overlap another sweep.
   The dispatcher starts all eligible operations, including cache, bake
   and tombstone cleanup, after community registration and before serving
-  traffic. Startup closes registration even on replicas
-  without eligible work. A late registration fails immediately.
+  traffic. Startup closes registration even on replicas without eligible
+  work. A late registration fails immediately.
 
 - **Local caches.** Every serving pod, including an API-only pod, maintains
   its own asset bundle, satellite map and imposter caches where configured.

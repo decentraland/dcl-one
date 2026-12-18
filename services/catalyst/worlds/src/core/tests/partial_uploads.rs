@@ -666,7 +666,7 @@ async fn an_expired_upload_is_refused_and_reclaimed_by_the_cleanup() {
 }
 
 #[test]
-fn deferred_cleanup_is_not_a_file_maintenance_failure() {
+fn check_outcome_accepts_deferred_cleanup() {
     partial::ExpiredUploadsCleanup {
         outcome: "deferred",
         removed: 0,
