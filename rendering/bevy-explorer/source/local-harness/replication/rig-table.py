@@ -24,10 +24,11 @@ playhead, at the playhead since. The `<name>_shared` cells are left out of this 
 
 --edges sets the shipped edges beside the shared ones: each cell `<name>` against its twin
 `<name>_shared`, run through the receive path drawing its pairs with `/remote_playback edges
-shared`. It prints the perception measures (M1 to M13, under the keys and by the definitions of
-the self replica table's --perception) with their bars: first over the cells (their median, a sum
-for counts, the largest for maxima) for each edges, then a table for each pair of cells. A value
-past its bar, at a network level the bar holds at, is marked ✗.
+shared`. It prints the perception measures (M1 to M13, replication_sim/perception.rs) with their
+bars: first over the cells (their median, a sum for counts, the largest for maxima, the least for
+minima; a bar that holds up to a network level, over the cells at that level or below) for each
+edges, then a table for each pair of cells. A value past its bar, at a network level the bar holds
+at, is marked ✗. Through the shared edges M5's broken pairs are the ones they clamp.
 """
 import argparse
 import re
@@ -119,7 +120,7 @@ def _ge(bar):
     return lambda v: v >= bar
 
 
-# The perception rows --edges prints: key (the rig's and the self replica table's), label, decimals,
+# The perception rows --edges prints: key (the rig's), label, decimals,
 # how the cells' values join (`med`ian, `max`, `sum`), the bar as printed, the test a value passes
 # (None: no bar) and the highest network level the bar holds at (None: every level). The bars are
 # the ones the rig's cells hold (`HELD` in replication_sim/cells.rs).
@@ -158,10 +159,11 @@ ROWS = (
     ("m6_return_cm", "M6 stop return max, cm", 1, "max", "≤ 5 (target 2)", _le(5), None),
     ("m6_v_back", "M6 stop v_back max, m/s", 2, "max", "≤ 0.4", _le(0.4), None),
     ("m6_settle_ms", "M6 stop settle max, ms", 0, "max", "", None, None),
+    ("m6_unsettled", "M6 stops never settled within a second", 0, "sum", "", None, None),
     ("m7_lag_frames", "M7 take-off lag max size, frames", 2, "max", "≤ 1", _le(1), None),
     ("m7_dip_cm", "M7 dip at take-off max, cm", 1, "max", "≤ 1", _le(1), None),
-    ("m7_g_min", "M7 g_eff ratio min", 2, "med", "≥ 0.92", _ge(0.92), None),
-    ("m7_g_max", "M7 g_eff ratio max", 2, "med", "≤ 1.30", _le(1.30), None),
+    ("m7_g_min", "M7 g_eff ratio min", 2, "min", "≥ 0.92", _ge(0.92), None),
+    ("m7_g_max", "M7 g_eff ratio max", 2, "max", "≤ 1.30", _le(1.30), None),
     ("m8_backward", "M8 backward", 0, "sum", "0 (N0–N2)", _le(0), 2),
     ("m8_freeze", "M8 freeze ≥ 100 ms", 0, "sum", "0 (N0–N2)", _le(0), 2),
     ("m8_ghost_move", "M8 ghost_move", 0, "sum", "0 (N0–N2)", _le(0), 2),
@@ -171,8 +173,8 @@ ROWS = (
     ("m9_turn_lag_ms", "M9 turn lag max size, ms", 0, "max", "≤ 30", _le(30), None),
     ("m9_e_perp_p95", "M9 E⊥ on path turns P95, cm", 1, "med", "not tightened", None, None),
     ("m10_rate_step", "M10 rate change per frame max", 3, "max", "", None, None),
-    ("m10_c3_p1", "M10 C3 r(t) P1", 3, "med", "≥ 0.90", _ge(0.90), None),
-    ("m10_c3_p99", "M10 C3 r(t) P99", 3, "med", "≤ 1.06", _le(1.06), None),
+    ("m10_c3_p1", "M10 C3 playhead rate over 1 s, P1", 3, "min", "≥ 0.90", _ge(0.90), None),
+    ("m10_c3_p99", "M10 C3 playhead rate over 1 s, P99", 3, "max", "≤ 1.06", _le(1.06), None),
     ("m11_lat_obs_p95", "M11 sideways speed P95, replica, m/s", 2, "med", "comparative", None, None),
     ("m12_ldlj_src", "M12 LDLJ smooth, source", 2, "med", "comparative", None, None),
     ("m12_ldlj_obs", "M12 LDLJ smooth, replica", 2, "med", "comparative", None, None),
@@ -183,12 +185,15 @@ ROWS = (
 )
 
 
-def joined(cells, key, agg):
-    """The cells' values of `key`, joined as `agg` says; not a number when none has one."""
-    xs = finite(c["perception"].get(key, float("nan")) for c in cells)
+def joined(cells, key, agg, scope=None):
+    """The values of `key` of the cells at network level `scope` or below (every cell for None, and
+    a cell of no level), joined as `agg` says; not a number when none has one."""
+    xs = finite(c["perception"].get(key, float("nan")) for c in cells
+                if scope is None or c["level"] is None or c["level"] <= scope)
     if not xs:
         return float("nan")
-    return max(xs) if agg == "max" else sum(xs) if agg == "sum" else statistics.median(xs)
+    joins = {"max": max, "min": min, "sum": sum}
+    return joins.get(agg, statistics.median)(xs)
 
 
 def edges_pairs(cells, only=None):
@@ -223,7 +228,7 @@ def edges_report(cells, only=None):
     shipped = pairs[0][1]["edges"] or "shipped"
     shared = pairs[0][2]["edges"] or "shared"
     joined_side = {
-        label: {key: joined([p[side] for p in pairs], key, agg) for key, _, _, agg, *_ in ROWS}
+        label: {key: joined([p[side] for p in pairs], key, agg, scope) for key, _, _, agg, _, _, scope in ROWS}
         for side, label in ((2, shared), (1, shipped))}
     lines = [f"{len(pairs)} cells ({', '.join(p[0] for p in pairs)}), each the worst of its 3 runs; "
              "over the cells: median, sum for counts, the largest for maxima", "",

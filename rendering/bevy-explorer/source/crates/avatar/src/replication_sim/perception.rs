@@ -1,7 +1,9 @@
 //! The perception measures, M1 to M13: what an observer notices of a remote avatar's path, from a
-//! [`Recording`](super::rig::Recording) alone, by the definitions and bars of the self replica's
-//! table (`local-harness/replication/self-replica-table.py --perception`) and under its keys, so
-//! the rig's numbers and a recording's compare.
+//! [`Recording`](super::rig::Recording) alone, each under a stable key (`m1_smooth_p99`, ...) that
+//! the cells print and `rig-table.py` reads. The bars the cells hold follow the thresholds of
+//! motion perception: a change of velocity over 0.1 s seen from 0.13 m/s at d′ 0.25 and at about
+//! 0.4 m/s at d′ 1 (Reitsma and Pollard 2003), a sudden change of speed noticed at about 12 %
+//! (Hick 1950), speed smoothed by the eye over about 40 ms (Werkhoven et al. 1992).
 //!
 //! Each is taken against the source at the frame's playhead, as the rig's other measures are, and
 //! each frame falls in one part of the run:
@@ -83,10 +85,15 @@ const APEX_AFTER: f64 = 0.2;
 const JUMP_NEAR: f64 = 0.15;
 /// g_eff: the parabolas leave out this much at each end of the arc, seconds.
 const ARC_TRIM: f64 = 0.05;
-/// A landing: the source's climb rises from a fall faster than this, m/s, to within [`LANDED`]
-/// of none.
-const LANDING_FALL: f32 = 0.5;
+/// A landing: the source's climb rises from a fall to within this of none, m/s. In the air the
+/// climb only falls, so it reaches about none from below on the ground alone, however short the
+/// last step down before it.
 const LANDED: f32 = 0.05;
+/// A take-off's arc ends at the next take-off, an air jump, only this soon after it, seconds;
+/// later, its landing was not seen.
+const AIR_JUMP_WITHIN: f64 = 2.0;
+/// A take-off's lag is looked for no later than this after it, seconds.
+const LAG_SEARCH: f64 = 0.5;
 /// M8 backward: the avatar's velocity along the source's direction under minus this, m/s, two
 /// frames running.
 const BACKWARD: f32 = 0.2;
@@ -98,7 +105,8 @@ const FREEZE_MIN: f64 = 0.1;
 /// M9 heading: both faster than this, m/s, and apart by more than [`HEADING_OFF`] degrees.
 const HEADING_SPEED: f32 = 1.0;
 const HEADING_OFF: f64 = 45.0;
-/// M10 C3: the playhead's rate over this, seconds.
+/// M10 C3: the playhead's rate over this, seconds: `r(t) = (τ(t + 0.5) − τ(t − 0.5)) / 1 s`, the
+/// source time it plays a second, which a lag that eases or grows moves off 1.
 const C3_SPAN: f64 = 1.0;
 /// M11: a sideways speed above this, m/s.
 const SLIP: f64 = 0.2;
@@ -110,7 +118,7 @@ enum Worst {
     Least,
 }
 
-/// A perception measure: its key (the self replica table's), its words and how many decimals it
+/// A perception measure: its key, its words and how many decimals it
 /// prints with.
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
@@ -214,6 +222,7 @@ pub const ROWS: &[Row] = &[
     most("m6_return_cm", "M6 stop return max, cm", 1),
     most("m6_v_back", "M6 stop v_back max, m/s", 2),
     most("m6_settle_ms", "M6 stop settle max, ms", 0),
+    most("m6_unsettled", "M6 stops never settled within a second", 0),
     most("m7_jumps", "M7 jumps", 0),
     most("m7_lag_ms", "M7 take-off lag max size, ms", 0),
     most("m7_lag_frames", "M7 take-off lag max size, frames", 2),
@@ -232,8 +241,8 @@ pub const ROWS: &[Row] = &[
     most("m9_e_perp_p95", "M9 E⊥ on path turns P95, cm", 1),
     most("m9_e_perp_max", "M9 E⊥ on path turns max, cm", 1),
     most("m10_rate_step", "M10 rate change per frame max", 3),
-    least("m10_c3_p1", "M10 C3 r(t) P1", 3),
-    most("m10_c3_p99", "M10 C3 r(t) P99", 3),
+    least("m10_c3_p1", "M10 C3 playhead rate over 1 s, P1", 3),
+    most("m10_c3_p99", "M10 C3 playhead rate over 1 s, P99", 3),
     most("m10_hard_resets", "M10 hard resets", 0),
     most("m11_lat_obs_p95", "M11 sideways speed P95, replica, m/s", 2),
     most("m11_lat_src_p95", "M11 sideways speed P95, source, m/s", 2),
@@ -398,6 +407,17 @@ fn q(values: &[f64], p: usize) -> f64 {
         .map(|v| *v as f32)
         .collect();
     f64::from(quantile(&mut finite, p))
+}
+
+/// The median of the numbers among `values`: the mean of the middle two of an even count.
+fn median(values: &[f64]) -> f64 {
+    let mut finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    finite.sort_by(f64::total_cmp);
+    match finite.len() {
+        0 => f64::NAN,
+        n if n % 2 == 1 => finite[n / 2],
+        n => (finite[n / 2 - 1] + finite[n / 2]) / 2.0,
+    }
 }
 
 /// The largest of the numbers among `values`.
@@ -774,7 +794,7 @@ impl<'a> Track<'a> {
             let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
             if after > 0.0 && after - before > TAKE_OFF {
                 take_offs.push(i + 1);
-            } else if before < -LANDING_FALL && after.abs() < LANDED {
+            } else if before < -LANDED && after.abs() < LANDED {
                 landings.push(i + 1);
             }
         }
@@ -1129,13 +1149,13 @@ fn on_the_grid(p: &mut Perception, track: &Track, observer: &[Sample], frames: &
         }
     }
     p.set("m3_windows", modulation.len() as f64);
-    p.set("m3_mod_p50", q(&modulation, 50));
+    p.set("m3_mod_p50", median(&modulation));
     p.set("m3_mod_max", largest(modulation.iter().copied()));
-    p.set("m3_pulse_share", q(&shares, 50));
-    p.set("m12_ldlj_src", q(&ldlj_s, 50));
-    p.set("m12_ldlj_obs", q(&ldlj_o, 50));
-    p.set("m12_sparc_src", q(&sparc_s, 50));
-    p.set("m12_sparc_obs", q(&sparc_o, 50));
+    p.set("m3_pulse_share", median(&shares));
+    p.set("m12_ldlj_src", median(&ldlj_s));
+    p.set("m12_ldlj_obs", median(&ldlj_o));
+    p.set("m12_sparc_src", median(&sparc_s));
+    p.set("m12_sparc_obs", median(&sparc_o));
 
     let mut perceived = Vec::new();
     for (a, b) in runs(&on_grid(&|f: &Frame| f.steady())) {
@@ -1336,14 +1356,23 @@ fn stops(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
     p.set("m6_return_cm", largest(found.iter().map(|s| s.return_cm)));
     p.set("m6_v_back", largest(found.iter().map(|s| s.v_back)));
     p.set("m6_settle_ms", largest(found.iter().map(|s| s.settle_ms)));
+    p.set(
+        "m6_unsettled",
+        if found.is_empty() {
+            f64::NAN
+        } else {
+            found.iter().filter(|s| s.settle_ms.is_nan()).count() as f64
+        },
+    );
     let moves: Vec<f64> = found
         .iter()
         .map(|s| s.ghost_move)
         .filter(|m| m.is_finite())
         .collect();
+    // a sum of no stops that settled is not a number, as the drift's largest is
     p.set(
         "m8_ghost_move",
-        if found.is_empty() {
+        if moves.is_empty() {
             f64::NAN
         } else {
             moves.iter().sum()
@@ -1375,7 +1404,8 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
         let over: Vec<usize> = (0..frames.len())
             .filter(|i| (t_to..t_end).contains(&frames[*i].tau))
             .collect();
-        if over.len() < 5 {
+        let seen_near = frames.iter().any(|f| (f.tau - t_to).abs() <= JUMP_NEAR);
+        if over.len() < 5 || !seen_near {
             continue;
         }
         count += 1;
@@ -1386,7 +1416,7 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
         };
         let half = f64::from(climb(&source[a], after)) / 2.0;
         let near: Vec<usize> = (0..frames.len())
-            .filter(|i| (t_to - JUMP_NEAR..t_end).contains(&frames[*i].tau))
+            .filter(|i| (t_to - JUMP_NEAR..t_end.min(t_to + LAG_SEARCH)).contains(&frames[*i].tau))
             .collect();
         let rises: Vec<(f64, f64)> = near
             .windows(2)
@@ -1421,7 +1451,8 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
             }
         }
         // g_eff: a parabola through each side's height over the arc, short of its ends
-        let arc_end = land.or(next).map_or(f64::NAN, |i| source[i].t);
+        let air_jump = next.filter(|next| source[*next].t - t_to <= AIR_JUMP_WITHIN);
+        let arc_end = land.or(air_jump).map_or(f64::NAN, |i| source[i].t);
         let (lo, hi) = (t_to + ARC_TRIM, arc_end - ARC_TRIM);
         if hi - lo >= 0.1 {
             let own: Vec<(f64, f64)> = source
@@ -1747,7 +1778,11 @@ mod tests {
     use super::*;
     use crate::{
         foreign_dynamics::PlaybackProbe,
-        replication_sim::{metrics::measure, rig::Recording, Clip},
+        replication_sim::{
+            metrics::{measure, measure_from},
+            rig::Recording,
+            Clip,
+        },
     };
 
     /// The observer's lag behind the source in every test, seconds.
@@ -1999,6 +2034,7 @@ mod tests {
             "{overshot:?}"
         );
         assert!(overshot.get("m6_settle_ms").is_finite(), "{overshot:?}");
+        assert_eq!(overshot.get("m6_unsettled"), 0.0, "{overshot:?}");
         let copy = exact(jog, 6.0);
         assert!(copy.get("m6_over_cm") < 0.5, "{copy:?}");
         assert!(copy.get("m6_return_cm") < 0.5, "{copy:?}");
@@ -2033,6 +2069,34 @@ mod tests {
             Vec3::Y * (4.0 * up - 2.5 * up * up).max(0.0) as f32 - jump(t)
         });
         assert!(within(moon.get("m7_g_min"), 0.45, 0.55), "{moon:?}");
+    }
+
+    /// A jump from standing that lands 1 ms past a frame of the source, so its last step down
+    /// before the ground is 4 mm.
+    fn late_landing(t: f64) -> Vec3 {
+        jump(t - 0.001)
+    }
+
+    /// M7: a landing whose last step down is short still ends the arc, so an exact copy's g_eff
+    /// is the source's; and the measured frames see only a take-off near them
+    #[test]
+    fn a_landing_after_a_short_step_ends_the_arc() {
+        let copy = exact(late_landing, 3.0);
+        assert!(within(copy.get("m7_g_min"), 0.95, 1.05), "{copy:?}");
+        let later = measure_from(
+            &Recording {
+                source: frames(60.0, 0.0, 6.0, |t| sample(t, late_landing(t), 0.0)),
+                observer: frames(60.0, 0.2, 6.0, |t| Sample {
+                    t_play: Some(t - LAG),
+                    ..sample(t, late_landing(t - LAG), 0.0)
+                }),
+                path_delay: 0.0,
+            },
+            3.0,
+        )
+        .perception;
+        assert_eq!(later.get("m7_jumps"), 0.0, "{later:?}");
+        assert!(later.get("m7_lag_ms").is_nan(), "{later:?}");
     }
 
     /// M8: a walk that steps back 10 cm over 50 ms goes backward once; a jog held still for

@@ -191,7 +191,8 @@ fn ms(secs: f64) -> f64 {
     (secs * 1e6).round() / 1e3
 }
 
-fn edges_name(edge: EdgeMode) -> &'static str {
+/// The name `/remote_playback edges` gives `edge`.
+pub(crate) fn edges_name(edge: EdgeMode) -> &'static str {
     match edge {
         EdgeMode::SharedTangent => "shared",
         EdgeMode::OneSidedHermite => "old",

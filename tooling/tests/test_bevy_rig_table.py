@@ -66,9 +66,10 @@ class RigTableTest(unittest.TestCase):
         lines = rig_table.edges_report(self.parse(EDGES_OUTPUT)).splitlines()
         self.assertIn('2 cells (jog_clean, jog_n3)', lines[0])
         self.assertEqual(lines[2], '| Metric | Bar | shared | two-piece |')
-        # over the cells: the median of the P99s, the sum of the backward steps
+        # over the cells: the median of the P99s; the backward steps summed over the cells up to N2,
+        # where their bar holds
         self.assertIn('| M1 Δv smooth P99, m/s | ≤ 0.4 | 0.46 ✗ | 0.26 |', lines)
-        self.assertIn('| M8 backward | 0 (N0–N2) | 1 ✗ | 3 ✗ |', lines)
+        self.assertIn('| M8 backward | 0 (N0–N2) | 0 | 1 ✗ |', lines[:lines.index('jog_clean')])
         # per cell: N0 holds the backward step's bar, N3 does not
         clean, n3 = lines.index('jog_clean'), lines.index('jog_n3')
         self.assertIn('| M8 backward | 0 (N0–N2) | 0 | 1 ✗ |', lines[clean:n3])

@@ -37,7 +37,7 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::{
-    foreign_dynamics::PlaybackProbe,
+    foreign_dynamics::{remote_playback::edges_name, PlaybackProbe},
     link_sim::LinkSpec,
     remote_timeline::curve::EdgeMode,
     self_replica::server::{Tier, CLOCK_START_MS},
@@ -58,6 +58,8 @@ struct Bar {
     /// The network's level, N0 to N10 ([`level`]), which the perception bars that hold only up to
     /// a level read; `None` for conditions of no level, where every one holds.
     level: Option<u8>,
+    /// The edges the receiver draws its pairs with, which M5 reads.
+    edges: EdgeMode,
     latency_past_network_ms: f64,
     pos_p50_cm: f64,
     pos_p95_cm: f64,
@@ -81,6 +83,7 @@ struct Bar {
 
 const CLEAN: Bar = Bar {
     level: Some(0),
+    edges: EdgeMode::TwoPiece,
     latency_past_network_ms: 150.0,
     pos_p50_cm: 4.0,
     pos_p95_cm: 10.0,
@@ -100,6 +103,7 @@ const CLEAN: Bar = Bar {
 
 const POOR: Bar = Bar {
     level: None,
+    edges: EdgeMode::TwoPiece,
     latency_past_network_ms: 170.0,
     pos_p50_cm: f64::INFINITY,
     pos_p95_cm: 25.0,
@@ -169,7 +173,7 @@ enum Miss {
 
 /// A perception measure a cell is held to: its key ([`perception::ROWS`]), its bar, the highest
 /// network level the bar holds at (`None`: every level) and whether the bar is a floor. Each bar
-/// is the perception research's threshold, the same the self replica's table marks:
+/// is a threshold of motion perception ([`perception`]'s module documentation):
 /// - M1: the velocity jump's 99th percentile at most 0.4 m/s, on smooth motion, in the events'
 ///   windows and over the start apart;
 /// - M2: under 0.5 episodes past 0.13 m/s and none past 0.4 m/s a second of smooth motion;
@@ -177,15 +181,15 @@ enum Miss {
 ///   the strict one);
 /// - M4: the perceived velocity's error at most 0.4 m/s;
 /// - M5: under 5 % of the pairs on smooth motion not drawn as one cubic, and their steps at most
-///   0.13 m/s;
+///   0.13 m/s; through the shared edges, under 5 % of them clamped, and no step;
 /// - M6: a stop's overshoot and return at most 5 cm each, its speed back at most 0.4 m/s;
 /// - M7: a take-off's lag at most a frame, its dip at most 1 cm, g_eff 0.92 to 1.30 of the
 ///   source's;
-/// - M8: no backward, freeze or ghost move and a standing avatar's drift at most 0.5 cm (a pixel at
-///   5 m), up to N2;
+/// - M8: no backward, freeze or ghost move (counts, which take [`COUNT_SLACK`] as the jerks do) and
+///   a standing avatar's drift at most 0.5 cm (a pixel at 5 m), up to N2;
 /// - M9: no frame heading more than 45° off the source's up to N1, the facing past a turn's end
 ///   at most 5°, its middle crossed at most 30 ms off;
-/// - M10: C3 r(t) within 0.90 and 1.06;
+/// - M10: the playhead's rate over a second, C3, within 0.90 and 1.06;
 /// - M13: the position's 95th percentile at most 10 cm across the ground and in height apart, up
 ///   to N1.
 struct Held {
@@ -353,9 +357,12 @@ const OBSERVER_FRAME_MS: f64 = 1000.0 / 30.0;
 /// discrete event that does not hang on a last bit.
 const COUNT_SLACK: f64 = 1.0;
 /// The least band of a measure whose bar may be 0 but that is no count: the velocity jumps'
-/// episodes a second, a share of frames heading off, %. A run on another platform may count one
-/// episode or frame more or less.
+/// episodes a second, a share of frames heading off, %: half an episode a second, half a percent.
+/// A run on another platform may count an episode or a frame more or less.
 const RATE_SLACK: f64 = 0.5;
+/// The band of a ratio held near 1, the playhead's rate and the gravity seen, either way: 15 % of
+/// it would take the bar of 1.06 to 1.22.
+const RATIO_SLACK: f64 = 0.02;
 
 fn is_count(miss: Miss) -> bool {
     matches!(
@@ -379,7 +386,10 @@ fn widen(miss: Miss, limit: f64, side: f64) -> f64 {
         _ if is_count(miss) => (limit + side * COUNT_SLACK).max(0.0),
         Miss::ClipOffset => limit + side * (limit * ON_THE_BAR).max(OBSERVER_FRAME_MS),
         Miss::DvStrictRate | Miss::DvSeenRate | Miss::Heading => {
-            limit + side * (limit * ON_THE_BAR).max(RATE_SLACK)
+            (limit + side * (limit * ON_THE_BAR).max(RATE_SLACK)).max(0.0)
+        }
+        Miss::GravityLow | Miss::GravityHigh | Miss::TempoLow | Miss::TempoHigh => {
+            limit + side * RATIO_SLACK
         }
         _ => limit + side * ON_THE_BAR * limit.abs(),
     }
@@ -513,7 +523,13 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
     // the perception measures a cell has: one with nothing to measure, as the stops of a run
     // without one, is no miss
     for held in HELD {
-        let value = m.perception.get(held.key);
+        // the shared edges draw no step: a pair broken there is one they clamp
+        let key = match (held.miss, bar.edges) {
+            (Miss::PairSteps, EdgeMode::SharedTangent) => continue,
+            (Miss::PairsBroken, EdgeMode::SharedTangent) => "m5_shared_break_pct",
+            _ => held.key,
+        };
+        let value = m.perception.get(key);
         let holds = match (held.up_to, bar.level) {
             (Some(up_to), Some(level)) => level <= up_to,
             _ => true,
@@ -521,7 +537,7 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
         if value.is_nan() || !holds {
             continue;
         }
-        let row = perception::row(held.key);
+        let row = perception::row(key);
         let words = format!("{} {value:.*}", row.label, row.decimals.max(1));
         let sign = if held.floor { -1.0 } else { 1.0 };
         add(held.miss, sign * value, sign * held.limit, words);
@@ -620,10 +636,11 @@ fn measure_cell<R: Receiver>(
         .expect("a cell has runs")
 }
 
-fn bar(net: &Net) -> Bar {
+fn bar(net: &Net, edges: EdgeMode) -> Bar {
     let base = if net.clean() { CLEAN } else { POOR };
     Bar {
         level: level(net),
+        edges,
         ..base
     }
 }
@@ -734,7 +751,7 @@ fn print_cell(
             receiver
         }
     });
-    let bar = &bar(net);
+    let bar = &bar(net, edges);
     let mut missed = misses(&m, bar, 0.0);
     missed.sort_by_key(|(miss, _, _)| *miss);
     let list: Vec<String> = missed
@@ -752,16 +769,6 @@ fn print_cell(
         report(&m)
     );
     (m, words)
-}
-
-/// The name `/remote_playback edges` gives `edges`.
-fn edges_name(edges: EdgeMode) -> &'static str {
-    match edges {
-        EdgeMode::SharedTangent => "shared",
-        EdgeMode::OneSidedHermite => "old",
-        EdgeMode::Straight => "linear",
-        EdgeMode::TwoPiece => "two-piece",
-    }
 }
 
 /// Hold the cell `name` through the current receiver: it misses `expected`, each within the band
@@ -786,7 +793,7 @@ fn hold_with(
     expected: &[(Miss, f64)],
 ) {
     let (m, words) = print_cell(name, &scenario, &net, edges, runs);
-    let verdict = judge(&m, &bar(&net), expected);
+    let verdict = judge(&m, &bar(&net, edges), expected);
     assert!(
         verdict.passes(),
         "new misses {:?}, fixed {:?}, worse than listed {:?}, better than listed {:?}; \
