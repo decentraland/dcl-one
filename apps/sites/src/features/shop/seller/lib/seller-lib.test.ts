@@ -13,7 +13,9 @@ import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import type { MyAsset } from "@shop/market/lib/api";
-import { cancelTrade, createPrimaryUsdPeggedListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { MetaTransactionError } from "../../market/lib/metaTx";
+import { issueTokens } from "./issue";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../../market/testing";
 import { fetchCreatorCollections, fetchPublishableItems, isPublishable, RARITY_MAX_SUPPLY } from "@shop/market/publishableInventory";
 import { builderInventoryReads } from "./builder";
@@ -698,5 +700,39 @@ describe("capabilities and caches", () => {
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
     expect(qc.getQueryData<InfiniteData<{ items: MyAsset[]; total: number }>>(["my-assets", BOOK.buyer, "wearables"])?.pages[0]).toEqual({ items: [], total: 0 });
     expect(qc.getQueryData(["owned-token", BOOK.collection, "42", BOOK.buyer])).toBeNull();
+  });
+});
+
+describe("an email account's in-app signer in the creator's store, which pays no fee", () => {
+  const relayDown = async () => new Response(JSON.stringify(null), { status: 502 });
+
+  it("issues copies through the relay only: when the relay sends nothing, the wallet is never asked to send it", async () => {
+    const wallet = fakeWallet();
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    globalThis.fetch = relayDown as typeof fetch;
+    const issue = (relayOnly: boolean) =>
+      issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", relayOnly, wait: noWait });
+    await expect(issue(true)).rejects.toBeInstanceOf(MetaTransactionError);
+    expect(wallet.sent).toHaveLength(0);
+    // A wallet that pays its own gas still sends it when the relay can't.
+    await issue(false).catch(() => {});
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("takes an imported item's old listing down through the relay only: when the relay sends nothing, nothing else is sent", async () => {
+    const wallet = fakeWallet();
+    const market = latestOffChainMarketplace(CHAIN.POLYGON);
+    restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
+    const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+    const { setShopClient } = await import("@shop/api/document-client");
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) }]).client);
+    globalThis.fetch = relayDown as typeof fetch;
+    try {
+      await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(GaslessCancelFailedError);
+      expect(wallet.sent).toHaveLength(0);
+    } finally {
+      setShopClient(null);
+    }
   });
 });

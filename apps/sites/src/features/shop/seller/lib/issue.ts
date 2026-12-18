@@ -25,6 +25,8 @@ export async function issueTokens(opts: {
   entries: IssueEntry[];
   itemId: string;
   gasless?: boolean;
+  /** Through the relay only, never sent from the wallet: an email account's in-app signer pays no fee. */
+  relayOnly?: boolean;
   wait?: WaitOptions;
 }): Promise<string> {
   const { beneficiaries, itemIds } = buildIssueArgs(opts.entries, opts.itemId);
@@ -41,7 +43,7 @@ export async function issueTokens(opts: {
       });
       return await waitForReceipt(opts.chainId, hash, "The mint", opts.wait);
     } catch (e) {
-      if (declined(e) || isTxPending(e) || !(e instanceof MetaTransactionError)) throw e;
+      if (declined(e) || isTxPending(e) || !(e instanceof MetaTransactionError) || opts.relayOnly) throw e;
     }
   }
   const hash = await sendCall(opts.provider, { review: opts.review, chainId: opts.chainId, to: opts.contractAddress, abi: COLLECTION_V2_ABI, functionName: "issueTokens", args });

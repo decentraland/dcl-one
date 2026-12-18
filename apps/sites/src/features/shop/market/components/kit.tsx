@@ -43,6 +43,12 @@ export function useShopProvider({ managed = false }: { managed?: boolean } = {})
   return useMemo(() => (signs ? (wallet.host?.provider?.() ?? null) : null), [signs, wallet.host]);
 }
 
+/** Whether the account signs with its in-app signer (an email account's): nobody is asked, and nothing it sends pays a fee. */
+export function useSignsInApp(): boolean {
+  const wallet = useShopWallet();
+  return marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
+}
+
 export function ShopPage({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <EnsureQueryClient>

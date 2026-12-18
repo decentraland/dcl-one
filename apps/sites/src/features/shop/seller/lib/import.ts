@@ -226,6 +226,8 @@ export async function importListing(
     /** The seller's confirmation (`@shop/model/review`): read right before each wallet or relay action. */
     review: ReviewToken;
     cancelOld?: boolean;
+    /** The old listing comes down through the relay only, never from the wallet: an email account's in-app signer pays no fee. */
+    relayOnly?: boolean;
     /** When the listing expires, as the seller confirmed it; six months from signing when not given. */
     expiresAtMs?: number;
     onPhase?: (phase: ImportPhase) => void;
@@ -248,7 +250,7 @@ export async function importListing(
     if (old) {
       opts.onPhase?.({ step: "cancelling" });
       const watch = watched(opts.provider, (step) => opts.onCancellation?.(step));
-      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, wait: opts.wait });
+      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait });
       opts.onPhase?.({ step: "confirming-cancel" });
       try {
         await cancelled;
