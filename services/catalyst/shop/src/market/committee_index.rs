@@ -330,6 +330,29 @@ mod tests {
             None,
             "the cursor of another chain is not this chain's publication"
         );
+        // Replace the orphaned suffix, reusing a log position. The original
+        // unset at 101 must disappear and the retained grant at 100 must stay.
+        let replacement = [at(POLYGON.contracts[1], kept, 0, 101, 0)];
+        let mut tx = db.pool.begin().await.unwrap();
+        POLYGON.rewind(&mut tx, 100).await.unwrap();
+        assert_eq!(
+            POLYGON.write(&mut tx, &replacement, &times).await.unwrap(),
+            1
+        );
+        assert_eq!(
+            POLYGON.write(&mut tx, &replacement, &times).await.unwrap(),
+            0
+        );
+        tx.commit().await.unwrap();
+        let recovered = members(&db.pool, 137).await.unwrap();
+        assert_eq!(recovered, Some(vec![unset.to_owned()]));
+
+        let mut tx = db.pool.begin().await.unwrap();
+        POLYGON.rewind(&mut tx, 0).await.unwrap();
+        let clean = [logs[0].clone(), logs[1].clone(), replacement[0].clone()];
+        assert_eq!(POLYGON.write(&mut tx, &clean, &times).await.unwrap(), 3);
+        tx.commit().await.unwrap();
+        assert_eq!(members(&db.pool, 137).await.unwrap(), recovered);
         sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 minutes' WHERE indexer = $1")
             .bind(INDEXER_COMMITTEE)
             .execute(&db.pool)

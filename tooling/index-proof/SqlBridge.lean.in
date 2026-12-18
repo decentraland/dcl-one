@@ -1,0 +1,44 @@
+import Reader
+
+@ALLOWED@
+theorem readyRule (full equalHeight same quarantine timely : Bool) :
+    (full && equalHeight && same && !quarantine && timely) =
+    allowed full equalHeight same quarantine timely := by
+  cases full <;> cases equalHeight <;> cases same <;> cases quarantine <;> cases timely <;> rfl
+
+#print axioms readyRule
+
+-- Canonical networks, finite timestamps in microseconds. Each marker
+-- represents the unique row for its projection on this cursor, or absence.
+theorem rowCorrespondence (published : Bool) (ms : List Reader.Marker)
+    (required : Option Reader.Marker) :
+    @ROWS@ = Reader.visible published ms required := by
+  have h : (!ms.any (fun m => m == some true)) = ms.all (fun m => m != some true) := by
+    induction ms with
+    | nil => rfl
+    | cons m ms ih => simp [List.any_cons, List.all_cons, ih, bne]
+  rw [h]
+  cases required with
+  | none => simp [Reader.visible]
+  | some r => cases r with
+    | none => simp [Reader.visible]
+    | some p => cases p <;> simp [Reader.visible]
+
+theorem readyCorrespondence (full quarantine ethereum : Bool)
+    (tip now eth matic : Int) (height chain stamp : Option Int) :
+    @READY@ =
+    (full && height == some tip && chain == some (if ethereum then eth else matic) &&
+     !quarantine && stamp.any (fun t => decide (-600000000 ≤ now - t ∧ now - t ≤ 1800000000))) := by
+  cases stamp with
+  | none => simp
+  | some t =>
+    simp only [Option.any_some, Bool.and_assoc]
+    have h : (decide (t ≤ now + 600000000) && decide (t ≥ now - 1800000000)) =
+        decide (-600000000 ≤ now - t ∧ now - t ≤ 1800000000) := by
+      rw [Bool.eq_iff_iff]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      omega
+    rw [h]
+
+#print axioms rowCorrespondence
+#print axioms readyCorrespondence

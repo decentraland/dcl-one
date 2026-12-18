@@ -1,0 +1,117 @@
+name: Index verification
+on:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: index-verification-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  correspondence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require reviewed indexer sources
+        run: |
+          python3 tooling/index-proof/test_inputs.py
+          python3 tooling/index-proof/verify.py --drift
+
+  rust-proof:
+    needs: correspondence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify production cursor arithmetic and event order
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+          python3 tooling/index-proof/extract.py
+          RUSTFLAGS=--edition=2024 kani tooling/index-proof/Arithmetic.rs
+          RUSTFLAGS=--edition=2024 kani .agent-work/index-proof/Bounds.rs
+      - name: Install pinned Anneal
+        run: |
+          cargo install --locked cargo-anneal --version 0.2.0-alpha.19
+          cargo anneal setup
+      - name: Check production decisions under containment
+        run: |
+          mkdir -p .agent-work/index-proof
+          for unit in land shop ordered coverage checkpoint normalization; do
+            request=tooling/index-proof/request.json
+            if [ "$unit" != land ]; then request=tooling/index-proof/$unit/request.json; fi
+            receipt=".agent-work/index-proof/$unit.json"
+            cargo anneal verify --request "$request" --receipt-out "$receipt"
+            python3 tooling/index-proof/verify.py --receipt "$unit" "$receipt"
+          done
+          python3 tooling/index-proof/verify.py --evidence
+          python3 tooling/index-proof/controls.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: index-proof-receipts
+          path: .agent-work/index-proof/*.json
+          include-hidden-files: true
+          if-no-files-found: error
+
+  replay:
+    needs: correspondence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: scratch
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CATALYST_TEST_DATABASE_URL: postgresql://postgres:scratch@localhost:5432/postgres
+      INDEX_PROOF_REQUIRED: '1'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Lean and TLC
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv postgresql-client elan protobuf-compiler libclang-dev libasound2-dev libudev-dev
+          python3 -m venv "$RUNNER_TEMP/index-env"
+          "$RUNNER_TEMP/index-env/bin/pip" install pglast==8.9
+          elan toolchain install leanprover/lean4:v4.36.0
+          curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"
+      - name: Verify replay, publication and recovery
+        run: |
+          python3 tooling/index-proof/verify.py --models
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/sql_bridge.py
+          python3 tooling/index-proof/verify.py --tlc "$RUNNER_TEMP/tla2tools.jar" --large
+          python3 tooling/index-proof/mutations.py
+      - name: Exercise production readers, writers and PostgreSQL triggers
+        working-directory: services/catalyst
+        run: |
+          cargo test --locked -p catalyst-chain-index --lib -- --test-threads 3
+          cargo test --locked -p catalyst-land-authz --lib -- --test-threads 3
+          cargo test --locked -p catalyst-shop --lib -- --test-threads 3 market::chain_walk::tests market::index_tests:: market::nft_index::tests market::committee_index::tests market::sale_fold::settlements::tests
+      - name: Compare generated histories with the Lean oracle
+        run: |
+          python3 tooling/index-proof/differential.py
+          python3 tooling/index-proof/differential.py --seed "$GITHUB_RUN_ID" --rounds 100
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: index-proof-diagnostics
+          include-hidden-files: true
+          path: |
+            .agent-work/index-proof/*.log
+            .agent-work/index-proof/history
+            .agent-work/index-proof/trace
+            .agent-work/index-proof/counterexample.txt

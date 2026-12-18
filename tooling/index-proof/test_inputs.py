@@ -1,0 +1,83 @@
+"""Exercise the workflow selector against real Git trees and a disposable manifest."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import inputs
+import verify
+
+
+class Routing(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        for module, name, value in [
+            (inputs, "ROOT", self.root), (verify, "ROOT", self.root),
+            (verify, "HERE", self.root / "tooling/index-proof"),
+            (verify, "BASELINE", self.root / "sources.sha256"),
+        ]:
+            target = patch.object(module, name, value)
+            target.start()
+            self.addCleanup(target.stop)
+
+    def tree(self, path, text):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        inputs.git("add", "--", path)
+        return inputs.git("write-tree").decode().strip()
+
+    def test_add_edit_move_and_delete(self):
+        name = inputs.MARKET + "sale_fold/new.sql"
+        empty = inputs.git("write-tree").decode().strip()
+        first = self.tree(name, "SELECT 1")
+        self.assertTrue(inputs.changed(empty, first))
+        verify.drift(True)
+        verify.drift(False)
+        second = self.tree(name, "SELECT 2")
+        self.assertTrue(inputs.changed(first, second))
+        with self.assertRaisesRegex(SystemExit, "new.sql"):
+            verify.drift(False)
+        inputs.git("mv", name, "outside.sql")
+        moved = inputs.git("write-tree").decode().strip()
+        self.assertTrue(inputs.changed(second, moved))
+        self.assertTrue(inputs.changed(first, empty))
+        with self.assertRaisesRegex(SystemExit, "new.sql"):
+            verify.drift(False)
+
+    def test_shared_schema_and_module(self):
+        for path, code, unrelated in [
+            (inputs.SHOP_SCHEMA, "CREATE TABLE shop.chain_cursor (height int);",
+             "CREATE TABLE shop.other (height int);"),
+            (inputs.MARKET + "mod.rs", "mod chain_walk;", "mod listings;"),
+        ]:
+            first = self.tree(path, code)
+            second = self.tree(path, code + "\n" + unrelated)
+            self.assertFalse(inputs.changed(first, second))
+            self.assertTrue(inputs.changed(second, self.tree(path, unrelated)))
+
+    def test_scope(self):
+        for path in [inputs.CHAIN + "runtime/scan.rs", inputs.LAND + "indexer.rs",
+                     inputs.MARKET + "nft_index.rs", inputs.MARKET + "bid_fold_rows.sql",
+                     inputs.LAND_SCHEMA]:
+            self.assertTrue(inputs.selected(path), path)
+        for path in ["README.md", ".github/workflows/index-verification.yml", "schemas/10_explore.sql",
+                     "tooling/index-proof/Protocol.lean", inputs.MARKET + "orders.rs",
+                     inputs.LAND + "routes.rs", inputs.CHAIN + "portal/tests.rs", "services/catalyst/Cargo.lock"]:
+            self.assertFalse(inputs.selected(path), path)
+
+    def test_model_drift_is_checked_but_does_not_schedule_proof_jobs(self):
+        first = self.tree("tooling/index-proof/Market.lean", "def expected := true")
+        verify.drift(True)
+        second = self.tree("tooling/index-proof/Market.lean", "def expected := false")
+        self.assertFalse(inputs.changed(first, second))
+        with self.assertRaisesRegex(SystemExit, "Market.lean"):
+            verify.drift(False)
+
+
+if __name__ == "__main__":
+    unittest.main()

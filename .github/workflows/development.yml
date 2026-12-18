@@ -69,10 +69,14 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
+      index: ${{ steps.index.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+      - name: Select index verification
+        id: index
+        run: python3 tooling/index-proof/inputs.py HEAD^1 HEAD >> "$GITHUB_OUTPUT"
       - name: Select the jobs
         id: plan
         env:
@@ -548,11 +552,15 @@ jobs:
         with:
           path: ${{ env.PNPM_STORE }}
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-  # The one check to mark required on main. It reports for active runs: green when the Changes, Rust, clippy, smoke, tooling
-  # and web jobs passed or were skipped, red when one failed, was cancelled or is missing.
+  index-verification:
+    needs: changes
+    if: needs.changes.outputs.index == 'true'
+    uses: ./.github/workflows/index-verification.yml
+  # Required on main. Index verification must succeed for each selected pull request.
+  # Other dependencies may pass or be skipped by the job plan.
   gate:
     name: CI gate
-    needs: [changes, rust, clippy, smoke, tooling, web]
+    needs: [changes, rust, clippy, smoke, tooling, web, index-verification]
     if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
@@ -565,7 +573,15 @@ jobs:
           SMOKE: ${{ needs.smoke.result }}
           TOOLING: ${{ needs.tooling.result }}
           WEB: ${{ needs.web.result }}
+          INDEX_REQUIRED: ${{ needs.changes.outputs.index }}
+          INDEX_RESULT: ${{ needs.index-verification.result }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            case "$INDEX_REQUIRED:$INDEX_RESULT" in
+              true:success|false:skipped) ;;
+              *) echo "::error::Index verification required=$INDEX_REQUIRED result=$INDEX_RESULT"; exit 1 ;;
+            esac
+          fi
           echo "changes=$CHANGES rust=$RUST clippy=$CLIPPY smoke=$SMOKE tooling=$TOOLING web=$WEB"
           for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do
             case "$result" in
