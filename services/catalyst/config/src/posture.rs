@@ -278,10 +278,15 @@ fn mirrors_default(lookup: &Lookup) -> Option<String> {
     Some((!owned).to_string())
 }
 
-/// Sepolia's marketplace subgraph, off mainnet: a mainnet node reads LAND and
-/// DCL NAMEs from its own indexes.
+/// Decentraland's marketplace subgraph, off mainnet: a mainnet node reads
+/// LAND and DCL NAMEs from its own indexes. Only `sepolia` takes Sepolia's.
 fn marketplace_subgraph(lookup: &Lookup) -> Option<String> {
-    (!mainnet(lookup)).then(|| "https://subgraph.decentraland.org/marketplace-sepolia".into())
+    let graph = if sepolia(lookup) {
+        "marketplace-sepolia"
+    } else {
+        "marketplace"
+    };
+    (!mainnet(lookup)).then(|| format!("https://subgraph.decentraland.org/{graph}"))
 }
 
 fn credits_manager(lookup: &Lookup) -> Option<String> {
@@ -484,7 +489,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MARKETPLACE_SUBGRAPH_URL",
         From(
-            "Sepolia's marketplace subgraph off mainnet",
+            "Decentraland's marketplace subgraph off mainnet",
             marketplace_subgraph,
         ),
         Is(""),
