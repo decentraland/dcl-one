@@ -841,9 +841,10 @@ Not yet baselined: the Auto Graphics toast (tier-1.5 visual baseline). Its contr
 
 The notifications open one at a time with the rail's own panels. Expectations:
 
-- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions, Nearby Voice,
-  Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the notifications closes
-  whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide while they are open.
+- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions while shown,
+  Nearby Voice, Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the
+  notifications closes whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide
+  while they are open.
 - **Lobby**: opening anything over the lobby closes them, and the bell closes the profile menu
   (`features/lobby/LobbyHome.tsx`).
 - **Drawn or closed**: in the world the panel is drawn only with the rail, so it is never open while undrawn,

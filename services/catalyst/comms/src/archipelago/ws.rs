@@ -306,8 +306,6 @@ async fn handle_socket(
         state.settings.auth.challenge_request_timeout_ms,
     ));
     let mut handshake_deadline = tokio::time::Instant::now() + challenge_request_timeout;
-    let mut ownership_poll = tokio::time::interval(legacy_fence::POLL_INTERVAL);
-    ownership_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         if let Some(current) = &registration {
@@ -508,17 +506,23 @@ async fn handle_socket(
                 tracing::debug!("closing socket: a newer handshake took its pending place");
                 break;
             }
-            _ = ownership_poll.tick(), if registration.as_ref().is_some_and(|current| current.fence.is_some()) => {
+            _ = async {
+                match registration.as_mut().and_then(|current| current.fence.as_mut()) {
+                    Some(fence) => { fence.timer.tick().await; }
+                    None => std::future::pending().await,
+                }
+            } => {
                 let current = registration.as_mut().expect("registered fenced socket");
+                let fence = current.fence.as_mut().expect("only a fenced socket ticks");
                 if !matches!(tokio::time::timeout(
                     AUTHORITY_OPERATION_TIMEOUT,
-                    current.fence.as_mut().expect("guarded by the fenced-socket precondition").poll(&state, &mut socket, &current.link, &current.address, &current.session),
+                    fence.poll(&state, &mut socket, &current.link, &current.address, &current.session),
                 ).await, Ok(true)) {
                     state.registry.detach_selected_realm(&current.link);
                     state.gatekeeper.announce_session(&current.address, &current.session);
                 }
                 // An exhausted SQL deadline must leave a receive interval before the next poll.
-                ownership_poll.reset();
+                fence.timer.reset();
             }
 
         }

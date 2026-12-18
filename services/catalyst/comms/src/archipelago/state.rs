@@ -26,6 +26,7 @@ crate::shared::send_sync_once! {
         pub statistics: Arc<crate::stats::Reader>,
         pub(crate) _statistics_subscription: crate::gatekeeper::bus::NatsSubscription,
         pub started_at: std::time::Instant,
+        pub(super) started_unix_secs: u64,
         pub started: std::sync::atomic::AtomicBool,
         pub registry: Arc<PeersRegistry>,
         pub feed: Arc<FeedCache>,
