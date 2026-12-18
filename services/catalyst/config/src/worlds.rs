@@ -343,7 +343,8 @@ pub struct WorldsConfig {
     #[arg(long, env = "SCENE_HOST_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub scene_host_enabled: bool,
 
-    /// A local `game.js` served as `localScene` (development).
+    /// A local `game.js` loaded once alongside HTTP startup as `localScene`
+    /// (development). A load error is logged and the server keeps running.
     #[arg(long, env = "SCENE_HOST_LOCAL_SCENE_PATH")]
     pub scene_host_local_scene_path: Option<String>,
 

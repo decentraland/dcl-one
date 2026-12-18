@@ -2099,6 +2099,7 @@ fn add_land(block: u64, index: u32, estate: &str, land: &str) -> Log {
 /// that fits) and a range wider than `max_span` blocks without a hint.
 struct FakeChain {
     chain_id: AtomicU64,
+    identity_calls: AtomicUsize,
     head: AtomicU64,
     head_step: AtomicU64,
     logs: Mutex<Vec<Value>>,
@@ -2142,6 +2143,7 @@ impl FakeChain {
     fn new(head: u64, logs: Vec<Log>, cap: usize, max_span: u64) -> Arc<Self> {
         Arc::new(Self {
             chain_id: AtomicU64::new(1),
+            identity_calls: AtomicUsize::new(0),
             head: AtomicU64::new(head),
             head_step: AtomicU64::new(0),
             logs: Mutex::new(logs.iter().map(Log::json).collect()),
@@ -2274,10 +2276,13 @@ async fn rpc(
             })).into_response()
         }
 
-        Some("eth_chainId") => match chain.chain_id.load(Ordering::SeqCst) {
-            0 => reply(Value::Null).into_response(),
-            id => reply(json!(format!("0x{id:x}"))).into_response(),
-        },
+        Some("eth_chainId") => {
+            chain.identity_calls.fetch_add(1, Ordering::SeqCst);
+            match chain.chain_id.load(Ordering::SeqCst) {
+                0 => reply(Value::Null).into_response(),
+                id => reply(json!(format!("0x{id:x}"))).into_response(),
+            }
+        }
         Some("eth_blockNumber") => {
             let hold = {
                 let mut left = chain.block_number_hold.lock();
@@ -2500,6 +2505,7 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
     assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
     assert!(observation().await.is_none());
 
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 0);
     // Neither a malformed probe nor another network affects publication.
     for id in [0, 11_155_111] {
         chain.chain_id.store(id, Ordering::SeqCst);
@@ -2520,6 +2526,7 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
     let (id, height, observed_at) = observation().await.unwrap();
     assert_eq!((id, height), (1, (START + 50) as i64));
     assert!(observed_at <= held_at);
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 3);
 
     sqlx::raw_sql(
         "DELETE FROM meta.index_head;
@@ -2538,6 +2545,7 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
         "{error:#}"
     );
     assert_eq!(observation().await.unwrap().1, (START + 51) as i64);
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 4);
     db.drop().await;
 }
 

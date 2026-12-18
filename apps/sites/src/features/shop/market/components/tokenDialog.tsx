@@ -1,10 +1,10 @@
-// What the dialogs of one token share (the transfer, removing its listing): the purchase modal's row for it, why this
-// account can't act on it now, the profile an address has, and the token while it loads.
+// What the dialogs of one token share (the transfer, putting it up for sale, removing its listing): the purchase modal's row
+// for it, why this account can't act on it now, the profile an address has, how it ended well, and the token while it loads.
 
-import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopNameCardArt, cardRarity } from "@dcl/one-ui";
+import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopNameCardArt, cardRarity, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { accountLabel, accountName, shortAddress } from "@shop/model/address";
@@ -143,17 +143,43 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   );
 }
 
+/** How it ended well: what happened, and where to go from there. */
+export function TokenDoneBody({ testId, text, children }: { testId: string; text: ReactNode; children: ReactNode }) {
+  return (
+    <DialogBody testId={testId}>
+      <div className={styles.done}>
+        <img className={styles.illustration} src={shopModalIllustrationSuccessUrl} alt="" width={64} height={64} />
+        <p className={styles.doneText}>{text}</p>
+      </div>
+      {children}
+    </DialogBody>
+  );
+}
+
+type Kept = { account: string | null } | null;
+export type TokenDialogSlot = { key: string; keep: (kept: Kept) => void };
+
 /**
- * A dialog over a token's page, once the token is read. Another account or token starts over, which ends what was under way.
+ * Whether the account changed since this dialog opened. `on`: it waits for a write, or says how one ended, and keeps its screen
+ * through that change: a write that may have gone out is never replaced by a fresh form.
  */
-export function TokenDialog({ contractAddress, tokenId, title, testId, onClose, children }: { contractAddress: string; tokenId: string; title: string; testId: string; onClose: () => void; children: (token: TokenRecord, key: string) => ReactNode }) {
+export function useKeptScreen(keep: TokenDialogSlot["keep"], on: boolean): boolean {
   const { account } = useShopWallet();
+  const [openedAs] = useState(account);
+  useLayoutEffect(() => keep(on ? { account: openedAs } : null), [keep, on, openedAs]);
+  return account !== openedAs;
+}
+
+/** A dialog over a token's page, once the token is read. Another token starts over, and so does another account (`useKeptScreen`). */
+export function TokenDialog({ contractAddress, tokenId, title, testId, onClose, children }: { contractAddress: string; tokenId: string; title: string; testId: string; onClose: () => void; children: (token: TokenRecord, slot: TokenDialogSlot) => ReactNode }) {
+  const { account } = useShopWallet();
+  const [kept, setKept] = useState<Kept>(null);
   const query = useToken(contractAddress, tokenId);
   if (typeof document === "undefined") return null;
   const token = query.data;
   return createPortal(
     token ? (
-      children(token, [account, token.chainId, token.contractAddress, token.tokenId].join(":"))
+      children(token, { key: [kept ? kept.account : account, token.chainId, token.contractAddress, token.tokenId].join(":"), keep: setKept })
     ) : (
       <DialogShell title={title} testId={testId} busy={false} onClose={onClose} tall={query.isPending} status={query.isPending ? "Loading the item…" : ""}>
         {query.isPending ? (
