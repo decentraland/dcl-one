@@ -5,17 +5,19 @@
 // item's remaining supply, and the first listing from a collection first lets the marketplace mint it (a
 // one-time, gasless approval). The creator is paid in MANA.
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
-import { Button, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
+import { Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
+import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import { shortAddress } from "@shop/model/address";
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
-import { createPrimaryUsdPeggedListing, ensureMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
+import { createPrimaryUsdPeggedListing, ensureMinter, isMarketplaceMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -43,12 +45,20 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
   const valid = /^\d+$/.test(credits.trim()) && Number.isSafeInteger(value) && value >= 1;
   const itemHref = shopPath("itemDetail", { contractAddress: item.contractAddress, itemId: item.blockchainItemId });
   const openItem = useLinkClickHandler<HTMLAnchorElement>(itemHref);
-  const subtitle = `From “${item.collectionName}” · ${item.remainingSupply.toLocaleString("en-US")} available`;
+  const available = item.remainingSupply.toLocaleString("en-US");
+  const subtitle = `From your collection “${item.collectionName}” · ${available} available`;
+  const title = `Publish “${item.name}”`;
+  const { profile } = useCreatorProfile(account);
+  const creatorName = profile?.name?.trim() || (account ? shortAddress(account) : "");
+  // Whether the collection already lets the Shop mint it: the first listing enables it, once.
+  const minter = useQuery({ queryKey: ["marketplace-minter", chainId, item.contractAddress.toLowerCase()], queryFn: () => isMarketplaceMinter({ contractAddress: item.contractAddress, chainId }) });
+  const enabled = minter.isPending ? null : minter.data === true;
+  const asset = <CartItem art={<ItemThumb image={item.thumbnail || undefined} rarity={cardRarity(item.rarity)} size={137} />} title={item.name} creator={creatorName ? { name: `By ${creatorName}` } : undefined} price={null} />;
 
   // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
   if (block || !provider)
     return (
-      <Modal layout="purchase" title={`Put “${item.name}” on sale`} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={onClose}>
+      <Modal layout="purchase" title={title} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={onClose}>
         {block}
         {write.busy ? <WriteStatus state={write.state} /> : null}
       </Modal>
@@ -57,7 +67,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
     return (
       <Modal
         layout="purchase"
-        title="On sale"
+        title="It’s on sale! 🎉"
         titleIcon={<GeneralVerified size={32} />}
         onClose={onClose}
         actions={
@@ -72,23 +82,23 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
                 onClose();
               }}
             >
-              View item
+              View in Shop
             </Button>
             <Button size="lg" viewport="responsive" onClick={onClose}>
-              Close
+              Done
             </Button>
           </>
         }
       >
         <p className={styles.lead} role="status" data-testid="shop-primary-listed">
-          “{item.name}” is on sale for {value.toLocaleString("en-US")} credits · {item.remainingSupply.toLocaleString("en-US")} available.
+          <b>{item.name}</b> · Listed for {value.toLocaleString("en-US")} credits · {available} available.
         </p>
       </Modal>
     );
   return (
     <Modal
       layout="purchase"
-      title={`Put “${item.name}” on sale`}
+      title={title}
       subtitle={subtitle}
       dismissible={!write.busy}
       closeButton={!write.busy}
@@ -99,8 +109,8 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy}>
-            {write.busy ? "Publishing…" : t("myStore.putOnSale")}
+          <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy || enabled === null}>
+            {enabled === null ? "Checking…" : write.busy ? (inApp ? "Publishing…" : "Confirm listing") : enabled ? t("myStore.putOnSale") : "Enable & put on sale"}
           </Button>
         </>
       }
@@ -145,17 +155,26 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           });
         }}
       >
+        {asset}
         <InputWebCreatorTools
-          label="Price (Credits)"
+          label="Price"
           inputMode="numeric"
           value={credits}
           onChange={(e) => setCredits(e.target.value)}
           placeholder="10"
           disabled={write.busy}
           error={credits && !valid ? "Enter a whole number of Credits." : undefined}
-          hint={`Priced in whole Credits (1 Credit = $0.10)${valid ? `: ${formatUsd(usdCents(value * CENTS_PER_CREDIT))}` : ""}. Buyers pay with Credits or MANA; you are paid in MANA.`}
+          hint={`Priced in whole Credits (1 Credit = $0.10)${valid ? `: ${formatUsd(usdCents(value * CENTS_PER_CREDIT))}` : ""}.`}
         />
-        <p className={styles.note}>The first listing from a collection asks you to let the Shop mint it (once, no gas); then you confirm the listing.</p>
+        {enabled === false && !write.busy ? (
+          <p className={styles.note}>
+            {inApp
+              ? `First time selling from “${item.collectionName}”? Setting it up takes a moment — after that, listing more items from this collection is instant.`
+              : `First time selling from “${item.collectionName}”? It needs a one-time approval, then you’ll confirm the listing — two quick confirmations. After this, listing more items from this collection is a single step.`}
+          </p>
+        ) : enabled === true && !write.busy ? (
+          <p className={styles.note}>{inApp ? "This collection is ready — publishing is instant." : "This collection is ready — publishing is a single confirmation."}</p>
+        ) : null}
         <WriteStatus state={write.state} />
       </form>
     </Modal>
