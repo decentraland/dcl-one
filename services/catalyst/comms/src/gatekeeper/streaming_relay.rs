@@ -149,7 +149,7 @@ enum Decision {
     Stop,
     Retire,
     Wait,
-    Run(Broadcast, String),
+    Run(Broadcast, String, Box<Sweep>),
 }
 
 async fn admitted(
@@ -171,30 +171,71 @@ enum Viewer {
     RemovalFailed,
 }
 
-// A failed removal stops even a mixed audience. An unavailable lookup
-// neither revokes a token nor counts toward approving this tick.
-#[derive(Default)]
-struct Audience {
-    approved: bool,
-    unavailable: bool,
+const VIEWER_BATCH: usize = 8;
+
+struct Sweep {
+    scene: ResolvedRoom,
+    key: crate::access::SceneBanKey,
+    viewers: std::collections::hash_map::IntoIter<Option<Address>, Vec<String>>,
 }
 
-impl Audience {
-    fn include(&mut self, batch: &[Viewer]) -> bool {
-        self.approved |= batch.contains(&Viewer::Approved);
-        self.unavailable |= batch.contains(&Viewer::Unverified);
-        !batch.contains(&Viewer::RemovalFailed)
+// Renewal only needs one verified viewer. Leave the rest of the snapshot for
+// the room's independent sweep. Never count an unavailable lookup as approval.
+async fn authorize<I: Iterator, F, Fut>(viewers: &mut I, verify: F) -> Result<(), Decision>
+where
+    F: Fn(I::Item) -> Fut,
+    Fut: Future<Output = Viewer>,
+{
+    let mut unavailable = false;
+    loop {
+        let batch =
+            futures::future::join_all(viewers.by_ref().take(VIEWER_BATCH).map(&verify)).await;
+        if batch.is_empty() {
+            return Err(if unavailable {
+                Decision::Wait
+            } else {
+                Decision::Stop
+            });
+        }
+        if batch.contains(&Viewer::RemovalFailed) {
+            return Err(Decision::Stop);
+        }
+        if batch.contains(&Viewer::Approved) {
+            return Ok(());
+        }
+        unavailable |= batch.contains(&Viewer::Unverified);
     }
+}
 
-    fn refused(&self) -> Option<Decision> {
-        if self.approved {
-            None
-        } else if self.unavailable {
-            Some(Decision::Wait)
-        } else {
-            Some(Decision::Stop)
+async fn sweep(state: &CommsState, room: &str, pending: Sweep) -> bool {
+    let Sweep {
+        scene,
+        key,
+        viewers,
+    } = pending;
+    let mut checks = futures::stream::iter(viewers)
+        .map(|p| verify(state, room, &scene, &key, p))
+        .buffer_unordered(VIEWER_BATCH);
+    while let Some(result) = checks.next().await {
+        if result == Viewer::RemovalFailed {
+            return false;
         }
     }
+    true
+}
+
+// Every signed session for a wallet shares the same moderation decision.
+fn sessions(participants: Vec<ParticipantInfo>) -> HashMap<Option<Address>, Vec<String>> {
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    for p in participants {
+        if p.identity != PUBLISHER {
+            groups
+                .entry(watcher_wallet(&p.identity, &p.attributes))
+                .or_default()
+                .push(p.identity);
+        }
+    }
+    groups
 }
 
 async fn verify(
@@ -202,23 +243,29 @@ async fn verify(
     room: &str,
     scene: &ResolvedRoom,
     key: &crate::access::SceneBanKey,
-    p: &ParticipantInfo,
+    (wallet, identities): (Option<Address>, Vec<String>),
 ) -> Viewer {
-    if let Some(wallet) = watcher_wallet(&p.identity, &p.attributes) {
+    if let Some(wallet) = wallet {
         match admitted(state, scene, key, &wallet).await {
             Ok(true) => return Viewer::Approved,
-            Err(_) => return Viewer::Unverified,
+            Err(_) => {
+                tracing::warn!(room, "Cast viewer policy lookup unavailable");
+                return Viewer::Unverified;
+            }
             Ok(false) => {}
         }
     }
-    if let Err(error) = state
-        .room_service()
-        .remove_participant_with_cutoff(room, &p.identity, Some(now_ms() / 1000))
-        .await
-    {
-        // A viewer already gone is Ok(Removal::Absent), not an error.
-        tracing::warn!(room, %error, "Cast viewer removal failed");
-        return Viewer::RemovalFailed;
+    for identity in identities {
+        if state
+            .room_service()
+            .remove_participant_with_cutoff(room, &identity, Some(now_ms() / 1000))
+            .await
+            .is_err()
+        {
+            // A viewer already gone is Ok(Removal::Absent), not an error.
+            tracing::warn!(room, "Cast viewer removal failed, stopping broadcast");
+            return Viewer::RemovalFailed;
+        }
     }
     Viewer::Removed
 }
@@ -258,20 +305,8 @@ async fn check(
     let RoomBans::Key(key) = scene_ban_key(state, &scene).await? else {
         return Ok(Decision::Retire);
     };
-    let mut audience = Audience::default();
-    for batch in participants.chunks(8) {
-        let results = futures::future::join_all(
-            batch
-                .iter()
-                .filter(|p| p.identity != PUBLISHER)
-                .map(|p| verify(state, room, &scene, &key, p)),
-        )
-        .await;
-        if !audience.include(&results) {
-            return Ok(Decision::Stop);
-        }
-    }
-    if let Some(refusal) = audience.refused() {
+    let mut viewers = sessions(participants).into_iter();
+    if let Err(refusal) = authorize(&mut viewers, |p| verify(state, room, &scene, &key, p)).await {
         return Ok(refusal);
     }
     let ingress = match row.ingress_id.as_deref().filter(|s| !s.is_empty()) {
@@ -293,7 +328,23 @@ async fn check(
     }) {
         return Ok(Decision::Stop);
     }
-    Ok(Decision::Run(row, ingress))
+    Ok(Decision::Run(
+        row,
+        ingress,
+        Box::new(Sweep {
+            scene,
+            key,
+            viewers,
+        }),
+    ))
+}
+
+#[cfg(test)]
+pub(crate) async fn retires(state: &CommsState, room: &str) -> bool {
+    matches!(
+        check(state, room, true, &mut None).await,
+        Ok(Decision::Retire)
+    )
 }
 
 async fn send(child: &mut Child, line: &[u8]) -> bool {
@@ -341,18 +392,33 @@ async fn supervise(
 ) {
     let mut worker: Option<Worker<'_>> = None;
     let mut startup = Some(startup);
+    // Owned by this supervisor, so dropping the room cancels outstanding lookups.
+    let mut sweeps = FuturesUnordered::new();
     let mut ticks = interval(PERIOD);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
+            Some(false) = sweeps.next(), if !sweeps.is_empty() => break,
             _ = ticks.tick() => {}
         }
         if let Some(active) = &mut worker {
             match active.child.try_wait() {
                 Ok(None) => {}
                 status => {
-                    tracing::info!(room, ?status, "Cast relay exited");
+                    let reason = match &status {
+                        Ok(Some(exit)) => match exit.code() {
+                            Some(0) => "shutdown",
+                            Some(2) => "invalid startup configuration",
+                            Some(3) => "renewal expired",
+                            Some(4) => "room disconnected",
+                            Some(5) => "connection failed",
+                            Some(9) => "shutdown timed out",
+                            _ => "unexpected termination",
+                        },
+                        _ => "child status unavailable",
+                    };
+                    tracing::info!(room, ?status, reason, "Cast relay exited");
                     drop(worker.take());
                     if !matches!(status,Ok(Some(exit)) if exit.success()) {
                         tokio::select! { _ = cancel.cancelled()=>{}, _ = tokio::time::sleep(BACKOFF)=>{} }
@@ -363,6 +429,7 @@ async fn supervise(
         }
         let decision = tokio::select! {
             _ = cancel.cancelled() => break,
+            Some(false) = sweeps.next(), if !sweeps.is_empty() => break,
             result = timeout(PERIOD, check(state, room, worker.is_some(), observed)) => result,
         };
         match decision {
@@ -379,7 +446,11 @@ async fn supervise(
                 }
                 break;
             }
-            Ok(Ok(Decision::Run(row, ingress))) => {
+            Ok(Ok(Decision::Run(row, ingress, pending))) => {
+                // Do not restart a slow sweep at the front of the audience each tick.
+                if sweeps.is_empty() && pending.viewers.len() > 0 {
+                    sweeps.push(sweep(state, room, *pending));
+                }
                 if let Some(active) = &mut worker {
                     if active.source != row.room_id
                         || active.place != row.place_id
@@ -393,13 +464,13 @@ async fn supervise(
                         break;
                     };
                     drop(startup.take());
-                    CAST_RELAY_SPAWNS.handle([]).increment(1);
                     let Ok((child, line)) = start(state, room, &row, &ingress, binary) else {
                         tracing::error!(room, "Cast relay launch failed");
                         drop(permit);
                         tokio::select! { _ = cancel.cancelled()=>{}, _ = tokio::time::sleep(BACKOFF)=>{} }
                         break;
                     };
+                    CAST_RELAY_SPAWNS.handle([]).increment(1);
                     tracing::info!(room, "Cast relay started");
                     CAST_RELAYS_ACTIVE.handle([]).increment(1.0);
                     let active = worker.insert(Worker {
@@ -547,15 +618,51 @@ mod tests {
     }
 
     #[test]
-    fn only_verified_viewers_count_toward_renewal_across_batches() {
-        let mut audience = Audience::default();
-        assert!(audience.include(&[Viewer::Removed]));
-        assert!(matches!(audience.refused(), Some(Decision::Stop)));
-        assert!(audience.include(&[Viewer::Unverified]));
-        assert!(matches!(audience.refused(), Some(Decision::Wait)));
-        assert!(audience.include(&[Viewer::Approved, Viewer::Unverified]));
-        assert!(audience.refused().is_none());
-        assert!(!audience.include(&[Viewer::RemovalFailed, Viewer::Approved]));
+    fn multiple_sessions_share_one_wallet_check() {
+        let wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let viewer = |id: &str| ParticipantInfo {
+            identity: format!("watch:{id}"),
+            sid: id.into(),
+            metadata: None,
+            attributes: [("dcl.castWatcher".into(), wallet.into())].into(),
+            joined_at: None,
+            can_update_metadata: Some(false),
+        };
+        let groups = sessions(vec![viewer("one"), viewer("two")]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[&Some(Address::parse(wallet).unwrap())],
+            ["watch:one", "watch:two"]
+        );
+    }
+
+    #[tokio::test]
+    async fn renewal_leaves_large_audiences_for_the_sweep() {
+        let mut viewers = std::iter::repeat_n(Viewer::Approved, 5000);
+        assert!(authorize(&mut viewers, std::future::ready).await.is_ok());
+        assert_eq!(viewers.len(), 5000 - VIEWER_BATCH);
+    }
+
+    #[tokio::test]
+    async fn renewal_requires_approval_and_stops_on_failed_removal() {
+        let check = |viewers: Vec<Viewer>| async move {
+            authorize(&mut viewers.into_iter(), std::future::ready).await
+        };
+        assert!(matches!(
+            check(vec![Viewer::Removed]).await,
+            Err(Decision::Stop)
+        ));
+        assert!(matches!(
+            check(vec![Viewer::Unverified]).await,
+            Err(Decision::Wait)
+        ));
+        let mut mixed = vec![Viewer::Unverified; VIEWER_BATCH];
+        mixed.push(Viewer::Approved);
+        assert!(check(mixed).await.is_ok());
+        assert!(matches!(
+            check(vec![Viewer::RemovalFailed, Viewer::Approved]).await,
+            Err(Decision::Stop)
+        ));
     }
 
     #[test]

@@ -106,6 +106,8 @@ use crate::{Address, AuthorityNotEstablished, PermissionDecision};
 
 #[path = "streaming_relay.rs"]
 mod relay;
+#[cfg(test)]
+pub(crate) use relay::retires;
 pub(crate) use relay::run_cast_relay;
 
 pub const GENERATE_STREAM_LINK_PATH: &str = "/cast/generate-stream-link";

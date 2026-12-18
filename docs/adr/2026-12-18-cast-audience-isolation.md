@@ -29,9 +29,12 @@ scene. The viewer can select among publications using their track IDs.
 ## Consequences
 
 Each active broadcast needs a relay process and bandwidth for the selected tracks.
-Every five seconds Gatekeeper checks the stream, World policy and moderation. It closes
+Every five seconds Gatekeeper checks the stream, World policy and at least one eligible
+viewer. One background sweep per room checks the remaining wallets, eight at a time.
+A large audience can take multiple intervals to sweep. Gatekeeper closes
 the audience when the source is invalid or becomes private. A confirmed ban triggers
-removal. A transient lookup failure leaves that viewer connected without counting them
+removal of all sessions for that wallet. If LiveKit cannot remove a viewer, Gatekeeper
+stops the broadcast to avoid sending media to a barred participant. A transient lookup failure leaves that viewer connected without counting them
 toward renewal. If nobody can be verified, the relay receives no renewal and stops after
 15 seconds without a successful check. Revocation is subject to polling and provider delay.
 

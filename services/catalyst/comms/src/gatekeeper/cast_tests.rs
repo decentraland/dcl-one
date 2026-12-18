@@ -2591,6 +2591,15 @@ async fn only_public_worlds_admit_cast_watchers() {
         None,
     )
     .await;
+    for harness in [&open, &private] {
+        harness
+            .livekit
+            .rooms
+            .lock()
+            .insert(audience.clone(), "{}".into());
+    }
+    assert!(!streaming::cast::retires(&open.state, &audience).await);
+    assert!(streaming::cast::retires(&private.state, &audience).await);
     assert_eq!(
         participant_joins(&private, &audience, identity, attrs, "PA_private").await,
         (StatusCode::OK, false)
