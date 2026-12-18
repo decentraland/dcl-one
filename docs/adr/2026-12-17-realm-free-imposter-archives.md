@@ -1,0 +1,91 @@
+# ADR: Imposter archives belong to no realm
+
+- Status: Proposed
+- Date: 2026-12-17
+- Amends: [Shared files, pod-local work and retained node state](2026-11-24-node-volume-layout.md) (the imposter keys)
+
+## Context
+
+The Explorer draws distant parts of the world as imposters: baked tiles of
+`2^level` parcels a side, level 0 to 5. A tile's key derives from the scenes
+at its parcels. The key was a 32-bit CRC of the scene's entity id for a
+level-0 tile, and for a larger tile an exclusive or of its four children's
+keys, each rotated by a different amount. That combination is linear: a
+scene that repeats across children can cancel out of a larger tile's key, and
+Genesis City has hundreds of such scenes, some leaving a tile keyed 0 (no
+scenes). Because 32 bits collide across realms, the store also kept each
+realm's archives apart, under `realms/<name>/`, with a table of realm names
+and spellings that said which directory a request read.
+
+## Decision
+
+- **The key** is the first 128 bits of a SHA-256 digest: of the scene's
+  entity id for a level-0 tile, and of the four children's keys in order for
+  a larger one, 0 only when all four are. File names write it as 32 lowercase
+  hex digits.
+- **The path** is `v<version>/<level>/<x>,<y>.<key>.zip`, the same in the
+  Explorer's requests, `impost`'s output, the node's local store and its
+  publications. `<version>` is the engine's bake version: the key names the
+  scenes alone, so a change to what a bake makes of the same scenes takes a
+  new version, and every tile is baked again under it.
+- **No realm in the path.** An archive belongs to no realm: every realm with
+  the same scenes at a tile is answered from the same archive. A request
+  names its realm in `?realm=` only so that the node knows where the scenes
+  are, and the realm table decides which realms' misses may queue a bake.
+- **A bake loads the realm the request named.** A miss whose `?realm=` is a
+  URL of a realm in the table is queued under that URL, and the renderer
+  loads it (`impost --server`): the scenes it bakes are the ones the client
+  derived the key from. The table is the only list of addresses a bake
+  loads; a realm's bare name, or an address the table lacks, queues
+  nothing.
+- **A bake names the archive asked for.** The queue keeps the key a miss
+  asked for, and the renderer is given it (`impost --expect-key`): when the
+  realm's scenes give the tile another key, or the renderer writes another
+  version, it bakes nothing. A claimed archive already published is not
+  baked. The renderer downloads the tiles the node already holds and bakes
+  only the missing ones.
+- **A bake that cannot run scenes fails whole.** `impost` starts its scene
+  host as the satellite capture does: confined (seccomp, `no_new_privs` and
+  Landlock ABI 3 or later, so Linux only) and compiling the scene
+  interpreter before any scene starts. Without a usable interpreter, or on a
+  host that cannot confine it, it exits with an error, so the bake counts as
+  failed and publishes nothing.
+- **A scene that fails is marked, not fatal.** A scene that breaks, never
+  loads or never gets ready is baked with what it had, and the tile is
+  published. The archives holding it, its own tiles and every tile baked from
+  one of them, are rows of `ops.imposter_degraded`, not part of the archive.
+  A bake is given those inside its tile (`impost --degraded`), so a tile it
+  builds on a downloaded one is marked too, and records the ones it made once
+  they are published. The renderer lists each before its archive is complete,
+  so a bake stopped at any moment leaves none unlisted.
+- **A bake that does not finish keeps what it finished.** When the renderer
+  fails or runs past the timeout, the archives it completed are published.
+  An archive gets its spec last and is refused without one, so a partial one
+  never is. A timeout that published something new is not counted as a
+  failure of the tile: the next bake downloads those archives when the node
+  has a `PUBLIC_URL`, and goes on from there. A lost lease or a shutdown
+  still drops the bake's work.
+
+## Alternatives considered
+
+- **Keep the realm in the path.** A tile's archive would be baked and stored
+  once per realm although its bytes are the same.
+- **64-bit keys.** A forged key would take a second preimage of about 2^64
+  tries, which can be bought; one realm's scene could then stand in for
+  another's tile. 128 bits put that out of reach, so the realm table needs to
+  be no security boundary.
+- **A code shared by the Explorer and the node to compute keys.** The node
+  never computes a key: it asks the renderer, which already does.
+
+## Consequences
+
+- Every archive of the 32-bit keys is unreachable: the Explorer asks only
+  for `v1/…`, and the node never reads `realms/`. Every tile is baked or
+  fetched again.
+- The Explorer's web build and the node ship together.
+- A world with the same scenes at a tile as Genesis City is served Genesis
+  City's archive.
+- Removing the archives of an earlier version, or of the per-realm layout,
+  is the operator's.
+- A marked archive is served like any other, and nothing bakes it again yet:
+  the marks are what a later recovery reads.

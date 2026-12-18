@@ -131,7 +131,6 @@ pub(super) async fn ops_states(
             realms: config.imposters.bvimposters_realms.0.clone(),
             // Only a set PUBLIC_URL: the bind address is no name requests use.
             public_url: non_empty(&config.node.public_url),
-            bake_realm: non_empty(&config.imposters.bvimposters_bake_realm),
             bake: imposters_bake_settings(config),
         })
         .context("BVIMPOSTERS_* configuration")?,

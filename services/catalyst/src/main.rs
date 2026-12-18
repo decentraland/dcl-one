@@ -516,10 +516,10 @@ enum StorageCommand {
 
 #[derive(Subcommand)]
 enum BvimpostersCommand {
-    /// Import a renderer's imposter cache (`{level}/{x},{y}-spec.json` +
-    /// `.boimp` + `-floor.boimp`) into the store as stored zips.
+    /// Import the archives an `impost --zip-output <dir>` run wrote
+    /// (`<dir>/imposters/v<version>/<level>/<x>,<y>.<key>.zip`) into the store.
     Seed {
-        realm_cache_dir: String,
+        zip_output_dir: String,
         #[arg(
             long,
             env = "BVIMPOSTERS_STORE_ROOT",
@@ -527,37 +527,16 @@ enum BvimpostersCommand {
         )]
         store_root: String,
         /// Import into the durable publications (`IMPOSTERS_DIR`) instead of
-        /// the store; needs `--realm`.
+        /// the store.
         #[arg(long, env = "IMPOSTERS_DIR")]
         imposters_dir: Option<std::path::PathBuf>,
-        /// The realm the cache was rendered for: its name in the realm table
-        /// or one of its spellings (such as
-        /// `https://realm-provider.decentraland.org/main`). The archives are
-        /// published under the realm's name; a realm the table does not have
-        /// is refused. The cache layout names none, so a publication import
-        /// refuses to guess it.
-        #[arg(long)]
-        realm: Option<String>,
-        /// The realm table, as `serve` reads it: run the import with the
-        /// node's environment.
-        #[arg(long, env = "BVIMPOSTERS_REALMS", default_value = "", value_parser = catalyst_config::parse_imposter_realms)]
-        realms: catalyst_config::ImposterRealms,
-        /// Its about URL is a spelling of the realm `main`, as for `serve`.
-        #[arg(long, env = "PUBLIC_URL")]
-        public_url: Option<String>,
-        /// With an upstream, `BVIMPOSTERS_UPSTREAM_REALM` is a spelling of
-        /// the realm `main`, as for `serve`.
-        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_URL")]
-        upstream_url: Option<String>,
-        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_REALM")]
-        upstream_realm: Option<String>,
         /// The node's database, whose publication ledger records every
         /// imported archive; needed with `IMPOSTERS_DIR`.
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: Option<String>,
     },
-    /// Move every stored zip the list names (`{level}/{x},{y}.{crc}[.zip]`
-    /// per line) out of the store; the list defaults to
+    /// Move every stored zip the list names
+    /// (`v{version}/{level}/{x},{y}.{key}[.zip]` per line) out of the store; the list defaults to
     /// `BVIMPOSTERS_QUARANTINE_LIST`, else `<store root>/readthrough-quarantine.txt`.
     Quarantine {
         list: Option<String>,
@@ -1503,39 +1482,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Bvimposters {
             command:
                 BvimpostersCommand::Seed {
-                    realm_cache_dir,
+                    zip_output_dir,
                     store_root,
                     imposters_dir,
-                    realm,
-                    realms,
-                    public_url,
-                    upstream_url,
-                    upstream_realm,
                     database_url,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
             if let Some(imposters_dir) = imposters_dir {
-                let realm = realm
-                    .filter(|r| !r.trim().is_empty())
-                    .context("importing into IMPOSTERS_DIR needs --realm: the cache names none")?;
-                let set = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
-                // The upstream's realm counts only with an upstream, as for `serve`.
-                let upstream_realm = set(upstream_url).map(|_| {
-                    set(upstream_realm)
-                        .unwrap_or_else(|| explore::imposters::DEFAULT_UPSTREAM_REALM.to_string())
-                });
-                let table = explore::imposters::key::Realms::build(
-                    &realms.0,
-                    set(public_url).as_deref(),
-                    upstream_realm.as_deref(),
-                )
-                .context("BVIMPOSTERS_REALMS")?;
-                anyhow::ensure!(
-                    table.resolve(&realm).is_some(),
-                    "--realm {realm:?} is no realm of the table (BVIMPOSTERS_REALMS, PUBLIC_URL, \
-                     BVIMPOSTERS_UPSTREAM_REALM): name one or a spelling of one"
-                );
                 let database_url = database_url
                     .as_deref()
                     .filter(|url| !url.trim().is_empty())
@@ -1554,15 +1508,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     explore::publication::IMPOSTERS,
                     std::sync::Arc::new(explore::publication::PgLedger::new(pool)),
                 )?;
-                let source = Path::new(&realm_cache_dir).to_path_buf();
+                let source = Path::new(&zip_output_dir).to_path_buf();
                 let counts = tokio::task::spawn_blocking(move || {
-                    explore::imposters::seed::seed_published(&published, &table, &realm, &source)
+                    explore::imposters::seed::seed_published(&published, &source)
                 })
                 .await
                 .context("imposter import task")??;
                 println!(
-                    "imported {} skipped {} crc0 {} incomplete {}",
-                    counts.imported, counts.skipped, counts.crc0, counts.incomplete
+                    "imported {} skipped {} invalid {}",
+                    counts.imported, counts.skipped, counts.invalid
                 );
                 return Ok(());
             }
@@ -1571,10 +1525,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             store
                 .init()
                 .with_context(|| format!("opening the imposter store at {store_root}"))?;
-            let counts = explore::imposters::seed::seed_into(&store, Path::new(&realm_cache_dir))?;
+            let counts = explore::imposters::seed::seed_into(&store, Path::new(&zip_output_dir))?;
             println!(
-                "imported {} skipped {} crc0 {} incomplete {}",
-                counts.imported, counts.skipped, counts.crc0, counts.incomplete
+                "imported {} skipped {} invalid {}",
+                counts.imported, counts.skipped, counts.invalid
             );
             Ok(())
         }

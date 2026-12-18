@@ -1,26 +1,54 @@
 //! Imposter publications on real `catalyst serve` processes sharing one
-//! `IMPOSTERS_DIR`, one database and one realm table, with no upstream: tiles
-//! imported with `catalyst bvimposters seed`, then tiles one process bakes (a
-//! fake renderer) and another serves.
+//! `IMPOSTERS_DIR` and one database, with no upstream: tiles imported with
+//! `catalyst bvimposters seed`, then tiles one process bakes (a fake
+//! renderer) and another serves. An archive belongs to no realm, so every
+//! realm a request names is answered from the same one.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use catalyst::db::scratch::{OwnedDatabase, Schema};
+use catalyst::explore::imposters::key::ImposterKey;
 use catalyst::explore::imposters::zips;
 use reqwest::StatusCode;
 use tokio::process::{Child, Command};
 
-/// The realm as the seed command's help spells it, and its entry in the
-/// realm table.
-const SEED_REALM: &str = "https://realm-provider.decentraland.org/main";
-const SEED_TABLE: &str = "main=https://realm-provider.decentraland.org/main";
+/// The realm Genesis City clients name.
+const MAIN_REALM: &str = "https://realm-provider.decentraland.org/main";
 
-/// Every file under the publications' `realms/`, relative to it.
+/// A key per small number, as distinct as real ones.
+fn k(n: u64) -> u128 {
+    (u128::from(n) << 64) | u128::from(n)
+}
+
+/// The level-0 archive of `x`,`y` keyed by [`k`]`(n)`.
+fn archive(x: i32, y: i32, n: u64) -> ImposterKey {
+    ImposterKey::new(1, 0, x, y, k(n)).unwrap()
+}
+
+/// An archive's bytes as the engine writes them: the key a bare JSON number.
+fn archive_bytes(key: &ImposterKey, fill: u8) -> Vec<u8> {
+    let (x, y) = (key.tile.x, key.tile.y);
+    zips::stored_zip_bytes(&[
+        (
+            format!("{x},{y}-spec.json"),
+            format!(r#"{{"imposters":{{}},"crc":{}}}"#, key.key).into_bytes(),
+        ),
+        (format!("{x},{y}.boimp"), vec![fill; 64]),
+        (format!("{x},{y}-floor.boimp"), vec![fill; 32]),
+    ])
+    .unwrap()
+}
+
+/// Every file of the publications, relative to their root, leaving out the
+/// store's own dot directories.
 fn published_files(shared: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             if entry.path().is_dir() {
                 walk(root, &entry.path(), out);
             } else {
@@ -29,9 +57,8 @@ fn published_files(shared: &Path) -> Vec<String> {
             }
         }
     }
-    let root = shared.join("realms");
     let mut out = Vec::new();
-    walk(&root, &root, &mut out);
+    walk(shared, shared, &mut out);
     out.sort();
     out
 }
@@ -126,12 +153,18 @@ async fn start(
     Node { child, url }
 }
 
-/// A tile as the Explorer asks for it: the realm escaped twice.
-async fn get(node: &Node, realm: &str, file: &str) -> (StatusCode, Option<String>, Vec<u8>) {
-    let realm = urlencoding::encode(realm).replace('%', "%25");
+/// A level-0 tile as the Explorer asks for it, naming `realm` in its query.
+async fn get(
+    node: &Node,
+    realm: Option<&str>,
+    file: &str,
+) -> (StatusCode, Option<String>, Vec<u8>) {
+    let query = realm.map_or(String::new(), |realm| {
+        format!("?realm={}", urlencoding::encode(realm))
+    });
     let resp = client()
         .get(format!(
-            "{}/bvimposters/imposters/realms/{realm}/0/{file}",
+            "{}/bvimposters/imposters/v1/0/{file}{query}",
             node.url
         ))
         .send()
@@ -145,18 +178,13 @@ async fn get(node: &Node, realm: &str, file: &str) -> (StatusCode, Option<String
     (status, source, resp.bytes().await.unwrap().to_vec())
 }
 
-/// A renderer cache of one level-0 tile (`{x},{y}-spec.json` with its two
-/// `.boimp` members).
-fn renderer_cache(dir: &Path, x: i32, y: i32, crc: u32) {
-    let level = dir.join("0");
+/// An `impost --zip-output` tree of `archives` under `dir`.
+fn zip_output(dir: &Path, archives: &[ImposterKey]) {
+    let level = dir.join("imposters/v1/0");
     std::fs::create_dir_all(&level).unwrap();
-    std::fs::write(
-        level.join(format!("{x},{y}-spec.json")),
-        serde_json::to_vec(&serde_json::json!({"imposters": {}, "crc": crc})).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(level.join(format!("{x},{y}.boimp")), vec![7u8; 96]).unwrap();
-    std::fs::write(level.join(format!("{x},{y}-floor.boimp")), vec![8u8; 48]).unwrap();
+    for key in archives {
+        std::fs::write(level.join(key.zip_name()), archive_bytes(key, 7)).unwrap();
+    }
 }
 
 fn fixture(name: &str) -> Option<PathBuf> {
@@ -166,13 +194,11 @@ fn fixture(name: &str) -> Option<PathBuf> {
     Some(root)
 }
 
-/// Tiles imported with the seed command, one by the realm's name and one
-/// by a spelling of it, land in the realm's one directory and are served by
-/// two processes in every spelling of that realm and by its name, and by a
-/// process that replaces one of them; a realm the table lacks is refused by
-/// the seed and gets 404.
+/// Tiles imported with the seed command land under their keys and are
+/// served by two processes whatever realm a request names, and by a process
+/// that replaces one of them; another key of the tile is a 404.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn seeded_tiles_are_served_by_every_process_in_every_spelling() {
+async fn seeded_tiles_are_served_by_every_process_to_every_realm() {
     let Some(root) = fixture("imposters-serve-seed") else {
         return;
     };
@@ -180,52 +206,33 @@ async fn seeded_tiles_are_served_by_every_process_in_every_spelling() {
         return;
     };
     let shared = root.join("shared");
-    let seed = async |cache: &Path, realm: &str| {
-        Command::new(env!("CARGO_BIN_EXE_catalyst"))
-            .args(["bvimposters", "seed"])
-            .arg(cache)
-            .arg("--imposters-dir")
-            .arg(&shared)
-            .args(["--realm", realm, "--database-url", &db.url])
-            .env_clear()
-            .env("BVIMPOSTERS_REALMS", SEED_TABLE)
-            .current_dir(&root)
-            .output()
-            .await
-            .unwrap()
-    };
-    let by_name = root.join("cache-by-name");
-    renderer_cache(&by_name, 2, 4, 777);
-    let by_spelling = root.join("cache-by-spelling");
-    renderer_cache(&by_spelling, 6, 8, 555);
-
-    let refused = seed(&by_name, "https://unknown.example.test/main").await;
-    assert!(!refused.status.success(), "a realm the table lacks");
+    let tiles = [archive(2, 4, 777), archive(6, 8, 555)];
+    let output = root.join("zip-output");
+    zip_output(&output, &tiles);
+    let seeded = Command::new(env!("CARGO_BIN_EXE_catalyst"))
+        .args(["bvimposters", "seed"])
+        .arg(&output)
+        .arg("--imposters-dir")
+        .arg(&shared)
+        .args(["--database-url", &db.url])
+        .env_clear()
+        .current_dir(&root)
+        .output()
+        .await
+        .unwrap();
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("BVIMPOSTERS_REALMS"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
+        seeded.status.success(),
+        "seed failed: {}",
+        String::from_utf8_lossy(&seeded.stderr)
     );
-    assert!(published_files(&shared).is_empty());
-    for (cache, realm) in [
-        (&by_name, "main".to_string()),
-        (&by_spelling, format!("{SEED_REALM}/about")),
-    ] {
-        let seeded = seed(cache, &realm).await;
-        assert!(
-            seeded.status.success(),
-            "seed failed: {}",
-            String::from_utf8_lossy(&seeded.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&seeded.stdout).contains("imported 1 skipped 0"),
-            "{}",
-            String::from_utf8_lossy(&seeded.stdout)
-        );
-    }
+    assert!(
+        String::from_utf8_lossy(&seeded.stdout).contains("imported 2 skipped 0 invalid 0"),
+        "{}",
+        String::from_utf8_lossy(&seeded.stdout)
+    );
     assert_eq!(
         published_files(&shared),
-        ["main/0/2,4.777.zip", "main/0/6,8.555.zip"]
+        tiles.iter().map(ImposterKey::rel).collect::<Vec<_>>()
     );
     // The quarantine command works on the local store a publishing node lacks.
     let quarantine = Command::new(env!("CARGO_BIN_EXE_catalyst"))
@@ -248,54 +255,38 @@ async fn seeded_tiles_are_served_by_every_process_in_every_spelling() {
         "refused before the store opens"
     );
 
-    let table = [("BVIMPOSTERS_REALMS", SEED_TABLE.to_string())];
-    let a = start(&db, &root, "a", &shared, &table).await;
-    let mut b = start(&db, &root, "b", &shared, &table).await;
-    let spellings = [
-        format!("{SEED_REALM}/about"),
-        SEED_REALM.to_string(),
-        format!("{SEED_REALM}/"),
-        "HTTPS://Realm-Provider.Decentraland.ORG/main/about".to_string(),
-        "https://realm-provider.decentraland.org:443/main/about".to_string(),
-        "main".to_string(),
+    let a = start(&db, &root, "a", &shared, &[]).await;
+    let mut b = start(&db, &root, "b", &shared, &[]).await;
+    let about = format!("{MAIN_REALM}/about");
+    let realms = [
+        Some(about.as_str()),
+        Some("https://worlds.example.test/world/a.dcl.eth/about"),
+        None,
     ];
-    let tiles = [(2, 4, 777u32), (6, 8, 555)];
     let mut served = std::collections::HashMap::new();
-    for spelling in &spellings {
+    for realm in realms {
         for node in [&a, &b] {
-            for (x, y, crc) in tiles {
-                let (status, source, body) =
-                    get(node, spelling, &format!("{x},{y}.{crc}.zip")).await;
+            for key in &tiles {
+                let (status, source, body) = get(node, realm, &key.zip_name()).await;
                 assert_eq!(
                     (status, source.as_deref()),
                     (StatusCode::OK, Some("published")),
-                    "{spelling}"
+                    "{realm:?}"
                 );
-                let key =
-                    catalyst::explore::imposters::key::ImposterKey::new(0, x, y, crc).unwrap();
-                zips::verify_zip(&body, &key).unwrap();
-                assert_eq!(served.entry(crc).or_insert_with(|| body.clone()), &body);
-                let (status, _, spec) =
-                    get(node, spelling, &format!("{x},{y}.{crc}-spec.json")).await;
-                assert_eq!(status, StatusCode::OK, "{spelling}");
-                let spec: serde_json::Value = serde_json::from_slice(&spec).unwrap();
-                assert_eq!(spec["crc"], crc);
+                zips::verify_zip(&body, key).unwrap();
+                assert_eq!(served.entry(key.key).or_insert_with(|| body.clone()), &body);
             }
         }
     }
 
     b.child.kill().await.unwrap();
-    let c = start(&db, &root, "c", &shared, &table).await;
-    for spelling in &spellings {
-        let (status, _, body) = get(&c, spelling, "2,4.777.zip").await;
-        assert_eq!(status, StatusCode::OK, "{spelling}");
-        assert_eq!(Some(&body), served.get(&777));
-    }
+    let c = start(&db, &root, "c", &shared, &[]).await;
+    let (status, _, body) = get(&c, Some(&about), &tiles[0].zip_name()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(Some(&body), served.get(&tiles[0].key));
     for node in [&a, &c] {
-        let (status, _, _) = get(node, "https://unknown.example.test/about", "2,4.777.zip").await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, _, _) = get(node, SEED_REALM, "2,4.778.zip").await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "another crc of the tile");
+        let (status, _, _) = get(node, Some(&about), &archive(2, 4, 778).zip_name()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "another key of the tile");
     }
     let rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ops.file_publications WHERE namespace = 'imposters'",
@@ -309,12 +300,12 @@ async fn seeded_tiles_are_served_by_every_process_in_every_spelling() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The node's public URL and the renderer's address share `realms/main`: the
-/// process that holds the bake lease bakes a tile missed under the public
-/// URL on the process with no baker, with the renderer (a fake one writing a fixed zip under the address it
-/// loads) and publishes it under the bake realm's name; a process with no
-/// baker, which knows the realm only from its table, serves it in every
-/// spelling. The renderer's address is no name a request may use.
+/// The process that holds the bake lease bakes a tile missed on the process
+/// with no baker under a URL of a realm in its table, with the renderer (a
+/// fake one writing a fixed zip) told to load that URL, the key asked for and
+/// this node's store to download from, and publishes it under its key; then
+/// both processes serve it to every realm. A miss naming a realm only by its
+/// name, an unknown realm or none queues no bake.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tile_one_process_bakes_another_serves() {
@@ -329,7 +320,8 @@ async fn a_tile_one_process_bakes_another_serves() {
     let bakes = root.join("bakes");
     std::fs::create_dir_all(&bakes).unwrap();
 
-    // The realm the renderer loads: only its `/about` is asked, for readiness.
+    // The realm requests name and the renderer loads: only its `/about` is
+    // asked, for readiness.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
     let realm = axum::Router::new().route("/about", axum::routing::get(|| async { "{}" }));
@@ -337,25 +329,16 @@ async fn a_tile_one_process_bakes_another_serves() {
 
     // What requests name the node by; never dialed.
     let public = "https://play.example.test";
-    let (x, y, crc) = (10, 20, 4242);
-    let fixture = root.join(format!("{x},{y}.{crc}.zip"));
-    let zip = zips::stored_zip_bytes(&[
-        (
-            format!("{x},{y}-spec.json"),
-            serde_json::to_vec(&serde_json::json!({"imposters": {}, "crc": crc})).unwrap(),
-        ),
-        (format!("{x},{y}.boimp"), vec![1u8; 64]),
-        (format!("{x},{y}-floor.boimp"), vec![2u8; 32]),
-    ])
-    .unwrap();
+    let key = archive(10, 20, 4242);
+    let zip = archive_bytes(&key, 1);
+    let fixture = root.join(key.zip_name());
     std::fs::write(&fixture, &zip).unwrap();
-    let renderer_dir = urlencoding::encode(&format!("{server}/about")).into_owned();
     let ran = root.join("ran");
     let bin = root.join("impost.sh");
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\necho run >> '{ran}'\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/realms/{renderer_dir}/0\"\ncp '{fixture}' \"$out/imposters/realms/{renderer_dir}/0/\"\n",
+            "#!/bin/sh\necho \"$@\" >> '{ran}'\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/v1/0\"\ncp '{fixture}' \"$out/imposters/v1/0/\"\n",
             ran = ran.display(),
             fixture = fixture.display(),
         ),
@@ -374,8 +357,6 @@ async fn a_tile_one_process_bakes_another_serves() {
             ("IMPOSTER_BAKES_DIR", bakes.display().to_string()),
             ("BVIMPOSTERS_BAKE_WRAPPER", "/bin/sh".into()),
             ("BVIMPOSTERS_IMPOST_BIN", bin.display().to_string()),
-            ("BVIMPOSTERS_IMPOST_SERVER", server.clone()),
-            ("BVIMPOSTERS_BAKE_REALM", "main".into()),
             ("PUBLIC_URL", public.into()),
         ],
     )
@@ -385,16 +366,15 @@ async fn a_tile_one_process_bakes_another_serves() {
         &root,
         "reader",
         &shared,
-        &[
-            ("BVIMPOSTERS_REALMS", format!("main={public}")),
-            ("BVIMPOSTERS_BAKE_REALM", "main".into()),
-        ],
+        &[("BVIMPOSTERS_REALMS", format!("main={server}"))],
     )
     .await;
-    let file = format!("{x},{y}.{crc}.zip");
-    for node in [&baker, &reader] {
-        let (status, _, _) = get(node, &format!("{server}/about"), &file).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "the renderer's address");
+    let file = key.zip_name();
+    for realm in [Some("main"), Some("https://unknown.example.test"), None] {
+        for node in [&baker, &reader] {
+            let (status, _, _) = get(node, realm, &file).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{realm:?}");
+        }
     }
     let status: serde_json::Value = client()
         .get(format!("{}/bvimposters/status", baker.url))
@@ -407,15 +387,16 @@ async fn a_tile_one_process_bakes_another_serves() {
     assert_eq!(
         (&status["bake_queue"], &status["bake_inflight"]),
         (&serde_json::json!([]), &serde_json::Value::Null),
-        "the renderer's address queues no bake: {status}"
+        "no miss of another realm queues a bake: {status}"
     );
     // Missed on the process without a baker: the queue is the database's.
-    let (status, _, _) = get(&reader, &format!("{public}/about"), &file).await;
+    let asking = format!("{server}/about");
+    let (status, _, _) = get(&reader, Some(&asking), &file).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "a miss queues the bake");
 
     let served = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let (status, source, body) = get(&reader, public, &file).await;
+            let (status, source, body) = get(&reader, Some(&asking), &file).await;
             if status == StatusCode::OK {
                 assert_eq!(source.as_deref(), Some("published"));
                 return body;
@@ -431,36 +412,40 @@ async fn a_tile_one_process_bakes_another_serves() {
         )
     });
     assert_eq!(served, zip);
-    assert_eq!(published_files(&shared), [format!("main/0/{file}")]);
-    for spelling in [
-        format!("{public}/about"),
-        format!("{public}/"),
-        "HTTPS://Play.Example.TEST:443/about".to_string(),
-        "main".to_string(),
+    assert_eq!(published_files(&shared), [key.rel()]);
+    for realm in [
+        Some(asking.as_str()),
+        Some("main"),
+        Some("https://unknown.example.test"),
+        None,
     ] {
         for node in [&baker, &reader] {
-            let (status, _, body) = get(node, &spelling, &file).await;
-            assert_eq!(status, StatusCode::OK, "{spelling}");
+            let (status, _, body) = get(node, realm, &file).await;
+            assert_eq!(status, StatusCode::OK, "{realm:?}");
             assert_eq!(body, zip);
         }
     }
-    for node in [&baker, &reader] {
-        let (status, _, _) = get(node, &format!("{server}/about"), &file).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "the renderer's address");
-    }
-    let (status, _, spec) = get(&reader, public, &format!("{x},{y}.{crc}-spec.json")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&spec).unwrap()["crc"],
-        crc
+    let runs = std::fs::read_to_string(&ran).unwrap();
+    assert_eq!(runs.lines().count(), 1, "baked once");
+    assert!(
+        runs.contains(&format!("--server {server} ")),
+        "the renderer loads the realm the request named: {runs}"
     );
-    assert_eq!(
-        std::fs::read_to_string(&ran).unwrap().lines().count(),
-        1,
-        "baked once"
+    assert!(
+        runs.contains(&format!("--expect-key {}", key.expect_arg())),
+        "the renderer is told the key asked for: {runs}"
     );
-    let (status, _, _) = get(&reader, "https://unknown.example.test", &file).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        runs.contains(&format!("--imposter-source {public}/bvimposters")),
+        "and downloads what this node holds: {runs}"
+    );
+    let (version, asked): (i16, String) = sqlx::query_as(
+        "SELECT version, key FROM ops.imposter_bakes WHERE level = 0 AND x = 10 AND y = 20",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!((version, asked), (1, key.hex()));
     drop((baker, reader));
     db.drop().await;
     let _ = std::fs::remove_dir_all(&root);

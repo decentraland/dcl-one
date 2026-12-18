@@ -359,33 +359,27 @@ pub struct ImpostersConfig {
     pub bvimposters_mem_cache_bytes: u64,
 
     /// The durable completed imposter archives every replica shares
-    /// (`realms/<name>/<level>/<x>,<y>.<crc>.zip`, `<name>` a realm's
-    /// canonical name in the realm table, `BVIMPOSTERS_REALMS`); an existing
-    /// absolute directory the node never creates, apart from
-    /// `BVIMPOSTERS_STORE_ROOT` even through links. Unset, tiles stay in the
-    /// evicting, realm-independent store alone. Set, it is the only copy and
-    /// that store is never created: a request whose realm the table does not
-    /// name (every world) is read through to the upstream by tile and crc and
-    /// kept nowhere, a 404 without an upstream; any other is served from its
-    /// realm's verified archive, the upstream answers only the upstream's realm, and
-    /// upstream reads, bakes and seeds publish under the realm's canonical
-    /// name (an upstream zip that cannot be published is served unkept, and
-    /// one that differs from the bytes recorded for its key yields to the
-    /// published archive when that archive verifies). A realm is read from
-    /// `realms/<name>/`, then from the directories named after its configured
-    /// spellings (the spelling percent-encoded, and its about URL), which are
-    /// read and never written. `If-None-Match` answers 304
-    /// only for a tile served to the request's realm.
+    /// (`v<version>/<level>/<x>,<y>.<key>.zip`, the same for every realm: the
+    /// key derives from the tile's scenes); an existing absolute directory
+    /// the node never creates, apart from `BVIMPOSTERS_STORE_ROOT` even
+    /// through links. Unset, tiles stay in the evicting store alone. Set, it
+    /// is the only copy and that store is never created: archives are served
+    /// verified, and upstream reads, bakes and seeds publish under their keys
+    /// (an upstream zip that cannot be published is served unkept, and one
+    /// that differs from the bytes recorded for its key yields to the
+    /// published archive when that archive verifies). Archives of the older
+    /// per-realm layout (`realms/`) are never read.
     #[arg(long, env = "IMPOSTERS_DIR", value_parser = absolute_dir)]
     pub imposters_dir: Option<PathBuf>,
 
-    /// The realm table of the imposter publications (`IMPOSTERS_DIR`):
-    /// `name=spelling[,spelling…];name=…`. A name is `[a-z0-9][a-z0-9_-]{0,62}`
-    /// and is the realm's directory; a spelling is how requests name the
-    /// realm (a realm URL or a World name). With or without `/about`, a
+    /// The imposter realm table: `name=spelling[,spelling…];name=…`, which
+    /// decides whose misses bake: a miss whose `?realm=` is a URL of a realm
+    /// in the table queues a bake that loads that URL. A name is
+    /// `[a-z0-9][a-z0-9_-]{0,62}`; a spelling is how requests name the realm
+    /// in their `?realm=` (a realm URL or a World name). With or without `/about`, a
     /// trailing slash, its default port or the case of its scheme and host a
     /// spelling is the same realm, and a request may also give the name
-    /// itself. The node's own addresses of the main realm (`<PUBLIC_URL>`,
+    /// itself, which is no address to bake from. The node's own addresses of the main realm (`<PUBLIC_URL>`,
     /// `<PUBLIC_URL>/main`, `<PUBLIC_URL>/realm-provider-ea/main`,
     /// `<PUBLIC_URL>/realm-provider-ea`) and, with an upstream,
     /// `BVIMPOSTERS_UPSTREAM_REALM` join the realm `main` unless an entry
@@ -397,17 +391,6 @@ pub struct ImpostersConfig {
     #[arg(long, env = "BVIMPOSTERS_REALMS", default_value = "", value_parser = parse_imposter_realms)]
     pub bvimposters_realms: ImposterRealms,
 
-    /// The realm, by its name in `BVIMPOSTERS_REALMS`, that the renderer
-    /// bakes: only a miss of this realm queues a bake, and a bake's archives
-    /// are published under it. With `IMPOSTERS_DIR` every replica that has
-    /// it queues its misses in the database (`ops.imposter_bakes`), for the
-    /// replica with `BVIMPOSTERS_BAKE_ENABLED` that holds the bake lease. The
-    /// same on every replica; required with `BVIMPOSTERS_BAKE_ENABLED` and
-    /// `IMPOSTERS_DIR`, and it must be in the table. Unset, no miss queues a
-    /// bake.
-    #[arg(long, env = "BVIMPOSTERS_BAKE_REALM")]
-    pub bvimposters_bake_realm: Option<String>,
-
     /// The local workspace of imposter bakes (queue markers, locks and the
     /// renderer's staging) in place of `<BVIMPOSTERS_STORE_ROOT>/bake` and
     /// `<BVIMPOSTERS_STORE_ROOT>/tmp`; absolute, outside `IMPOSTERS_DIR`, and
@@ -416,22 +399,20 @@ pub struct ImpostersConfig {
     #[arg(long, env = "IMPOSTER_BAKES_DIR", value_parser = absolute_dir)]
     pub imposter_bakes_dir: Option<PathBuf>,
 
-    /// The imposter CDN a missed tile is read through from (verified, then kept
-    /// in the store; a zip that fails the check answers 502 and is not
-    /// remembered); empty, no upstream. A mirror posture names the community
+    /// The imposter store a missed tile is read through from, in the same
+    /// layout (`/imposters/v<version>/…`; verified, then kept in the store; a
+    /// zip that fails the check answers 502 and is not remembered); empty, no
+    /// upstream. A mirror posture names the community
     /// imposter CDN. Temporary, until this node bakes its own tiles
     /// (decentraland/dcl-one#1711).
     #[arg(long, env = "BVIMPOSTERS_UPSTREAM_URL", default_value = "")]
     pub bvimposters_upstream_url: String,
 
-    /// The realm key the upstream's tiles are stored under (a tile's crc is
-    /// realm-independent, so this node asks under it whatever realm the client
-    /// sent); empty, the Decentraland main realm's about URL. A key, never dialed.
-    /// With `IMPOSTERS_DIR` it is a spelling of the realm `main` unless
-    /// `BVIMPOSTERS_REALMS` names it, its tiles are published under that
-    /// realm's name, and one with no directory of its own (empty, control
-    /// characters, a leading dot, or over 255 bytes percent-encoded) refuses
-    /// startup.
+    /// The realm the upstream's tiles were baked from; empty, the
+    /// Decentraland main realm's about URL. Never dialed: it is a spelling of
+    /// the realm `main` unless `BVIMPOSTERS_REALMS` names it, and one that
+    /// names no realm (empty, control characters, a leading dot, or over 255
+    /// bytes percent-encoded) refuses startup.
     /// Temporary, with `BVIMPOSTERS_UPSTREAM_URL` (decentraland/dcl-one#1711).
     #[arg(long, env = "BVIMPOSTERS_UPSTREAM_REALM", default_value = "")]
     pub bvimposters_upstream_realm: String,
@@ -449,37 +430,25 @@ pub struct ImpostersConfig {
     #[arg(long, env = "BVIMPOSTERS_IMPOST_BIN")]
     pub bvimposters_impost_bin: Option<String>,
 
-    /// The realm the renderer loads (this node, e.g. http://127.0.0.1:5210); required
-    /// with BVIMPOSTERS_BAKE_ENABLED. With `IMPOSTERS_DIR` it is an address,
-    /// not a name requests use: the archives the renderer writes for it are
-    /// published under `BVIMPOSTERS_BAKE_REALM`, and an about URL over 255
-    /// bytes percent-encoded refuses startup.
-    #[arg(long, env = "BVIMPOSTERS_IMPOST_SERVER")]
-    pub bvimposters_impost_server: Option<String>,
-
     /// The catalyst root the renderer reads content from (the engine appends
     /// `/content/`); unset, the realm's own.
     #[arg(long, env = "BVIMPOSTERS_IMPOST_CONTENT_SERVER")]
     pub bvimposters_impost_content_server: Option<String>,
 
-    /// The SDK6 adaption layer bundle the renderer runs legacy scenes with
-    /// (`/renderer-artifacts/sdk6-adaption-layer/main/index.min.js` of the
-    /// web client artifact); unset, an SDK6 scene bakes empty.
-    #[arg(long, env = "BVIMPOSTERS_IMPOST_SDK6_ADAPTION_LAYER")]
-    pub bvimposters_impost_sdk6_adaption_layer: Option<String>,
-
     /// The bake queue's depth, clamped to 1..=2. With `IMPOSTERS_DIR` it is
     /// the tiles queued or baking across the fleet (`ops.imposter_bakes`),
-    /// read by every replica with `BVIMPOSTERS_BAKE_REALM`: the same on each.
+    /// read by every replica with `IMPOSTERS_DIR`: the same on each.
     #[arg(long, env = "BVIMPOSTERS_BAKE_QUEUE_DEPTH", default_value_t = 1)]
     pub bvimposters_bake_queue_depth: u64,
 
-    /// A bake's hard timeout; its process group is killed on expiry.
+    /// A bake's hard timeout; its process group is killed on expiry and the
+    /// archives it finished are kept.
     #[arg(long, env = "BVIMPOSTERS_BAKE_TIMEOUT_SECS", default_value_t = 1800)]
     pub bvimposters_bake_timeout_secs: u64,
 
     /// Consecutive bake failures before a tile is quarantined: not baked
-    /// again for `BVIMPOSTERS_BAKE_QUARANTINE_SECS`. With `IMPOSTERS_DIR` the
+    /// again for `BVIMPOSTERS_BAKE_QUARANTINE_SECS`. A timeout that kept a new
+    /// archive is no failure. With `IMPOSTERS_DIR` the
     /// baker counts them in the tile's `ops.imposter_bakes` row.
     #[arg(long, env = "BVIMPOSTERS_BAKE_MAX_FAILURES", default_value_t = 3)]
     pub bvimposters_bake_max_failures: u64,
@@ -651,20 +620,14 @@ mod tests {
             unset.imposters.bvimposters_realms,
             ImposterRealms::default()
         );
-        assert_eq!(unset.imposters.bvimposters_bake_realm, None);
         let set = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "postgres://x/y"),
             ("BVIMPOSTERS_REALMS", "main=https://a.test/main"),
-            ("BVIMPOSTERS_BAKE_REALM", "main"),
         ])
         .unwrap();
         assert_eq!(
             set.imposters.bvimposters_realms.0,
             [("main".to_string(), vec!["https://a.test/main".to_string()])]
-        );
-        assert_eq!(
-            set.imposters.bvimposters_bake_realm.as_deref(),
-            Some("main")
         );
         assert!(
             crate::config::Config::parse_env_for_tests([

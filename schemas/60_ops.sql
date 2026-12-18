@@ -1494,7 +1494,10 @@ CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (ke
     WHERE retired_at IS NOT NULL AND assets IS NOT NULL;
 
 -- The bake queue of the imposter publications (`explore::imposters::bake_rows`):
--- one row per tile of the bake realm that a replica missed. `queued`: any
+-- one row per realm and tile a replica missed (`realm`: the URL the missing
+-- request named, which the bake loads), naming the archive
+-- last asked for (`version`, `key`: 32 lowercase hex digits; version 0 and an
+-- empty key are a row of the earlier 32-bit keys, never claimed). `queued`: any
 -- replica inserted it, claimable from `not_before`. `baking`: the lease
 -- holder claimed it (`FOR UPDATE SKIP LOCKED`) and `not_before` is the
 -- claim's expiry; the baker rests an expired row as a failed bake, and any
@@ -1507,8 +1510,8 @@ CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (ke
 -- writes nothing, also on a row deleted and inserted again. `rebake` is the
 -- row's class, set by the replica that queued it from the publication ledger
 -- (`ops.file_publications`, one probe of `file_publications_key_bytes_idx`
--- per directory the realm reads): true when an archive of the tile is
--- published under any crc. The claim takes the oldest row that is no rebake,
+-- of the tile's version prefix): true when an archive of the tile is
+-- published in its version under any key. The claim takes the oldest row that is no rebake,
 -- and a rebake only when none is due. A rebake is queued while fewer than
 -- `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) rows of the realm are queued or
 -- baking, a tile never baked while fewer than that many such rows are no
@@ -1532,11 +1535,32 @@ CREATE TABLE ops.imposter_bakes (
     last_error text,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     rebake boolean NOT NULL DEFAULT false,
+    version smallint NOT NULL DEFAULT 0,
+    key text NOT NULL DEFAULT '',
     CONSTRAINT imposter_bakes_pkey PRIMARY KEY (realm, level, x, y),
     CONSTRAINT imposter_bakes_status_check CHECK (status IN ('queued', 'baking', 'resting')),
-    CONSTRAINT imposter_bakes_realm_check CHECK (length(realm) BETWEEN 1 AND 63),
+    CONSTRAINT imposter_bakes_realm_check CHECK (length(realm) BETWEEN 1 AND 255),
     CONSTRAINT imposter_bakes_level_check CHECK (level BETWEEN 0 AND 5),
-    CONSTRAINT imposter_bakes_failures_check CHECK (failures >= 0)
+    CONSTRAINT imposter_bakes_failures_check CHECK (failures >= 0),
+    CONSTRAINT imposter_bakes_archive_check
+        CHECK ((version = 0 AND key = '') OR (version >= 1 AND key ~ '^[0-9a-f]{32}$'))
+);
+-- The imposter archives that hold a scene that failed to run or load
+-- (`explore::imposters::bake_rows`): its own tiles, and every tile baked from
+-- one of them. A bake writes those it made once it has published them, and
+-- reads those inside its tile before it starts, so the tiles it builds on them
+-- are marked too. A row is never updated; nothing deletes rows yet.
+CREATE TABLE ops.imposter_degraded (
+    version smallint NOT NULL,
+    level smallint NOT NULL,
+    x integer NOT NULL,
+    y integer NOT NULL,
+    key text NOT NULL,
+    recorded_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT imposter_degraded_pkey PRIMARY KEY (version, level, x, y, key),
+    CONSTRAINT imposter_degraded_version_check CHECK (version >= 1),
+    CONSTRAINT imposter_degraded_level_check CHECK (level BETWEEN 0 AND 5),
+    CONSTRAINT imposter_degraded_key_check CHECK (key ~ '^[0-9a-f]{32}$')
 );
 -- The open rows, in claim order: the claim and the depth counts.
 CREATE INDEX imposter_bakes_claim_idx ON ops.imposter_bakes (rebake, queued_at, level, x, y)

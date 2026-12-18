@@ -3,6 +3,7 @@
 - Status: Proposed
 - Date: 2026-11-24
 - Revised: 2026-12-08
+- Amended by: [Imposter archives belong to no realm](2026-12-17-realm-free-imposter-archives.md) (the imposter keys)
 
 ## Context
 
@@ -72,7 +73,7 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Player-report attachments. Authoritative. | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
 | Asset bundles and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `ASSET_BUNDLES_DIR=/shared/asset-bundles`, keyed `<producer key>`; the pod-local cache is not created | Every replica serves the same bytes for a key. Keeping the producer's keys lets the conversion job publish its results beside the upstream copies. |
 | Asset-bundle manifests | The pod's memory | PostgreSQL, `ops.asset_bundle_manifests` | The producer rewrites a manifest in place. A row orders a replacement and a removal by one statement on every replica, whatever a mount's attribute cache says. |
-| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `realms/<name>/<level>/<x>,<y>.<crc>.zip` by canonical realm name, such as `realms/main/…`; the pod-local store is not created | Every replica serves the same archive for a tile of a realm. Realms can hold different tiles at the same coordinates, and the CRC changes when the tile's scenes change. |
+| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/v<version>/<level>/<x>,<y>.<key>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `v<version>/<level>/<x>,<y>.<key>.zip`; the pod-local store is not created | Every replica serves the same archive for a tile's scenes, to every realm: the key derives from the scenes at the tile and changes when they change ([realm-free imposter archives](2026-12-17-realm-free-imposter-archives.md)). |
 | Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | None: `catalyst bvimposters quarantine` refuses to run with `IMPOSTERS_DIR` | Setting a published archive aside is open work. |
 | Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | PostgreSQL, `ops.imposter_bakes` | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
 | Incoming entity, world scene and item video uploads | `<STORAGE_ROOT_FOLDER>/tmp/{content-uploads,worlds-uploads,item-videos}`; only `content-uploads` honours `UPLOAD_SPOOL_FOLDER` | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns only its incomplete parts. An accepted resumable batch is already in `/shared/content` with its pending receipt before it is acknowledged. |
@@ -237,16 +238,16 @@ refuses a path with `%`, `?`, `#`, a backslash or a control character.
 
 | Key on the imposter mount | Authoritative record | Who writes | Precondition for a write | What removes it |
 | --- | --- | --- | --- | --- |
-| `realms/<name>/<level>/<x>,<y>.<crc>.zip`: level 0 to 5, coordinates multiples of `2^level`, a non-zero CRC, `<name>` a canonical name of the realm table | File and its `ops.file_publications` row | The upstream read-through, under the upstream realm's name and only for a tile inside the bake bounds; the bake lease holder's harvest, under the bake realm; `catalyst bvimposters seed --realm` | The realm is in the table; the archive matches its key (its spec names the requested CRC) and carries its spec member | Nothing |
-| `realms/<spelling, percent-encoded>/…`: a directory named after a configured spelling or its about URL | File | Nobody: read after `realms/<name>/`, never written | | Nothing |
+| `v<version>/<level>/<x>,<y>.<key>.zip`: version from 1, level 0 to 5, coordinates multiples of `2^level`, a non-zero key of 32 lowercase hex digits | File and its `ops.file_publications` row | The upstream read-through, only for a tile inside the bake bounds; the bake lease holder's harvest; `catalyst bvimposters seed` | The archive matches its key (its spec names the key) | Nothing |
+| `realms/…`: archives of the earlier per-realm layout | File | Nobody: never read | | The operator |
 
 What a reader does in each state:
 
 | State | Bundle, entity file or `LOD/…` key | Imposter tile | Manifest |
 | --- | --- | --- | --- |
 | Row and file (manifest: live row) | Serves the file. It reads no row, asks no source and does not ask whether the entity is held. | Reads the archive and verifies it against its key on every read, then serves it. An archive that fails is treated as absent and left in place; the next verified publication of the key replaces it. | See [Manifests](#manifests). |
-| Row, no file | A miss: the sources are asked. A request for a held entity's `v<n>/<entityId>/…` or `LOD/…` key publishes the fetched body again and refills the file, with an error logged when its bytes differ from the row's. A `v<n>/assets/…` bundle is served from the sources and refilled only by a manifest's completion. | A miss: a request of the upstream's realm fetches and refills; any other realm answers 404, and the bake realm queues a bake. | Not applicable. |
-| A file that could not be read (an I/O fault, a link in its place) | Not a miss: the sources are asked and a found body is served; when none has the key the answer is 503 with `no-store`, and no miss is remembered. | Not a miss: a request of the upstream's realm asks the upstream and serves a verified archive; otherwise 503 with `no-store`. No bake is queued. | Not applicable. |
+| Row, no file | A miss: the sources are asked. A request for a held entity's `v<n>/<entityId>/…` or `LOD/…` key publishes the fetched body again and refills the file, with an error logged when its bytes differ from the row's. A `v<n>/assets/…` bundle is served from the sources and refilled only by a manifest's completion. | A miss: with an upstream the archive is fetched and refilled; without one the answer is 404, and a request naming a URL of a listed realm queues a bake. | Not applicable. |
+| A file that could not be read (an I/O fault, a link in its place) | Not a miss: the sources are asked and a found body is served; when none has the key the answer is 503 with `no-store`, and no miss is remembered. | Not a miss: with an upstream the upstream is asked and a verified archive served; otherwise 503 with `no-store`. No bake is queued. | Not applicable. |
 | File, no row | Serves the file. The next publication of the key writes the row: identical bytes are kept, other bytes are a conflict and the row adopts the file. The holding sweep walks rows and does not see it; a denylist request removes it. | Serves the archive if it verifies. The next publication adopts it if it passes the check and replaces it otherwise. | A `manifest/…` file on a mount is never read. |
 | Tombstone | None exists: a retirement deletes the row. | None exists. | Read as no row. A write offered with the tombstone's generation stores the manifest again; one offered with an earlier generation is refused. |
 
@@ -585,13 +586,16 @@ key of an entity not held.
 
 #### Imposter realms
 
-With `IMPOSTERS_DIR`, a request's realm is resolved through the realm table
-before anything else.
+An archive belongs to no realm: its key derives from the scenes at its tile
+([realm-free imposter archives](2026-12-17-realm-free-imposter-archives.md)),
+so every request is answered from the same key whatever realm its `?realm=`
+names, and the upstream, the harvest and the seed write under the key alone.
+The realm table only decides whose misses queue a bake.
 
 - **The table.** `BVIMPOSTERS_REALMS` is `name=spelling[,spelling…];name=…`,
   the same on every replica. A name matches `[a-z0-9][a-z0-9_-]{0,62}` and is
-  the realm's directory, bake-queue key and failure key. At most 16 realms and
-  16 spellings of one realm.
+  the realm's bake-queue key and failure key. At most 16 realms and 16
+  spellings of one realm.
 - **Spellings.** A request names a realm by its name or by a configured
   spelling, as `<realm>`, `<realm>/` or `<realm>/about`, in any case of scheme
   and host and with or without the default port.
@@ -601,67 +605,44 @@ before anything else.
   `<PUBLIC_URL>/realm-provider-ea/main` and `<PUBLIC_URL>/realm-provider-ea`
   (the realm provider's `/main`, `/main/about` and `/about`). The web client
   names Genesis as `<origin>/realm-provider-ea/main/about`, so a node with
-  `PUBLIC_URL` and no `BVIMPOSTERS_REALMS` answers it. Those addresses are one
-  realm: when an entry names one of them, the others join that entry's realm
-  instead of `main`, and when entries put them under several realms the
-  unnamed ones join none (a startup warning). When an upstream is configured,
-  `BVIMPOSTERS_UPSTREAM_REALM` joins `main` too unless an entry names it. A
-  table in which `main` is another realm's spelling is refused when an
-  implicit spelling would have to join `main`.
-- **Unknown realm.** A realm the table does not name, a world unless an
-  entry spells it, is served as a node without `IMPOSTERS_DIR` serves any
-  realm: the archive is read through to the upstream by tile and crc (under
-  the upstream's realm key) with the same headers, `x-bvi-source: cdn`
-  included (`store` from memory), and its spec is a 404. It reads no
-  publication and no row, writes nothing to the mount or the ledger, queues
-  no bake and publishes nothing. It has a supply of its own, keyed by tile
-  and crc like the upstream: a memory copy (the bound of
-  `BVIMPOSTERS_MEM_CACHE_BYTES`), one fetch per key at a time, a miss
-  remembered for a minute, and 2 upstream slots apart from the 8 of the
-  table's realms, which a request waits for at most 5 s before it answers
-  503. That memory is not the upstream realm's, so a request of the
-  upstream's realm still fetches and publishes a tile an unknown realm read.
-  Without an upstream it is a 404.
-- **Reads.** A known realm is answered from its own archive: `realms/<name>/`
-  first, then the read-only directories named after its configured spellings.
-  No other realm's archive stands in. The upstream and the pod's memory cache
-  are keyed without a realm, so among the table's realms they answer only
-  requests of the upstream's realm. `If-None-Match` answers 304 only for a
-  tile served to the request's realm; for a realm the table does not name, a
-  tag naming the crc answers 304 before any read, as without
+  `PUBLIC_URL` and no `BVIMPOSTERS_REALMS` resolves it. Those addresses are
+  one realm: when an entry names one of them, the others join that entry's
+  realm instead of `main`, and when entries put them under several realms
+  the unnamed ones join none (a startup warning). When an upstream is
+  configured, `BVIMPOSTERS_UPSTREAM_REALM` joins `main` too unless an entry
+  names it. A table in which `main` is another realm's spelling is refused
+  when an implicit spelling would have to join `main`.
+- **A miss bakes from the realm it named.** A miss whose `?realm=` is a URL
+  of a realm in the table queues a bake, and the bake loads that URL, so the
+  table is the only list of addresses a bake loads. A miss naming a realm
+  only by its name, an address the table lacks, or none, is a 404 that
+  queues nothing.
+- **`If-None-Match`** naming the key's tag answers 304 before any read, for
+  any realm; `*` answers 304 only for an archive that exists.
+- **Startup refuses** an invalid table, a baker with `IMPOSTERS_DIR` but
+  without `IMPOSTER_BAKES_DIR`, and an `IMPOSTER_BAKES_DIR` that overlaps
   `IMPOSTERS_DIR`.
-- **Writes** go only to `realms/<name>/`: the upstream under its realm's name,
-  a bake under `BVIMPOSTERS_BAKE_REALM`, a seed under the realm that `--realm`
-  names by name or spelling.
-- **`BVIMPOSTERS_BAKE_REALM`** names the one realm whose misses queue a bake.
-  The harvest publishes under it only the archives the renderer wrote for the
-  realm it loads (`BVIMPOSTERS_IMPOST_SERVER`), and drops any other directory.
-- **Startup refuses** an invalid table, a bake realm that is not in it, a
-  baker without a bake realm or without `IMPOSTER_BAKES_DIR`, an
-  `IMPOSTER_BAKES_DIR` that overlaps `IMPOSTERS_DIR`, and a
-  `BVIMPOSTERS_IMPOST_SERVER` whose about URL names no directory. An empty
-  table starts with a warning and answers 404 to every request.
-- **Startup warns** about `realms/*` directories under `IMPOSTERS_DIR` that no
-  entry of the table reads (one warning naming up to 20 of them, with the
-  count of the rest): their archives are never served. It also warns when a
-  replica configured to bake stands fleet jobs down
+- **Startup warns** when `IMPOSTERS_DIR` holds a `realms/` directory, the
+  archives of the earlier per-realm layout, which are never served. It also
+  warns when a replica configured to bake stands fleet jobs down
   (`FLEET_JOBS_ENABLED=false`), since it never takes the `imposters-bake`
   lease.
 
 #### Imposter bake queue
 
 With `IMPOSTERS_DIR`, the bake queue is the table `ops.imposter_bakes`, one row
-per realm and tile, in state `queued`, `baking` or `resting`.
+per realm and tile, in state `queued`, `baking` or `resting`, naming the archive
+last asked for (`version`, `key`).
 
 | Step | Rule |
 | --- | --- |
-| Class | Before it asks, the replica reads from `ops.file_publications` whether an archive of the tile is published under any crc in any of the realm's directories (one index probe each, at most 8 reads at once per replica and one per tile, each cut at 2 s; a miss past either asks nothing and its next miss asks again). Nothing removes an archive, so a tile read as published is remembered (at most 100,000 per replica) and not read again. A tile with one is a rebake, one without is never baked. Nothing in the request chooses the class; it is stored in the row's `rebake`. |
-| Enqueue | Any replica with the bake realm queues a missed tile of that realm inside the bake bounds. The enqueue runs detached from the request, bounded at 10 s, so a miss never waits on the database. In one transaction it takes an advisory lock of the realm, reads the tile's own row, and inserts the row with its class, or sets a `resting` row past its time back to `queued` with this ask's class and its failures kept, only while fewer than `BVIMPOSTERS_BAKE_QUEUE_DEPTH` rows of that realm are `queued` or `baking` across the fleet: all open rows count for a rebake, only those that are not rebakes for a tile never baked. Queued rebakes therefore never keep a never-baked tile out, and at most twice the depth is open. |
+| Class | Before it asks, the replica reads from `ops.file_publications` whether an archive of the tile is published in the asked version under any key (one index probe, at most 8 reads at once per replica and one per tile, each cut at 2 s; a miss past either asks nothing and its next miss asks again). Nothing removes an archive, so a tile read as published is remembered (at most 100,000 per replica) and not read again. A tile with one is a rebake, one without is never baked. Nothing in the request chooses the class; it is stored in the row's `rebake`. |
+| Enqueue | Any replica queues a tile inside the bake bounds missed by a request whose `?realm=` is a URL of a realm in its table, under that URL (lowercase scheme and host, no default port, no trailing slash or `/about`), which is the realm the bake loads. The enqueue runs detached from the request, bounded at 10 s, so a miss never waits on the database. In one transaction it takes an advisory lock of the realm, reads the tile's own row (a `queued` one takes the asked archive), queues nothing while a `baking` row of the realm covers the tile (that bake makes it, and the renderer's own downloads of the tiles below miss), and inserts the row with its class, or sets a `resting` row past its time back to `queued` with this ask's class and its failures kept, only while fewer than `BVIMPOSTERS_BAKE_QUEUE_DEPTH` rows of that realm are `queued` or `baking` across the fleet: all open rows count for a rebake, only those that are not rebakes for a tile never baked. Queued rebakes therefore never keep a never-baked tile out, and at most twice the depth is open. |
 | Enqueue answers | Queued. Present: the tile is `queued` or `baking`, and nothing changes. Resting: the replica does not ask for that tile again before its rest ends. Full: the realm's depth is taken. Busy: another replica holds the realm's lock; the enqueue is tried once more 50 to 250 ms later, then dropped, and the tile's next miss asks again. Only a full queue or an error makes a replica ask for nothing of that class for 5 s; the other answers hold back no other tile. The pause, the tiles asked and the 2 enqueue slots are kept per class on each replica. |
-| Claim | The process with `BVIMPOSTERS_BAKE_ENABLED` that holds the `imposters-bake` lease takes the due `queued` row of the bake realm first in `ORDER BY rebake, queued_at, level, x, y` (tiles never baked before rebakes, oldest first within each; index `imposter_bakes_claim_idx`) with `FOR UPDATE SKIP LOCKED`, sets `claims` to the next value of the sequence `ops.imposter_bake_claims`, and sets `baking` with an expiry of the bake timeout plus 300 s. A `baking` row is never claimed. The baker bakes one tile at a time. |
+| Claim | The process with `BVIMPOSTERS_BAKE_ENABLED` that holds the `imposters-bake` lease takes the due `queued` row of any realm that names an archive (version above 0) first in `ORDER BY rebake, queued_at, level, x, y` (tiles never baked before rebakes, oldest first within each; index `imposter_bakes_claim_idx`) with `FOR UPDATE SKIP LOCKED`, sets `claims` to the next value of the sequence `ops.imposter_bake_claims`, and sets `baking` with an expiry of the bake timeout plus 300 s. A `baking` row is never claimed. The baker bakes one tile at a time: a claimed archive already published is not baked, and the renderer loads the row's realm (`impost --server`), is told the key asked for (`impost --expect-key`) and, with `PUBLIC_URL`, downloads the tiles this node holds from its `/bvimposters` and bakes only the missing ones. |
 | Outcome | Every later write of that bake carries `status = 'baking' AND claims = <the value drawn>`, so a write from an expired, reclaimed claim changes nothing, also on a row deleted and inserted again: a sequence value is never given twice. A write that fails is retried every 5 s until it is written, whatever the claim's expiry, and no other tile is claimed meanwhile. A baker that stops with the outcome unwritten tries once more. |
 | Cancel | A lost lease or a shutdown interrupts only the render: the renderer's process group is killed and the tile is given back at once, uncounted. A harvest that has started runs to its end and its own outcome is written before the baker stops. The bake's directory is removed on every way out. |
-| Failures and refusal | A bake that kept an archive rests the row for the cooldown with `failures = 0`. One that kept nothing because its archives could not be published or conflict with healthy published ones rests it with `failures` unchanged. Any other failed bake adds one to `failures` and rests the row for the cooldown, or for `BVIMPOSTERS_BAKE_QUARANTINE_SECS` once `failures` reaches `BVIMPOSTERS_BAKE_MAX_FAILURES`. An expired `baking` row is a dead baker and a counted failure, rested by the lease holder's reclaim. An outcome write that fails is retried every 5 s: through an outage for as long as it lasts, and after 5 refusals of the write itself once more without its error text, then left to the reclaim. A realm whose `/about` is not a 200 gives the tile back for 60 s, uncounted. |
+| Failures and refusal | A claimed archive already published rests the row with no rest, uncounted; a renderer that finds the scenes give the tile another key, or that writes another version, rests it for the cooldown, uncounted. A bake that kept an archive rests the row for the cooldown with `failures = 0`. One that kept nothing because its archives could not be published or conflict with healthy published ones rests it with `failures` unchanged. A renderer that fails or runs past the timeout has the archives it finished published; a timeout that published one that was not there rests the row for the cooldown with `failures` unchanged. Any other failed bake adds one to `failures` and rests the row for the cooldown, or for `BVIMPOSTERS_BAKE_QUARANTINE_SECS` once `failures` reaches `BVIMPOSTERS_BAKE_MAX_FAILURES`. An expired `baking` row is a dead baker and a counted failure, rested by the lease holder's reclaim. An outcome write that fails is retried every 5 s: through an outage for as long as it lasts, and after 5 refusals of the write itself once more without its error text, then left to the reclaim. A realm whose `/about` is not a 200 gives the tile back for 60 s, uncounted. |
 | Row sweep | The `imposters-bake-sweep` holder checks its generation before committing each bounded batch. With leases disabled, every row-enabled server runs the sweep without a fence, including API-only replicas. In both modes PostgreSQL skips rows another transaction still holds locked and rechecks state and expiry for rows another transaction changed and committed. It deletes `resting` rows with no failures whose time has passed, `resting` rows with failures 7 days past their time, `queued` rows with no failures an hour old, and `queued` rows with failures 7 days old, so a tile that keeps failing keeps its count while it waits (a realm's open rows stay held to twice its depth). It then sets a `baking` row an hour past its expiry back to `queued`, its failures kept: a running baker reclaims at the expiry itself, so such a row has no baker. A `baking` row is never deleted. |
 
 The failure count, the cooldown and the refusal are in the row, so they survive
@@ -670,11 +651,13 @@ clock. Each bake works in a directory of its own under `IMPOSTER_BAKES_DIR`,
 which is local to the baker, lies outside `IMPOSTERS_DIR` and is removed when
 the bake ends.
 
-A node without `IMPOSTERS_DIR` keeps its pod-local, evicting store with
-realm-independent keys (`<level>/<x>,<y>.<crc>.zip`), its queue as marker files
+A node without `IMPOSTERS_DIR` keeps its pod-local, evicting store with the
+same keys (`v<version>/<level>/<x>,<y>.<key>.zip`), its queue as marker files
 (`bake/wanted`, `bake/inflight`), its bake failures in `quarantine.json` and
-the `catalyst bvimposters quarantine` command. It resolves no realm and never
-touches `ops.imposter_bakes`.
+the `catalyst bvimposters quarantine` command. Its markers name the realm
+address as well as the archive. It queues the same misses a node with
+`IMPOSTERS_DIR` does, and never touches
+`ops.imposter_bakes`.
 
 #### Parameters
 
@@ -756,20 +739,11 @@ touches `ops.imposter_bakes`.
   through a held entity's successful manifest, the files it lists and its row.
   The requester chooses `<n>` and `<file>`, so the writes are bounded by what
   the sources serve for held entities, not by a quota;
-- a publication of an imposter archive under the upstream's realm, for a tile
-  inside the bake bounds that the upstream serves and that verifies;
-- with an imposter upstream, a read of it for each request naming a realm
-  the table does not name (every world): a tile inside the bake bounds whose
-  crc tag the request does not carry and that this pod neither holds in
-  memory nor remembers as missing (for a minute), once per tile and crc at
-  a time, through 2 slots of their own, each read cut at 30 s and 64 MiB and
-  verified before it is served. A flood of such reads holds only those 2
-  slots, its requests past 5 s of waiting answer 503, and the upstream
-  realm's misses keep their 8 slots; it writes nothing durable and queues no
-  bake;
-- a bake row for a tile of the bake realm, within that realm's depth across
-  the fleet and the per-replica enqueue limits. A flood of requests for
-  random crcs of published tiles queues only rebakes, which the published
+- a publication of an imposter archive under its key, for a tile inside the
+  bake bounds that the upstream serves and that verifies;
+- a bake row for a tile missed by a request naming a URL of a realm in the table, within
+  that realm's depth across the fleet and the per-replica enqueue limits. A
+  flood of requests for random keys of published tiles queues only rebakes, which the published
   state decides, not the request: they fill the rebake class alone, and a
   never-baked tile is still queued and claimed before them, after at most
   the bake in progress. Each published tile costs one class read per
@@ -817,7 +791,7 @@ length than announced, or one past the size bounds.
 | Memory copy of a file another replica retired | Served from memory, unless the entity is on the denylist, which is checked first | Until the copy leaves the pod's bounded memory cache or the pod restarts; no age bound |
 | Memory copy of a denied entity's shared bundle | Served from memory: a bundle's key names no entity, so no denylist check applies; once evicted, it is streamed from the sources | Until the copy leaves the pod's bounded memory cache; then for as long as a source serves it |
 | Remembered upstream miss | Answers 404 for a key the upstream now has | 60 s |
-| Another `BVIMPOSTERS_REALMS`, bake realm or queue depth than the fleet's | Resolves realms or counts the depth differently; rows queued under another bake realm fill that realm's depth and are never claimed by this baker | Until its configuration is corrected; the node does not compare replicas |
+| Another `BVIMPOSTERS_REALMS` or queue depth than the fleet's | Resolves realms or counts the depth differently: it queues misses of realms the fleet does not list, and the baker loads them | Until its configuration is corrected; the node does not compare replicas |
 
 **The renderer and the conversion function.**
 
@@ -830,7 +804,7 @@ length than announced, or one past the size bounds.
   access is not limited.
 - Its output is trusted as far as the harvest goes: every archive under the
   renderer's own realm directory, at any level up to the claimed tile's, that
-  verifies against its key is published under the bake realm. That is not only
+  verifies against its key is published under that key. That is not only
   the claimed tile, and the check does not authenticate the content. It cannot
   replace a healthy published archive. The files it leaves are otherwise not
   trusted: the harvest follows no link (a realm or level directory that is a
@@ -856,7 +830,7 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 
 | Rule | Tests |
 | --- | --- |
-| Admitted key shapes; no dot segment, link or over-long key | `object_keys_are_the_upstream_paths_of_the_three_families_and_refuse_the_rest`, `keys_refuse_dot_segments_and_escapes`, `keys_past_the_length_limits_or_malformed_are_refused`, `a_key_past_the_limits_is_refused_before_staging`, `links_inside_the_root_never_lead_outside_it`, `rejects_unaligned_tiles`, `rejects_crc_zero` |
+| Admitted key shapes; no dot segment, link or over-long key | `object_keys_are_the_upstream_paths_of_the_three_families_and_refuse_the_rest`, `keys_refuse_dot_segments_and_escapes`, `keys_past_the_length_limits_or_malformed_are_refused`, `a_key_past_the_limits_is_refused_before_staging`, `links_inside_the_root_never_lead_outside_it`, `rejects_unaligned_tiles`, `a_key_has_one_spelling`, `a_version_has_one_spelling` |
 | The root is never created | `a_relative_or_missing_root_is_refused_and_never_created` |
 | Only keys of held entities are stored | `only_the_keys_of_held_entities_are_published_when_requested_alone`, `a_manifest_of_an_entity_not_held_is_served_not_published`, `keys_of_entities_not_held_and_lone_scene_bundles_are_streamed_and_never_written`, `an_anonymous_manifest_spray_writes_no_publication` |
 | Holding is held, not held or unknown | `a_holding_is_held_not_held_or_unknown_and_unknown_is_asked_again`, `an_unknown_holding_serves_without_publishing_and_asks_again`, `entity_held_reads_the_content_and_worlds_catalogues` |
@@ -895,21 +869,19 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 | A refresh of the same bytes at the generation read takes no lock | `a_same_bytes_refresh_takes_no_lock` |
 | The holding sweep: guard, worlds guard with its reason and counts, shared bundles left, cap, walk past one batch | `the_holding_sweep_retires_what_is_not_held_and_leaves_shared_bundles`, `the_holding_sweep_stops_at_its_cap_and_the_next_pass_goes_on`, `the_holding_sweep_on_postgres_guards_the_catalogue_and_retires_once`, `the_holding_sweep_retires_what_the_node_stopped_holding_and_a_source_404_nothing`, `the_holding_sweep_retires_for_both_processes`, `the_holding_sweep_retires_only_denied_entities_while_worlds_cannot_decide`, `the_holding_sweep_walks_the_ledger_past_one_batch` |
 | The conversion job publishes through the same path | `a_converted_result_is_published_with_its_files`, `a_result_denied_during_its_publication_is_not_published`, `a_result_whose_holding_cannot_be_read_is_not_published`, `a_holding_lost_during_a_publication_stores_no_later_manifest`, `a_result_retired_during_its_publication_stays_retired`, `a_result_with_a_listed_file_unavailable_publishes_no_manifest`, `a_result_file_cut_short_oversized_or_compressed_is_not_published`, `a_stalled_result_publication_is_cut_and_the_next_entity_publishes` |
-| Realm table: names, spellings, implicit `main`, startup checks and the unread-directory warning | `a_request_resolves_by_name_or_by_any_form_of_a_configured_spelling`, `the_implicit_spellings_join_main_unless_an_entry_names_them`, `the_realm_a_client_of_this_node_names_resolves_to_main`, `the_realm_the_web_client_names_resolves_without_a_realm_table`, `an_invalid_table_is_refused`, `the_realm_table_is_checked_at_startup`, `settings_resolve_defaults_and_require_a_realm_to_bake`, `a_realm_with_no_publication_directory_is_refused_at_startup`, `publication_directories_stay_apart_from_bakes`, `unread_realm_directories_are_listed_bounded` |
-| An unknown realm is read through to the upstream and keeps, bakes and publishes nothing durable; without an upstream it is a 404 | `an_unknown_realm_is_read_through_and_keeps_nothing`, `an_unknown_realm_without_an_upstream_is_a_404`, `an_unknown_realm_leaves_no_file_and_no_ledger_row`, `the_realm_the_web_client_names_resolves_without_a_realm_table` |
-| An unknown realm's tile is fetched once per key at a time and its miss asked once per minute; its own 2 slots leave the upstream realm's misses served, and a request past its 5 s wait answers 503 | `unknown_realm_requests_for_a_tile_fetch_it_once`, `held_unknown_realm_slots_leave_the_upstream_realm_served` |
-| Reads: own directory, then read-only spelling directories; no other realm stands in | `a_realm_reads_its_own_directory_then_those_of_its_spellings`, `a_legacy_directory_of_a_configured_spelling_is_still_read`, `an_archive_under_a_configured_spellings_directory_is_still_read`, `a_realm_without_its_archive_never_gets_another_realms_bytes`, `realm_archives_survive_replacement_without_aliasing`, `publications_answer_304_only_for_a_tile_they_serve` |
-| Writes only under `realms/<name>/` | `an_upstream_miss_is_published_not_kept_locally`, `a_harvest_publishes_only_the_renderers_realm_under_the_bake_realm`, `seeds_publications_only_under_a_realm_of_the_table`, `a_bake_of_the_upstream_realm_lands_where_requests_read`, `a_shared_bake_publishes_and_keeps_nothing_local` |
+| Realm table: names, spellings, implicit `main` and startup checks | `a_request_resolves_by_name_or_by_any_form_of_a_configured_spelling`, `the_implicit_spellings_join_main_unless_an_entry_names_them`, `the_realm_a_client_of_this_node_names_resolves_to_main`, `an_invalid_table_is_refused`, `the_realm_table_is_checked_at_startup`, `settings_resolve_defaults_and_require_a_realm_to_bake`, `publication_directories_stay_apart_from_bakes` |
+| Every realm is answered from the one key; a tag of the key answers 304 for any realm | `an_upstream_miss_is_published_not_kept_locally`, `the_keys_tag_answers_304_for_every_realm`, `a_tile_one_pod_publishes_every_pod_serves_to_every_realm`, `seeded_tiles_are_served_by_every_process_to_every_realm` |
+| Writes under the key alone | `an_upstream_miss_is_published_not_kept_locally`, `a_harvest_publishes_each_version_under_its_keys`, `seeds_publications_under_their_keys`, `seeds_an_impost_output_tree`, `a_shared_bake_publishes_and_keeps_nothing_local` |
 | An archive is verified on every read and before every publication | `a_corrupt_published_archive_is_never_served`, `invalid_bytes_are_never_published`, `a_corrupt_archive_of_the_upstream_realm_is_repaired_not_served`, `a_rejected_upstream_archive_answers_502_and_queues_a_bake`, `each_upstream_answer_has_one_outcome` |
-| Bake queue: only the bake realm, the realm's depth across the fleet, enqueue answers and limits | `only_a_miss_of_the_bake_realm_queues_a_bake`, `a_replica_without_a_baker_queues_its_misses_in_the_rows`, `the_depth_holds_across_replicas_enqueueing_at_once`, `only_a_full_queue_or_a_failed_ask_pauses_a_replica`, `a_busy_enqueue_lock_is_retried_once_and_never_pauses`, `a_replica_runs_two_enqueues_at_once_and_drops_the_rest` |
+| Bake queue: only a URL of a listed realm, and the bake loads it; each realm's depth across the fleet, enqueue answers and limits, the latest key asked, no miss under a baking tile | `a_miss_of_a_listed_realm_queues_a_bake`, `a_tile_one_process_bakes_another_serves`, `the_latest_key_of_a_tile_is_the_one_queued`, `a_tile_a_held_bake_covers_is_not_queued`, `a_replica_without_a_baker_queues_its_misses_in_the_rows`, `the_depth_holds_across_replicas_enqueueing_at_once`, `only_a_full_queue_or_a_failed_ask_pauses_a_replica`, `a_busy_enqueue_lock_is_retried_once_and_never_pauses`, `a_replica_runs_two_enqueues_at_once_and_drops_the_rest` |
 | Bake queue: the class from published state only; never-baked tiles queued past a queue of rebakes and claimed first; rebakes claimed when none waits; a flood of rebake asks | `the_memory_rows_keep_the_queue_contracts`, `the_postgres_rows_keep_the_queue_contracts_across_two_pools`, `a_flood_of_rebake_asks_leaves_a_tile_never_baked_its_place`, `a_miss_is_queued_as_a_rebake_only_when_its_tile_is_published` |
 | Bake queue: one claim per tile, fenced by `claims`; a dead baker is counted | `the_postgres_rows_keep_the_queue_contracts_across_two_pools`, `of_two_bakers_claiming_one_tile_exactly_one_takes_it`, `a_bake_whose_baker_died_is_reclaimed_at_its_expiry_and_counted` |
-| Bake outcomes, cooldown, refusal, retried outcome write | `a_failed_bake_is_counted_and_refused_at_the_limit`, `an_unpublishable_bake_is_not_the_tiles_failure`, `an_unpublishable_bake_waits_out_the_cooldown`, `a_bake_that_conflicts_with_its_publications_is_no_success`, `an_unwritten_outcome_is_retried_and_an_unready_realm_gives_the_tile_back`, `an_outcome_is_retried_through_an_outage_without_end`, `an_outcome_whose_error_text_is_refused_is_written_without_it`, `an_outcome_refused_for_good_is_left_to_the_reclaim`, `only_connection_and_server_state_errors_are_transient`, `the_postgres_rows_store_an_error_text_with_control_characters`, `a_cooldown_row_suppresses_the_tile_on_every_replica` |
+| Bake outcomes, cooldown, refusal, retried outcome write | `a_failed_bake_is_counted_and_refused_at_the_limit`, `an_unfinished_bake_keeps_the_archives_it_finished`, `an_unpublishable_bake_is_not_the_tiles_failure`, `an_unpublishable_bake_waits_out_the_cooldown`, `a_bake_that_conflicts_with_its_publications_is_no_success`, `an_unwritten_outcome_is_retried_and_an_unready_realm_gives_the_tile_back`, `an_outcome_is_retried_through_an_outage_without_end`, `an_outcome_whose_error_text_is_refused_is_written_without_it`, `an_outcome_refused_for_good_is_left_to_the_reclaim`, `only_connection_and_server_state_errors_are_transient`, `the_postgres_rows_store_an_error_text_with_control_characters`, `a_cooldown_row_suppresses_the_tile_on_every_replica` |
 | A cancel interrupts only the render; a started harvest records its outcome | `a_bake_cancelled_during_its_render_goes_back_to_the_queue`, `a_bake_cancelled_during_its_harvest_ends_and_records_its_outcome` |
 | A refusal outlives a change of lease holder | `a_refused_tile_stays_refused_after_a_lease_takeover` |
 | Bake row sweep: deletes rows past their use, requeues an abandoned `baking` row | `the_sweep_deletes_only_rows_past_their_use`, `the_memory_sweep_queues_an_abandoned_bake_again` |
 | The ledger refuses a digest without a size and a size without a digest | `the_ledger_refuses_a_digest_or_a_size_alone` |
-| The bake queue arrives through the object pass | `a_database_without_the_bake_queue_gets_it_from_the_object_pass`, `a_fresh_database_already_has_the_bake_queue` |
+| The bake queue arrives through the object pass, and its archive columns through step 0140 | `a_database_without_the_bake_queue_gets_it_from_the_object_pass`, `a_fresh_database_already_has_the_bake_queue`, `a_queue_of_the_earlier_keys_gains_the_archive_columns` |
 | A miss on a replica without a baker is baked by the lease holder | `a_replica_miss_is_baked_by_the_leased_baker`, `a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by_both`, `a_tile_one_process_bakes_another_serves` |
 | The harvest follows no link and refuses special and oversized files without blocking; the valid siblings are published | `a_harvest_refuses_links_special_files_and_oversized_archives` |
 | Strict confinement keeps the renderer's writes in its job | `a_confined_bake_writes_only_inside_its_job` (runs only with `GENERATOR_WORK_TEST_PROTECTED_DIR` set), `strict_bake_refuses_implicit_work_or_display_wrapper` |
@@ -1002,17 +974,12 @@ Open:
   which a mirror that stopped mid-pass leaves for good. Each pass says so: a
   warning and the job's progress line carry the reason and how many manifests
   and files were left. The guard is kept as it is.
-- **A world's imposters with `IMPOSTERS_DIR`.** The realm table names only
-  configured realms and the node's own main realm, so a request whose realm
-  is a world (`<origin>/worlds-content-server/world/<name>/about`, or any
-  other realm the table lacks) is read through to the upstream by tile and
-  crc and kept only in the pod's memory, as a node without `IMPOSTERS_DIR`
-  answers any realm, and its spec answers 404; without an upstream both
-  answer 404. Such a tile is fetched once per pod while its memory copy
-  lasts, and the published archives of the table's realms never stand in for
-  it. Only a request whose realm resolves to the name of the upstream's realm
-  (`main` by default, which the node's own addresses share) publishes what
-  the upstream serves, under `NODE_POSTURE=mirror` as under any other.
+- **A world's imposters.** An archive belongs to no realm, so a world with
+  the same scenes at a tile as Genesis City is served Genesis City's archive,
+  and the upstream's archive of any key is published. A miss naming a realm
+  the table lacks queues no bake, so a world's own tiles are baked only for
+  a world the table lists, and otherwise exist only where the upstream has
+  them.
 - **A published bake counted as a failure.** A harvest that outlasts its
   claim under a baker that lost the lease, or one cut by a shutdown, leaves
   its row to the reclaim, which rests it with one failure more although the
@@ -1034,7 +1001,8 @@ Open:
   failure count and refusal are rows; a node without `IMPOSTERS_DIR` keeps
   them in `quarantine.json`.
 - **Removal of unowned files.** Nothing removes an imposter archive superseded
-  by a new CRC, a shared `v<n>/assets/…` bundle no denied manifest lists (an
+  by a new key, the archives of an earlier bake version or of the per-realm
+  layout, a shared `v<n>/assets/…` bundle no denied manifest lists (an
   entity merely not held keeps its bundles, and so does one denied after its
   manifest was retired as not held), or the files of a version
   directory clients no longer request. Neither mount has a size bound.
@@ -1087,7 +1055,7 @@ Badge art belongs to the badge writer, cache eviction and scratch cleanup to
 their local owners, and replay compaction to Pulse. On the bundle and imposter
 mounts only the [removal rule](#removal) removes a key. A version directory
 stays valid while clients may still request it, and an imposter archive is
-superseded once its tile is baked under a new CRC; nothing removes those or
+superseded once its tile is baked under a new key; nothing removes those or
 shared scene bundles. Until a removal job exists, report the size and file
 count of each mount and alert before its capacity limit.
 
@@ -1197,8 +1165,8 @@ cleanup in the new layout.
    the asset-bundle cache and the imposter store. The shared bundle and
    imposter mounts start empty and fill from the upstream CDNs, conversions
    and bakes. The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
-   `IMPOSTER_BAKES_DIR`, with `BVIMPOSTERS_REALMS` and, on a fleet that
-   bakes, `BVIMPOSTERS_BAKE_REALM` the same on every replica, and removes
+   `IMPOSTER_BAKES_DIR`, with `BVIMPOSTERS_REALMS` the same on every
+   replica, and removes
    `AB_CDN_CACHE_DIR` and `BVIMPOSTERS_STORE_ROOT`, which the catalyst image sets
    (`infra/containers/images.nix`), so the deployment overrides them. With
    `IMPOSTERS_DIR` the
