@@ -13,7 +13,7 @@ use crate::metrics::declarations::{
 };
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     process::Stdio,
 };
 use tokio::{
@@ -658,7 +658,9 @@ async fn supervise(
 #[derive(Default)]
 struct ProbeSchedule {
     cursor: String,
-    listed: HashSet<String>,
+    listed: Option<HashSet<String>>,
+    pending: VecDeque<String>,
+    rotate_next: bool,
 }
 
 // Reserve half of each scan for newly listed rooms. The
@@ -675,30 +677,42 @@ fn candidates(
     rooms.sort_unstable();
     rooms.dedup();
     observations.retain(|room, _| rooms.binary_search(room).is_ok());
-    let previous = if limit > 0 {
-        std::mem::replace(&mut schedule.listed, rooms.iter().cloned().collect())
-    } else {
-        HashSet::new()
-    };
+    // The first inventory is the cold backlog. Queue arrivals since then in
+    // discovery order, including those seen while all probes were busy.
+    let listed: HashSet<_> = rooms.iter().cloned().collect();
+    schedule
+        .pending
+        .retain(|room| listed.contains(room) && !active.contains(room));
     rooms.retain(|room| !active.contains(room));
+    if let Some(previous) = schedule.listed.replace(listed) {
+        schedule.pending.extend(
+            rooms
+                .iter()
+                .filter(|room| !previous.contains(*room))
+                .cloned(),
+        );
+    }
     let offset = rooms.partition_point(|room| room <= &schedule.cursor);
     rooms.rotate_left(offset);
-    let mut priority = limit / 2;
-    let mut selected = Vec::new();
-    rooms.retain(|room| {
-        if priority > 0 && !previous.contains(room) {
-            priority -= 1;
-            selected.push(room.clone());
-            false
-        } else {
-            true
-        }
-    });
+    // With a single probe alternate between arrivals and normal rotation.
+    let priority = if limit == 1 && !schedule.rotate_next {
+        1
+    } else {
+        limit / 2
+    };
+    let count = priority.min(schedule.pending.len());
+    let mut selected: Vec<_> = schedule.pending.drain(..count).collect();
+    if limit > 0 {
+        schedule.rotate_next = limit == 1 && count > 0;
+    }
+    rooms.retain(|room| !selected.contains(room));
     let deferred = rooms.len() > limit - selected.len();
     rooms.truncate(limit - selected.len());
     if let Some(last) = rooms.last() {
         schedule.cursor.clone_from(last);
     }
+    // Normal rotation may also have picked up pending rooms.
+    schedule.pending.retain(|room| !rooms.contains(room));
     selected.extend(rooms);
     (selected, deferred)
 }
@@ -897,6 +911,58 @@ mod tests {
                 candidates(rooms.clone(), &active, &mut observed, &mut schedule, 2);
             assert!(deferred);
             assert_eq!(selected, [room(id), room(id - 98)]);
+        }
+    }
+
+    #[test]
+    fn deferred_arrivals_keep_priority_until_probed_or_gone() {
+        let room = |id| format!("cast-view:{}", Uuid::from_u128(id));
+        let mut schedule = ProbeSchedule::default();
+        let mut scan = |extra: &[u128], limit| {
+            let rooms = (1..=100).chain(extra.iter().copied()).map(room).collect();
+            candidates(
+                rooms,
+                &HashSet::new(),
+                &mut HashMap::new(),
+                &mut schedule,
+                limit,
+            )
+            .0
+        };
+        assert_eq!(scan(&[], 2), [room(1), room(2)]);
+        assert_eq!(scan(&[101, 102, 103, 104], 2), [room(101), room(3)]);
+        assert!(scan(&[102, 104, 105], 0).is_empty());
+        assert_eq!(scan(&[102, 104, 105], 2), [room(102), room(4)]);
+        assert_eq!(scan(&[102, 103, 104, 105], 2), [room(104), room(5)]);
+        assert_eq!(scan(&[102, 103, 104, 105], 2), [room(105), room(6)]);
+        assert_eq!(scan(&[102, 103, 104, 105], 2), [room(103), room(7)]);
+        assert_eq!(scan(&[102, 103, 104, 105], 2), [room(8), room(9)]);
+    }
+
+    #[test]
+    fn a_single_probe_alternates_arrivals_and_backlog() {
+        let room = |id| format!("cast-view:{}", Uuid::from_u128(id));
+        let mut schedule = ProbeSchedule::default();
+        for (last, expected) in [
+            (100, 1),
+            (101, 101),
+            (102, 2),
+            (103, 102),
+            (104, 3),
+            (105, 103),
+        ] {
+            let rooms = (1..=last).map(room).collect();
+            assert_eq!(
+                candidates(
+                    rooms,
+                    &HashSet::new(),
+                    &mut HashMap::new(),
+                    &mut schedule,
+                    1
+                )
+                .0,
+                [room(expected)]
+            );
         }
     }
 
