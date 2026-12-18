@@ -1,0 +1,90 @@
+/* The price of a sale: its form, and what is checked before it is signed. */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+}
+
+.lead {
+  margin: 0;
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+}
+
+/* A price and a date, side by side; one over the other on a phone. */
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dcl-space-16) var(--dcl-space-12);
+  align-items: start;
+}
+
+/* What is about to be signed: the price, with what it is worth, and until when. */
+.terms {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--dcl-space-12) var(--dcl-space-24);
+  margin: 0;
+  padding: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-40);
+}
+
+.terms dd {
+  margin: 0;
+}
+
+.price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--dcl-space-8);
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-heading-4);
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Every digit that is about to be signed, in as many lines as it takes. */
+.terms > div {
+  min-width: 0;
+}
+
+.priceValue {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.usd {
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 400;
+}
+
+.until {
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md-strong);
+  font-weight: 600;
+  line-height: 1.875;
+}
+
+.label {
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+
+.strong {
+  color: var(--dcl-text-primary);
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
