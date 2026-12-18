@@ -21,14 +21,12 @@ describe('Select', () => {
     expect(field.getAttribute('aria-describedby')).toBe('hint')
   })
 
-  it('passes its variant, its disabled state and its placeholder', () => {
-    const { rerender } = render(<Select aria-label="Place" variant="light" value="" options={options} onChange={() => {}} placeholder="Add a place" />)
+  it('passes its disabled state and its placeholder', () => {
+    const { rerender } = render(<Select aria-label="Place" value="" options={options} onChange={() => {}} placeholder="Add a place" />)
     const field = (): HTMLButtonElement => screen.getByRole('button', { name: 'Place' }) as HTMLButtonElement
-    expect(field().className).toMatch(/hudLight/)
     expect(field().textContent).toBe('Add a place')
     expect(field().disabled).toBe(false)
     rerender(<Select aria-label="Place" value="low" options={options} onChange={() => {}} disabled />)
-    expect(field().className).not.toMatch(/hudLight/)
     expect(field().disabled).toBe(true)
   })
 

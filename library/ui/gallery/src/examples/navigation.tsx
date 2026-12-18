@@ -9,6 +9,7 @@ import {
   GeneralControls,
   GeneralFilters,
   GeneralGraphics,
+  GeneralReset,
   MenusBlock,
   MenusCall,
   MenusChatDm,
@@ -189,7 +190,16 @@ const filters = (
 )
 
 const titleBarVariants: TitleBarControls[] = [
-  { variant: 'settings' },
+  {
+    variant: 'settings',
+    controls: {
+      reset: (
+        <Button variant="outline" size="md" startIcon={<GeneralReset size={20} />}>
+          Reset to default
+        </Button>
+      )
+    }
+  },
   { variant: 'backpack', controls: { filters, search: <Search /> } },
   {
     variant: 'events',

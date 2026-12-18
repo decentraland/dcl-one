@@ -58,7 +58,7 @@ describe('settings panel controls', () => {
   })
 
   it('toggle control sets 1 when turned on', async () => {
-    await userEvent.click(screen.getByRole('switch', { name: 'fullscreen' }))
+    await userEvent.click(screen.getByRole('switch', { name: 'Fullscreen' }))
     expect(vi.mocked(settings.set)).toHaveBeenCalledWith('fullscreen', 1)
   })
 
@@ -92,6 +92,43 @@ describe('settings panel controls', () => {
     await userEvent.click(screen.getByRole('combobox', { name: 'Quality' }))
     await userEvent.click(screen.getByRole('option', { name: 'High' }))
     expect(vi.mocked(settings.set)).toHaveBeenCalledWith('quality', 2)
+  })
+
+  it('names a switch and a slider by the title shown above them', () => {
+    expect(screen.getByRole('switch', { name: 'Fullscreen' })).toBeTruthy()
+    expect(screen.getByRole('slider', { name: 'Fov' })).toBeTruthy()
+  })
+
+  it('describes a switch or slider by its info text, behind a mark the keyboard does not stop on', async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Controls' }))
+    const slider = screen.getByRole('slider', { name: 'Camera Sensitivity' })
+    expect(slider).toHaveAccessibleDescription('Controls the sensitivity of camera inputs. NOTE: not pointer inputs.')
+    expect(screen.queryByRole('button', { name: /About Camera Sensitivity/ })).toBeNull()
+  })
+
+  it('sounds a category as a tab, and a pointer press on one leaves it unfocused', async () => {
+    const graphics = screen.getByRole('button', { name: 'Graphics' })
+    expect(graphics).toHaveAttribute('data-ui-sound', 'tab')
+    await userEvent.click(graphics)
+    expect(graphics).toHaveAttribute('aria-current', 'true')
+    expect(document.activeElement).not.toBe(graphics)
+  })
+
+  it('lets the focus go after a pointer pick, and keeps it after a keyboard pick', async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Graphics' }))
+    const field = screen.getByRole('combobox', { name: 'Quality' })
+    await userEvent.click(field)
+    expect(document.activeElement).toBe(field)
+    await userEvent.click(screen.getByRole('option', { name: 'High' }))
+    await new Promise((done) => setTimeout(done, 0))
+    expect(vi.mocked(settings.set)).toHaveBeenCalledWith('quality', 2)
+    expect(document.activeElement).not.toBe(field)
+
+    field.focus()
+    await userEvent.keyboard('{Enter}{ArrowDown}{Enter}')
+    await new Promise((done) => setTimeout(done, 0))
+    expect(vi.mocked(settings.set)).toHaveBeenCalledWith('quality', 1)
+    expect(document.activeElement).toBe(field)
   })
 
   it("an enum's help is the selected variant's description, from the list already held", async () => {
@@ -192,10 +229,10 @@ describe('settings panel disabled controls', () => {
   it('a disabled toggle and slider do not set', async () => {
     const settings: SettingsState = { ...fakeSession().settings, open: true, list: [{ ...TOGGLE, category: 'graphics', disabled: true }, { ...SLIDER, category: 'graphics', disabled: true }], set: vi.fn() }
     render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
-    const toggle = screen.getByRole('switch', { name: 'fullscreen' })
+    const toggle = screen.getByRole('switch', { name: 'Fullscreen' })
     expect(toggle).toBeDisabled()
     await userEvent.click(toggle)
-    expect(screen.getByRole('slider', { name: 'fov' })).toBeDisabled()
+    expect(screen.getByRole('slider', { name: 'Fov' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'decrease' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'increase' })).toBeDisabled()
     expect(settings.set).not.toHaveBeenCalled()

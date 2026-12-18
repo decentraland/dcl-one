@@ -1,5 +1,5 @@
-// Select — the shared Dropdown in its HUD look: a field and a popup list, used by Settings (resolution,
-// quality, …) and anywhere a choice is needed.
+// Select — the shared Dropdown in its HUD look: a dark field and a popup list, used by the debug panel and
+// anywhere a choice is needed on a dark panel.
 
 import { Dropdown } from '@dcl/one-ui'
 
@@ -13,8 +13,6 @@ interface SelectProps {
   options: SelectOption[]
   onChange: (value: string) => void
   disabled?: boolean
-  /** dark (default, on dark panels) or light (white field, e.g. Settings). */
-  variant?: 'dark' | 'light'
   'aria-label'?: string
   /** Ids of elements that describe the control. */
   'aria-describedby'?: string
@@ -27,7 +25,6 @@ export function Select({
   options,
   onChange,
   disabled = false,
-  variant = 'dark',
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
   placeholder
@@ -39,7 +36,6 @@ export function Select({
       options={options}
       onChange={onChange}
       disabled={disabled}
-      variant={variant}
       label={ariaLabel}
       aria-describedby={ariaDescribedBy}
       placeholder={placeholder}

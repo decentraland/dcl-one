@@ -21,9 +21,10 @@ import {
   TitleBar,
   Tooltip
 } from '@dcl/one-ui'
-import { memo, useEffect, useId, useMemo, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore } from 'react'
 import { showConfirm } from '../../design'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { pressedWith, releasePointerFocus } from '../../lib/pressedWith'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { Setting } from '@explorer-core/engine/protocol'
@@ -78,6 +79,9 @@ const TAB_ICON: Record<string, typeof GeneralChat> = {
   performance: GeneralOptimize,
   lobby: GeneralLobby
 }
+// A category is a tab: it sounds as one, and a pointer press leaves it unfocused (review.md §7), as the
+// Backpack's sections do.
+const TAB_PRESS = { 'data-ui-sound': 'tab', onClick: releasePointerFocus } as const
 function TabGlyph({ category }: { category: string }): React.JSX.Element {
   const Icon = TAB_ICON[category.toLowerCase()] ?? GeneralFilters
   return <Icon size={20} aria-hidden="true" />
@@ -191,19 +195,26 @@ function valueText(s: Setting): string {
   return `${formatValue(s)}${isPercent(s) ? '%' : ''}`
 }
 /** A row's title above its control, as the design's SwitchTitle and slider draw it: the info mark after the
- *  title shows the description on hover or focus, and a slider's value sits at the other end. The dropdown
- *  fields draw their own title (the shared Dropdown's `label` and `help`). */
-function FieldHead({ label, description, value }: { label: string; description?: string; value?: string }): React.JSX.Element {
+ *  title shows the description while the pointer is over it, and a slider's value sits at the other end. The
+ *  HUD's tip opens for the pointer alone, so the mark takes no focus: the control itself is described by the text
+ *  (`descriptionId`), which a screen reader reads on focus. The dropdown fields draw their own title (the shared
+ *  Dropdown's `label` and `help`). */
+function FieldHead({ label, description, descriptionId, value }: { label: string; description?: string; descriptionId?: string; value?: string }): React.JSX.Element {
   return (
     <div className={styles.fieldHead}>
       <span className={styles.title}>
         <span className={styles.label}>{label}</span>
         {description ? (
           <Tooltip appearance="hud" label={description} side="bottom" multiline>
-            <button type="button" className={styles.info} aria-label={`About ${label}`}>
-              <GeneralInfoButton size={18} aria-hidden="true" focusable="false" />
-            </button>
+            <span className={styles.info} aria-hidden="true">
+              <GeneralInfoButton size={18} focusable="false" />
+            </span>
           </Tooltip>
+        ) : null}
+        {description && descriptionId ? (
+          <span id={descriptionId} className={styles.srOnly}>
+            {description}
+          </span>
         ) : null}
       </span>
       {value != null && <span className={styles.value}>{value}</span>}
@@ -212,7 +223,9 @@ function FieldHead({ label, description, value }: { label: string; description?:
 }
 
 /** A dropdown field on the shared Dropdown's `white` variant (the design's dropdown-field). While its list is
- *  open it is a cancel layer, so the engine's Cancel closes the list and not the page. */
+ *  open it is a cancel layer, so the engine's Cancel closes the list and not the page. A pointer press that closes
+ *  the list (a pick, or the field pressed again) lets the focus go, as the HUD's other controls do: the next key is
+ *  the game's, and a focused field would take a letter as typeahead. A keyboard pick keeps the focus. */
 function SelectField({
   label,
   value,
@@ -230,8 +243,28 @@ function SelectField({
   placeholder?: string
   help?: string
 }): React.JSX.Element {
+  const listOpen = useRef(false)
+  const whileOpen = useCallback((close: () => void) => {
+    listOpen.current = true
+    const done = registerCancelLayer(close)
+    return () => {
+      listOpen.current = false
+      done()
+    }
+  }, [])
+  const releaseAfterPointer = (event: React.MouseEvent<HTMLDivElement>): void => {
+    if (pressedWith(event) !== 'pointer') return
+    // the field and its options, not the help button, whose bubble closes when it loses the focus
+    if (!(event.target instanceof Element) || event.target.closest('[role="combobox"], [role="option"]') == null) return
+    const field = event.currentTarget
+    // the list closes as this press's render commits
+    setTimeout(() => {
+      const focused = document.activeElement
+      if (!listOpen.current && focused instanceof HTMLElement && field.contains(focused)) focused.blur()
+    })
+  }
   return (
-    <div className={styles.field}>
+    <div className={styles.field} onClick={releaseAfterPointer}>
       <Dropdown
         variant="white"
         label={label}
@@ -242,7 +275,7 @@ function SelectField({
         placeholder={placeholder}
         help={help || undefined}
         helpLabel={`About ${label}`}
-        whileOpen={registerCancelLayer}
+        whileOpen={whileOpen}
       />
     </div>
   )
@@ -275,18 +308,18 @@ const SettingField = memo(
         />
       )
     }
-    // a disabled control's description, for screen readers
-    const describedBy = s.disabled && description ? reasonId : undefined
+    // the row's description, which the info mark shows the pointer, for screen readers
+    const describedBy = description ? reasonId : undefined
+    const label = rowLabel(s)
     return (
       <div className={styles.field}>
-        <FieldHead label={rowLabel(s)} description={description} value={isSlider(s) ? valueText(s) : undefined} />
+        <FieldHead label={label} description={description} descriptionId={describedBy} value={isSlider(s) ? valueText(s) : undefined} />
         <div className={styles.control}>
           {isBinary(s) ? (
-            <Switch appearance="hud" checked={s.value >= 1} disabled={locked} onCheckedChange={(c) => onSet(s.name, c ? 1 : 0)} label={s.name} labelHidden aria-describedby={describedBy} />
+            <Switch appearance="hud" checked={s.value >= 1} disabled={locked} onCheckedChange={(c) => onSet(s.name, c ? 1 : 0)} label={label} labelHidden aria-describedby={describedBy} />
           ) : (
-            <Slider arrows variant="pin" value={s.value} min={s.minValue} max={s.maxValue} step={s.stepSize || 1} disabled={locked} onChange={(v) => onSet(s.name, v)} aria-label={s.name} aria-describedby={describedBy} />
+            <Slider arrows variant="pin" value={s.value} min={s.minValue} max={s.maxValue} step={s.stepSize || 1} disabled={locked} onChange={(v) => onSet(s.name, v)} aria-label={label} aria-describedby={describedBy} />
           )}
-          {describedBy ? <span id={reasonId} className={styles.srOnly}>{description}</span> : null}
         </div>
       </div>
     )
@@ -428,7 +461,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
       headingLevel={1}
       className={styles.head}
       sectionsLabel="Settings categories"
-      sections={categories.map((c) => ({ id: c, label: tabLabel(c), icon: <TabGlyph category={c} /> }))}
+      sections={categories.map((c) => ({ id: c, label: tabLabel(c), icon: <TabGlyph category={c} />, ...TAB_PRESS }))}
       activeId={activeTab}
       onSelect={setSettingsTab}
       controls={{
