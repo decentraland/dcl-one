@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
 import { Link } from "react-router";
 
 import { ProfileFriendsButton, ProfileFriendsDialog } from "@dcl/one-ui";
+import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avatarColor";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
@@ -41,12 +42,18 @@ function ProfileFriendsList({
         list.data
           ? addresses.map((address) => {
               const addressLabel = shortAddress(address);
+              const profile = profiles[address];
               return {
                 key: address,
                 href: profileHref(address),
-                name: profiles[address]?.name || addressLabel,
+                name: profile?.name || addressLabel,
                 addressLabel,
-                picture: profiles[address]?.picture ?? undefined,
+                picture: profile?.picture ?? undefined,
+                // Colored as the member's own profile colors it, once their name is known.
+                nameColor: profile?.name
+                  ? getAvatarBackgroundColor(getDisplayName(profile.name, profile.claimed, address))
+                  : undefined,
+                verified: profile?.claimed === true,
               };
             })
           : undefined

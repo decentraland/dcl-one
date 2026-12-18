@@ -26,23 +26,13 @@ struct Replica {
     producer: Option<uuid::Uuid>,
     revision: u64,
     gap: bool,
-    peer_indexes: HashMap<String, usize>,
     member_indexes: HashMap<Arc<str>, usize>,
 }
 impl Replica {
-    fn index_peers(&mut self, state: &Snapshot) {
-        self.peer_indexes.clear();
-        for (index, peer) in state.peers.iter().enumerate() {
-            // Keep the same first-match behavior even for a duplicate input identifier.
-            self.peer_indexes
-                .entry(peer.address.clone())
-                .or_insert(index);
-        }
-    }
     fn index_members(&mut self, state: &Snapshot) {
         self.member_indexes.clear();
         for (index, member) in state.members.iter().enumerate() {
-            // The first record of a wallet wins, as in `index_peers`.
+            // The first record of a wallet wins.
             self.member_indexes
                 .entry(member.wallet.clone())
                 .or_insert(index);
@@ -50,7 +40,7 @@ impl Replica {
     }
     /// Removals first, then upserts; a change never names one wallet in both lists.
     /// A removal moves the last record into the freed slot, so member order is not stable:
-    /// unlike peers, whose order readers see, members are looked up by wallet only.
+    /// members are looked up by wallet only.
     fn apply_members(&mut self, state: &mut Snapshot, upserts: Vec<Member>, removes: &[String]) {
         for wallet in removes {
             let Some(index) = self.member_indexes.remove(wallet.as_str()) else {
@@ -128,7 +118,6 @@ impl Reader {
                 if replica.producer == Some(producer) && revision < replica.revision {
                     return;
                 }
-                replica.index_peers(&state);
                 replica.index_members(&state);
                 if replica.producer.is_some_and(|known| known != producer) {
                     reader.population.producer_replaced();
@@ -160,34 +149,11 @@ impl Reader {
                     } => reader
                         .population
                         .apply_members(*taken_at_ms, upserts, removes, now),
-                    Change::Peer(_)
-                    | Change::Remove(_)
-                    | Change::Islands(_)
-                    | Change::Discovery(_) => reader.population.touch(now),
+                    Change::Islands(_) | Change::Discovery(_) => reader.population.touch(now),
                 }
                 let mut visible = reader.visible.write();
                 let state = Arc::make_mut(&mut visible);
                 match change {
-                    Change::Peer(peer) => {
-                        if let Some(&index) = replica.peer_indexes.get(&peer.address) {
-                            state.peers[index] = peer;
-                        } else {
-                            replica
-                                .peer_indexes
-                                .insert(peer.address.clone(), state.peers.len());
-                            state.peers.push(peer);
-                        }
-                    }
-                    Change::Remove(address) => {
-                        state.peers.retain(|p| p.address != address);
-                        replica.peer_indexes.remove(&address);
-                        for (index, peer) in state.peers.iter().enumerate() {
-                            if let Some(previous) = replica.peer_indexes.get_mut(&peer.address) {
-                                // Shift left without replacing keys; duplicates keep their first match.
-                                *previous = (*previous).min(index);
-                            }
-                        }
-                    }
                     Change::Islands(bytes) => {
                         state.islands = bytes;
                     }

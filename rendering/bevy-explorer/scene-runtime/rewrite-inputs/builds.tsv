@@ -18,6 +18,7 @@
 # release: the first of each run of releases the rewrite knows by one table, and the newest.
 # 7.28.1c and 7.33.1-76c9960 are two of the Explorer's own SDK builds, with the cases only
 # those can bundle laid over the scene (explorer).
+# in-tree is the SDK in library/js-sdk-toolchain, installed and built there.
 7.24.3	7.24.3	7.24.3	mid	-	core-writes-ui
 composite-7.24.3	7.24.3	7.24.3	mid	composite	no-composite-number
 7.21.1c	7.21.1-22917715332.commit-e5d969d	7.21.1c	old	-	takes-the-fix
@@ -30,6 +31,12 @@ peers-first-7.24.3	7.24.3	7.24.3	mid	peers-first	-
 7.34.1-456d0c1	7.34.1-45870774320.commit-456d0c1	7.30.2c	new	-	-
 7.28.1c	7.28.1-34901226656.commit-44656ea	7.30.2c	new	explorer	-
 7.33.1-76c9960	7.33.1-45449076924.commit-76c9960	7.30.2c	new	explorer	-
+rel-7.5.0	7.5.0	7.30.2c	oldest	-	-
+rel-7.5.4	7.5.4	7.30.2c	oldest	-	-
+rel-7.5.7	7.5.7	7.30.2c	oldest	-	-
+rel-7.6.5	7.6.5	7.30.2c	oldest	-	-
+rel-7.7.0	7.7.0	7.30.2c	oldest	-	-
+rel-7.7.1	7.7.1	7.30.2c	oldest	-	-
 rel-7.7.2	7.7.2	7.30.2c	oldest	-	-
 rel-7.8.5	7.8.5	7.30.2c	oldest	-	-
 rel-7.8.16	7.8.16	7.30.2c	oldest	-	-
@@ -42,3 +49,4 @@ rel-7.28.0	7.28.0	7.30.2c	new	-	-
 rel-7.33.0	7.33.0	7.30.2c	new	-	-
 rel-7.34.0	7.34.0	7.30.2c	new	-	-
 rel-7.35.2	7.35.2	7.30.2c	new	-	-
+in-tree	in-tree	in-tree	new	-	-

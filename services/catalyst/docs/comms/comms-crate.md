@@ -26,7 +26,7 @@ separate from the current runtime described here.
 | Module | Runs in | Owns |
 |---|---|---|
 | `pulse` | `catalyst pulse` | avatar sync over ENet UDP (default `:9000`) and WebTransport (`:7743`); islands (`cluster`); the dormant [application relay implementation](../../comms/src/pulse/application_relay/README.md); ban snapshots (`bans`, ETag poll of `GET /bans`); remote flags and per-IP admission (`flags`) |
-| `archipelago` | primary `serve` | `/ws`, authenticated observations, socket registrations and enforcement room assignments |
+| `archipelago` | primary `serve` | `/ws`, socket registrations, heartbeat positions for island placement and enforcement room assignments |
 | `stats` | every `serve` | complete read-only Pulse statistics snapshots, HTTP projections, `CommsCore` and archive views; uncached enrichment through the existing content pool |
 | `population` | every `serve` | the one in-process view of who is online and where, built from the statistics reader's snapshots: indexes by wallet, realm and parcel, realm classification, Fresh, Stale and Unavailable states |
 | `gatekeeper::admission` | `serve` | scene, server-scene, world (`world_mint`) and island tokens; the Pulse room authority (`relay_authority`) |
@@ -35,7 +35,7 @@ separate from the current runtime described here.
 | `gatekeeper::moderation`, `removal`, `removed_places` | `serve` | bans, warnings, scene admins, durable ban kicks, disabled-place cleanup (reading Explore's removal feed by shared SQL, `DATABASE.md` "Place removal feed"), moderation policy for metadata projection |
 | `gatekeeper::room_metadata` | every `serve` | SQL presenter authority scoped to room SID, logical World lobby moderation delivery facts with one-time bootstrap and removal sealing, manual-edit/session guards, full owned-field metadata projection and recurring readback; successor adoption requires an authenticated RM/exact ACTIVE PA plus projection/session SQL guards, never stored inventory alone; the existing pool and short cooperative SQL claims, no SQL transaction across provider calls. Cast commands query membership through `cast_presenter::bot::Rooms` for the SID in cast-bot's private `ready` message. See `DATABASE.md` "Room presenter authority and projection workload" |
 | `gatekeeper::voice`, `streaming`, `streaming_jobs`, `streaming::cast` | `serve` | private and community voice; stream access, LiveKit Ingress, streaming expiry; Cast 2.0 (`/cast/*`): stream links, streamer, watcher and presentation-bot tokens over the same stream credential, durable presenters projected into the scene room's metadata. Unlike the pinned comms-gatekeeper, a stream key is revoked once the wallet that generated it would no longer be given it (scene admin removed, platform ban, world permission or ownership lost): publisher tokens check it, and the key job checks every active key. The same checks, and `GET /scene-stream-access`, revoke a key once the scene of its room is redeployed or gone, where the pinned comms-gatekeeper answers that key and publishes into the old room until the next stream link. The `streaming` flag follows LiveKit's ingress state where the pinned comms-gatekeeper applies `ingress_started` and `ingress_ended` in arrival order: the streaming job raises and lowers it, an `ingress_ended` is ignored while the ingress is live, and a stream link asks before it replaces an idle credential |
-| `cast_presenter` | the primary `serve`, one `cast-bot` process per session | Cast presentations at `/cast-presenter-service/presentations`: PDF slides rendered in `serve` and published into the scene room by a `cast-bot` process (`services/catalyst/cast-bot`, the only LiveKit participant code outside the Explorer), commands from the room's presenters over the data channel, sessions in memory |
+| `cast_presenter` | the primary `serve`, one `cast-bot` process per session | Cast presentations at `/cast-presenter-service/presentations`: PDF and PPTX slides rendered in `serve` and published into the scene room by a `cast-bot` process (`services/catalyst/cast-bot`, the only LiveKit participant code outside the Explorer), commands from the room's presenters over the data channel, sessions in memory, session-scoped Drive authorization on the primary, embedded media decoded by FFmpeg under the bot |
 | `gatekeeper::reports` | `serve` | the player report intake at `/report-user` (`/api/reports/players/presign`, the evidence `PUT`s, `/api/reports/players`); the moderator token reads `/api/reports` |
 | `gatekeeper::webhook`, `events` | every `serve` | the LiveKit webhook with PostgreSQL event/session authority, conditional voice SQL and durable effect/handoff recovery, including fleet-disabled replicas; a typed `RoomEvent` to `RoomEventSink` and `RoomEventStore`, with canonical room events published on `comms.room_events.v1`. SQL locks end before provider calls; already admitted calls retain their external uncertainty. See `DATABASE.md` “LiveKit webhook authority and recovery workload” |
 | `gatekeeper::bus` | `serve` | `serve`'s one NATS link |
@@ -71,7 +71,6 @@ The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It m
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`: no caller since places and events count from the population view (see `places.md`); it stays until its removal | none |
 | `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
@@ -228,7 +227,7 @@ Both per-source limits skip upgrades without an attributable address. With
 `WS_MAX_SOCKETS_PER_IP` enabled, the first such upgrade logs a warning and each increments
 `comms_ws_unattributed_upgrades_total` (registered at 0, exported with the other `comms_`
 series on `SERVE_METRICS_BIND`). Positions coalesce for ownership control to
-one per 500 ms. Statistical observations retain every decoded position. A flooding socket
+one per 500 ms. A flooding socket
 closes with 1008. Assignment mailboxes, validation and the physical writer share one
 64-item output budget. Accepted assignments retain arrival order. Exhaustion rejects new
 mailbox assignments, and `kicked` has a separate terminal slot. Full for 10 s closes
@@ -257,18 +256,20 @@ reconnects, including clients behind a shared NAT. Record the active socket coun
 handshake success and latency, upgrade 429 and 503 responses, and pending-handshake evictions.
 
 **Deployment.**
-- One primary is a release gate. Every API replica sets `FLEET_JOBS_ENABLED=false` (default true). Only the primary serves the Archipelago connector WebSockets. Every serve supplies read-only statistics from its retained complete snapshot, and about and realms from one state of the population view. Stop the primary before its successor starts. With `CONNECTOR_ROLE_LEASED=true` the primary admits the sockets and runs the island subscriber only while it holds the `comms-connector-primary` lease: on a lost lease session it closes them with 1012, answers 503 to upgrades and admits again with the lease back ([ADR](../../../../docs/adr/2026-12-11-connector-role-lease.md)). The setting adds no second candidate. Only the connector primary registers `archipelago-ban-sweep`. It keeps the sweep when it loses and regains `comms-connector-primary`.
+- One primary is a release gate. Every API replica sets `FLEET_JOBS_ENABLED=false` (default true). Only the primary serves the Archipelago connector WebSockets. Every serve supplies read-only statistics from its retained complete snapshot, and about and realms from one state of the population view. Stop the primary before its successor starts. With `CONNECTOR_ROLE_LEASED=true` the primary admits the sockets and runs the island subscriber only while it holds the `comms-connector-primary` lease: on a lost lease session it closes them with 1012, answers 503 to upgrades and admits again with the lease back ([ADR](../../../../docs/adr/2026-12-11-connector-role-lease.md)). The setting adds no second candidate. Only the connector primary subscribes to `comms-connected-bans` through `job-wakes`. It keeps the subscription when it loses and regains `comms-connector-primary`.
 - Every serving replica can hold the SQL-only `comms-webhook-compaction` lease. Each candidate needs a session-affine PostgreSQL connection in the shared lease namespace. With leases disabled, each replica compacts locally. Webhook budget sampling and effect recovery run on each replica.
 - An API replica with `FLEET_JOBS_STANDBY=true` contends for every fleet job lease, the four below included, and stays out of the connector role: it serves no connector WebSocket and runs no island subscriber ([ADR](../../../../docs/adr/2026-12-11-fleet-jobs-standby.md)).
 - An API replica with `COMMS_CLEANUP_STANDBY=true` also contends for four media cleanup leases: `comms-livekit-ban-removal`, `comms-streaming-cleanup`, `comms-place-removal` (the durable place-removal feed), and `comms-voice-expiration`. Every media-cleanup candidate uses `JOB_LEASES_ENABLED=true`, the same database and `JOB_LEASE_NAMESPACE`, a direct or session-pooled PostgreSQL connection, the same `NATS_URL` and `ARCHIPELAGO_CONTROL_V4_AUDIENCE`, and credentials for the same LiveKit API. These jobs can run on any eligible instance while the connector is healthy.
 - The primary, or a fleet-jobs standby that holds the lease, runs World access reconciliation under `comms-room-maintenance` every minute. Each LiveKit-configured replica runs `comms-room-inventory` and `comms-room-metadata`. A schema-compatible primary that bundles room and place work can acquire `comms-place-maintenance` during an upgrade or rollback while a standby holds `comms-place-removal`. If both drain the same event, its row lock and cleanup checkpoint protect the revocations. Social deduplicates each recipient's notice and email delivery by event, and each cursor update checks the last delivered position.
+- Gatekeeper checks World secret windows on admission. Its `comms-secret-attempts-sweep` handler in `expiry-dispatch` uses its own fleet lease to reclaim expired windows and Pulse password admissions every five minutes. API-only replicas remain outside that lease.
 - The lease poll defaults to 15 seconds plus jitter. An interrupted ban-removal claim can last 60 seconds and a stream cleanup claim five minutes. Unknown island removal dispatches retain their admission barrier. Voice expiry can discover surviving SQL rows. A process lost after deleting those rows can leave a LiveKit room without a pending teardown.
 - The gateway's subdomain-prefix mapping sends `archipelago-ea-stats.<domain>` to `/archipelago-ea-stats/*` and `archipelago-ea-ws-connector.<domain>` to `/archipelago-ea-ws-connector/*`. Route both connector hosts and WebSockets to the primary. Additional host aliases require explicit proxy mappings. The complete standalone mounts sit outside shared path normalization and CORS; root content `/status` remains unchanged. Existing `/ws` and `/archipelago-ea-stats/ws` entrypoints remain, with `/archipelago-ea-ws-connector/ws` available at the connector mount. No public Pulse listener is added. Shared-root `/stats/*` aliases, including `/stats/health`, remain available at the root and are excluded from the standalone Stats mount. Optional WebSocket subprotocol names are echoed in offered order; they never select authentication or enable extended control fields.
 - Key separation: only the gatekeeper holds the LiveKit secret (the message router asks it for a token); the dormant relay implementation requires a room-authority answer and has no production activation; the multiplayer controller holds the authoritative key and no LiveKit secret; scene pods hold no key, only their pod identity token in the supervisor container.
 - Configured legacy ownership uses `ARCHIPELAGO_CONTROL_V4_AUDIENCE`. Pulse accepts that audience or `PULSE_V4_AUDIENCE` for its shared NATS control-position bridge; conflicting values fail startup. Neither setting enables public V4 authentication.
 - `DENY_LIST_URL` (or upstream's name `DENYLIST_JSON_URL`) is required in production; `NODE_POSTURE=mirror` defaults it to `https://config.decentraland.org/denylist.json`. Unset, the node warns at start and runs with the list off.
-- `BAN_SWEEP_INTERVAL_MS` (CLI `--ban-sweep-interval-ms`, default 30,000 ms) schedules connected-wallet ban checks after the first interval and on subsequent timer ticks. A tick during an unfinished pass is skipped; passes never overlap and skipped ticks do not accumulate. Checks retain a maximum concurrency of 20. Numeric prefixes are accepted, fractional milliseconds are truncated, and values below 1 or above 2,147,483,647 become 1 ms; an empty or nonnumeric value fails startup. Shutdown stops new passes while the current pass remains owned by the existing job shutdown deadline.
-- `JOBS_FIRST_PASS_NOW=true` also bypasses the ban sweep's initial delay for development/test startup; subsequent ticks retain the configured cadence.
+- After a platform ban, an operator block or a connection write recording a banned device, the writer sends a post-commit hint. The connector reads both authorities in batches for all connected wallets, including v4 and idle sockets. It rechecks candidates through admission with up to 20 concurrent checks. A kick still requests LiveKit removal. Pulse continues to read its own address list through `GET /bans`.
+- `BAN_SWEEP_INTERVAL_MS` (CLI `--ban-sweep-interval-ms`, default 30,000 ms) sets the recovery delay after a check finishes. Recovery covers missed hints, older writers, direct SQL changes and sockets registered during a check. A device ban committed during a connection upsert can also escape both immediate checks. Startup and listener reconnection trigger checks. The jobs panel reports progress and errors under `comms-connected-bans`. A failed batch lookup still lets candidates from the other authority proceed to admission. `JOBS_FIRST_PASS_NOW` has no effect on this observer. A burst leaves one extra pass pending, with at least one second before an early restart. Shutdown drains the active pass within the shared job deadline.
+- The recovery setting accepts numeric prefixes, truncates fractional milliseconds and maps values below 1 or above 2,147,483,647 to 1 ms. An empty or nonnumeric value fails startup.
 - `PULSE_FLAGS_URL` (HTTPS or numeric-loopback HTTP, polled every 60 s) may set only the four `PULSE_IP_LIMITER_*` values (`ENABLED` false, `MAX_CONCURRENCY` 10, `SCENE_LISTENER_MAX_CONCURRENCY` 2, `WHITELIST` empty by default).
 
 ## Message router
@@ -354,11 +355,9 @@ replica 0 only), restarted on every exit, after `schema` has run:
 
 ## Statistics ownership and runtime
 
-Pulse owns a separate legacy statistics population. Authenticated decoded positions enter a
-bounded 1,024-event connector queue before ownership, realm and finite-position filtering.
-A serialized publisher assigns a process UUID and increasing sequence; each socket disconnect
-emits a removal, including duplicate devices and replaced sockets. Publish rejection or timeout
-is counted and logged without retry. These observations cannot authorize room ownership.
+Pulse owns the statistics stream: its native member table (below), the island topology and
+the discovery beacon. `/ws` heartbeats place the socket's wallet on an island and enter no
+statistics; a `/ws`-only client is not online.
 Connector assignments exist only for moderation and participant removal; fenced delivery records
 the issued room under the existing local ownership guard after Pulse and SQL authorization.
 
@@ -381,7 +380,7 @@ The discovery subscription and original frame validation remain for transport co
 they no longer maintain a connector statistics cache.
 
 Recovery deadlines are checked between transfers. One captured checkpoint follows
-its finite queued revision prefix before later changes; ongoing observations cannot
+its finite queued revision prefix before later changes; ongoing changes cannot
 postpone it. The five-second recovery cadence excludes the current transfer, prefix
 drain, encoding and checkpoint send time. Each send has a 15-second deadline;
 encoding is outside it. Overflow or failed publication discards the pending prefix
@@ -393,15 +392,13 @@ own that clustering does not drive, a member pass lists the wallets that hold a 
 session (ENet or WebTransport) from the snapshot and identity boards it already keeps: one
 record per lower-cased wallet, with the realm the session stated (none until it states one),
 its global position, and the parcel Pulse places it on (none when unplaced or outside its
-grid). Scene listeners and the authoritative host are never members, and neither are the
-`/ws` control members or the statistics heartbeat peers. A pass records at most one members
+grid). Scene listeners, the authoritative host and `/ws`-only clients are never
+members. A pass records at most one members
 change: an upsert for a wallet that joined or whose realm or parcel changed since its last
 published record, a remove for a wallet that left. Movement inside a parcel is not a change;
 every snapshot carries all members at their current positions. The stream is published
 whenever a broker URL is set. With clustering off, a feed that serves only the statistics
-stream is built, and assignments, lookups, topology and discovery stay unserved. That feed
-also answers producer grants and takes in heartbeats, so a Pulse with clustering off and a
-broker publishes heartbeat `peers` as well as the members.
+stream is built, and assignments, lookups, topology and discovery stay unserved.
 
 A session whose transport dies without a clean disconnect leaves the board within a bounded
 time, so no member expiry of its own exists. ENet gives up on a silent peer after 5 s
@@ -417,6 +414,13 @@ recoveries) and `pulse_statistics_forced_recoveries_total{reason}` (`backlog` wh
 changes passed 4,096 or 8 MiB, `transfer` when an interrupted, oversized or link-down
 transfer forced a snapshot). The size histograms span 256 B to the 64 MiB transfer cap, so
 `rate(..._sum)` gives bytes per second.
+
+Each reader counts what it cannot use: `comms_statistics_updates_refused_total` counts
+complete updates that do not decode or are not valid (during a mixed deploy, an old
+Pulse's heartbeat changes in the retired `Change::Peer` and `Change::Remove` forms; the gap
+each one leaves lasts until the next checkpoint), and
+`comms_statistics_member_records_dropped_total` counts member records and removals dropped
+from an accepted update. Both warn at most once every 10 s.
 
 Every `serve` holds one population view (`comms::population`), fed by the statistics reader's
 single subscription to this stream; `archipelago.statistics.population()` reaches it. It keeps
@@ -471,9 +475,7 @@ Types, subjects and caps: `comms::protocol::bus`. Record reviewed channel contra
 | Takeover completion | gatekeeper → Pulse | `peer.{wallet}.takeover_completed` | 1–4096 bytes; ID 1–64 bytes | resend identical ID/cutoff until authoritative acknowledgment | `serve` pub, Pulse sub |
 | Islands snapshot | Pulse → every `serve`'s feed | `engine.islands` | 1 MiB, 1 s | next snapshot; the feed decodes and counts it, nothing reads its content | Pulse pub, `serve` sub |
 | Discovery beacon | Pulse → retained connector discovery subscription | `engine.discovery` | 10 s | next beacon; no statistics cache | Pulse pub, `serve` sub |
-| Statistics producer control | connector ↔ Pulse | `archipelago.statistics.producer.v2`, private `_INBOX` replies | ≤64 KiB and broker limit; existing bounded request queue/deadline | lazy incarnation probe, candidate grant, exact confirmation; idempotent registration only | `serve` request/private reply sub, Pulse sub/private reply pub |
-| Statistics observation | connector → Pulse | `archipelago.statistics.observations.v2` | ≤64 KiB and broker limit; queue 1,024; 2 s including registration | Pulse incarnation/generation and increasing cursor; at most once; no event retry | `serve` pub, Pulse sub |
-| Statistics changes and recovery | Pulse → every `serve` | `archipelago.statistics.snapshots.v1` | each frame ≤min(64 KiB, broker limit); transfer ≤64 MiB; changes on observation; recovery requested every 5 s at transfer boundaries | finite queued prefix, then complete checkpoint; retain last complete view on gaps | Pulse pub, `serve` sub |
+| Statistics changes and recovery | Pulse → every `serve` | `archipelago.statistics.snapshots.v1` | each frame ≤min(64 KiB, broker limit); transfer ≤64 MiB; a change per member pass, topology or beacon; recovery requested every 5 s at transfer boundaries | finite queued prefix, then complete checkpoint; retain last complete view on gaps | Pulse pub, `serve` sub |
 | Control position | connector → Pulse | `archipelago.control.position.v1` | 640 B | next heartbeat | `serve` pub, Pulse sub |
 | Room event | webhook → every `serve`, multiplayer controller | `comms.room_events.v1` | 4 KiB; never fails the webhook | duplicates and disorder are harmless (per-sid, leave is final); each replica's 30 s complete LiveKit read; the controller's strict `GET /v1/scene-rooms` reads | `serve` pub and sub, multiplayer controller sub |
 
@@ -774,7 +776,7 @@ shared database. The unresolved dispatch marker commits before RPC; remote calls
 SQL transaction ends. Short transactions lock wallet before assignment/intent rows;
 there is no NATS or SFU await while SQL locks are held. The primary's island subscriber
 dispatches Pulse takeover cleanup. The holder of the `comms-livekit-ban-removal` lease
-processes queued moderation removals, including those enqueued by a socket ban sweep.
+processes queued moderation removals, including those enqueued by connected-wallet ban checks.
 Every island removal, including connector and moderation enforcement, uses this same
 wallet safety with real operation/intent provenance; enforcement never fabricates a Pulse
 operation or completion. Lift/delete/claim expiry and room closure do not delete hazards.

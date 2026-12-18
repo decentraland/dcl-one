@@ -416,7 +416,7 @@ impl PeersRegistry {
 
     /// Removes a session's socket, but only while the registry still points at this exact one.
     /// After a same-session reconnect the previous socket closes later, and without the identity
-    /// check its close would evict the live socket from the feed and from the ban sweep.
+    /// check its close would evict the live socket from the feed and from ban checks.
     pub fn on_peer_disconnected(&self, address: &str, session: &str, id: u64) {
         let mut peers = self.peers.lock();
         let Some(sessions) = peers.get_mut(address) else {
@@ -810,8 +810,8 @@ impl PeersRegistry {
         }
     }
 
-    /// Every wallet that holds a socket on this replica, on either listener. The ban sweep
-    /// re-checks each one: a v4 socket that has sent no position is in no other list.
+    /// Every wallet that holds a socket on this replica, on either listener. Ban checks
+    /// use this registry because a v4 socket that has sent no position is in no other list.
     pub fn wallets(&self) -> Vec<String> {
         let mut wallets: Vec<String> = self.peers.lock().keys().cloned().collect();
         wallets.extend(self.v4_peers.lock().keys().cloned());

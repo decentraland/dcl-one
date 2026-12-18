@@ -1027,7 +1027,11 @@ fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
     let mirror = (ENV, "mirror");
     let run = |pairs: &[(&str, &str)]| unmirrored_world_manifest(&parsed(pairs));
 
-    for pairs in [&[db, url][..], &[db, url, off][..], &[db, mirror, off][..]] {
+    for pairs in [
+        &[db, url][..],
+        &[db, url, off][..],
+        &[db, mirror, url, off][..],
+    ] {
         let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
         assert!(
             warning.contains("EXPLORER_MIRRORS_ENABLED") && warning.contains("503"),
@@ -1037,6 +1041,7 @@ fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
     for pairs in [
         &[db][..],
         &[db, mirror][..],
+        &[db, mirror, off][..],
         &[db, (ENV, "island")][..],
         &[db, (ENV, "journey")][..],
         &[db, url, on][..],
@@ -1046,6 +1051,22 @@ fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
         &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " / ")][..],
     ] {
         assert_eq!(run(pairs), None, "{pairs:?}");
+    }
+}
+
+/// Stock mirrors leave both catalogue followers off and name no copy source.
+#[test]
+fn the_mirror_posture_names_no_places_catalogue_or_manifest_source() {
+    let defaults = expanded(Posture::Mirror, &[]);
+    for key in ["PLACES_MIRROR_UPSTREAM", "WORLDS_MIRROR_UPSTREAM"] {
+        assert_eq!(defaults[key], "false", "{key}");
+    }
+    for key in [
+        "PLACES_UPSTREAM_URL",
+        "WORLDS_UPSTREAM_URL",
+        "WORLD_MANIFEST_UPSTREAM_URL",
+    ] {
+        assert!(defaults[key].is_empty(), "{key}");
     }
 }
 
@@ -1612,7 +1633,13 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
     c.derive_trade_rpc_urls();
     assert!(c.node.sync_enabled && !c.node.serve_unsynced);
     assert!(c.content.sync_source.contains("peer.decentraland.org"));
-    assert!(c.explore.explorer_mirrors_enabled && c.social.communities_mirror_upstream);
+    assert!(c.explore.explorer_mirrors_enabled);
+    assert!(!c.social.communities_mirror_upstream);
+    assert!(!c.explore.places_mirror_upstream);
+    assert!(!c.explore.events_mirror_upstream);
+    assert!(c.explore.events_poster_upstream_url.is_empty());
+    assert!(!c.explore.worlds_mirror_upstream);
+    assert!(!c.worlds_content.worlds_content_mirror_enabled);
     assert!(c.marketplace.marketplace_nft_index_enabled && c.land_authz.land_authz_index_enabled);
     assert!(c.marketplace.marketplace_collections_index_enabled);
     assert!(c.shop.credits_usage_index_enabled);
@@ -1770,14 +1797,6 @@ fn startup_refuses_the_contradictions() {
     assert!(err.contains("no peer to sync from"), "{err}");
     let err = refused(&[db, (ENV, "island"), ("SYNC_ENABLED", "true")]);
     assert!(err.contains("syncs from no peer"), "{err}");
-    let err = refused(&[
-        db,
-        (ENV, "journey"),
-        ("WORLDS_FORWARD_UPSTREAM_URL", "https://worlds.example.org"),
-    ]);
-    assert!(err.contains("WORLDS_FORWARD_UPSTREAM_URL"), "{err}");
-
-    // A write switch alone opens its plane; a forward URL is a mirror's choice.
     let ok = |pairs: &[(&str, &str)]| {
         let c = parsed(pairs);
         let map = env(pairs);
@@ -1789,12 +1808,6 @@ fn startup_refuses_the_contradictions() {
         (ENV, "mirror"),
         ("CONTENT_WRITES_ENABLED", "true"),
         ("OPS_WRITES_ENABLED", "true"),
-    ])
-    .unwrap();
-    ok(&[
-        db,
-        (ENV, "mirror"),
-        ("CONTENT_FORWARD_UPSTREAM_URL", "https://peer.example.org"),
     ])
     .unwrap();
 }
@@ -1954,12 +1967,10 @@ fn refusal(pairs: &[(&str, &str)]) -> Option<String> {
 #[test]
 fn island_and_journey_refuse_every_follower_switch() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
-    let mut followers: Vec<&str> = ROWS
-        .iter()
-        .filter(|r| follows(r) && r.key != "SYNC_ENABLED")
-        .map(|r| r.key)
-        .collect();
-    followers.push("MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED");
+    let followers: Vec<&str> = followers().filter(|key| *key != "SYNC_ENABLED").collect();
+    assert!(followers.contains(&"PLACES_MIRROR_UPSTREAM"));
+    assert!(followers.contains(&"WORLDS_MIRROR_UPSTREAM"));
+    assert!(followers.contains(&"MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED"));
     assert!(followers.contains(&"MARKETPLACE_COLLECTIONS_INDEX_ENABLED"));
     assert!(followers.contains(&"PRICE_POLL_ENABLED") && followers.len() >= 14);
     for posture in ["island", "journey"] {
@@ -2183,6 +2194,7 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
     for posture in ["island", "journey"] {
         for (secret, api) in [
             ("SENDGRID_API_KEY", "SendGrid"),
+            ("SENDGRID_ACCOUNT_API_KEY", "SendGrid"),
             ("MAGIC_SECRET_KEY", "Magic"),
             ("SLACK_BOT_TOKEN", "Slack"),
             ("SHOP_SLACK_BOT_TOKEN", "Slack"),
@@ -2194,12 +2206,11 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             assert!(err.contains(secret) && err.contains(api), "{err}");
             assert!(!err.contains("s3cr3t"), "{err}");
         }
-        let map = env(&[
-            (ENV, posture),
-            ("SENDGRID_API_KEY_FILE", "/run/credentials/sg"),
-        ]);
         let p = Posture::parse(posture).unwrap();
-        assert!(refuse_third_party_secrets(p, &lookup(&map)).is_err());
+        for file in ["SENDGRID_API_KEY_FILE", "SENDGRID_ACCOUNT_API_KEY_FILE"] {
+            let map = env(&[(ENV, posture), (file, "/run/credentials/sg")]);
+            assert!(refuse_third_party_secrets(p, &lookup(&map)).is_err());
+        }
         // A captcha verifier named on loopback is the journey's own fake.
         assert_eq!(
             refusal(&[
@@ -2214,10 +2225,9 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             None
         );
     }
-    assert_eq!(
-        refusal(&[db, (ENV, "mirror"), ("SENDGRID_API_KEY", "s3cr3t")]),
-        None
-    );
+    for secret in ["SENDGRID_API_KEY", "SENDGRID_ACCOUNT_API_KEY"] {
+        assert_eq!(refusal(&[db, (ENV, "mirror"), (secret, "s3cr3t")]), None);
+    }
 }
 
 #[test]

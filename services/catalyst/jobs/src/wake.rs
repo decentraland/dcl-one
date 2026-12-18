@@ -145,29 +145,12 @@ impl Jobs {
     /// Refresh a local cache on registration, on changes, and after missed
     /// signals. The shared listener polls these callbacks alongside LISTEN.
     /// No additional job, connection or Tokio task is started per cache.
-    pub fn on_wake<F, Fut>(&self, topic: &'static str, recovery: Duration, mut refresh: F)
+    pub fn on_wake<F, Fut>(&self, topic: &'static str, recovery: Duration, refresh: F)
     where
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        let signal = self.cache_signal(topic);
-        let cancel = self.root_token();
-        let observer = async move {
-            loop {
-                // Every signal received through the start of this read is covered.
-                let _ = signal.notified().now_or_never();
-                match crate::catch_panic(async { refresh().await }).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(topic, %error, "cache refresh failed"),
-                    Err(error) => tracing::error!(topic, %error, "cache refresh panicked"),
-                }
-                if !wait(&cancel, recovery, Some(&signal), Duration::from_secs(1)).await {
-                    return;
-                }
-            }
-        };
-        // Only startup registrations use this channel. Signals always coalesce
-        // into the subscriber's single pending permit, even during a slow read.
+        let observer = self.wake_observer(topic, recovery, refresh, None);
         let cancel = self.root_token();
         self.observe(topic, async move {
             tokio::select! {
@@ -176,6 +159,53 @@ impl Jobs {
                 _ = observer => {}
             }
         });
+    }
+
+    /// As on_wake, but allow a pass with side effects to finish up to the
+    /// registry shutdown deadline. A pending signal cannot start another pass.
+    pub fn on_wake_draining<F, Fut>(&self, topic: &'static str, recovery: Duration, refresh: F)
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let report = self.reader_report(topic);
+        self.observe(
+            topic,
+            self.wake_observer(topic, recovery, refresh, Some(report)),
+        );
+    }
+
+    fn wake_observer<F, Fut>(
+        &self,
+        topic: &'static str,
+        recovery: Duration,
+        mut refresh: F,
+        report: Option<crate::shared_cache::ReaderLifetime>,
+    ) -> impl Future<Output = ()> + Send + 'static + use<F, Fut>
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let signal = self.cache_signal(topic);
+        let cancel = self.root_token();
+        async move {
+            while !cancel.is_cancelled() {
+                // Every signal received through the start of this read is covered.
+                let _ = signal.notified().now_or_never();
+                if let Some(report) = &report {
+                    report.run(async { refresh().await.map(|()| None) }).await;
+                } else {
+                    match crate::catch_panic(async { refresh().await }).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::warn!(topic, %error, "wake observer failed"),
+                        Err(error) => tracing::error!(topic, %error, "wake observer panicked"),
+                    }
+                }
+                if !wait(&cancel, recovery, Some(&signal), Duration::from_secs(1)).await {
+                    return;
+                }
+            }
+        }
     }
 
     pub(super) fn cache_signal(&self, topic: &'static str) -> Arc<Notify> {
@@ -540,6 +570,81 @@ mod tests {
         assert!(aborted.is_empty());
         assert_eq!(jobs.cache_reports()[0].passes, 2);
         assert!(passes.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn draining_observer_finishes_the_active_pass_and_discards_pending_wakes() {
+        let jobs = Jobs::new();
+        let (tx, mut events) = unbounded_channel();
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        jobs.on_wake_draining("effects", Duration::from_secs(30), move || {
+            let gate = gate.clone();
+            let tx = tx.clone();
+            async move {
+                tx.send("start").unwrap();
+                gate.notified().await;
+                tx.send("finish").unwrap();
+                Ok(())
+            }
+        });
+        assert_eq!(events.recv().await, Some("start"));
+        for _ in 0..100 {
+            jobs.wakes.subscribers.signal("effects");
+        }
+        release.notify_one();
+        assert_eq!(events.recv().await, Some("finish"));
+        assert_eq!(events.recv().await, Some("start"));
+        jobs.wakes.subscribers.signal("effects");
+        let drain = async {
+            jobs.root_token().cancelled().await;
+            tokio::task::yield_now().await;
+            release.notify_one();
+        };
+        let (aborted, ()) = tokio::join!(jobs.shutdown(Duration::from_secs(2)), drain);
+        assert!(aborted.is_empty());
+        assert_eq!(events.recv().await, Some("finish"));
+        assert_eq!(events.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn draining_observer_reports_failure_and_recovery() {
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        let mut fail = true;
+        jobs.on_wake_draining("policy", Duration::from_secs(30), move || {
+            tx.send(()).unwrap();
+            std::future::ready(if std::mem::take(&mut fail) {
+                Err(anyhow::anyhow!("policy unavailable"))
+            } else {
+                Ok(())
+            })
+        });
+        passes.recv().await.unwrap();
+        let first = &jobs.cache_reports()[0];
+        assert_eq!(first.name, "policy");
+        assert_eq!(first.last_error.as_deref(), Some("policy unavailable"));
+        assert_eq!(first.passes, 1);
+        passes.recv().await.unwrap();
+        let next = &jobs.cache_reports()[0];
+        assert!(next.last_error.is_none());
+        assert_eq!(next.passes, 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stuck_draining_observer_respects_shutdown_deadline() {
+        let jobs = Jobs::new();
+        let (tx, mut starts) = unbounded_channel();
+        jobs.on_wake_draining("stuck", Duration::from_secs(60), move || {
+            tx.send(()).unwrap();
+            std::future::pending()
+        });
+        starts.recv().await.unwrap();
+        assert_eq!(
+            jobs.shutdown(Duration::from_secs(1)).await,
+            vec!["job-wakes"]
+        );
     }
 
     #[tokio::test(start_paused = true)]

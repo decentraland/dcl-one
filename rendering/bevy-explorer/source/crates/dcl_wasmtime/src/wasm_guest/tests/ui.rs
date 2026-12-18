@@ -14,8 +14,7 @@ use dcl_component::{
 };
 
 fn bundle() -> String {
-    std::fs::read_to_string(format!("{GUESTS}/scenes/ui-compare/bin/index.js"))
-        .expect("build scene-runtime/scenes/ui-compare first")
+    built_in_tree("ui-compare")
 }
 
 /// An engine for the case called `name`, which says nothing of itself.

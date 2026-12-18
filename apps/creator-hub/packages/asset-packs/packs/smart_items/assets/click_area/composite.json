@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "asset-packs::Placeholder",
@@ -27,16 +27,6 @@
               "$case": "box",
               "box": {}
             }
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "value": ["core::PointerEvents"]
           }
         }
       }
