@@ -132,6 +132,7 @@ export default function LiveCastWatch({
   // The identities of this page's connections: the people count leaves them out.
   const own = useRef(new Set<string>());
   const codecJoins = useRef(CODEC_REJOINS);
+  const replacement = useRef<{ previous: CastSession; failed?: () => void } | null>(null);
   const tracks = useCastTracks(session);
   const stage = useWatcherStage(tracks);
   const [placeName, setPlaceName] = useState(() => fallbackPlaceName(location));
@@ -175,9 +176,28 @@ export default function LiveCastWatch({
       }
     }
     if (controller.signal.aborted) return new Promise<WatchJoin>(() => {});
-    const joined = await answeredIn(auto ? REJOIN_TIMEOUT_MS : JOIN_TIMEOUT_MS, controller.signal, (signal) =>
-      joinAsWatcher(signer, { location, parcel: chosenParcel }, signal),
-    );
+    // A codec retry can reuse the same LiveKit identity. The previous room
+    // can report a duplicate before the replacement finishes connecting.
+    let joined: Awaited<ReturnType<typeof joinAsWatcher>>;
+    try {
+      joined = await answeredIn(auto ? REJOIN_TIMEOUT_MS : JOIN_TIMEOUT_MS, controller.signal, (signal) =>
+        joinAsWatcher(signer, { location, parcel: chosenParcel }, signal, {
+          ...LIVE_DEPS,
+          join(credentials, opts) {
+            const previous = sessionRef.current;
+            if (auto && previous && credentials.identity === previous.identity()) {
+              replacement.current = { previous };
+            }
+            return LIVE_DEPS.join(credentials, opts);
+          },
+        }),
+      );
+    } catch (err) {
+      if (!controller.signal.aborted) replacement.current?.failed?.();
+      throw err;
+    } finally {
+      if (aborter.current === controller) replacement.current = null;
+    }
     // Abandoned: the page left or a newer join started. Never settles, so nothing renders.
     if (joined === null) return new Promise<WatchJoin>(() => {});
     if (controller.signal.aborted) {
@@ -218,10 +238,17 @@ export default function LiveCastWatch({
       return onRoomLost(session, (reason) => {
         // Our own leave clears the ref first; anything else is a lost room.
         if (sessionRef.current !== session) return;
-        aborter.current?.abort();
-        sessionRef.current = null;
-        setActive(null);
-        onLost(reason);
+        const lost = () => {
+          aborter.current?.abort();
+          sessionRef.current = null;
+          setActive(null);
+          onLost(reason);
+        };
+        if (reason === "duplicate" && replacement.current?.previous === session) {
+          replacement.current.failed = lost;
+          return;
+        }
+        lost();
       });
     },
     [session],
