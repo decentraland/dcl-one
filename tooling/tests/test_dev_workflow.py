@@ -169,7 +169,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn('run: nix develop --command pnpm --dir apps/sites test\n', original)
+        self.assertIn("run: nix develop --command pnpm --dir apps/sites test --shard=${{ matrix.app == 'sites-1' && '1/2' || '2/2' }}\n", original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -402,10 +402,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
                     self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
                     self.assertIn('restore-prefixes-first-match: ' + key + '\n', snapshot)
-                    # One Rust test shard and the web job's Sites leg save; the other jobs save from every main run.
+                    # One Rust test shard and the web job's first Sites leg save; the other jobs save from every main run.
                     self.assertIn("save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1'"
                                   + (' && matrix.shard == 1 }}' if 'shard: [' in job else
-                                     " && matrix.app == 'sites' }}" if 'app: [sites, play]' in job else ' }}'), snapshot)
+                                     " && matrix.app == 'sites-1' }}" if "'[\"sites-1\", \"sites-2\", \"play\"]'" in job else ' }}'), snapshot)
                     self.assertIn('gc-max-store-size: 0', snapshot)
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
                     self.assertIn('nix develop ' + ('.#ci ' if shell == 'ci' else '') + '--profile .cache/nix-roots/env --command true', roots)
@@ -736,25 +736,29 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn('app: [sites, play]', web)
+        self.assertIn("app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '[\"sites-1\", \"play\"]' || '[\"sites-1\", \"sites-2\", \"play\"]') }}", web)
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         selected = [step for step in steps if 'needs.changes.outputs.web-units' in step]
         self.assertEqual(len(selected), 4)
         for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
-                             ('sites', 'sites test'),
                              ('play', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
             self.assertIn(f"if: matrix.app == '{app}' && needs.changes.outputs.web-units != 'false'", step)
+        sites_unit_matches = [step for step in steps if "pnpm --dir apps/sites test --shard=" in step]
+        self.assertEqual(len(sites_unit_matches), 1)
+        sites_unit, = sites_unit_matches
+        self.assertIn("if: (matrix.app == 'sites-1' || matrix.app == 'sites-2') && needs.changes.outputs.web-units != 'false'", sites_unit)
+        self.assertIn("--shard=${{ matrix.app == 'sites-1' && '1/2' || '2/2' }}\n", sites_unit)
         # The /play web host's types (and library/shop's and library/web-core's) are checked in the play leg.
-        for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites')):
+        for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites-1')):
             contracts = next(step for step in steps if f'pnpm --dir apps/{package} typecheck\n' in step)
             self.assertIn(f"if: matrix.app == '{app}'\n", contracts)
         self.assertIn('typecheck:scripts', contracts)
         self.assertIn('gen:schemas:check', contracts)
         save = next(step for step in steps if step.startswith('name: Save the pnpm store from main'))
-        self.assertIn("if: matrix.app == 'sites' && github.ref == 'refs/heads/main'", save)
+        self.assertIn("if: matrix.app == 'sites-1' && github.ref == 'refs/heads/main'", save)
         installs = [i for i, step in enumerate(steps)
                     if 'pnpm --dir apps/sites install' in step]
         self.assertEqual(len(installs), 1)
