@@ -1,0 +1,42 @@
+name: Main CI alerts
+on:
+  # Matched by name: a run of an invalid bevy-explorer-ci.yml may be named by its path and alert nothing.
+  workflow_run:
+    workflows: ['Bevy Explorer / CI']
+    types: [completed]
+    branches: [main]
+  # A dry run: prints the message for a completed main run instead of posting it.
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: 'ID of a completed main run of Bevy Explorer / CI'
+        required: true
+permissions: {}
+jobs:
+  alert:
+    name: Slack alert
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       contains(fromJSON('["success", "failure", "startup_failure"]'), github.event.workflow_run.conclusion))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tooling/bevy-main-ci-alert.py
+          sparse-checkout-cone-mode: false
+      - name: Post when a job starts failing, main stays red or main recovers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run-id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          SLACK_WEBHOOK: ${{ github.event_name == 'workflow_run' && secrets.SLACK_CI_ALERTS_WEBHOOK || '' }}
+        run: python3 tooling/bevy-main-ci-alert.py
