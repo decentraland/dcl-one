@@ -423,7 +423,7 @@ async fn handle_socket(
                                         let guard = match handshake_operation(&mut socket, &state, handshake_deadline, &evicted, true, state.lock_registration()).await {
                                             Some(Ok(guard)) => guard,
                                             Some(Err(error)) => {
-                                                tracing::warn!(%error, "connector registration fence rejected handshake");
+                                                tracing::warn!(reason = ?error, "connector registration unavailable");
                                                 dcl_metrics::ws::rejected("archipelago", "unavailable");
                                                 let _ = io::send(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
                                                     code: 1012, reason: "Connector unavailable".into(),

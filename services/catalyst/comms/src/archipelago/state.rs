@@ -49,6 +49,14 @@ crate::shared::send_sync_once! {
 
 pub type AppState = Arc<AppStateInner>;
 
+/// Fixed log categories only. Database diagnostics may contain private data.
+#[derive(Debug)]
+pub(super) enum RegistrationError {
+    TermClosed,
+    StaleGeneration,
+    DatabaseUnavailable,
+}
+
 pub(super) struct UpgradeProbe {
     generation: i64,
     stale: bool,
@@ -106,16 +114,21 @@ impl AppStateInner {
     /// Dropping the read-only transaction releases it before any socket I/O.
     pub(super) async fn lock_registration(
         &self,
-    ) -> anyhow::Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>> {
+    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, RegistrationError> {
         let Some(role) = self.gatekeeper.connector_term.get() else {
             return Ok(None);
         };
-        let fence = role
-            .lock()
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("connector term closed"))?;
-        let mut tx = self.gatekeeper.pool.begin().await?;
-        fence.check(&mut tx).await?;
+        let fence = role.lock().clone().ok_or(RegistrationError::TermClosed)?;
+        let mut tx = self
+            .gatekeeper
+            .pool
+            .begin()
+            .await
+            .map_err(|_| RegistrationError::DatabaseUnavailable)?;
+        fence.check(&mut tx).await.map_err(|error| match error {
+            crate::jobs::FenceError::Fenced { .. } => RegistrationError::StaleGeneration,
+            crate::jobs::FenceError::Database(_) => RegistrationError::DatabaseUnavailable,
+        })?;
         Ok(Some(tx))
     }
 

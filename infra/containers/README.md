@@ -235,6 +235,13 @@ run `catalyst serve`. Only one presenter may receive presentation traffic.
 | Each connector candidate | false | true | true | false |
 | Presenter | false | false | false | true |
 
+**Single-primary deployments also require reconnect support.** The primary
+always takes `comms-connector-primary`, even with `CONNECTOR_ROLE_LEASED=false`.
+A PostgreSQL restart, failover or keepalive timeout that loses the lease closes
+all signalling sockets on the holder with code 1012. Clients must retry 503
+responses until a candidate reacquires the lease. Existing LiveKit rooms can
+continue during this gap. See the [connector lease decision](../../docs/adr/2026-12-11-connector-role-lease.md).
+
 1. Check schema overlap with both builds and compatibility of
    the application and worker protocols. Budget database connections and storage
    for all overlapping processes. Verify the shared volumes and NATS before routing.
@@ -264,6 +271,8 @@ run `catalyst serve`. Only one presenter may receive presentation traffic.
 6. Replace one replica at a time. A standby remains HTTP-ready while waiting for the
    connector lease. When the owner exits, clients reconnect after close code 1012.
    The holder releases its lease during worker shutdown after the socket drain.
+   A client that retries immediately can receive 503 while the old owner drains
+   or the next candidate waits to poll. Honor `Retry-After` and retry with jitter.
    By default, polling adds up to 18.75 seconds (15 seconds plus jitter).
    For faster takeover on dedicated candidates set `JOB_LEASE_KEEPALIVE_MS=3000`
    and `JOB_LEASE_POLL_MS=3000` together. This limits the polling interval to

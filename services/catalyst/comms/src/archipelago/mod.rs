@@ -614,7 +614,10 @@ mod tests {
             .gatekeeper
             .connector_term
             .get_or_init(Default::default);
-        assert!(state.lock_registration().await.is_err());
+        assert!(matches!(
+            state.lock_registration().await,
+            Err(super::state::RegistrationError::TermClosed)
+        ));
         state
             .started
             .store(true, std::sync::atomic::Ordering::Release);
@@ -667,7 +670,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!state.restart.is_cancelled());
-        assert!(state.lock_registration().await.is_err());
+        assert!(matches!(
+            state.lock_registration().await,
+            Err(super::state::RegistrationError::StaleGeneration)
+        ));
         let challenge = response.challenge_to_sign;
         let chain = serde_json::json!([
             {"type":"SIGNER","payload":address,"signature":""},

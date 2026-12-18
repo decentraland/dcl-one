@@ -83,10 +83,14 @@ impl StateGateway {
     // Check at dispatch. LiveKit cannot enforce a SQL generation and a takeover
     // may still race an in-flight request. Release the connection before the
     // network await so a stalled RPC cannot hold up the next generation.
-    async fn check_livekit_dispatch(&self) -> Result<(), GatewayError> {
+    async fn check_recovery_room(&self) -> Result<(), GatewayError> {
         if self.leased_connector {
-            let mut connection = self.state.pool.acquire().await.map_err(Self::unavailable)?;
-            self.check_connector(&mut connection).await?;
+            tokio::time::timeout(std::time::Duration::from_millis(500), async {
+                let mut connection = self.state.pool.acquire().await.map_err(Self::unavailable)?;
+                self.check_connector(&mut connection).await
+            })
+            .await
+            .map_err(Self::unavailable)??;
         }
         Ok(())
     }
@@ -105,8 +109,17 @@ impl ClusterGateway for StateGateway {
     fn safety_store(&self) -> Option<super::safety::SafetyStore> {
         Some(self.state.island_safety.clone())
     }
+    async fn check_removal_dispatch(
+        &self,
+        connection: &mut sqlx::PgConnection,
+    ) -> Result<(), GatewayError> {
+        if self.leased_connector {
+            self.check_connector(connection).await?;
+        }
+        Ok(())
+    }
     async fn ensure_recovery_room(&self, room: &str) -> Result<(), GatewayError> {
-        self.check_livekit_dispatch().await?;
+        self.check_recovery_room().await?;
         self.state
             .room_service()
             .ensure_cutoff_room(room)
@@ -212,7 +225,8 @@ impl ClusterGateway for StateGateway {
         identity: &str,
         revoke_tokens_minted_before: Option<i64>,
     ) -> Result<Removal, GatewayError> {
-        self.check_livekit_dispatch().await?;
+        // The dispatch transaction already checked ownership. Finish that exact
+        // attempt even if the term has since closed, so its outcome can settle.
         self.state
             .room_service()
             .remove_participant_with_cutoff(room, identity, revoke_tokens_minted_before)
@@ -367,7 +381,7 @@ mod connector_tests {
             )
         };
         mint().await.unwrap();
-        gateway.check_livekit_dispatch().await.unwrap();
+        gateway.check_recovery_room().await.unwrap();
 
         // Keep the old local term while another acquisition advances the SQL generation.
         old.release().await;
@@ -377,9 +391,117 @@ mod connector_tests {
             .unwrap()
             .unwrap();
         assert!(matches!(mint().await, Err(GatewayError::Unknown)));
-        assert!(gateway.check_livekit_dispatch().await.is_err());
+        assert!(gateway.check_recovery_room().await.is_err());
         *term.lock() = Some(next.fence().clone());
         mint().await.unwrap();
         next.release().await;
+    }
+
+    #[tokio::test]
+    async fn handoff_fences_new_removals_but_finishes_committed_dispatch() {
+        use crate::gatekeeper::admission::cluster::safety::Settlement;
+        use crate::protocol::pulse::decentraland::pulse::PendingTakeover;
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            assert_ne!(
+                std::env::var("GITHUB_ACTIONS").as_deref(),
+                Ok("true"),
+                "set CATALYST_TEST_DATABASE_URL"
+            );
+            return;
+        };
+        let settings =
+            LeaseSettings::from_millis(uuid::Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut state = state(StubPolicy::default(), StubBanStatus::default());
+        state.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+        state.pool = pool.clone();
+        state.island_safety = SafetyStore::unfenced_test(pool);
+        let app = axum::Router::new().route(
+            "/twirp/livekit.RoomService/RemoveParticipant",
+            axum::routing::post(|| async { axum::Json(serde_json::json!({})) }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let state = Arc::new(state);
+        let gateway = StateGateway::leased(state.clone());
+        let term = state.connector_term.get_or_init(Default::default);
+        let old = leases
+            .try_acquire(CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        *term.lock() = Some(old.fence().clone());
+        old.release().await;
+        let next = leases
+            .try_acquire(CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let wallet = uuid::Uuid::new_v4().to_string();
+        let operation = PendingTakeover {
+            takeover_id: "one".into(),
+            displaced_session: "old-session".into(),
+            displaced_cluster_id: "old-room".into(),
+            displaced_realm: "realm".into(),
+        };
+        let store = &state.island_safety;
+        store
+            .prepare_takeover(&wallet, "source", "successor", &operation)
+            .await
+            .unwrap();
+        let begin =
+            || store.begin_takeover_through(Some(&gateway), &wallet, "source", &operation, 0);
+        assert!(begin().await.is_err());
+        *term.lock() = None;
+        assert!(begin().await.is_err());
+        *term.lock() = Some(next.fence().clone());
+        let dispatch = begin().await.unwrap().unwrap();
+        assert!(
+            dispatch.fresh,
+            "a rejected owner must leave no dispatched row"
+        );
+
+        *term.lock() = None;
+        next.release().await;
+        let room = crate::rooms::island_room_name(&operation.displaced_cluster_id);
+        let cutoff = crate::protocol::bus::cluster::cutoff_seconds(dispatch.cutoff);
+        assert!(matches!(
+            gateway
+                .remove_participant(&room, &wallet, Some(cutoff))
+                .await,
+            Ok(Removal::Removed)
+        ));
+        assert!(
+            store
+                .settle(dispatch.dispatch_id, Settlement::Confirmed)
+                .await
+                .unwrap()
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recovery_room_bounds_pool_wait() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            assert_ne!(
+                std::env::var("GITHUB_ACTIONS").as_deref(),
+                Ok("true"),
+                "set CATALYST_TEST_DATABASE_URL"
+            );
+            return;
+        };
+        let _busy = pool.acquire().await.unwrap();
+        let mut state = state(StubPolicy::default(), StubBanStatus::default());
+        state.pool = pool;
+        let gateway = StateGateway::leased(Arc::new(state));
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            gateway.ensure_recovery_room("room"),
+        )
+        .await
+        .expect("recovery must not wait for the pool acquire timeout");
+        assert!(matches!(result, Err(GatewayError::Unknown)));
     }
 }
