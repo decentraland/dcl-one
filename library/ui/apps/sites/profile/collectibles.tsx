@@ -43,8 +43,8 @@ import {
   BackpackSkins,
   BackpackTiara,
   BackpackUpperBody,
-  GeneralName,
-  GeneralSmartItem
+  GeneralSmartItem,
+  MenusMention
 } from '../../../foundations/icons'
 import { TextArrow } from '../../../components/TextArrow/TextArrow'
 
@@ -366,13 +366,15 @@ export function ViewAllLink({
 export function NameRow({ name, actions }: { name: string; actions?: ReactNode }) {
   return (
     <div className={styles.name}>
-      <span className={styles.nameTile} aria-hidden="true">
-        <GeneralName size={26} />
-      </span>
-      <p className={styles.nameLabel}>
-        {name}
-        <span className={styles.nameSuffix}>.dcl.eth</span>
-      </p>
+      <div className={styles.nameInfo}>
+        <span className={styles.nameTile} aria-hidden="true">
+          <MenusMention size={24} />
+        </span>
+        <p className={styles.nameLabel}>
+          {name}
+          <span className={styles.nameSuffix}>.dcl.eth</span>
+        </p>
+      </div>
       {actions ? <div className={styles.nameActions}>{actions}</div> : null}
     </div>
   )

@@ -149,20 +149,19 @@
 .name {
   display: flex;
   box-sizing: border-box;
-  align-items: center;
+  flex-direction: column;
   gap: var(--dcl-space-16);
-  padding: var(--dcl-space-12) var(--dcl-space-16);
-  border: 1px solid var(--dcl-transparencies-white-10);
+  padding: var(--dcl-space-12);
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-20);
-  transition:
-    background-color 150ms ease,
-    border-color 150ms ease;
+  background: var(--dcl-transparencies-black-40);
 }
 
-.name:hover {
-  border-color: var(--dcl-transparencies-white-20);
-  background: var(--dcl-transparencies-black-40);
+/* The NAME and its tile on one line, as Figma's name-row draws them. */
+.nameInfo {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-16);
+  min-width: 0;
 }
 
 .nameTile {
@@ -172,7 +171,7 @@
   justify-content: center;
   width: 48px;
   height: 48px;
-  border-radius: 10px;
+  border-radius: var(--dcl-radius-sm);
   background: linear-gradient(135deg, var(--dcl-brand-ruby) 0%, var(--dcl-brand-violet) 100%);
   color: var(--dcl-neutrals-snow);
 }
@@ -195,16 +194,27 @@
   font-weight: 500;
 }
 
+/* On a phone the two actions share the row's width under the NAME (Figma 3169:17453). */
 .nameActions {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: var(--dcl-space-8);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dcl-space-12);
 }
 
 @media (min-width: 768px) {
-  .nameActions {
+  .name {
     flex-direction: row;
+    align-items: center;
+    padding: var(--dcl-space-12) var(--dcl-space-16);
+  }
+
+  .nameInfo {
+    flex: 1 1 auto;
+  }
+
+  .nameActions {
+    display: flex;
+    flex-shrink: 0;
   }
 }
 
