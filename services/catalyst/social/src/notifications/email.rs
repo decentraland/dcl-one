@@ -264,12 +264,20 @@ impl EmailSender {
 
     async fn download(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         let body = tokio::time::timeout(DISPOSABLE_TIMEOUT, async {
-            let mut resp = self
-                .http
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| anyhow::anyhow!("domain download failed"))?;
+            let mut resp = self.http.get(url).send().await.map_err(|error| {
+                // The outbound guard can include its target in a refusal.
+                // Keep only bounded transport categories in refresh logs.
+                let cause = if error.is_timeout() {
+                    "timeout"
+                } else if error.is_connect() {
+                    "connection"
+                } else if error.is_request() {
+                    "request"
+                } else {
+                    "refusal or protocol"
+                };
+                anyhow::anyhow!("domain download failed ({cause})")
+            })?;
             let status = resp.status();
             if !status.is_success() {
                 anyhow::bail!("disposable email domains: {status}");
@@ -360,26 +368,37 @@ impl EmailSender {
                 // already have the installed snapshot. Keep the local guard
                 // until publication so a burst cannot start competing claims.
                 let mut attempt = 0_u32;
-                while source.downloading().await? {
-                    let interval = follower_delay(
-                        self.usable_for(MAX_AGE),
-                        attempt,
-                        Uuid::new_v4().as_bytes()[0],
-                    );
-                    attempt = attempt.saturating_add(1);
-                    if let Some(signal) = self.hint.get() {
-                        let _ = tokio::time::timeout(interval, signal.notified()).await;
-                    } else {
-                        tokio::time::sleep(interval).await;
+                loop {
+                    while source.downloading().await? {
+                        let interval = follower_delay(
+                            self.usable_for(MAX_AGE),
+                            attempt,
+                            Uuid::new_v4().as_bytes()[0],
+                        );
+                        attempt = attempt.saturating_add(1);
+                        if let Some(signal) = self.hint.get() {
+                            let _ = tokio::time::timeout(interval, signal.notified()).await;
+                        } else {
+                            tokio::time::sleep(interval).await;
+                        }
                     }
-                }
-                self.load_shared(source).await?;
-                anyhow::ensure!(
-                    !self.disposable_due() || source.claim(owner).await?,
-                    "peer did not publish a fresh domain list"
-                );
-                if !self.disposable_due() {
-                    return Ok(());
+                    self.load_shared(source).await?;
+                    if !self.disposable_due() {
+                        return Ok(());
+                    }
+                    if source.claim(owner).await? {
+                        break;
+                    }
+                    // A peer won takeover. Follow it under the same detached
+                    // deadline, without marking a healthy download as failed.
+                    if !source.downloading().await? {
+                        self.load_shared(source).await?;
+                        anyhow::ensure!(
+                            !self.disposable_due(),
+                            "peer did not publish a fresh domain list"
+                        );
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -402,24 +421,30 @@ impl EmailSender {
             );
         }
         self.install(download?.1, Duration::ZERO);
-        if let Some(signal) = self.hint.get() {
-            let _ = signal.notified().now_or_never();
-        }
         Ok(())
+    }
+
+    fn take_publication_hint(&self) -> bool {
+        self.hint
+            .get()
+            .is_some_and(|hint| hint.notified().now_or_never().is_some())
     }
 
     /// The owned guard keeps one refresh alive across client disconnects.
     /// Cold requests wait only until a usable local or persisted list arrives.
     pub(super) async fn ensure_domains(&self) -> Result<(), ApiError> {
-        if self.cfg.disposable_list_url.is_empty() || !self.disposable_due() {
+        if self.cfg.disposable_list_url.is_empty() {
+            return Ok(());
+        }
+        if !self.disposable_due() {
+            // NOTIFY can arrive after installation, including on the publisher.
+            // Consume that permit while fresh so it cannot bypass later backoff.
+            self.take_publication_hint();
             return Ok(());
         }
         let ready = self.ready.notified();
         if let Ok(mut failure) = self.failed_fetch.clone().try_lock_owned() {
-            let signaled = self
-                .hint
-                .get()
-                .is_some_and(|hint| hint.notified().now_or_never().is_some());
+            let signaled = self.take_publication_hint();
             if self.disposable_due()
                 && (signaled || failure.is_none_or(|at| at.elapsed() >= DISPOSABLE_RETRY))
             {
@@ -1487,6 +1512,12 @@ mod tests {
         );
         assert!(!standby.disposable_due());
         drop(restarted.failed_fetch.lock().await);
+        // Deliver the owner's own publication after the request-independent
+        // refresh completed, just as the shared listener does.
+        let hint = restarted.hint.get_or_init(|| Arc::new(Notify::new()));
+        hint.notify_one();
+        assert!(restarted.check_domain("x@blocked.example").await.unwrap());
+        assert!(!restarted.take_publication_hint());
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
