@@ -94,7 +94,7 @@ impl Controller {
         let slide = (round + 1) % 2;
         let command = json!({"type":"presentation:navigate", "action":"goto", "slideIndex":slide});
         let packet = command_packet(command, &scene);
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         self.connection.link.publish_data(packet).await.unwrap();
         tokio::time::timeout(Duration::from_secs(60), self.state(&scene, slide))
             .await
