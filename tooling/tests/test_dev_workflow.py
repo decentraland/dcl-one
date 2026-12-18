@@ -405,7 +405,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     # One Rust test shard and the web job's Sites leg save; the other jobs save from every main run.
                     self.assertIn("save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1'"
                                   + (' && matrix.shard == 1 }}' if 'shard: [' in job else
-                                     " && matrix.app == 'sites' }}" if 'app: [sites, play]' in job else ' }}'), snapshot)
+                                     " && matrix.app == 'sites' }}" if job.startswith('web:\n') else ' }}'), snapshot)
                     self.assertIn('gc-max-store-size: 0', snapshot)
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
                     self.assertIn('nix develop ' + ('.#ci ' if shell == 'ci' else '') + '--profile .cache/nix-roots/env --command true', roots)
@@ -729,28 +729,29 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         local = runpy.run_path(str(WORKFLOW.parents[2] / 'tooling/ci-local.py'))['WORKFLOW_TESTS'].command
         self.assertEqual(local, command, msg="ci-local must run the Changes job's workflow tests")
 
-    def test_only_unit_suites_are_gated_by_web_selection(self):
+    def test_web_selection_combines_contracts_only_when_tests_are_disabled(self):
         web = jobs()['web']
         changes = jobs()['changes']
         self.assertIn('run: python3 tooling/dev-ci.py\n', changes)
         self.assertIn('PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn('app: [sites, play]', web)
+        self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}""", web)
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
-        selected = [step for step in steps if 'needs.changes.outputs.web-units' in step]
-        self.assertEqual(len(selected), 4)
+        self.assertNotIn('needs.changes.outputs.web-units', ''.join(steps))
         for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
                              ('sites', 'sites test'),
                              ('play', 'sites test:browser')]:
             matches = [step for step in steps if f'pnpm --dir apps/{command}\n' in step]
             self.assertEqual(len(matches), 1, command)
             step, = matches
-            self.assertIn(f"if: matrix.app == '{app}' && needs.changes.outputs.web-units != 'false'", step)
-        # The /play web host's types (and library/shop's and library/web-core's) are checked in the play leg.
-        for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites')):
-            contracts = next(step for step in steps if f'pnpm --dir apps/{package} typecheck\n' in step)
-            self.assertIn(f"if: matrix.app == '{app}'\n", contracts)
+            self.assertIn(f"if: matrix.app == '{app}'\n", step)
+        play = next(step for step in steps if 'pnpm --dir apps/bevy-explorer/src/play typecheck\n' in step)
+        self.assertIn('id: play-types', play)
+        self.assertIn("if: matrix.app == 'play' || matrix.app == 'contracts'\n", play)
+        contracts = next(step for step in steps if 'pnpm --dir apps/sites typecheck\n' in step)
+        self.assertLess(steps.index(play), steps.index(contracts))
+        self.assertIn("!cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure')", contracts)
         self.assertIn('typecheck:scripts', contracts)
         self.assertIn('gen:schemas:check', contracts)
         save = next(step for step in steps if step.startswith('name: Save the pnpm store from main'))
