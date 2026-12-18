@@ -512,7 +512,7 @@ fn build_parcels(
 /// One mesh of every placed shape, relative to the parcel's centre, and its bounds; none if
 /// nothing is placed. Each vertex carries its instance's root (uv 0), its height share and part
 /// (uv 1), which the shader stands, bends and colours it by, and where it reads the blade mask
-/// (colour, x and y).
+/// (colour x and y). Colour z carries the patch weight for tip shading.
 fn merged_mesh(parts: &[(&Shape, &Vec<Placement>)]) -> Option<(Mesh, Aabb)> {
     let vertices: usize = parts
         .iter()
@@ -524,7 +524,7 @@ fn merged_mesh(parts: &[(&Shape, &Vec<Placement>)]) -> Option<(Mesh, Aabb)> {
     let mut positions = Vec::with_capacity(vertices);
     let mut roots = Vec::with_capacity(vertices);
     let mut shares = Vec::with_capacity(vertices);
-    let mut mask_uvs = Vec::with_capacity(vertices);
+    let mut colours = Vec::with_capacity(vertices);
     let mut indices = Vec::new();
     let mut top: f32 = 0.0;
     for (shape, placements) in parts {
@@ -541,7 +541,12 @@ fn merged_mesh(parts: &[(&Shape, &Vec<Placement>)]) -> Option<(Mesh, Aabb)> {
                 roots.push(root.to_array());
                 shares.push(*share);
             }
-            mask_uvs.extend(shape.mask_uvs.iter().map(|[u, v]| [*u, *v, 0.0, 1.0]));
+            colours.extend(
+                shape
+                    .mask_uvs
+                    .iter()
+                    .map(|[u, v]| [*u, *v, placement.growth, 1.0]),
+            );
             indices.extend(shape.indices.iter().map(|index| base + index));
         }
     }
@@ -552,7 +557,7 @@ fn merged_mesh(parts: &[(&Shape, &Vec<Placement>)]) -> Option<(Mesh, Aabb)> {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, roots)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, shares)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, mask_uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
     .with_inserted_indices(Indices::U16(indices));
     // the shader raises every vertex onto the terrain, which lies within the ground's bounds
     let side = 8.0 + SWAY_PADDING;

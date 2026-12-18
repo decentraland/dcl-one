@@ -112,11 +112,11 @@ fn blade_cover(strip: usize, along: f32, height: f32) -> f32 {
     STRIPS[strip]
         .iter()
         .filter(|(.., top)| height < *top)
-        .map(|(root, half_width, lean, top)| {
+        .map(|(root, width_scale, lean, top)| {
             let rise = height / top;
             let centre = root + lean * rise * rise;
             // Leave gaps where the card meets the ground so its straight edge stays hidden.
-            let half = half_width * (1.0 - rise).powf(0.85) * (0.36 + 1.16 * rise);
+            let half = width_scale * (1.0 - rise).powf(0.85) * (0.36 + 1.16 * rise);
             ((half - (along - centre).abs()) * SIZE as f32 / EDGE + 0.5).clamp(0.0, 1.0)
         })
         .fold(0.0, f32::max)

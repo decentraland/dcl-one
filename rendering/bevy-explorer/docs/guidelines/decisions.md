@@ -1573,30 +1573,35 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     surface to cover small gaps where the ground mesh spans a bump. The mask leaves gaps
     between the blades at the base. The roots take the local terrain normal and the tips
     take the slope over 4 m to each side, so a patch shares the light of its hillside.
-    Flowers and reeds stand upright on a single root and use the wider slope throughout.
-    All three use the ground's surface settings. Grass roots use the camera's view
+    Instances stand upright to keep the blades and stems vertical on slopes. Unity
+    tilts them to the terrain normal. Flowers and reeds use one root and the wider
+    slope throughout. Unity disables grass highlights and environment reflections.
+    Here all three use the ground's surface settings so that reflections match at
+    ground level. Grass roots use the camera's view
     direction as the ground does. The view blends toward the slope normal higher up
     the blades to keep highlights steady as the camera turns. Flowers and reeds use
     the slope normal throughout.
-  - Three waves in world space vary tuft height and width together across parcel
-    boundaries. Shorter, narrower patches break up the grid without moving roots
-    or changing the number of tufts. The same shape is used for depth and motion.
+  - Three waves in world space vary tuft height (0.56–1.24×) and width (0.72–1.16×)
+    together across parcel boundaries. Patches of shorter and taller grass break
+    up the grid without moving roots or changing the number of tufts. The scatter
+    sets the size once so mesh bounds, depth and motion all use the same shape.
   - Each side of a grass card samples the ground and sand textures at the terrain's
     tiling, averaged over 25 cm under the local splat weights. The vertex shader samples
     before wind displacement so the colour stays fixed as the blades sway. The tips
-    vary in warmth and brightness by patch, tuft and position across the card.
-    Flowers and reeds sample all three textures
-    at the splat's 1024 m tiling and blend toward that colour by 0.241 over their lowest
-    0.178.
+    vary in warmth and brightness by patch, tuft and position across the card to
+    distinguish individual blades without outlining their roots. Unity leaves hue
+    variation off. Flowers and reeds sample all three textures at the splat's 1024 m
+    tiling and blend toward that colour by 0.241 over their lowest 0.178.
   - Flowers and reeds use the grass material's wind; the flower material's own wind values act
     through the package's shader, whose meaning is not known here.
   - Until the splat and both ground textures have loaded, and for good if one fails, no flowers
     or reeds grow: their one-texel stand-ins would read as sand everywhere and grow reeds on
     every parcel. Unity's textures ship in the build.
-  - Instances fade out between 50 and 100 m by shrinking toward their roots, so the fade needs
-    no blending, and a parcel more than 100 m plus half its diagonal from the camera is not
-    drawn. Nothing casts shadows, as in Unity; the grass, like the ground, receives the softened
-    sun shadows of the scene materials.
+  - Instances fade out between 50 and 100 m by shrinking toward their roots. The 3D
+    distance to the centre root sets both the vertex offset and the footprint sampled
+    for height and colour. The fade needs no blending. A parcel more than 100 m plus
+    half its diagonal from the camera is culled. Nothing casts shadows, as in Unity.
+    The grass and ground receive the softened sun shadows of the scene materials.
 - **Bevy's procedural cliffs stay and take Unity's cliff rock texture.** Unity places cliff
   prefabs along the terrain bounds; the procedural cliff keeps its shape and has no uvs, so the
   rock texture (Unity's cliff material: its colour and normal map, its moss colour on upward

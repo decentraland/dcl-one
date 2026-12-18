@@ -5,10 +5,10 @@
 // flowers and reeds are solid and keep their own colours, blended toward that colour at the root.
 //
 // Mesh: uv is the instance's root (x/z from the parcel's centre), uv_b its height share (0 at the
-// root, 1 at the top) and its part (grass/geometry.rs PART_*), colour (x, y) where it reads the
-// blade mask. To the fragment, uv carries the mask position, uv_b the height share and the part,
-// and colour the ground RGB and a tip tint weight. The vertex stage reads the ground textures, which
-// the fragment stage has no binding left for.
+// root, 1 at the top) and its part (grass/geometry.rs PART_*), colour (x, y) for the blade mask
+// and z for the patch weight. To the fragment, uv carries the mask position, uv_b the height
+// share and the part, and colour the ground RGB and a tip tint weight. The vertex stage reads
+// the ground textures, which the fragment stage has no binding left for.
 
 #import bevy_pbr::{
     mesh_functions,
@@ -96,14 +96,6 @@ fn instance_random(root: vec2<f32>) -> f32 {
     return f32(hash_u32(bits.x ^ hash_u32(bits.y)) >> 8u) * (1.0 / 16777216.0);
 }
 
-// Overlap waves of different lengths and directions so neighbouring tufts grow in
-// patches. World coordinates keep the pattern continuous across parcel boundaries.
-fn grass_growth(xz: vec2<f32>) -> f32 {
-    let waves = sin(dot(xz, vec2(0.83, 0.47))) + sin(dot(xz, vec2(-0.62, 1.13)))
-        + 0.6 * sin(dot(xz, vec2(1.74, 1.52)));
-    return smoothstep(-1.6, 1.6, waves);
-}
-
 // Horizontal lean, in metres per metre of height, of an instance rooted at `root` (bevy x/z).
 // The ambient sway travels downwind and leans the grass with the wind, back toward upwind only
 // by SWINGING; gusts are fronts GUST_SPEED m/s fast, GUST_FREQUENCY a second, pushing further
@@ -121,13 +113,9 @@ fn lean(root: vec2<f32>, random: f32, time: f32) -> vec2<f32> {
     return (WIND_DIRECTION * push + across * flutter) * wind_scale.x;
 }
 
-// World position of a vertex `offset` from its instance's root at `root` (bevy x/z) on the
-// ground at height `ground`: shrunk with distance, then leant by its height, keeping its
-// distance from the root.
-fn placed(root: vec2<f32>, ground: f32, offset: vec3<f32>, random: f32, time: f32) -> vec3<f32> {
+// The offset already includes the distance fade. Only the wind changes between frames.
+fn placed(root: vec2<f32>, ground: f32, rest: vec3<f32>, random: f32, time: f32) -> vec3<f32> {
     let base = vec3(root.x, ground, root.y);
-    let size = 1.0 - smoothstep(FADE.x, FADE.y, distance(base, view.world_position));
-    let rest = offset * size;
     let tilt = lean(root, random, time);
     let height = rest.y * inverseSqrt(1.0 + dot(tilt, tilt));
     return base + vec3(rest.x + tilt.x * rest.y, height, rest.z + tilt.y * rest.y);
@@ -141,28 +129,24 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         world_from_local,
         vec4(vertex.uv.x, 0.0, vertex.uv.y, 1.0),
     ).xyz;
-    var offset = mesh_functions::mesh_position_local_to_world(
+    let offset = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4(vertex.position, 1.0),
     ).xyz - root;
     let random = instance_random(root.xz);
     let blade = vertex.uv_b.y == 0.0;
     let foot = blade && vertex.uv_b.x == 0.0;
-    var tint = 1.0;
+    // One 3D distance at the root shrinks both cards and their sampling footprint together.
+    let centre = root.y + terrain_height(root.xz);
+    let base = vec3(root.x, centre, root.z);
+    let rest = offset * (1.0 - smoothstep(FADE.x, FADE.y, distance(base, view.world_position)));
+    var xz = root.xz;
+    var ground = centre;
     if blade {
-        let growth = grass_growth(root.xz);
-        let spread = mix(0.72, 1.16, growth);
-        offset *= vec3(spread, mix(0.56, 1.24, growth), spread);
-        tint = mix(growth, random, 0.55);
+        xz += rest.xz;
+        ground = root.y + terrain_height(xz) - ROOT_DEPTH;
     }
-    // Both vertices on a card's side stand on the ground under that side, before wind.
-    // Flowers and reeds share a single anchor for all their parts.
-    // Estimate the shrinking footprint horizontally, before the height lookup. This
-    // brings both sides back to the same terrain point as the tuft fades away.
-    let width = 1.0 - smoothstep(FADE.x, FADE.y, distance(root.xz, view.world_position.xz));
-    let xz = select(root.xz, root.xz + offset.xz * width, blade);
-    let ground = root.y + terrain_height(xz) - select(0.0, ROOT_DEPTH, blade);
-    let world = placed(root.xz, ground, offset, random, globals.time);
+    let world = placed(root.xz, ground, rest, random, globals.time);
     let reach = select(NORMAL_REACH, NORMAL_EPSILON, foot);
 
     out.world_position = vec4(world, 1.0);
@@ -177,7 +161,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 #endif
 #ifdef MOTION_VECTOR_PREPASS
     out.previous_world_position = vec4(
-        placed(root.xz, ground, offset, random, globals.time - globals.delta_time),
+        placed(root.xz, ground, rest, random, globals.time - globals.delta_time),
         1.0,
     );
 #endif
@@ -187,7 +171,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 #endif
 #else
     out.world_normal = terrain_slope_normal(xz, reach);
-    out.color = vec4(scatter_colour(xz, blade), tint);
+    let tint = mix(vertex.color.z, random, 0.55);
+    out.color = vec4(scatter_colour(xz, blade), select(1.0, tint, blade));
 #endif
 
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
@@ -215,7 +200,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 
     var out: FragmentOutput;
 #ifdef NORMAL_PREPASS
-    out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
+    out.normal = vec4(normalize(in.world_normal) * 0.5 + vec3(0.5), 1.0);
 #endif
 #ifdef MOTION_VECTOR_PREPASS
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
@@ -291,11 +276,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let tip = smoothstep(0.2, 0.92, height);
     var albedo: vec3<f32>;
     if part == 0u {
-        // Vary the light across a card as well as between tufts, leaving the roots untouched.
+        // Vary the albedo across a card as well as between tufts, leaving the roots untouched.
         let streak = abs(fract(in.uv.x * 13.0 + in.color.a) * 2.0 - 1.0);
         let gain = mix(vec3(0.96, 0.94, 0.98), vec3(1.6, 1.95, 1.25), in.color.a)
             * mix(0.86, 1.14, streak);
-        albedo = ground * mix(vec3(1.0), gain, tip);
+        albedo = min(ground * mix(vec3(1.0), gain, tip), vec3(1.0));
     } else {
         let colour_map = FLOWER_COLOUR_MAP_STRENGTH
             * (1.0 - smoothstep(0.0, FLOWER_COLOUR_MAP_HEIGHT, height));

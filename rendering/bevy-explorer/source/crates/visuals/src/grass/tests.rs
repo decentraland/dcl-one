@@ -48,7 +48,16 @@ fn scatter_is_deterministic() {
                     && placement.offset.cmple(Vec2::splat(16.0)).all(),
                 "{placement:?} outside {parcel}"
             );
-            assert!((1.0..=3.0).contains(&placement.scale), "{placement:?}");
+        }
+        for blade in &set.blades {
+            assert!((0.0..=1.0).contains(&blade.growth));
+            assert!((0.72..=2.32).contains(&blade.scale.x));
+            assert_eq!(blade.scale.x, blade.scale.z);
+            assert!((0.56..=2.48).contains(&blade.scale.y));
+        }
+        for plant in set.flowers.iter().flatten().chain(&set.reeds) {
+            assert!((1.0..=3.0).contains(&plant.scale.x));
+            assert_eq!(plant.scale, Vec3::splat(plant.scale.x));
         }
         let mut cells: Vec<IVec2> = set
             .blades
@@ -63,6 +72,19 @@ fn scatter_is_deterministic() {
         scatter(IVec2::ZERO, FULL_DENSITY, None).blades,
         scatter(IVec2::X, FULL_DENSITY, None).blades
     );
+}
+
+/// Thinning a parcel keeps the same size and tip colour for every surviving tuft.
+#[test]
+fn patch_growth_survives_density_changes() {
+    let parcel = IVec2::new(-7, 12);
+    let dense = scatter(parcel, FULL_DENSITY, None);
+    let sparse = scatter(parcel, ParcelGrassSetting::Low.per_parcel, None);
+    assert!(dense.blades.iter().any(|blade| blade.growth < 0.25));
+    assert!(dense.blades.iter().any(|blade| blade.growth > 0.75));
+    for blade in sparse.blades {
+        assert!(dense.blades.contains(&blade));
+    }
 }
 
 /// High is 256 blades a parcel and 16 flowers of each kind, or 16 reeds on
@@ -400,12 +422,30 @@ fn a_tuft_is_two_crossed_cards() {
     assert!((turn - 55.5).abs() < 0.1, "{turn}");
 
     let set = scatter(IVec2::ZERO, FULL_DENSITY, None);
-    let (mesh, _) = merged_mesh(&[(&tuft, &set.blades)]).unwrap();
+    let (mesh, bounds) = merged_mesh(&[(&tuft, &set.blades)]).unwrap();
     let Some(VertexAttributeValues::Float32x4(mask_uvs)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
     else {
         panic!("no mask positions")
     };
     assert_eq!(mask_uvs.len(), 256 * 8);
+    let Some(VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        panic!("no positions")
+    };
+    let mut tallest = 0.0_f32;
+    for ((blade, card), colours) in set
+        .blades
+        .iter()
+        .zip(positions.chunks_exact(8))
+        .zip(mask_uvs.chunks_exact(8))
+    {
+        assert!(colours.iter().all(|colour| colour[2] == blade.growth));
+        let height = card[2][1];
+        assert!((height - 0.27 * blade.scale.y).abs() < 1e-5);
+        tallest = tallest.max(height);
+    }
+    assert!((bounds.max().y - (GROUND_MAX_Y + tallest + SWAY_PADDING)).abs() < 1e-5);
     for (carried, [u, v]) in mask_uvs.iter().zip(tuft.mask_uvs.iter().cycle()) {
         assert_eq!(carried[..2], [*u, *v]);
     }

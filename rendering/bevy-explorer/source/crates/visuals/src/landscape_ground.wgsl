@@ -48,20 +48,20 @@ fn ground_albedo(world_xz: vec2<f32>) -> vec3<f32> {
 fn scatter_colour(world_xz: vec2<f32>, blade: bool) -> vec3<f32> {
     let uv = world_xz / f32(#{GROUND_SPLAT_METRES});
     let splat = textureSampleLevel(ground_textures, ground_sampler, uv, #{GROUND_LAYER_SPLAT}, 0.0).rg;
-    // On the 1024 texel layers, 25 cm spans 64 ground texels or 128 sand texels.
+    let footprint = 0.25 * f32(#{GROUND_LAYER_SIZE});
     let ground = textureSampleLevel(
         ground_textures,
         ground_sampler,
         select(uv, world_xz * GROUND_SCALE, blade),
         #{GROUND_LAYER_GROUND},
-        select(0.0, 6.0, blade),
+        select(0.0, log2(footprint * GROUND_SCALE), blade),
     ).rgb;
     let sand = textureSampleLevel(
         ground_textures,
         ground_sampler,
         select(uv, world_xz * SAND_SCALE, blade),
         #{GROUND_LAYER_SAND},
-        select(0.0, 7.0, blade),
+        select(0.0, log2(footprint * SAND_SCALE), blade),
     ).rgb;
     return ground * splat.r + sand * splat.g;
 }
