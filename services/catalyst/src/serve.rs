@@ -172,7 +172,7 @@ mod metrics_tests {
         if let Some(pool) = &published {
             assert!(replica.is_ready());
             assert!(rendered.contains("dcl_content_server_sync_state 1"));
-            samples.get_or_init(|| {
+            samples.comms.get_or_init(|| {
                 crate::comms::metrics::ServeSample::new(Default::default(), pool.clone())
             });
             let scrape = || async {
@@ -1387,7 +1387,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await?;
 
-    samples.get_or_init(|| {
+    samples.comms.get_or_init(|| {
         comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
     });
     match about_comms {
@@ -1631,6 +1631,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     );
     social.media.spawn_jobs(&jobs);
     social.profile_images.spawn_jobs(&jobs);
+    samples
+        .social
+        .get_or_init(|| Box::new(social.rpc.ctx.subscriber_sampler()));
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
     if presence_badges {
