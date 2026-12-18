@@ -2938,9 +2938,14 @@ refresh runs. The query has a 500 ms deadline. A timeout counts as a failed
 sample. Cleanup continues independently of scrapes.
 `comms_webhook_receipts` counts retained receipts and
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
-Both describe one database and are duplicated by replicas: do not sum replica
-samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
-or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+These values exclude PostgreSQL table, index and WAL overhead and process memory.
+`comms_webhook_pending_receipts` counts all unfinished receipts, including active
+claims and delayed retries. `comms_webhook_oldest_pending_age_seconds` measures
+elapsed time since the oldest unfinished receipt was created. It reads zero
+when none are pending. Retries do not reset the age.
+
+Each replica reports the same database. Do not sum these gauges across replicas.
+`comms_webhook_budget_sample_ok` is one after a successful
 sample and zero after a failed sample; failure retains the previous gauge values,
 which must not be treated as a fresh observation.
 
