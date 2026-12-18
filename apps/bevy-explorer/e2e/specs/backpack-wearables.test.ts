@@ -64,6 +64,18 @@ scenario(
   { timeoutMs: 300_000 }
 )
 
+scenario('wide avatar view resets when the Backpack closes', async ({ explorer }) => {
+  await openBackpack(explorer, 'wearables')
+  const wide = { role: 'button', name: 'Wide avatar view' } as const
+  assert.equal((await explorer.hud.get(wide)).checked, false)
+  await explorer.hud.click(wide)
+  assert.equal((await explorer.hud.get(wide)).checked, true)
+  await closePage(explorer, 'backpack')
+  await openBackpack(explorer, 'wearables')
+  assert.equal((await explorer.hud.get(wide)).checked, false)
+  await closePage(explorer, 'backpack')
+})
+
 scenario(
   'searching wearables for Punk lists results that match',
   async ({ explorer }) => {

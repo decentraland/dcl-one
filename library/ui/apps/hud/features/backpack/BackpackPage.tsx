@@ -537,11 +537,10 @@ export function BackpackPage({
   const emotePageCount = Math.max(1, Math.ceil(emoteItems.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
 
-  // The preview camera follows the selected category; emotes and outfits show the whole avatar.
-  useEffect(() => {
-    if (!backpack.open) return
-    backpack.focus(tab === 'wearables' && section === 'categories' ? previewFocusFor(cat) : 'body')
-  }, [backpack.open, backpack.focus, tab, section, cat])
+  // Reframe on each selection, even when two categories share a focus and the user has panned.
+  const framePreview = useCallback((wide: boolean) => {
+    backpack.focus(!wide && tab === 'wearables' && section === 'categories' ? previewFocusFor(cat) : 'body')
+  }, [backpack.focus, tab, section, cat])
 
   // Open on the requested tab (the emote wheel's "Customise [E]" requests 'emotes'). Only fires on the
   // open transition / when the request changes, so a manual tab switch while open is preserved.
@@ -715,7 +714,14 @@ export function BackpackPage({
               <div ref={previewFocus} className={styles.previewFocus} />
             </div>
             <div className={styles.avatarDrag}>
-              <AvatarDragSurface onRotate={backpack.rotate} onScroll={tab === 'wearables' ? backpack.scroll : undefined} onPan={tab === 'wearables' ? backpack.pan : undefined} />
+              <AvatarDragSurface
+                onRotate={backpack.rotate}
+                onZoom={backpack.zoom}
+                wideClassName={styles.wideView}
+                framePreview={framePreview}
+                onScroll={tab === 'wearables' ? backpack.scroll : undefined}
+                onPan={tab === 'wearables' ? backpack.pan : undefined}
+              />
             </div>
             <HintsButton className={styles.hints} hints={modal ? HINTS_MODAL : HINTS} />
             <RandomizeBar

@@ -67,7 +67,7 @@
 .cutout {
   mask:
     linear-gradient(var(--black), var(--black)) 0 0 / 100% 100% no-repeat,
-    linear-gradient(var(--black), var(--black)) 0 100% / 573px 942px no-repeat;
+    linear-gradient(to right, transparent, var(--black) 32px calc(100% - 32px), transparent) 0 100% / 573px 942px no-repeat;
   mask-composite: exclude;
   -webkit-mask-composite: xor;
 }
@@ -275,6 +275,12 @@
   bottom: 0;
   width: 573px;
   height: 942px;
+}
+.preview .wideView {
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  pointer-events: auto;
 }
 /* Over the avatar while the Shop's first page loads, where the preview avatar will stand: its window's middle. */
 .avatarLoading {

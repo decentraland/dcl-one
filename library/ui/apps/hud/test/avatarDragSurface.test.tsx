@@ -10,7 +10,7 @@ import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@e
 function surface() {
   const onRotate = vi.fn()
   const onZoom = vi.fn()
-  const view = render(<AvatarDragSurface onRotate={onRotate} onZoom={onZoom} />)
+  const view = render(<AvatarDragSurface onRotate={onRotate} onZoom={onZoom} wideClassName="wideView" />)
   const el = view.container.firstElementChild as HTMLElement
   return { el, onRotate, onZoom, view }
 }
@@ -78,6 +78,20 @@ describe('AvatarDragSurface', () => {
     expect(onRotate).not.toHaveBeenCalled()
   })
 
+  it('replaces a queued wheel zoom with wide view and restores the framing on the second press', async () => {
+    const { el, onZoom, view } = surface()
+    const wide = view.getByRole('button', { name: 'Wide avatar view' })
+    fireEvent.wheel(el, { deltaY: -200 })
+    fireEvent.click(wide)
+    await frame()
+    expect(wide).toHaveAttribute('aria-pressed', 'true')
+    expect(onZoom).toHaveBeenCalledTimes(1)
+    expect(onZoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
+    fireEvent.click(wide)
+    expect(wide).toHaveAttribute('aria-pressed', 'false')
+    expect(onZoom).toHaveBeenLastCalledWith(1, 0.5)
+  })
+
   it('zooms in with the wheel up to its bound, out past the framing to its own, and gives the zoom back on unmount', async () => {
     const { el, onZoom, view } = surface()
     // Out from the framing as it is (an emote's props reach past it), down to the furthest bound and no further.
@@ -87,6 +101,9 @@ describe('AvatarDragSurface', () => {
     expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(PREVIEW_MIN_ZOOM)
     for (let i = 0; i < 20; i++) fireEvent.wheel(el, { deltaY: 500 })
     await waitFor(() => expect(onZoom.mock.calls.at(-1)![0]).toBe(PREVIEW_MIN_ZOOM))
+    const wide = view.getByRole('button', { name: 'Wide avatar view' })
+    expect(wide).toHaveAttribute('aria-pressed', 'true')
+    expect(wide).toHaveAttribute('data-active')
     const calls = onZoom.mock.calls.length
     fireEvent.wheel(el, { deltaY: 500 })
     await frame()
@@ -98,6 +115,8 @@ describe('AvatarDragSurface', () => {
     onZoom.mockClear()
     fireEvent.wheel(el, { deltaY: -200 })
     await waitFor(() => expect(onZoom).toHaveBeenCalled())
+    expect(wide).toHaveAttribute('aria-pressed', 'false')
+    expect(wide).not.toHaveAttribute('data-active')
     const zoomed = onZoom.mock.calls.at(-1)![0] as number
     expect(zoomed).toBeGreaterThan(1)
     expect(zoomed).toBeLessThan(PREVIEW_MAX_ZOOM)
