@@ -22,7 +22,7 @@ use crate::{
 /// interact with world geometry — skip foot IK for them.
 const WORLD_CAMERA_LAYER: u32 = 0;
 
-fn is_display_only(layers: Option<&CameraLayers>) -> bool {
+pub(super) fn is_display_only(layers: Option<&CameraLayers>) -> bool {
     layers.is_some_and(|l| !l.0.contains(&WORLD_CAMERA_LAYER))
 }
 
@@ -348,6 +348,7 @@ fn apply_foot_ik(
         ),
         With<AvatarShape>,
     >,
+    poses: Query<&crate::pose_lod::PoseCadence>,
     containing: ContainingScene,
     mut scenes: Query<&mut SceneColliderData>,
     global_ground: Query<Entity, With<GlobalGroundCollider>>,
@@ -366,8 +367,6 @@ fn apply_foot_ik(
     }
     *log_tick = log_tick.wrapping_add(1);
     let log_now = *log_tick % 60 == 1;
-    let dt = time.delta_secs();
-
     for (avatar_ent, rig, active_emote, mut runtime, layers, paused) in &mut avatars {
         // Display-only avatars (booth/portrait/secondary cameras) shouldn't
         // raycast against world geometry. cache_foot_ik_rig already strips
@@ -379,6 +378,13 @@ fn apply_foot_ik(
             *runtime = FootIkRuntime::default();
             continue;
         }
+
+        let Some(dt) = poses
+            .get(avatar_ent)
+            .map_or(Some(time.delta_secs()), |pose| pose.delta)
+        else {
+            continue;
+        };
 
         // Animation-driven IK strength: ramp toward 1.0 while the active emote
         // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
@@ -946,6 +952,26 @@ mod tests {
         assert!(
             knee_bend(&app, left_knee) > 2.0 * spawn_bend,
             "resuming idle after walking must not ramp engagement in again"
+        );
+    }
+
+    #[test]
+    fn held_feet_wait_for_the_accumulated_pose_time() {
+        use crate::pose_lod::PoseCadence;
+        let (mut app, root, knee) = foot_ik_test_app();
+        app.world_mut()
+            .entity_mut(root)
+            .insert(PoseCadence::default());
+        step(&mut app, 0.01);
+        assert_eq!(app.world().get::<FootIkRuntime>(root).unwrap().anim_w, 0.);
+        app.world_mut().get_mut::<PoseCadence>(root).unwrap().delta = Some(0.1);
+        step(&mut app, 0.01);
+        assert!(knee_bend(&app, knee) > 1e-3);
+        assert!(
+            (app.world().get::<FootIkRuntime>(root).unwrap().anim_w
+                - 0.1 / idle_emote().transition_seconds())
+            .abs()
+                < 1e-5
         );
     }
 
