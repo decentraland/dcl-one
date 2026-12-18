@@ -1,4 +1,11 @@
-import { useEffect, useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
+import {
+  useEffect,
+  useId,
+  useRef,
+  type ComponentType,
+  type MouseEvent,
+  type ReactNode
+} from 'react'
 import { Tabs, TabsBar, type TabsLinkProps } from '../../../index'
 import { GeneralLogout, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './ProfileFrame.module.css'
@@ -81,10 +88,37 @@ export function ProfileFrame({
     window.addEventListener('resize', reveal)
     return () => window.removeEventListener('resize', reveal)
   }, [activeTabId, first])
+  // On a phone the row that was pressed leaves the screen with its view, and the focus would fall to the page.
+  // It goes to the row that leads back, or, back on the menu, to the row of the section just left.
+  const frame = useRef<HTMLDivElement>(null)
+  const lastView = useRef(mobile.view)
+  useEffect(() => {
+    if (lastView.current === mobile.view) return
+    lastView.current = mobile.view
+    const focused = document.activeElement
+    if (
+      focused instanceof HTMLElement &&
+      focused !== document.body &&
+      focused.getClientRects().length > 0
+    )
+      return
+    frame.current
+      ?.querySelector<HTMLElement>(
+        mobile.view === 'section'
+          ? ':scope > div > [data-section-row]'
+          : `:scope > div > nav [data-menu-row="${active}"]`
+      )
+      ?.focus()
+  }, [mobile.view, active])
   const panelId = `${ids}-panel`
 
   return (
-    <div className={styles.root} data-dialog={inDialog || undefined} data-mobile-view={mobile.view}>
+    <div
+      ref={frame}
+      className={styles.root}
+      data-dialog={inDialog || undefined}
+      data-mobile-view={mobile.view}
+    >
       <div className={styles.content}>
         <div className={styles.head}>{header}</div>
         <TabsBar
@@ -117,6 +151,7 @@ export function ProfileFrame({
               <li key={item.id}>
                 <Link
                   href={item.href}
+                  data-menu-row={item.id}
                   className={styles.menuRow}
                   onClick={(event) => {
                     if (!isPlainClick(event)) return
@@ -137,6 +172,7 @@ export function ProfileFrame({
         </nav>
         <Link
           href={mobile.menuHref}
+          data-section-row=""
           className={`${styles.menuRow} ${styles.sectionRow}`}
           aria-label={`${mobile.title}, back to the profile menu`}
           onClick={(event) => {

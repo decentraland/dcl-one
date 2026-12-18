@@ -122,10 +122,11 @@
   margin-top: var(--dcl-space-8);
 }
 
-.root[data-mobile-view='menu'] .sectionRow,
-.root[data-mobile-view='menu'] .body,
-.root[data-mobile-view='section'] .head,
-.root[data-mobile-view='section'] .menu {
+/* Own children only: a member's profile opened in a dialog is a frame inside this one, with a view of its own. */
+.root[data-mobile-view='menu'] > .content > .sectionRow,
+.root[data-mobile-view='menu'] > .content > .body,
+.root[data-mobile-view='section'] > .content > .head,
+.root[data-mobile-view='section'] > .content > .menu {
   display: none;
 }
 
@@ -164,12 +165,12 @@
     display: none;
   }
 
-  .root[data-mobile-view] .head {
+  .root[data-mobile-view] > .content > .head {
     display: block;
     padding: 0;
   }
 
-  .root[data-mobile-view] .body {
+  .root[data-mobile-view] > .content > .body {
     display: grid;
   }
 }

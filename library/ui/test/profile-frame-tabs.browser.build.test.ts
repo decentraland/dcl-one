@@ -57,3 +57,49 @@ describe("when the owner's six profile tabs are wider than the bar", () => {
     }
   )
 })
+
+describe("when a member profile is open inside the owner's phone menu", () => {
+  it("should show the member's section and move the focus with each view", async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: true
+    })
+    await browser.session.navigate(browser.origin + '?nested')
+
+    const result = await browser.evaluate<{
+      section: boolean
+      back: boolean
+      ownerSection: boolean
+      focusInSection: string | null
+      focusOnMenu: string | null
+    }>(`(async () => {
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (let i = 0; i < 120 && document.querySelectorAll('[data-mobile-view]').length < 2; i++) await settle();
+      const member = document.querySelectorAll('[data-mobile-view]')[1];
+      const shown = (element) => Boolean(element) && element.getClientRects().length > 0;
+      const row = member.querySelector('[data-menu-row="my-places"]');
+      row.focus();
+      row.click();
+      await settle();
+      const result = {
+        section: shown(member.querySelector('[data-section="Member"]')),
+        back: shown(member.querySelector('[data-section-row]')),
+        ownerSection: shown(document.querySelector('[data-section="Owner"]')),
+        focusInSection: document.activeElement?.getAttribute('aria-label')
+      };
+      member.querySelector('[data-section-row]').click();
+      await settle();
+      return { ...result, focusOnMenu: document.activeElement?.getAttribute('data-menu-row') };
+    })()`)
+
+    expect(result).toEqual({
+      section: true,
+      back: true,
+      ownerSection: false,
+      focusInSection: 'My Places, back to the profile menu',
+      focusOnMenu: 'my-places'
+    })
+  })
+})
