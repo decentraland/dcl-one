@@ -18,7 +18,11 @@ export function applyFrameIsolation(request: Request, headers: Headers): void {
  * without one, since the CMS may show its drafts in a frame of its own.
  */
 export function applyDefaultFraming(request: Request, headers: Headers): void {
-  if (headers.has("Content-Security-Policy") || headers.has("X-Frame-Options")) return;
+  if (headers.has("X-Frame-Options") || /(^|[;,])\s*frame-ancestors\b/i.test(headers.get("Content-Security-Policy") ?? "")) {
+    return;
+  }
   if (new URL(request.url).pathname === "/blog/preview") return;
-  for (const [name, value] of Object.entries(SAME_ORIGIN_FRAMES)) headers.set(name, value);
+  // A policy of the route's own without frame-ancestors stays: a second policy is enforced beside it.
+  headers.append("Content-Security-Policy", SAME_ORIGIN_FRAMES["Content-Security-Policy"]);
+  headers.set("X-Frame-Options", SAME_ORIGIN_FRAMES["X-Frame-Options"]);
 }

@@ -48,6 +48,11 @@ describe("applyDefaultFraming", () => {
     expect(framed("/x", { "X-Frame-Options": "DENY" })).toEqual([null, "DENY"]);
   });
 
+  it("adds the rule beside a route's policy that names no frame-ancestors", () => {
+    expect(framed("/x", { "Content-Security-Policy": "img-src 'self'" }))
+      .toEqual(["img-src 'self', frame-ancestors 'self'", "SAMEORIGIN"]);
+  });
+
   it("leaves the CMS draft preview frameable", () => {
     expect(framed("/blog/preview")).toEqual([null, null]);
     expect(framed("/blog/preview-not")).toEqual(["frame-ancestors 'self'", "SAMEORIGIN"]);
