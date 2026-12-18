@@ -2041,9 +2041,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     118 to 147 with a tint fitted by the p50, in the same capture). The night tint is fitted to
     their p90 instead, on the footstep, landing and ring lumps: ours comes to 117, 124 and 125, so
     the footstep's stays 7 below theirs, and the bodies' p50 is about a fifth darker than theirs
-    (94 to 96 against 117 to 119). The jump's lumps were left out of that fit and fall further
-    below: p90 111 against 122, p50 93 against 113. A flat sheet for the night would close both,
-    at the cost of a second set of sheets. The tint follows the time
+    (94 to 96 against 117 to 119). The jump's lumps were left out of that fit, and their p90 falls
+    further below, 111 against 122; their p50 is 93 against 113. A flat sheet for the night would
+    close both, at the cost of a second set of sheets. The tint follows the time
     alone: a scene that relights its parcels (a root light, an ambient override) leaves it as it
     is, and a lump keeps the tint it left its emitter with. Lighting particles in the engine is the
     next step and would replace the tint; the particle system component would need a way to ask
