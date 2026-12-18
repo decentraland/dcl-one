@@ -853,6 +853,8 @@ fn draining(h: &Harness, grace: i64, remaining: i64) {
 async fn realm_revocation_shortens_an_existing_drain_without_extending_or_repeating_it() {
     let mut h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;
+    // Keep only the revoked scene occupied.
+    h.world.lock().rooms.remove("5,5");
     draining(&h, 90, 85);
     assert_eq!(
         h.mint(
@@ -888,6 +890,8 @@ async fn realm_revocation_shortens_an_existing_drain_without_extending_or_repeat
 async fn shortening_a_failed_drain_guards_the_uid_and_resource_version() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;
+    // Isolate deletion from reconciliation of other occupied rooms and replacement.
+    h.world.lock().rooms.clear();
     draining(&h, 90, 85);
     h.edit_pod(SCENE_A, |pod| {
         pod["metadata"]["annotations"][assignment::ANNOTATION_FAILED_AT] = json!("invalid");
