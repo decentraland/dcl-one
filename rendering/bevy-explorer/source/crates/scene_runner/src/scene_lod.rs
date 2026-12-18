@@ -36,7 +36,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     bounds_calc::scene_regions,
-    lod::{Lod, LodGroup, LodState as GroupState},
+    lod::{projected_size, screen_height, Lod, LodGroup, LodState as GroupState, DEFAULT_LOD_BIAS},
     partition::{LoadPriority, Tier},
     sets::SceneSets,
     structs::{
@@ -1475,10 +1475,13 @@ fn show_scene_lods(
             },
             // The shortest switch distance is half a parcel. At the player's 60°
             // field of view a reference this tall still fits within the screen there.
-            LodGroup::new(
-                PARCEL_SIZE * 0.5,
-                [Lod::new(1., fine), Lod::new(0., coarse)],
-            ),
+            LodGroup {
+                reference_fov: None,
+                ..LodGroup::new(
+                    PARCEL_SIZE * 0.5,
+                    [Lod::new(1., fine), Lod::new(0., coarse)],
+                )
+            },
             state,
         ));
     }
@@ -1500,7 +1503,7 @@ fn switch_distance(height: f32, parcels: usize, rings: &Rings) -> f32 {
     } else {
         PARCEL_SIZE
     };
-    let projected = height / (2. * (PLAYER_CAMERA_FOV * 0.5).tan());
+    let projected = projected_size(height, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS);
     let edge = f32::from(rings.far - 1) * PARCEL_SIZE + height * 0.5;
     let cull = (projected / edge).clamp(0.02, 0.999);
     let fraction = 0.25 + 0.25 * (parcels.saturating_sub(1).min(10) as f32 / 10.);
@@ -1545,7 +1548,8 @@ fn update_scene_lod_groups(
         }
         if group.is_added() || config.is_changed() {
             let distance = switch_distance(pair.height, near.parcels.len(), &config.rings());
-            let threshold = group.size / (2. * (PLAYER_CAMERA_FOV * 0.5).tan() * distance);
+            let threshold =
+                screen_height(group.size, distance, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS);
             if group.levels[0].screen_relative_transition_height != threshold {
                 group.levels[0].screen_relative_transition_height = threshold;
             }

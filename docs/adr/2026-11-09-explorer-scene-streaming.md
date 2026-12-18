@@ -241,8 +241,8 @@ the same kind.
   coverage and the shared renderer transition can then run in either direction. If both
   arrive together the camera picks the first draw. Losing either set restores the survivor
   in the same frame. The near colliders remain independent of the draw. The Scene stand-ins
-  counts include both ready sets. The LOD groups section shows active transitions and controls
-  their duration and bias.
+  counts include both ready sets. The LOD groups section shows active transitions. Only preview
+  mode allows changes to the duration and bias.
 - **A count.** At most the far LOD count of far LODs (the far ring gives it, 200 at the default
   ring, none while Distant Scene Rendering is off) load or show at once. A scene without
   near coverage takes priority over a second level for a scene whose near models stay
