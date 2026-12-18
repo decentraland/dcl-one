@@ -83,7 +83,10 @@ impl Plugin for IkDebugPlugin {
         app.add_preview_debug_inputs(DebugSection {
             title: "Remote IK",
             query: "/ik crowd",
-            fields: &[],
+            fields: &[
+                ("Ranking active", "active"),
+                ("Selected players", "selected"),
+            ],
             actions: &[],
             inputs: &[DebugInput {
                 label: "Remote players (0 = unlimited)",
@@ -146,6 +149,9 @@ fn ik_command(
     mut cmd: ConsoleCommand<IkCommand>,
     preview: Option<Res<common::structs::PreviewMode>>,
     mut limit: ResMut<crate::remote_ik::IkLimit>,
+    config: Res<common::structs::AppConfig>,
+    camera: Res<crate::remote_ik::AvatarCamera>,
+    players: Query<&crate::remote_ik::RemoteIk>,
     mut feet: ResMut<FootIkConfig>,
     mut head: ResMut<HeadIkConfig>,
 ) {
@@ -169,7 +175,9 @@ fn ik_command(
                 };
                 limit.0 = n;
             }
-            Ok(json!({"limit":limit.0}))
+            Ok(
+                json!({"limit":limit.0, "active":limit.active(&config,&camera), "selected":players.iter().filter(|p|p.selected).count()}),
+            )
         }
         "feet" => tune(&request, feet.reborrow(), FEET),
         _ => tune(&request, head.reborrow(), HEAD),

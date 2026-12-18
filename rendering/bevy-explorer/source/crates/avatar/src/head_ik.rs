@@ -23,12 +23,7 @@ impl Plugin for HeadIkPlugin {
         // point_at write and the head jitters during a body rotation.
         app.add_systems(
             PostUpdate,
-            (
-                cache_head_ik_rig.before(crate::remote_ik::RankRemoteIk),
-                apply_head_ik
-                    .after(crate::remote_ik::RankRemoteIk)
-                    .after(apply_point_at_ik),
-            )
+            (cache_head_ik_rig, apply_head_ik.after(apply_point_at_ik))
                 .chain()
                 .in_set(PostUpdateSets::InverseKinematics),
         );
@@ -129,7 +124,7 @@ fn smooth_angle(current: f32, target: f32, alpha: f32) -> f32 {
     current + wrap_180(target - current) * alpha
 }
 
-fn cache_head_ik_rig(
+pub(super) fn cache_head_ik_rig(
     mut commands: Commands,
     needs_rig: Query<(Entity, &AttachPoints), (With<AvatarShape>, Without<HeadIkRig>)>,
     has_rig: Query<(Entity, &HeadIkRig), With<AvatarShape>>,
@@ -203,7 +198,7 @@ fn reset_head_ik_chain(rigs: Query<&HeadIkRig>, mut transforms: Query<&mut Trans
     }
 }
 
-fn apply_head_ik(
+pub(super) fn apply_head_ik(
     time: Res<Time>,
     config: Res<HeadIkConfig>,
     mut avatars: Query<

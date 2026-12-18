@@ -146,7 +146,8 @@ lines before going on. Because lines run one at a time, a feed cannot make two c
 
 Use a preview session with three remote players in a line on uneven ground. A self replica
 (`/self_replica start --offset 3`) can stand in for one player. The avatar sweep
-uses demo avatars which do not enter this ranking. Record the limit from `/ik crowd`.
+uses demo avatars which do not enter this ranking. Record the limit from `/ik crowd`. Check `active` and `selected`
+on the next frame after a change.
 Compare `/ik crowd limit 0` (unlimited) with `/ik crowd limit 1`. Move the camera
 from one end to the other. Check that the nearest player gains foot placement and gaze,
 and that the previous player loses them only on falling to third place.

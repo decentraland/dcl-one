@@ -291,8 +291,9 @@ Pulse and LiveKit rooms show one connection button. It changes from **Disconnect
 to **Connect** when paused, and is disabled when there is no controllable connection.
 
 Remote IK shares a camera-based player limit between foot placement and gaze.
-Use `/ik crowd` to read it. In preview, set `/ik crowd limit N` or use the Remote IK
-panel. Zero allows all remote players. The nearest N visible remote players qualify,
+Use `/ik crowd` to read the limit, whether ranking is active and the number selected
+on the last frame. In preview, set `/ik crowd limit N` or use the Remote IK panel.
+Zero allows all remote players. The nearest N visible remote players qualify,
 including those behind the camera. Players already selected keep IK for an extra
 10% of the limit, rounded up, before fading out. Hidden players take no slots. A player
 enters the ranking once either the foot or head rig is ready. The local player

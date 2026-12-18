@@ -34,8 +34,8 @@ impl Plugin for FootIkPlugin {
         app.add_systems(
             PostUpdate,
             (
-                cache_foot_ik_rig.before(crate::remote_ik::RankRemoteIk),
-                apply_foot_ik.after(crate::remote_ik::RankRemoteIk),
+                cache_foot_ik_rig.before(crate::remote_ik::rank),
+                apply_foot_ik.after(crate::remote_ik::rank),
             )
                 .chain()
                 .in_set(PostUpdateSets::InverseKinematics),
@@ -824,8 +824,8 @@ mod tests {
         .add_systems(
             PostUpdate,
             (
-                cache_foot_ik_rig.before(crate::remote_ik::RankRemoteIk),
-                apply_foot_ik.after(crate::remote_ik::RankRemoteIk),
+                cache_foot_ik_rig.before(crate::remote_ik::rank),
+                apply_foot_ik.after(crate::remote_ik::rank),
             )
                 .chain()
                 .in_set(PostUpdateSets::InverseKinematics),

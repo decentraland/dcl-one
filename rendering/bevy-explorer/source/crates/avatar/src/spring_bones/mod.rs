@@ -323,7 +323,12 @@ fn simulate_spring_bones(
         ),
         With<AvatarProcessed>,
     >,
-    owners: Query<(&GlobalTransform, Has<PrimaryUser>)>,
+    owners: Query<(
+        &GlobalTransform,
+        Has<PrimaryUser>,
+        Option<&crate::remote_ik::RemoteDistance>,
+    )>,
+    snapshot: Option<Res<crate::remote_ik::AvatarCamera>>,
     camera: Query<&GlobalTransform, With<PrimaryCamera>>,
     ranking_camera: Query<&GlobalTransform, (With<SpringBonesCamera>, Without<PrimaryCamera>)>,
     // poses are read for every avatar before any rotation is written
@@ -335,10 +340,12 @@ fn simulate_spring_bones(
     mut writes: Local<Vec<(Entity, Quat)>>,
 ) {
     let teleported = teleports.read().count() > 0;
-    let camera = camera
-        .single()
-        .ok()
-        .or_else(|| ranking_camera.single().ok());
+    // Preview apps without the Explorer's camera snapshot use their own camera.
+    let camera = match &snapshot {
+        Some(pose) => pose.0.as_ref(),
+        None => camera.single().ok(),
+    }
+    .or_else(|| ranking_camera.single().ok());
 
     ranked.clear();
     if config.graphics.spring_bones {
@@ -347,7 +354,7 @@ fn simulate_spring_bones(
             if chains.0.is_empty() || !visibility.get() {
                 continue;
             }
-            let Ok((position, is_player)) = owners.get(owner.parent()) else {
+            let Ok((position, is_player, distance)) = owners.get(owner.parent()) else {
                 continue;
             };
             if is_player {
@@ -355,7 +362,12 @@ fn simulate_spring_bones(
             } else if let Some(camera) = camera {
                 let offset = position.translation() - camera.translation();
                 if camera.forward().dot(offset) >= 0.0 {
-                    ranked.push((offset.length_squared(), entity));
+                    let squared = distance
+                        .and_then(|d| d.0)
+                        .unwrap_or_else(|| offset.length_squared());
+                    if squared.is_finite() {
+                        ranked.push((squared, entity));
+                    }
                 }
             }
         }
@@ -927,6 +939,29 @@ mod tests {
                 tick(app, FRAME);
             }
             assert!(swing(app, avatar) > 0.2, "{}", swing(app, avatar));
+        }
+
+        #[test]
+        fn remotes_and_npcs_use_the_same_post_tween_camera() {
+            let mut app = app();
+            let remote = spawn_avatar(&mut app, Vec3::NEG_Z * 2.);
+            let npc = spawn_avatar(&mut app, Vec3::NEG_Z * 3.);
+            app.world_mut()
+                .entity_mut(remote.root)
+                .insert(crate::remote_ik::RemoteDistance(Some(4.)));
+            // Both are in front of the old camera at the origin, behind the new one.
+            app.insert_resource(crate::remote_ik::AvatarCamera(Some(
+                GlobalTransform::from_xyz(0., 0., -4.),
+            )));
+            tick(&mut app, FRAME);
+            assert!(!simulated(&app, &remote));
+            assert!(!simulated(&app, &npc));
+            app.insert_resource(crate::remote_ik::AvatarCamera(Some(
+                GlobalTransform::IDENTITY,
+            )));
+            tick(&mut app, FRAME);
+            assert!(simulated(&app, &remote));
+            assert!(simulated(&app, &npc));
         }
 
         #[test]

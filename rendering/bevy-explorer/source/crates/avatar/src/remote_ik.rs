@@ -1,9 +1,15 @@
 //! One selection for remote foot placement and gaze.
 use bevy::prelude::*;
 
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct RankRemoteIk;
+/// Camera after scene tweens. Spring bones use this pose for NPCs too.
+#[derive(Resource, Default)]
+pub(super) struct AvatarCamera(pub Option<GlobalTransform>);
 
+/// Squared metres from the camera, independent of IK and visibility budgets.
+#[derive(Component, Default, Clone, Copy, PartialEq)]
+pub(super) struct RemoteDistance(pub Option<f32>);
+
+// A flag avoids moving players between archetypes at the boundary.
 #[derive(Component, Default, Clone, Copy, PartialEq, Debug)]
 pub(super) struct RemoteIk {
     pub selected: bool,
@@ -12,7 +18,7 @@ pub(super) struct RemoteIk {
 #[cfg(feature = "explorer")]
 use common::{
     sets::PostUpdateSets,
-    structs::{AppConfig, ForeignAvatar, PrimaryCamera, PrimaryUser},
+    structs::{AppConfig, ForeignAvatar, PrimaryCamera},
 };
 
 #[cfg(feature = "explorer")]
@@ -33,29 +39,62 @@ pub(super) struct RemoteIkPlugin;
 impl Plugin for RemoteIkPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<IkLimit>()
+            .init_resource::<AvatarCamera>()
+            .register_required_components::<ForeignAvatar, RemoteDistance>()
             .register_required_components::<ForeignAvatar, RemoteIk>()
             .add_systems(
                 PostUpdate,
-                rank.in_set(RankRemoteIk)
+                (
+                    measure,
+                    rank.after(crate::head_ik::cache_head_ik_rig)
+                        .before(crate::head_ik::apply_head_ik),
+                )
+                    .chain()
                     .in_set(PostUpdateSets::InverseKinematics),
             );
     }
 }
 
-// The early propagation has placed the players. CameraUpdate moved the camera
-// since then, so read its current transform before either IK solver runs.
+#[cfg(feature = "explorer")]
+pub(super) fn measure(
+    cameras: Query<(Entity, &Transform), With<PrimaryCamera>>,
+    transforms: bevy::transform::helper::TransformHelper,
+    mut camera: ResMut<AvatarCamera>,
+    mut players: Query<(&GlobalTransform, &mut RemoteDistance)>,
+) {
+    // GlobalTransform replaces invalid local coordinates with zero.
+    camera.0 = cameras
+        .single()
+        .ok()
+        .filter(|(_, local)| local.is_finite())
+        .and_then(|(entity, _)| transforms.compute_global_transform(entity).ok())
+        .filter(|eye| eye.translation().is_finite());
+    let eye = camera.0.map(|pose| pose.translation());
+    for (root, mut distance) in &mut players {
+        let squared = eye
+            .map(|eye| root.translation().distance_squared(eye))
+            .filter(|d| d.is_finite());
+        distance.set_if_neq(RemoteDistance(squared));
+    }
+}
+
+#[cfg(feature = "explorer")]
+impl IkLimit {
+    pub(super) fn active(&self, config: &AppConfig, camera: &AvatarCamera) -> bool {
+        self.0 != 0 && config.avatar_cap() > self.0 && camera.0.is_some()
+    }
+}
+
 #[cfg(feature = "explorer")]
 pub(super) fn rank(
     limit: Res<IkLimit>,
     config: Res<AppConfig>,
-    cameras: Query<(Entity, &Transform), With<PrimaryCamera>>,
-    transforms: bevy::transform::helper::TransformHelper,
+    camera: Res<AvatarCamera>,
     mut players: Query<
         (
             Entity,
             &mut RemoteIk,
-            &GlobalTransform,
-            Has<PrimaryUser>,
+            &RemoteDistance,
             Has<crate::foot_ik::FootIkRig>,
             Has<crate::head_ik::HeadIkRig>,
             Has<crate::pause_hidden::PausedAnimation>,
@@ -64,31 +103,13 @@ pub(super) fn rank(
     >,
     mut slots: Local<Vec<(f32, Entity)>>,
 ) {
-    // Skip distance collection and partitioning at every finite slider setting
-    // with the default budget. Clear previous selections on a settings change.
-    let camera = (limit.0 != 0 && config.avatar_cap() > limit.0)
-        .then(|| {
-            let (camera, local) = cameras.single().ok()?;
-            // GlobalTransform replaces invalid local coordinates with zero.
-            if !local.is_finite() {
-                return None;
-            }
-            transforms.compute_global_transform(camera).ok()
-        })
-        .flatten()
-        .map(|eye| eye.translation())
-        .filter(|eye| eye.is_finite());
+    let active = limit.active(&config, &camera);
     slots.clear();
-    for (entity, mut state, root, local, feet, head, paused) in &mut players {
+    for (entity, mut state, distance, feet, head, paused) in &mut players {
         let eligible = !paused && (feet || head);
-        let Some(eye) = camera.filter(|_| eligible && !local) else {
-            state.set_if_neq(RemoteIk {
-                selected: local || eligible,
-            });
-            continue;
-        };
-        let squared = root.translation().distance_squared(eye);
-        if squared.is_finite() {
+        if !eligible || !active {
+            state.set_if_neq(RemoteIk { selected: eligible });
+        } else if let Some(squared) = distance.0 {
             slots.push((squared, entity));
         } else {
             state.set_if_neq(RemoteIk::default());
@@ -122,13 +143,6 @@ mod tests {
         app.add_plugins(crate::pause_hidden::PauseHiddenAvatarsPlugin);
         let w = app.world_mut();
         w.spawn((PrimaryCamera::default(), Transform::default()));
-        let local = w
-            .spawn((
-                ForeignAvatar,
-                PrimaryUser::default(),
-                GlobalTransform::default(),
-            ))
-            .id();
         let loading = w.spawn((ForeignAvatar, GlobalTransform::default())).id();
         let hidden = w
             .spawn((
@@ -151,7 +165,6 @@ mod tests {
         crate::pause_hidden::tests::spawn_build(&mut app, hidden, InheritedVisibility::HIDDEN);
         let state = |a: &App, id| a.world().get::<RemoteIk>(id).unwrap().selected;
         app.update();
-        assert!(state(&app, local));
         assert!(!state(&app, loading));
         assert!(!state(&app, hidden));
         assert!(state(&app, ids[99]));
@@ -198,6 +211,12 @@ mod tests {
             .insert(Transform::from_xyz(f32::NAN, 0., 0.));
         app.update();
         assert!(ids.iter().all(|&id| state(&app, id).selected));
+        assert!(app
+            .world()
+            .get::<RemoteDistance>(ids[0])
+            .unwrap()
+            .0
+            .is_none());
         app.world_mut()
             .entity_mut(camera)
             .insert(Transform::default());
@@ -205,8 +224,12 @@ mod tests {
         assert!(!state(&app, ids[2]).selected);
         app.insert_resource(IkLimit::default());
         app.update();
-        for id in ids {
+        for (id, expected) in ids.into_iter().zip([1., 4., 9.]) {
             assert!(state(&app, id).selected);
+            assert_eq!(
+                app.world().get::<RemoteDistance>(id).unwrap().0,
+                Some(expected)
+            );
         }
     }
 

@@ -1,6 +1,6 @@
-//! Remote cases include selection before each solve. At 20 rigs both budgets skip ranking.
 //! Times `apply_foot_ik` over rigged avatars on a floor of 30 colliders: avatars that walk (no
-//! idle emote, so the IK weight is zero) and avatars that stand idle. Run in release:
+//! idle emote, so the IK weight is zero) and avatars that stand idle. Remote cases include camera measurement and selection.
+//! At 20 rigs both budgets skip partitioning. Run in release:
 //! `cargo test --release -p avatar --lib -- --ignored --nocapture --test-threads=1 foot_ik::bench::`
 
 use std::time::Duration;
@@ -92,6 +92,7 @@ fn spawn_avatar(world: &mut World, at: Vec3, idle: bool) -> Entity {
 fn measure(case: &str, avatars: usize, idle: bool, runs: u32, limit: Option<usize>) {
     let mut world = World::new();
     world.init_resource::<FootIkConfig>();
+    world.init_resource::<crate::remote_ik::AvatarCamera>();
     world.insert_resource(crate::remote_ik::IkLimit(limit.unwrap_or_default()));
     world.init_resource::<common::structs::AppConfig>();
     world
@@ -106,6 +107,7 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, limit: Option<usiz
         .advance_by(Duration::from_millis(16));
     spawn_floor(&mut world);
     if limit.is_some() {
+        world.register_required_components::<common::structs::ForeignAvatar, crate::remote_ik::RemoteDistance>();
         world.register_required_components::<common::structs::ForeignAvatar, crate::remote_ik::RemoteIk>();
         world.spawn((
             common::structs::PrimaryCamera::default(),
@@ -147,12 +149,15 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, limit: Option<usiz
         .iter()
         .all(|&avatar| world.entity(avatar).contains::<FootIkRig>()));
 
+    let mut distance = IntoSystem::into_system(crate::remote_ik::measure);
+    distance.initialize(&mut world);
     let mut ranking = IntoSystem::into_system(crate::remote_ik::rank);
     ranking.initialize(&mut world);
     let mut apply = IntoSystem::into_system(apply_foot_ik);
     apply.initialize(&mut world);
     for _ in 0..runs / 10 {
         if limit.is_some() {
+            distance.run((), &mut world);
             ranking.run((), &mut world);
         }
         apply.run((), &mut world);
@@ -160,6 +165,7 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, limit: Option<usiz
     let start = Instant::now();
     for _ in 0..runs {
         if limit.is_some() {
+            distance.run((), &mut world);
             ranking.run((), &mut world);
         }
         apply.run((), &mut world);
