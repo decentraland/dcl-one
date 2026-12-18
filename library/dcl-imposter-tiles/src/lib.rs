@@ -68,12 +68,17 @@ pub struct Archive {
     pub key: u128,
 }
 
+/// Whether a tile of `level` starts at parcel `x`, `y`; none of a level above [`MAX_LEVEL`] does.
+pub fn is_tile(level: u8, x: i32, y: i32) -> bool {
+    let starts = |at: i32| (at >> level) << level == at;
+    level <= MAX_LEVEL && starts(x) && starts(y)
+}
+
 impl Archive {
     /// None for a version or key of 0, a level above [`MAX_LEVEL`] and a parcel no tile of the
     /// level starts at.
     pub fn new(version: u16, level: u8, x: i32, y: i32, key: u128) -> Option<Self> {
-        let starts = |at: i32| (at >> level) << level == at;
-        (version > 0 && key != 0 && level <= MAX_LEVEL && starts(x) && starts(y)).then_some(Self {
+        (version > 0 && key != 0 && is_tile(level, x, y)).then_some(Self {
             version,
             level,
             x,
@@ -85,7 +90,12 @@ impl Archive {
     /// Where a store keeps it, below the store's `imposters/`:
     /// `v<version>/<level>/<x>,<y>.<key>.zip`.
     pub fn path(&self) -> String {
-        format!("{}.{:032x}.zip", self.tile(), self.key)
+        format!("{}{:032x}.zip", self.tile_prefix(), self.key)
+    }
+
+    /// What the paths of the tile's archives in this version start with, whatever their keys.
+    pub fn tile_prefix(&self) -> String {
+        format!("{}.", self.tile())
     }
 
     /// The archive [`Self::path`] names; each has one spelling.
@@ -217,6 +227,7 @@ mod tests {
             archive.path(),
             "v12/3/-16,104.0123456789abcdef0123456789abcdef.zip"
         );
+        assert_eq!(archive.tile_prefix(), "v12/3/-16,104.");
         assert_eq!(
             archive.expect_arg(),
             "v12/3/-16,104=0123456789abcdef0123456789abcdef"

@@ -19,9 +19,9 @@
 //! and stored in `rebake`: a tile with no published archive in its version,
 //! or a rebake of a tile that has one under another key. Tiles never baked come first: a rebake is
 //! queued only while fewer than `BVIMPOSTERS_BAKE_QUEUE_DEPTH` rows of the
-//! realm are `queued` or `baking`, a never-baked tile while fewer than that
-//! many never-baked rows are, so queued rebakes never keep one out (at most
-//! twice the depth is open across the fleet), and each class has its own
+//! realm in its version are `queued` or `baking`, a never-baked tile while
+//! fewer than that many never-baked rows are, so queued rebakes never keep one
+//! out (at most twice the depth is open for a realm and version), and each class has its own
 //! pause, asked tiles and enqueue slots on a replica. The process holding
 //! the `imposters-bake` lease claims the never-baked rows of every realm
 //! before the rebakes, oldest first within each ([`BakeRows::claim`], `FOR

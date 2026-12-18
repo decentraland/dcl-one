@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use anyhow::Context as _;
-use dcl_imposter_tiles::Archive;
+use dcl_imposter_tiles::{Archive, is_tile};
 
 pub use dcl_imposter_tiles::{MAX_LEVEL, parse_version};
 
@@ -28,23 +28,11 @@ pub struct ImposterKey {
 
 impl TileKey {
     pub fn new(level: u8, x: i32, y: i32) -> Option<Self> {
-        if level > MAX_LEVEL {
-            return None;
-        }
-        if (x >> level) << level != x || (y >> level) << level != y {
-            return None;
-        }
-        Some(Self { level, x, y })
+        is_tile(level, x, y).then_some(Self { level, x, y })
     }
 
     pub fn label(&self) -> String {
         format!("{}/{},{}", self.level, self.x, self.y)
-    }
-
-    /// What every stored archive of this tile in bake version `version`
-    /// starts with, whatever its key ([`ImposterKey::rel`]).
-    pub fn stored_prefix(&self, version: u16) -> String {
-        format!("v{version}/{}/{},{}.", self.level, self.x, self.y)
     }
 
     /// Whether `other` lies inside this tile: the same tile or one below it.
@@ -111,6 +99,12 @@ impl ImposterKey {
     /// alike: `v{version}/{level}/{x},{y}.{key}.zip`.
     pub fn rel(&self) -> String {
         self.archive().path()
+    }
+
+    /// What [`Self::rel`] of every archive of the tile in this bake version
+    /// starts with, whatever its key.
+    pub fn tile_prefix(&self) -> String {
+        self.archive().tile_prefix()
     }
 
     /// What `impost --expect-key` takes.
@@ -426,7 +420,7 @@ mod tests {
         assert_eq!(key.rel(), format!("v1/0/-64,-128.{K}.zip"));
         assert_eq!(key.expect_arg(), format!("v1/0/-64,-128={K}"));
         assert!(crate::publication::valid_key(&key.rel()));
-        assert!(key.rel().starts_with(&key.tile.stored_prefix(1)));
+        assert!(key.rel().starts_with(&key.tile_prefix()));
     }
 
     #[test]

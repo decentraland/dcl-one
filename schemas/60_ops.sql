@@ -1514,10 +1514,10 @@ CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (ke
 -- of the tile's version prefix): true when an archive of the tile is
 -- published in its version under any key. The claim takes the oldest row that is no rebake,
 -- and a rebake only when none is due. A rebake is queued while fewer than
--- `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) rows of the realm are queued or
--- baking, a tile never baked while fewer than that many such rows are no
--- rebakes, so at most twice the depth is open across the fleet and rebakes
--- never keep a tile never baked out; both counts read the partial index
+-- `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) rows of the realm in its version
+-- are queued or baking, a tile never baked while fewer than that many such
+-- rows are no rebakes, so at most twice the depth is open for a realm and
+-- version and rebakes never keep a tile never baked out; both counts read the partial index
 -- under an advisory lock of the realm. A bake takes minutes, so writes are a
 -- few a minute at most. The hourly sweep scans the table: rested rows of the
 -- last hour plus the failed tiles of the last 7 days. Times are UTC. No FK: a

@@ -620,9 +620,7 @@ async fn tile_published(
     let Some(published) = published else {
         return Ok(false);
     };
-    published
-        .records_under(&archive.tile.stored_prefix(archive.version))
-        .await
+    published.records_under(&archive.tile_prefix()).await
 }
 
 /// `/status`, `/ping` and the tile route; mounted under `/bvimposters`.
