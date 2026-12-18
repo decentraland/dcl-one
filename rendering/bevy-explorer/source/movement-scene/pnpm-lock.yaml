@@ -179,11 +179,11 @@ importers:
   .:
     dependencies:
       '@dcl/js-runtime':
-        specifier: npm:@dcl-regenesislabs/js-runtime@7.35.3-49055900232.commit-24ba291
-        version: '@dcl-regenesislabs/js-runtime@7.35.3-49055900232.commit-24ba291'
+        specifier: npm:@dcl-regenesislabs/js-runtime@7.35.3-50304702490.commit-83e07fb
+        version: '@dcl-regenesislabs/js-runtime@7.35.3-50304702490.commit-83e07fb'
       '@dcl/sdk':
-        specifier: npm:@dcl-regenesislabs/sdk@7.35.3-49055900232.commit-24ba291
-        version: '@dcl-regenesislabs/sdk@7.35.3-49055900232.commit-24ba291(@well-known-components/interfaces@1.5.2)(react@18.3.1)'
+        specifier: npm:@dcl-regenesislabs/sdk@7.35.3-50304702490.commit-83e07fb
+        version: '@dcl-regenesislabs/sdk@7.35.3-50304702490.commit-83e07fb(@well-known-components/interfaces@1.5.2)(react@18.3.1)'
     devDependencies:
       '@types/node':
         specifier: 26.4.0
@@ -214,22 +214,22 @@ packages:
     resolution: {integrity: sha512-Vj1jF3cPfxg7OAfoI7QnVKLoILlm2JF9pnVHrX8qx7AHMiYWT+NDAA7jChlNgRS4WTLc/fD1lXLmPixluj+3Gg==}
     engines: {node: '>=6.9.0'}
 
-  '@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291':
-    resolution: {integrity: sha512-L4D7Vw7ELJ3nGZs5XW7ySJf3ex2UZP3A9ZlfvL4FoGxjYe941if63RSuClrgEXf8wJhoVTJv6hToFJCn1w5CSg==}
+  '@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb':
+    resolution: {integrity: sha512-LoPvSV0Hq3+HyFCJOuxDdCPhgxCRBvYHfL0lzQi4o/BX/FeP0NtJ4SGalx1MKPEw+i02l0S+EaX4TdYg5w9AEA==}
 
-  '@dcl-regenesislabs/js-runtime@7.35.3-49055900232.commit-24ba291':
-    resolution: {integrity: sha512-G5VuyOMF0oWsWx0TzTkEvUYnjJ7fqt+0gVobVJ47sOHSTHMVcceNOS2AOozRlvhaDTBxE3XLMesWtLRzhhLU0Q==}
+  '@dcl-regenesislabs/js-runtime@7.35.3-50304702490.commit-83e07fb':
+    resolution: {integrity: sha512-Y9wtZmjgk2JjhniCwLGJKaBSuIdQFeA6kTr0NtSxCjo6sZ4MQUoQ77qjvGZahZJIklmTa5XNwWwtvdQ2vxvhaA==}
 
-  '@dcl-regenesislabs/react-ecs@7.35.3-49055900232.commit-24ba291':
-    resolution: {integrity: sha512-ScVJv7J2PdGTvNAa1c7oZUkLJZ1DP+P1v/svtmNVRCBFxT/gUUSneEdUENa6SssWDdPheSNeKfT4SiAecaRdqw==}
+  '@dcl-regenesislabs/react-ecs@7.35.3-50304702490.commit-83e07fb':
+    resolution: {integrity: sha512-aDQ1wpKDPlhI4UkBW0mrWkKBthzKW7/cOF9VmSHPx0um/s2O/JjP80+k1zRre9z8JyFD2Xgl7N/roq8jLKunWw==}
 
-  '@dcl-regenesislabs/sdk-commands@7.35.3-49055900232.commit-24ba291':
-    resolution: {integrity: sha512-UPqce9sInnbljx7meK1ns1oexaaXCeGAxFAzB/Q30WNmC+FPt/zxkPiHYxj5w0NxAHZv3GNKwqFi8S5efQMAAQ==}
+  '@dcl-regenesislabs/sdk-commands@7.35.3-50304702490.commit-83e07fb':
+    resolution: {integrity: sha512-8e7qvk5Bnnkxi9dMXXCtzTuT1YP0PCPheVcJ3V7TcMjYjICLL7GD5k5l+zAp8iZOzigIuxoehiW+58RlZUEhpQ==}
     engines: {node: '>=22.12.0'}
     hasBin: true
 
-  '@dcl-regenesislabs/sdk@7.35.3-49055900232.commit-24ba291':
-    resolution: {integrity: sha512-E79GsxUKSePSUbh3JfvuWAeVzyEekoNVd9/9PZ+HLM7+CAk+fNxSaEoP/s+IgFbrLvvb1yhQM4LH9/ZIg0YaMg==}
+  '@dcl-regenesislabs/sdk@7.35.3-50304702490.commit-83e07fb':
+    resolution: {integrity: sha512-1L2xCC9F2o8NHyiH7wX2GJd9Kiz/9crkgaq8UiuTwG7NVkExVdj9UoEVYsHWBWkn4OPZjnU4DW4C8/WoiPb7YQ==}
 
   '@dcl/asset-packs@2.15.3':
     resolution: {integrity: sha512-Nmd2EyrWXqHod3v7f+Z4A8v2rhC+81knI2mRWS5RBv56krdqS0NIsj5R9SbXlskEB23+JUQbXtl6FVbVCrpMhQ==}
@@ -1533,24 +1533,24 @@ snapshots:
       '@babel/helper-string-parser': 7.29.7
       '@babel/helper-validator-identifier': 7.29.7
 
-  '@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291': {}
+  '@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb': {}
 
-  '@dcl-regenesislabs/js-runtime@7.35.3-49055900232.commit-24ba291': {}
+  '@dcl-regenesislabs/js-runtime@7.35.3-50304702490.commit-83e07fb': {}
 
-  '@dcl-regenesislabs/react-ecs@7.35.3-49055900232.commit-24ba291':
+  '@dcl-regenesislabs/react-ecs@7.35.3-50304702490.commit-83e07fb':
     dependencies:
-      '@dcl/ecs': '@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291'
+      '@dcl/ecs': '@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb'
       react: 18.3.1
       react-reconciler: 0.29.2(react@18.3.1)
 
-  '@dcl-regenesislabs/sdk-commands@7.35.3-49055900232.commit-24ba291(@well-known-components/interfaces@1.5.2)(react@18.3.1)':
+  '@dcl-regenesislabs/sdk-commands@7.35.3-50304702490.commit-83e07fb(@well-known-components/interfaces@1.5.2)(react@18.3.1)':
     dependencies:
-      '@dcl/asset-packs': 2.15.3(@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291)
+      '@dcl/asset-packs': 2.15.3(@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb)
       '@dcl/crypto': 3.9.0
-      '@dcl/ecs': '@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291'
+      '@dcl/ecs': '@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb'
       '@dcl/gltf-validator-ts': 1.0.14
       '@dcl/hashing': 1.1.3
-      '@dcl/inspector': 7.79.4(@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291)(react@18.3.1)
+      '@dcl/inspector': 7.79.4(@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb)(react@18.3.1)
       '@dcl/linker-dapp': 0.16.0
       '@dcl/mini-comms': 1.0.1-20230216163137.commit-a4c75be
       '@dcl/rpc': 1.1.2
@@ -1580,13 +1580,13 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@dcl-regenesislabs/sdk@7.35.3-49055900232.commit-24ba291(@well-known-components/interfaces@1.5.2)(react@18.3.1)':
+  '@dcl-regenesislabs/sdk@7.35.3-50304702490.commit-83e07fb(@well-known-components/interfaces@1.5.2)(react@18.3.1)':
     dependencies:
-      '@dcl/ecs': '@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291'
+      '@dcl/ecs': '@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb'
       '@dcl/ecs-math': 2.1.0
-      '@dcl/js-runtime': '@dcl-regenesislabs/js-runtime@7.35.3-49055900232.commit-24ba291'
-      '@dcl/react-ecs': '@dcl-regenesislabs/react-ecs@7.35.3-49055900232.commit-24ba291'
-      '@dcl/sdk-commands': '@dcl-regenesislabs/sdk-commands@7.35.3-49055900232.commit-24ba291(@well-known-components/interfaces@1.5.2)(react@18.3.1)'
+      '@dcl/js-runtime': '@dcl-regenesislabs/js-runtime@7.35.3-50304702490.commit-83e07fb'
+      '@dcl/react-ecs': '@dcl-regenesislabs/react-ecs@7.35.3-50304702490.commit-83e07fb'
+      '@dcl/sdk-commands': '@dcl-regenesislabs/sdk-commands@7.35.3-50304702490.commit-83e07fb(@well-known-components/interfaces@1.5.2)(react@18.3.1)'
     transitivePeerDependencies:
       - '@well-known-components/interfaces'
       - bufferutil
@@ -1595,9 +1595,9 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@dcl/asset-packs@2.15.3(@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291)':
+  '@dcl/asset-packs@2.15.3(@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb)':
     dependencies:
-      '@dcl/ecs': '@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291'
+      '@dcl/ecs': '@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb'
       '@types/glob': 8.1.0
       glob: 11.1.0
       mitt: 3.0.1
@@ -1633,10 +1633,10 @@ snapshots:
 
   '@dcl/hashing@3.0.4': {}
 
-  '@dcl/inspector@7.79.4(@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291)(react@18.3.1)':
+  '@dcl/inspector@7.79.4(@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb)(react@18.3.1)':
     dependencies:
       '@babel/parser': 7.28.5
-      '@dcl/asset-packs': 2.15.3(@dcl-regenesislabs/ecs@7.35.3-49055900232.commit-24ba291)
+      '@dcl/asset-packs': 2.15.3(@dcl-regenesislabs/ecs@7.35.3-50304702490.commit-83e07fb)
       '@protobufjs/utf8': 1.1.2
       '@well-known-components/pushable-channel': 1.0.3
       ajv: 8.20.0
