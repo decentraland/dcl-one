@@ -7,14 +7,22 @@ import {
   type Entity,
 } from '@dcl/ecs';
 import { createReactBasedUiSystem } from '@dcl/react-ecs';
-import { createComponents, getComponents, type LinkButton } from '../definitions';
-import { getExplorerComponents } from '../components';
-import { initAdminMessageBus } from './admin-message-bus';
-import { isValidLinkUrl, MAX_LINK_URL_LENGTH, MAX_LINKS, parseLinkButton } from './link-buttons';
-import { LinkButtons } from './LinkButtons';
-import { LinkButtonsControl } from './LinkButtonsControl';
-import { cancelEditLink, setAdminToolkitUiEntity, startEditLink } from './actions';
-import { state } from './store';
+import {
+  isValidLinkUrl,
+  type LinkButton,
+  MAX_LINK_URL_LENGTH,
+  MAX_LINKS,
+  parseLinkButton,
+  startLinkSync,
+} from '../packs/smart_items/assets/admin_toolkit/links';
+import {
+  cancelEditLink,
+  linkForm,
+  LinkButtons,
+  LinkButtonsControl,
+  startEditLink,
+} from '../packs/smart_items/assets/admin_toolkit/LinkButtons';
+import { state } from '../src/admin-toolkit-ui/store';
 
 type OnChange = { __onChangeCallbacks(entity: Entity, value: { value: string }): void };
 type Handler = (payload: unknown, sender: string) => void;
@@ -22,6 +30,8 @@ const room = vi.hoisted(() => ({
   // The client whose code runs: what it registers and sends is its own.
   acting: undefined as undefined | { wallet: string; handlers: Map<string, Handler> },
   queue: [] as { from: string; message: string; payload: unknown }[],
+  // Every message sent, delivered or not.
+  sent: [] as { from: string; message: string }[],
   mobile: false,
 }));
 vi.mock('@dcl/sdk/message-bus', () => ({
@@ -34,28 +44,30 @@ vi.mock('@dcl/sdk/message-bus', () => ({
 }));
 vi.mock('~system/CommunicationsController', () => ({
   send: async (request: { message: string }) => {
-    room.queue.push({ from: room.acting!.wallet, ...JSON.parse(request.message) });
+    const message = { from: room.acting!.wallet, ...JSON.parse(request.message) };
+    room.queue.push(message);
+    room.sent.push({ from: message.from, message: message.message });
     return {};
   },
 }));
 vi.mock('@dcl/sdk/platform', () => ({ isMobile: () => room.mobile }));
-vi.mock('./fetch-utils', () => ({ isPreview: () => false, getDomain: () => 'org' }));
-vi.mock('./VideoControl/index', () => ({ DEFAULT_VOLUME: 1 }));
+vi.mock('@dcl/sdk/react-ecs', () => vi.importActual('@dcl/react-ecs'));
+// The smart item reads only the admin panel's theme and state from the package.
+vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/panel-api', async () => ({
+  ...(await import('../src/admin-toolkit-ui/theme')),
+  state: (await import('../src/admin-toolkit-ui/store')).state,
+  getContentUrl: () => 'https://content.example',
+}));
 
-const ADMINS = ['0xAna', '0xBo'];
+const ADMINS = ['0xana', '0xbo'];
 let clients: ReturnType<typeof join>[] = [];
 
 /** A player whose client starts the scene. */
 function join(wallet: string) {
   const engine = Engine();
-  createComponents(engine);
-  getExplorerComponents(engine);
-  const components = getComponents(engine);
   const entity = engine.addEntity();
-  components.AdminTools.create(entity, components.AdminTools.schema.create());
-  components.TextAnnouncements.create(entity, { text: '', author: '', id: '' });
-  components.LinkButtons.create(entity, { links: [] });
   const seat = { wallet, handlers: new Map<string, Handler>() };
+  const onLeave: ((userId: string) => void)[] = [];
   const run = <T>(fn: () => T): T => {
     const before = room.acting;
     room.acting = seat;
@@ -65,24 +77,43 @@ function join(wallet: string) {
       room.acting = before;
     }
   };
-  const bus = run(() =>
-    initAdminMessageBus(engine, ADMINS.map(address => ({ address })) as never, entity, {
-      getPlayer: () => ({ userId: wallet }),
-      onEnterScene: () => {},
-    } as never),
+  const sync = run(() =>
+    startLinkSync(
+      engine,
+      {
+        getPlayer: () => ({ userId: wallet }),
+        onEnterScene: () => {},
+        onLeaveScene: cb => onLeave.push(cb),
+      },
+      address => ADMINS.includes(address.toLowerCase()),
+      () => true,
+    ),
   );
   const client = {
     ...seat,
     engine,
     entity,
     run,
-    bus,
-    links: () => components.LinkButtons.get(entity).links.map(link => link.name),
-    reported: () => bus.reportedLinkButtons().map(link => link.name),
+    sync,
+    onLeave,
+    // A frame's systems run after an await, so the client is the one acting until it ends.
+    wait: async (seconds: number) => {
+      for (let i = 0; i < seconds; i++) {
+        const before = room.acting;
+        room.acting = seat;
+        try {
+          await engine.update(1);
+        } finally {
+          room.acting = before;
+        }
+      }
+    },
+    links: () => sync.links().map(link => link.name),
+    reported: () => sync.reported().map(link => link.name),
     add: (id: string, name = id, hidden = false) =>
-      run(() => bus.emitSetLinkButton({ id, name, url: `https://example.com/${name}`, hidden })),
-    remove: (id: string) => run(() => bus.emitRemoveLinkButton(id)),
-    keep: () => run(() => bus.emitKeepLinkButtons(bus.reportedLinkButtons())),
+      run(() => sync.post({ id, name, url: `https://example.com/${name}`, hidden })),
+    remove: (id: string) => run(() => sync.remove(id)),
+    keep: () => run(() => sync.keep(sync.reported())),
   };
   clients.push(client);
   return client;
@@ -90,7 +121,12 @@ function join(wallet: string) {
 
 const leave = (client: ReturnType<typeof join>) => {
   clients = clients.filter(other => other !== client);
+  client.sync.stop();
+  for (const other of clients) other.run(() => other.onLeave.forEach(cb => cb(client.wallet)));
 };
+
+const sentBy = (wallet: string, message: string) =>
+  room.sent.filter(sent => sent.from === wallet && sent.message === message).length;
 
 /** Delivers what was sent, and the replies to it. `lost` drops the messages it answers true for. */
 function deliver(lost: (message: string) => boolean = () => false) {
@@ -107,6 +143,7 @@ function deliver(lost: (message: string) => boolean = () => false) {
 beforeEach(() => {
   clients = [];
   room.queue = [];
+  room.sent = [];
   room.mobile = false;
 });
 
@@ -130,7 +167,7 @@ describe('when an admin posts links', () => {
     const [ana, player] = [join('0xAna'), join('0xPlayer')];
     const blank = (link: Partial<LinkButton>) =>
       ana.run(() =>
-        ana.bus.emitSetLinkButton({
+        ana.sync.post({
           id: '1',
           name: 'a',
           url: 'https://a.co',
@@ -142,7 +179,7 @@ describe('when an admin posts links', () => {
     expect(blank({ name: '   ' })).toBe(false);
     expect(blank({ url: '' })).toBe(false);
     expect(blank({ url: 'https://' })).toBe(false);
-    const receive = player.handlers.get('admin:set-link-button')!;
+    const receive = player.handlers.get('admin:link-set')!;
     receive({ id: '1', name: ' ', url: 'https://a.co', at: 1 }, '0xAna');
     receive({ id: '1', name: 'a', url: '', at: 1 }, '0xAna');
     deliver();
@@ -158,6 +195,20 @@ describe('when an admin posts links', () => {
     expect(ana.add('3', 'changed')).toBe(true);
     ana.remove('0');
     expect(ana.add('extra')).toBe(true);
+  });
+
+  it(`should show the same ${MAX_LINKS} oldest links everywhere when two admins add at once`, () => {
+    const [ana, bo, player] = [join('0xAna'), join('0xBo'), join('0xPlayer')];
+    for (let i = 0; i < 6; i++) {
+      expect(ana.add(`1-${i}`, `Ana${i}`)).toBe(true);
+      expect(bo.add(`2-${i}`, `Bo${i}`)).toBe(true);
+    }
+    deliver();
+    const oldest = [0, 1, 2, 3, 4, 5].map(i => `Ana${i}`).concat(['Bo0', 'Bo1', 'Bo2', 'Bo3']);
+    for (const client of [ana, bo, player]) expect(client.links()).toEqual(oldest);
+    const late = join('0xLate');
+    deliver();
+    expect(late.links()).toEqual(oldest);
   });
 });
 
@@ -226,17 +277,48 @@ describe('when an admin reloads', () => {
     leave(ana);
     const back = join('0xAna');
     const fake = { id: '1', name: 'Slido', url: 'https://evil.example', hidden: false, at: 9e15 };
-    back.run(() =>
-      back.handlers.get('admin:sync-state')!({ video: [], linkButtons: [fake] }, '0xEvil'),
-    );
+    back.run(() => back.handlers.get('admin:links-sync')!({ links: [fake] }, '0xEvil'));
     deliver();
-    expect(back.bus.reportedLinkButtons()).toEqual([
+    expect(back.sync.reported()).toEqual([
       { id: '1', name: 'Slido', url: 'https://example.com/Slido', hidden: false },
     ]);
     const late = join('0xLate');
     deliver();
     for (const client of [back, late]) expect(client.links()).toEqual([]);
     for (const client of [player, other, late]) expect(client.reported()).toEqual([]);
+  });
+
+  it('should forget what a player reported once they leave', () => {
+    const [ana, player] = [join('0xAna'), join('0xPlayer')];
+    ana.add('1', 'Slido');
+    deliver();
+    leave(ana);
+    const back = join('0xAna');
+    deliver();
+    expect(back.reported()).toEqual(['Slido']);
+    leave(player);
+    expect(back.reported()).toEqual([]);
+  });
+
+  it('should let a visitor fill the list only for the admin, until the admin removes them', () => {
+    const [ana, player] = [join('0xAna'), join('0xPlayer')];
+    const fakes = Array.from({ length: MAX_LINKS }, (_, i) => ({
+      id: `fake-${i}`,
+      name: `Fake ${i}`,
+      url: 'https://evil.example',
+      hidden: false,
+      at: 1,
+    }));
+    ana.run(() => ana.handlers.get('admin:links-sync')!({ links: fakes }, '0xEvil'));
+    expect(ana.reported()).toHaveLength(MAX_LINKS);
+    expect(ana.add('1', 'Slido')).toBe(false);
+    deliver();
+    expect(player.links()).toEqual([]);
+    for (const fake of fakes) ana.remove(fake.id);
+    expect(ana.reported()).toEqual([]);
+    expect(ana.add('1', 'Slido')).toBe(true);
+    deliver();
+    expect(player.links()).toEqual(['Slido']);
   });
 
   it('should count the reported links towards the limit', () => {
@@ -251,13 +333,45 @@ describe('when an admin reloads', () => {
   });
 });
 
+describe('when a player joins a scene with links and no screen', () => {
+  it('should stop asking for the state at the first answer of an admin', async () => {
+    const ana = join('0xAna');
+    const players = [join('0xP1'), join('0xP2'), join('0xP3')];
+    ana.add('1', 'Slido');
+    deliver();
+    const late = join('0xLate');
+    deliver();
+    await late.wait(15);
+    deliver();
+    expect(late.links()).toEqual(['Slido']);
+    expect(sentBy('0xLate', 'admin:links-request')).toBe(1);
+    for (const player of players) expect(sentBy(player.wallet, 'admin:links-sync')).toBe(0);
+  });
+
+  it('should answer an admin who is alone with the players once, not at every request', async () => {
+    const ana = join('0xAna');
+    const players = [join('0xP1'), join('0xP2')];
+    ana.add('1', 'Slido');
+    deliver();
+    leave(ana);
+    const back = join('0xAna');
+    for (let i = 0; i < 15; i++) {
+      deliver();
+      await back.wait(1);
+    }
+    expect(sentBy('0xAna', 'admin:links-request')).toBeGreaterThan(1);
+    for (const player of players) expect(sentBy(player.wallet, 'admin:links-sync')).toBe(1);
+    expect(back.reported()).toEqual(['Slido']);
+  });
+});
+
 describe('when a player misses the removal of the last link', () => {
   it('should drop it at the next reply of an admin', () => {
     const [ana, player] = [join('0xAna'), join('0xPlayer')];
     ana.add('1', 'Slido');
     deliver();
     ana.remove('1');
-    deliver(message => message === 'admin:remove-link-button');
+    deliver(message => message === 'admin:link-remove');
     expect(player.links()).toEqual(['Slido']);
     join('0xLate');
     deliver();
@@ -279,9 +393,16 @@ describe('when a link is checked', () => {
     'https://slido',
     'https://slido.com/a b',
     'https://slido.com@evil.example',
+    'https://evil.example\\.slido.com',
     'javascript:alert(1)',
     `https://a.co/${'a'.repeat(MAX_LINK_URL_LENGTH)}`,
   ])('should refuse %s', url => expect(isValidLinkUrl(url)).toBe(false));
+
+  it('should drop formatting tags from the name', () => {
+    const link = { id: '1', name: '<color=red><size=90>Big</size></color>', url: 'https://a.co' };
+    expect(parseLinkButton({ ...link, hidden: false })?.name).toBe('Big');
+    expect(parseLinkButton({ ...link, name: '<b></b>', hidden: false })).toBeNull();
+  });
 
   it('should trim the name and cut it to its limit', () => {
     const link = { id: '1', name: `  ${'a'.repeat(30)}`, url: ' https://a.co ', hidden: false };
@@ -292,15 +413,14 @@ describe('when a link is checked', () => {
 describe('when the links are drawn', () => {
   function draw(isAdmin: boolean) {
     const client = join('0xAna');
-    setAdminToolkitUiEntity(client.entity);
     state.panelOpen = true;
     cancelEditLink();
     const { engine } = client;
     const pointer = createPointerEventsSystem(engine, createInputSystem(engine));
     const ui = createReactBasedUiSystem(engine, pointer as never);
     ui.setUiRenderer(() => [
-      LinkButtonsControl({ engine, state }),
-      LinkButtons({ engine, state, isAdmin }),
+      LinkButtonsControl({ sync: client.sync }),
+      LinkButtons({ sync: client.sync, isAdmin }),
     ]);
     const Text = components.UiText(engine);
     const Transform = components.UiTransform(engine);
@@ -338,7 +458,7 @@ describe('when the links are drawn', () => {
     p.type(0, 'Slido');
     p.type(1, 'https://slido.com');
     await p.tick();
-    expect(state.linkButtonsControl).toMatchObject({
+    expect(linkForm()).toMatchObject({
       draftName: 'Slido',
       draftUrl: 'https://slido.com',
     });
@@ -350,6 +470,19 @@ describe('when the links are drawn', () => {
     await p.tick();
     expect(p.fields()).toEqual(['Slido', 'https://slido.com']);
     expect(p.texts()).toContain('<b>Save</b>');
+  });
+
+  it('should refuse a name over its limit instead of counting past it', async () => {
+    const p = draw(true);
+    await p.tick();
+    p.type(0, 'a'.repeat(30));
+    p.type(1, 'https://slido.com');
+    await p.tick();
+    expect(p.texts()).toEqual(expect.arrayContaining(['30 / 24', 'Use 24 characters or fewer.']));
+    p.type(0, 'a'.repeat(24));
+    await p.tick();
+    expect(p.texts()).toContain('24 / 24');
+    expect(p.texts()).not.toContain('Use 24 characters or fewer.');
   });
 
   it('should offer to add a new link when the one being edited was removed', async () => {

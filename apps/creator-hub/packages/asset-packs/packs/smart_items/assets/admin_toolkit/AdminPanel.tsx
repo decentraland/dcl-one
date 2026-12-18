@@ -5,6 +5,8 @@ import { isMobile } from '@dcl/sdk/platform';
 import type { IEngine, PointerEventsSystem } from '@dcl/sdk/ecs';
 import type { ISDKHelpers, IPlayersHelper } from '@dcl/asset-packs/dist/definitions';
 import * as panelApi from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
+import { getLinkSync } from './links';
+import { LinkButtons, LinkButtonsControl, LinkButtonsTab } from './LinkButtons';
 
 const {
   state,
@@ -34,22 +36,14 @@ const {
   UserListType,
 } = panelApi;
 
-// Optional exports that older @dcl/asset-packs releases lack: accessed through the namespace so
+// Optional helper that older @dcl/asset-packs releases lack: accessed through the namespace so
 // this smart item also compiles against the release that the installed @dcl/sdk-commands brings.
-type LinkButtonsComponent = (props: {
-  engine: IEngine;
-  state: typeof state;
-  isAdmin?: boolean;
-}) => ReturnType<typeof panelApi.TextAnnouncements>;
 type PanelApiExtensions = {
   selectedTrack?: (engine: IEngine) => string | undefined;
-  LinkButtons?: LinkButtonsComponent;
-  LinkButtonsControl?: LinkButtonsComponent;
 };
-type IconName = Parameters<typeof IconTab>[0]['name'];
 const panelApiExtensions = panelApi as PanelApiExtensions;
+// The link buttons' tab: this item's own, so the package's list of tabs does not name it.
 const LINK_BUTTONS_TAB = 'LinkButtonsControl' as panelApi.TabType;
-const LINK_ICON = 'link' as IconName;
 const getActiveTrackSid = (engine: IEngine) =>
   panelApiExtensions.selectedTrack
     ? panelApiExtensions.selectedTrack(engine)
@@ -82,10 +76,8 @@ export function renderAdminPanel(
   _sdkHelpers?: ISDKHelpers,
   playersHelper?: IPlayersHelper,
 ) {
-  const config: ReturnType<typeof getAdminConfig> & {
-    linkButtonsControl?: { readonly isEnabled: boolean };
-  } = getAdminConfig(engine);
-  const { LinkButtons, LinkButtonsControl } = panelApiExtensions;
+  const config = getAdminConfig(engine);
+  const links = getLinkSync();
   const player = playersHelper?.getPlayer();
   const isPlayerAdmin = isAllowedAdmin(engine, config, player);
 
@@ -163,11 +155,9 @@ export function renderAdminPanel(
                   enabled={config.textAnnouncementControl.isEnabled}
                   onClick={() => setActiveTab(TabType.TEXT_ANNOUNCEMENT_CONTROL)}
                 />
-                {LinkButtonsControl ? (
-                  <IconTab
-                    name={LINK_ICON}
+                {links ? (
+                  <LinkButtonsTab
                     active={state.activeTab === LINK_BUTTONS_TAB}
-                    enabled={Boolean(config.linkButtonsControl?.isEnabled)}
                     onClick={() => setActiveTab(LINK_BUTTONS_TAB)}
                   />
                 ) : null}
@@ -189,11 +179,8 @@ export function renderAdminPanel(
                   player={player}
                 />
               ) : null}
-              {LinkButtonsControl && state.activeTab === LINK_BUTTONS_TAB ? (
-                <LinkButtonsControl
-                  engine={engine}
-                  state={state}
-                />
+              {links && state.activeTab === LINK_BUTTONS_TAB ? (
+                <LinkButtonsControl sync={links} />
               ) : null}
               {state.activeTab === TabType.VIDEO_CONTROL ? (
                 <VideoControl
@@ -256,10 +243,9 @@ export function renderAdminPanel(
         engine={engine}
         state={state}
       />
-      {LinkButtons ? (
+      {links ? (
         <LinkButtons
-          engine={engine}
-          state={state}
+          sync={links}
           isAdmin={Boolean(isPlayerAdmin)}
         />
       ) : null}

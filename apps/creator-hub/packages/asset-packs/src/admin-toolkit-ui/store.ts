@@ -42,12 +42,6 @@ export const state: State = {
     announcements: [],
     maxAnnouncements: 4,
   },
-  linkButtonsControl: {
-    draftName: '',
-    draftUrl: '',
-    editingId: undefined,
-    formKey: 0,
-  },
   moderationControl: {
     showModalAdminList: false,
     adminToRemove: undefined,

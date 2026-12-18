@@ -16,9 +16,7 @@ export function PillButton({
   onClick,
   disabled,
   uiTransform,
-  fontSize,
 }: {
-  key?: string;
   id: string;
   label: string;
   iconName?: IconName;
@@ -26,7 +24,6 @@ export function PillButton({
   onClick: () => void;
   disabled?: boolean;
   uiTransform?: UiTransformProps;
-  fontSize?: number;
 }) {
   const filled = variant === 'filled';
   const fg = filled ? COLORS.white : COLORS.textTertiary;
@@ -35,7 +32,7 @@ export function PillButton({
       id={id}
       value={`<b>${label}</b>`}
       variant={filled ? 'primary' : 'secondary'}
-      fontSize={fontSize ?? TYPE.body}
+      fontSize={TYPE.body}
       color={fg}
       disabled={disabled}
       icon={iconName ? icon(iconName) : undefined}
