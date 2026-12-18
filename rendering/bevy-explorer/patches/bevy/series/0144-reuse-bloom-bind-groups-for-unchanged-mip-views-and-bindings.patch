@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000
+Subject: Reuse bloom bind groups for unchanged mip views and bindings
+Date: 2026-12-18T11:59:59+00:00
+
+---
+diff --git a/crates/bevy_core_pipeline/src/bloom/mod.rs b/crates/bevy_core_pipeline/src/bloom/mod.rs
+index 8f009c3fb61f61536fbd009966b83a77aecf5678..585e87333158141681f1c8f0ab7496ee5b63dc68 100644
+--- a/crates/bevy_core_pipeline/src/bloom/mod.rs
++++ b/crates/bevy_core_pipeline/src/bloom/mod.rs
+@@ -427,6 +427,10 @@ fn prepare_bloom_textures(
+ 
+ #[derive(Component)]
+ struct BloomBindGroups {
++    mip_views: Box<[TextureViewId]>,
++    uniform_buffer: BufferId,
++    downsampling_layout: BindGroupLayoutId,
++    upsampling_layout: BindGroupLayoutId,
+     downsampling_bind_groups: Box<[BindGroup]>,
+     upsampling_bind_groups: Box<[BindGroup]>,
+     sampler: Sampler,
+@@ -437,12 +441,32 @@ fn prepare_bloom_bind_groups(
+     render_device: Res<RenderDevice>,
+     downsampling_pipeline: Res<BloomDownsamplingPipeline>,
+     upsampling_pipeline: Res<BloomUpsamplingPipeline>,
+-    views: Query<(Entity, &BloomTexture)>,
++    views: Query<(Entity, &BloomTexture, Option<&BloomBindGroups>)>,
+     uniforms: Res<ComponentUniforms<BloomUniforms>>,
+ ) {
+     let sampler = &downsampling_pipeline.sampler;
+ 
+-    for (entity, bloom_texture) in &views {
++    let (Some(buffer), Some(binding)) = (uniforms.buffer(), uniforms.binding()) else {
++        return;
++    };
++    // DynamicUniformBuffer binds offset zero and BloomUniforms::min_size().
++    // The per-camera dynamic offset is supplied at draw time.
++    let uniform_buffer = buffer.id();
++    let downsampling_layout = downsampling_pipeline.bind_group_layout.id();
++    let upsampling_layout = upsampling_pipeline.bind_group_layout.id();
++
++    for (entity, bloom_texture, previous) in &views {
++        let mip_views = bloom_texture.mip_views.iter().map(TextureView::id);
++        if previous.is_some_and(|groups| {
++            groups.uniform_buffer == uniform_buffer
++                && groups.sampler.id() == sampler.id()
++                && groups.downsampling_layout == downsampling_layout
++                && groups.upsampling_layout == upsampling_layout
++                && groups.mip_views.iter().copied().eq(mip_views.clone())
++        }) {
++            continue;
++        }
++
+         let bind_group_count = bloom_texture.mip_count as usize - 1;
+ 
+         let mut downsampling_bind_groups = Vec::with_capacity(bind_group_count);
+@@ -453,7 +477,7 @@ fn prepare_bloom_bind_groups(
+                 &BindGroupEntries::sequential((
+                     bloom_texture.view(mip - 1),
+                     sampler,
+-                    uniforms.binding().unwrap(),
++                    binding.clone(),
+                 )),
+             ));
+         }
+@@ -463,15 +487,15 @@ fn prepare_bloom_bind_groups(
+             upsampling_bind_groups.push(render_device.create_bind_group(
+                 "bloom_upsampling_bind_group",
+                 &upsampling_pipeline.bind_group_layout,
+-                &BindGroupEntries::sequential((
+-                    bloom_texture.view(mip),
+-                    sampler,
+-                    uniforms.binding().unwrap(),
+-                )),
++                &BindGroupEntries::sequential((bloom_texture.view(mip), sampler, binding.clone())),
+             ));
+         }
+ 
+         commands.entity(entity).insert(BloomBindGroups {
++            mip_views: mip_views.collect(),
++            uniform_buffer,
++            downsampling_layout,
++            upsampling_layout,
+             downsampling_bind_groups: downsampling_bind_groups.into_boxed_slice(),
+             upsampling_bind_groups: upsampling_bind_groups.into_boxed_slice(),
+             sampler: sampler.clone(),
