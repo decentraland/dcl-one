@@ -212,7 +212,7 @@ impl Jobs {
         self.wakes.subscribers.subscribe(&[topic])
     }
 
-    pub(super) fn owns_cache_signal(&self, topic: &str, signal: &Arc<Notify>) -> bool {
+    pub fn owns_cache_signal(&self, topic: &str, signal: &Arc<Notify>) -> bool {
         self.wakes
             .subscribers
             .0

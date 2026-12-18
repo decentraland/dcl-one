@@ -95,16 +95,18 @@ pub async fn measured_refresh(
     let metrics = PeriodicJob::new(name);
     let pass = metrics.begin();
     let start = Instant::now();
-    let result = tokio::time::timeout(deadline, work).await;
+    let result = catch_panic(tokio::time::timeout(deadline, work)).await;
     pass.finish(
         match &result {
-            Ok(Ok(())) => "success",
-            Ok(Err(_)) => "error",
-            Err(_) => "timeout",
+            Ok(Ok(Ok(()))) => "success",
+            Ok(Ok(Err(e))) if e.is::<tokio::time::error::Elapsed>() => "timeout",
+            Ok(Ok(Err(_))) => "error",
+            Ok(Err(_)) => "timeout",
+            Err(_) => "panic",
         },
         start.elapsed(),
     );
-    result?
+    result.map_err(anyhow::Error::msg)??
 }
 
 /// A display cache which only checks its source when requested. The listener

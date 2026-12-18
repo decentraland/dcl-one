@@ -2970,7 +2970,7 @@ CREATE TABLE social.world_lobby_members (
 );
 
 -- One shared, validated response per source URL digest and acceptance policy.
--- A renewable download claim never holds a database connection during HTTP.
+-- A fixed 45-second claim covers up to 40 seconds of refresh work and never holds a database connection during HTTP.
 CREATE TABLE social.disposable_email_domains (
     source text PRIMARY KEY,
     body bytea,

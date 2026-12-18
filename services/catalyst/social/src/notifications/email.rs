@@ -245,13 +245,22 @@ impl EmailSender {
 
     pub(super) fn watch_domains(&self, jobs: &crate::jobs::Jobs) {
         if self.source.is_some() {
-            self.hint.get_or_init(|| jobs.lazy_signal(TOPIC));
+            let signal = self.hint.get_or_init(|| jobs.lazy_signal(TOPIC));
+            assert!(
+                jobs.owns_cache_signal(TOPIC, signal),
+                "domain signals must share one listener"
+            );
         }
     }
 
     async fn download(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         let body = tokio::time::timeout(DISPOSABLE_TIMEOUT, async {
-            let mut resp = self.http.get(url).send().await?;
+            let mut resp = self
+                .http
+                .get(url)
+                .send()
+                .await
+                .map_err(|_| anyhow::anyhow!("domain download failed"))?;
             let status = resp.status();
             if !status.is_success() {
                 anyhow::bail!("disposable email domains: {status}");
@@ -355,12 +364,19 @@ impl EmailSender {
                 }
                 self.load_shared(source).await?;
                 anyhow::ensure!(
-                    !self.disposable_due(),
+                    !self.disposable_due() || source.claim(owner).await?,
                     "peer did not publish a fresh domain list"
                 );
-                return Ok(());
+                if !self.disposable_due() {
+                    return Ok(());
+                }
             }
         }
+        // Only the claim owner needs to fit into the 45-second slot.
+        tokio::time::timeout(Duration::from_secs(40), self.publish_domains(owner)).await?
+    }
+
+    async fn publish_domains(&self, owner: Uuid) -> anyhow::Result<()> {
         let download = async {
             let body = self.download(&self.cfg.disposable_list_url).await?;
             let domains = Self::parse_domains(&body, self.cfg.disposable_min_domains)?;
@@ -375,6 +391,9 @@ impl EmailSender {
             );
         }
         self.install(download?.1, Duration::ZERO);
+        if let Some(signal) = self.hint.get() {
+            let _ = signal.notified().now_or_never();
+        }
         Ok(())
     }
 
@@ -397,7 +416,7 @@ impl EmailSender {
                 crate::shared::task::spawn(async move {
                     let result = crate::jobs::shared_cache::measured_refresh(
                         TOPIC,
-                        Duration::from_secs(40),
+                        Duration::from_secs(90),
                         sender.refresh(),
                     )
                     .await;
@@ -418,6 +437,7 @@ impl EmailSender {
         }
         if !self.usable_for(MAX_AGE) {
             tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
                 _ = ready => {},
                 _ = self.failed_fetch.lock() => {},
             }
@@ -1287,6 +1307,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn follower_reclaims_an_expired_slot() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let url = serve_list(200, "blocked.example".into()).await;
+        let sender = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: url,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        )
+        .with_domain_cache(pool.clone());
+        let source = sender.source.as_ref().unwrap();
+        assert!(source.claim(Uuid::new_v4()).await.unwrap());
+        let expire = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            sqlx::query("UPDATE social.disposable_email_domains SET retry_at=now()")
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(sender.ensure_domains(), expire);
+        result.unwrap();
+        assert!(sender.is_domain_blacklisted("x@blocked.example"));
+    }
+
+    #[tokio::test]
     async fn disposable_refresh_survives_disconnect_and_replicas_reuse_the_result() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -1331,7 +1380,14 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), started.notified())
             .await
             .unwrap();
-        client.abort();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(4), client)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
         let other = tokio::spawn(async move { b.check_domain("x@blocked.example").await });
         release.notify_one();
         assert!(
