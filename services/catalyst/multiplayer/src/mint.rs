@@ -721,18 +721,10 @@ pub fn images_as_recorded(pod: &Pod) -> bool {
 }
 
 fn shutdown_budget(pod: &Pod, now: DateTime<Utc>) -> Result<bool, Refusal> {
-    let meta = &pod.metadata;
-    let deadline = meta
-        .deletion_timestamp
-        .as_ref()
-        .ok_or(Refusal::NotAssigned)?;
+    let budget = pods::deletion_budget_ms(pod, now).ok_or(Refusal::NotAssigned)?;
     // The command write, drain, EOF wait and telemetry flush can take about 73 seconds.
-    const REQUIRED_SECONDS: i64 = 75;
-    Ok(pods::failed_at(pod).is_none()
-        && meta
-            .deletion_grace_period_seconds
-            .is_some_and(|seconds| seconds >= REQUIRED_SECONDS)
-        && deadline.0.as_millisecond() - now.timestamp_millis() >= REQUIRED_SECONDS * 1000)
+    const REQUIRED_MS: i64 = 75_000;
+    Ok(pods::failed_at(pod).is_none() && budget >= REQUIRED_MS)
 }
 
 /// The request body, or `bad-request`.
@@ -818,6 +810,7 @@ mod tests {
             Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
                 k8s_openapi::jiff::Timestamp::from_second(now.timestamp() + 75).unwrap(),
             ));
+        assert_eq!(shutdown_budget(&pod, now), Ok(false));
         pod.metadata.deletion_grace_period_seconds = Some(75);
         assert_eq!(shutdown_budget(&pod, now), Ok(true));
         assert_eq!(

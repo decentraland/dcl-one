@@ -54,13 +54,7 @@ impl Default for Tuning {
 }
 
 fn can_shorten(pod: &k8s_openapi::api::core::v1::Pod, now: DateTime<Utc>) -> bool {
-    let meta = &pod.metadata;
-    meta.deletion_grace_period_seconds
-        .is_some_and(|grace| grace > i64::from(SHORT_GRACE_SECONDS))
-        && meta.deletion_timestamp.as_ref().is_some_and(|deadline| {
-            deadline.0.as_millisecond() - now.timestamp_millis()
-                > i64::from(SHORT_GRACE_SECONDS) * 1000
-        })
+    pods::deletion_budget_ms(pod, now).is_some_and(|ms| ms > i64::from(SHORT_GRACE_SECONDS) * 1000)
 }
 
 /// What one pod's reconciliation decided.
@@ -68,7 +62,9 @@ fn can_shorten(pod: &k8s_openapi::api::core::v1::Pod, now: DateTime<Utc>) -> boo
 enum Decision {
     Nothing,
     /// Revoke an ongoing drain without reporting a second stop.
-    Shorten,
+    Shorten {
+        reason: &'static str,
+    },
     /// A status-based stop: the pod's own state, not the roster.
     Stop {
         reason: &'static str,
@@ -644,16 +640,37 @@ impl Controller {
             }
             match decision {
                 Decision::Nothing => {}
-                Decision::Shorten => {
-                    // The snapshot may have changed while the other pods were checked.
+                Decision::Shorten { reason } => {
+                    // Recheck the clock after waiting for the other pods. The UID and
+                    // resource version preconditions guard against a stale snapshot.
                     if let (Some(uid), Some(rv)) = (uid, rv)
                         && can_shorten(pod, Utc::now())
-                        && let Err(error) = self
+                    {
+                        match self
                             .pods
                             .delete_with_grace(name, Some(uid), Some(rv), Some(SHORT_GRACE_SECONDS))
                             .await
-                    {
-                        tracing::warn!(%error, pod = name, "shortening a revoked scene drain");
+                        {
+                            Ok(true) => tracing::info!(
+                                pod = name,
+                                uid,
+                                reason,
+                                grace_seconds = SHORT_GRACE_SECONDS,
+                                "shortened a revoked scene drain"
+                            ),
+                            Ok(false) => {}
+                            Err(kube::Error::Api(e)) if e.code == 409 => {
+                                tracing::debug!(
+                                    pod = name,
+                                    uid,
+                                    reason,
+                                    "scene pod changed or stopped elsewhere"
+                                );
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, pod = name, uid, reason, "shortening a revoked scene drain")
+                            }
+                        }
                     }
                 }
                 Decision::Stop { reason } => {
@@ -864,11 +881,15 @@ impl Controller {
         };
         if pod.metadata.deletion_timestamp.is_some() {
             // A node drain can start before a realm is revoked or a failure is stamped.
-            if can_shorten(pod, now)
-                && (self.guards.realm(&assignment.location()).is_err()
-                    || pods::failed_at(pod).is_some())
-            {
-                return Decision::Shorten;
+            if can_shorten(pod, now) {
+                if let Err(refusal) = self.guards.realm(&assignment.location()) {
+                    return Decision::Shorten {
+                        reason: refusal.label(),
+                    };
+                }
+                if pods::failed_at(pod).is_some() {
+                    return Decision::Shorten { reason: "failed" };
+                }
             }
             return Decision::Nothing;
         }

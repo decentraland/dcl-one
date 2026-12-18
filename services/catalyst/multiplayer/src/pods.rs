@@ -538,6 +538,18 @@ pub fn recorded_images(pod: &Pod) -> Option<(&str, &str)> {
     ))
 }
 
+/// No timestamp means the pod is not deleting. Without a grace period, no time
+/// is confirmed, even if the deletion timestamp is still in the future.
+pub(crate) fn deletion_budget_ms(pod: &Pod, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    let meta = &pod.metadata;
+    let deadline = meta.deletion_timestamp.as_ref()?.0.as_millisecond();
+    let grace_ms = meta
+        .deletion_grace_period_seconds
+        .unwrap_or_default()
+        .saturating_mul(1000);
+    Some((deadline - now.timestamp_millis()).min(grace_ms).max(0))
+}
+
 pub fn failed_at(pod: &Pod) -> Option<chrono::DateTime<chrono::Utc>> {
     pod.metadata
         .annotations
