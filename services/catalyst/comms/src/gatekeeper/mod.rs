@@ -480,6 +480,11 @@ impl Settings {
     }
 }
 
+const ROOM_PASS_CONCURRENCY: usize = 4;
+const INVENTORY_CONCURRENCY: usize = 2;
+const BACKGROUND_ROOM_SLOTS: usize = 6;
+const _: () = assert!(INVENTORY_CONCURRENCY + ROOM_PASS_CONCURRENCY <= BACKGROUND_ROOM_SLOTS);
+
 /// The dapps flag whose variant payload lists the moderator wallets.
 pub const PLATFORM_USER_MODERATORS_FLAG: &str = "platform_user_moderators";
 
@@ -495,6 +500,9 @@ crate::shared::send_sync_once! {
         pub moderation: Moderation,
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
+        // Only metadata inventory (listing or projections) and due repairs.
+        // Voice teardown has its own budget and cannot delay repair permits.
+        background_rooms: tokio::sync::Semaphore,
         metadata_cursor: Mutex<Option<String>>,
         authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
@@ -556,6 +564,13 @@ crate::shared::send_sync_once! {
 pub type SharedState = Arc<CommsState>;
 
 impl CommsState {
+    async fn background_room(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.background_rooms
+            .acquire()
+            .await
+            .expect("the room budget is never closed")
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the state takes each shared service it wires"
@@ -576,6 +591,7 @@ impl CommsState {
             moderation: Moderation::with_social(pool.clone(), social.clone()),
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
+            background_rooms: tokio::sync::Semaphore::new(BACKGROUND_ROOM_SLOTS),
             metadata_cursor: Mutex::new(None),
             authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),
@@ -1035,7 +1051,7 @@ impl CommsState {
         streaming::spawn_jobs(self, jobs);
         removal::spawn_jobs(self, jobs);
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             PLACE_REMOVAL_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
@@ -1045,17 +1061,12 @@ impl CommsState {
             },
         );
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             "comms-room-maintenance",
             PeriodicCfg::every(Duration::from_secs(60)),
             move |ctx| {
                 let state = state.clone();
-                async move {
-                    if ctx.cancel.is_cancelled() {
-                        return Ok(());
-                    }
-                    revocation::sweep(&state).await
-                }
+                async move { ctx.interruptible(revocation::sweep(&state)).await? }
             },
         );
         let pool = self.pool.clone();
@@ -1075,7 +1086,7 @@ impl CommsState {
             },
         );
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             VOICE_EXPIRATION_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
@@ -1084,6 +1095,7 @@ impl CommsState {
                 async move { voice::expire_voice_chats(&state).await }
             },
         );
+        jobs.start_media_dispatcher();
     }
 
     /// Starts the island subscriber (`comms-cluster-subscriber`) with `sockets`, the `/ws`

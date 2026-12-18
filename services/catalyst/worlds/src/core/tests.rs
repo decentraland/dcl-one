@@ -1898,11 +1898,15 @@ async fn undeploys_recentre_or_clear_the_spawn() {
 }
 
 async fn retired_ids(f: &Fixture, world: &WorldName) -> Vec<String> {
+    retired_ids_for_pool(&f.pool, world).await
+}
+
+async fn retired_ids_for_pool(pool: &PgPool, world: &WorldName) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT entity_id FROM worlds.retired_world_scenes WHERE world_name = $1 ORDER BY entity_id",
     )
     .bind(world.key())
-    .fetch_all(&f.pool)
+    .fetch_all(pool)
     .await
     .unwrap()
 }
@@ -1985,6 +1989,38 @@ async fn replaced_and_undeployed_scenes_are_retained_until_evicted() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn eviction_pass_yields_after_a_thousand_scenes_and_idles_when_drained() {
+    use std::time::Duration;
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world.key())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO worlds.retired_world_scenes (world_name, entity_id, entity, parcels, retired_at)
+        SELECT $1, i::text, '{}', '{}', timezone('UTC', now()) - interval '8 days'
+        FROM generate_series(1, 1001) i")
+        .bind(world.key())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let week = Duration::from_secs(7 * 24 * 3600);
+    assert_eq!(
+        super::eviction_pass(&pool, week).await.unwrap(),
+        crate::jobs::RetentionBatch::More
+    );
+    assert_eq!(retired_ids_for_pool(&pool, &world).await.len(), 1);
+    assert_eq!(
+        super::eviction_pass(&pool, week).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(Duration::from_secs(3600))
+    );
+    assert!(retired_ids_for_pool(&pool, &world).await.is_empty());
 }
 
 /// `GET /worlds` search: full-text (stemmed), escaped ILIKE wildcards.
@@ -8900,7 +8936,12 @@ async fn owner_reconciliation_registers_only_with_a_reader() {
             state.spawn_jobs(&jobs);
             let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
             assert_eq!(registered("worlds-owner-reconcile"), enabled);
-            assert!(registered("worlds-scene-eviction"));
+            assert!(!registered("worlds-scene-eviction"));
+            assert!(
+                jobs.expiry_names()
+                    .iter()
+                    .any(|name| name == "worlds-scene-eviction")
+            );
             assert!(
                 jobs.shutdown(std::time::Duration::from_secs(3))
                     .await

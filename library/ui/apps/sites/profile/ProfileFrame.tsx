@@ -16,6 +16,7 @@ type ProfileFrameProps = {
   active: string
   onTab: (id: string) => void
   linkComponent: ComponentType<TabsLinkProps>
+  inDialog?: boolean
   aside?: ReactNode
   children: ReactNode
 }
@@ -26,6 +27,7 @@ export function ProfileFrame({
   active,
   onTab,
   linkComponent,
+  inDialog,
   aside,
   children
 }: ProfileFrameProps) {
@@ -43,7 +45,7 @@ export function ProfileFrame({
   const panelId = `${ids}-panel`
 
   return (
-    <div className={styles.root}>
+    <div className={styles.root} data-dialog={inDialog || undefined}>
       <div className={styles.content}>
         {header}
         <TabsBar label="Profile sections" variant="compact" inset="content" scrollable>
@@ -58,7 +60,9 @@ export function ProfileFrame({
               selected={tab.id === active}
               aria-controls={tab.id === active ? panelId : undefined}
               onClick={(event) => {
-                if (isPlainClick(event)) onTab(tab.id)
+                if (!isPlainClick(event)) return
+                if (inDialog) event.preventDefault()
+                onTab(tab.id)
               }}
             />
           ))}

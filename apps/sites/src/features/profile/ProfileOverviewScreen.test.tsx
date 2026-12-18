@@ -25,7 +25,8 @@ vi.mock("../wearable-preview/WearablePreview", () => ({ default: vi.fn(() => nul
 
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 
-import { ProfileOverviewScreen } from "./ProfileOverviewScreen";
+import { ProfileShell } from "./ProfileShell";
+import { ProfileOverviewScreen, ProfilePortrait } from "./ProfileOverviewScreen";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const tabs = [
@@ -49,7 +50,9 @@ function show(vm: ProfileVM, own = false, onTab = vi.fn(), hasProfile = false) {
     [
       {
         path: "*",
-        element: <ProfileOverviewScreen profile={vm} hasProfile={hasProfile} own={own} tabs={tabs} onTab={onTab} />,
+        element: <ProfileShell profile={vm} own={own} tabs={tabs} active="overview" onTab={onTab} aside={<ProfilePortrait profile={vm} hasProfile={hasProfile} />}>
+          <ProfileOverviewScreen profile={vm} hasProfile={hasProfile} own={own} />
+        </ProfileShell>,
       },
     ],
     { initialEntries: [`/profile/${A}`] },
@@ -440,8 +443,8 @@ describe("ProfileOverviewScreen avatar", () => {
       expect(vi.mocked(WearablePreview).mock.lastCall?.[0].profile).toBe(A);
     });
 
-    it("should disable the portrait's camera controls", () => {
-      expect(vi.mocked(WearablePreview).mock.lastCall?.[0].controls).toBe(false);
+    it("should let the member rotate the portrait without capturing wheel scrolling", () => {
+      expect(vi.mocked(WearablePreview).mock.lastCall?.[0].controls).toBe("rotate");
     });
 
     it("should show the snapshot while the preview loads", () => {
@@ -483,7 +486,9 @@ describe("ProfileOverviewScreen avatar", () => {
       const overview = (vm: ProfileVM) => (
         <QueryClientProvider client={client}>
           <MemoryRouter>
-            <ProfileOverviewScreen profile={vm} hasProfile own={false} tabs={tabs} onTab={onTab} />
+            <ProfileShell profile={vm} own={false} tabs={tabs} active="overview" onTab={onTab} aside={<ProfilePortrait profile={vm} hasProfile />}>
+              <ProfileOverviewScreen profile={vm} hasProfile own={false} />
+            </ProfileShell>
           </MemoryRouter>
         </QueryClientProvider>
       );

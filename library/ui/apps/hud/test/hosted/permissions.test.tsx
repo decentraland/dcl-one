@@ -9,6 +9,9 @@ import { fakeSession } from '../harness'
 import type { PermissionRequestMessage, PermissionUsedMessage } from '@explorer-core/engine/protocol'
 import type { PermissionSubject } from '../../features/session/useEngineSession'
 
+// the rail hides the list until its design lands; these tests keep it working for then
+vi.mock('../../features/permissions/config', () => ({ PERMISSIONS_LIST_SHOWN: true }))
+
 const REQ: PermissionRequestMessage = {
   kind: 'permissionRequest',
   id: 7,
