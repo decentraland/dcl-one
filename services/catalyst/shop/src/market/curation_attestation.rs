@@ -2902,38 +2902,41 @@ pub async fn status(pool: &PgPool) -> Value {
 }
 
 async fn status_at(pool: &PgPool, deadline: Instant, slot: &StatusSlot) -> Value {
-    // A hit takes one cursor query without holding a cache lock over I/O.
-    // Misses recheck under the writer lock against the recount snapshot.
-    let warm = match tokio::time::timeout_at(deadline, slot.read()).await {
-        Ok(cache) => cache
-            .last
-            .as_ref()
-            .is_some_and(|last| last.at.elapsed() < STATUS_FOR),
-        Err(_) => return unknown_status(),
-    };
-    if warm {
-        let Ok(Ok(Some((owner, epoch, through, chain, _)))) =
-            tokio::time::timeout_at(deadline, status_cursor(pool)).await
-        else {
-            return unknown_status();
+    loop {
+        let observed = match tokio::time::timeout_at(deadline, slot.read()).await {
+            Ok(cache) => cache.last.as_ref().map(|last| last.at),
+            Err(_) => return unknown_status(),
         };
-        let Ok(cache) = tokio::time::timeout_at(deadline, slot.read()).await else {
-            return unknown_status();
-        };
-        if let Some(value) = cached_status(&cache, (owner, epoch, chain), through) {
-            return value;
+        if observed.is_some_and(|at| at.elapsed() < STATUS_FOR) {
+            let Ok(Ok(Some((owner, epoch, through, chain, _)))) =
+                tokio::time::timeout_at(deadline, status_cursor(pool)).await
+            else {
+                return unknown_status();
+            };
+            let Ok(cache) = tokio::time::timeout_at(deadline, slot.read()).await else {
+                return unknown_status();
+            };
+            if let Some(value) = cached_status(&cache, (owner, epoch, chain), through) {
+                return value;
+            }
         }
+        let Ok(mut cache) = tokio::time::timeout_at(deadline, slot.write()).await else {
+            return unknown_status();
+        };
+        if cache
+            .failed
+            .is_some_and(|at| at.elapsed() < STATUS_FAILED_FOR)
+        {
+            return unknown_status();
+        }
+        // Another caller may have completed a recount while we waited.
+        // Validate that snapshot on the concurrent read path. Otherwise
+        // each waiting caller starts a transaction under the writer lock.
+        if cache.last.as_ref().map(|last| last.at) != observed {
+            continue;
+        }
+        return read_status_or_unknown(pool, deadline, &mut cache).await;
     }
-    let Ok(mut cache) = tokio::time::timeout_at(deadline, slot.write()).await else {
-        return unknown_status();
-    };
-    if cache
-        .failed
-        .is_some_and(|at| at.elapsed() < STATUS_FAILED_FOR)
-    {
-        return unknown_status();
-    }
-    read_status_or_unknown(pool, deadline, &mut cache).await
 }
 
 #[cfg(test)]

@@ -11014,9 +11014,12 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let (a, b) = tokio::join!(status(&pool), status(&pool));
-        assert_eq!(a["computedAt"], b["computedAt"]);
-        assert_eq!(a["rowless"], json!(3));
+        // More cold readers than connections must converge on one snapshot.
+        let answers = futures::future::join_all((0..24).map(|_| status(&pool))).await;
+        for answer in &answers {
+            assert_eq!(answer["computedAt"], answers[0]["computedAt"]);
+            assert_eq!(answer["rowless"], json!(3));
+        }
         sqlx::query("UPDATE shop.chain_cursor SET last_block = 1 WHERE indexer='collections'")
             .execute(&pool)
             .await
