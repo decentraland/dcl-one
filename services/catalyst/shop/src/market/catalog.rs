@@ -3823,11 +3823,12 @@ async fn catalog_inner(
         } else {
             &scope.v3_resales
         };
+        let cache_page = !is_v2 && !read.reads_mirrors() && state.catalog_cache.enabled();
         let orders = if !listing_nft_networks.is_empty() {
             match read_book_copy(
                 &mut read,
                 listing_nft_networks,
-                scope.reads_book && !is_v2 && state.catalog_cache.enabled(),
+                scope.reads_book && cache_page,
             )
             .await
             {
@@ -3841,7 +3842,7 @@ async fn catalog_inner(
         for (_, _, folded_at, _) in orders.iter().flatten() {
             stamp.note_fold(*folded_at);
         }
-        if is_v2 {
+        if !cache_page {
             match fetch_page(&state, &mut read, &filters, is_v2, Some(&scope)).await {
                 Ok(page) => {
                     stamp.note(&state);
