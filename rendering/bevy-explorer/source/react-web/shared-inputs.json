@@ -18606,11 +18606,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
-      "sha256": "11c12f22ee6e2f575f769a12874571dde988ff956b8a566d3f827065275417e6"
+      "sha256": "f93311625a6bc6bc46afaed9d027ec677d4cd4efca53ba9b3a3465daa7fbec92"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.tsx",
-      "sha256": "5e73d86453b99fb6abaf11bba7c9f9aa600c0d7122ce0456d7330d04c4fc7a7c"
+      "sha256": "b16c437057cfbd0a3f0133d56574a84237dfb6544a28334d0aaaf4ce967b0a38"
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.module.css",
@@ -19462,7 +19462,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyStageTab.test.tsx",
-      "sha256": "5516fde2effaab97b481bf56e471e1f96a9cb29c999226bf286b2fdf0df01675"
+      "sha256": "716c991f53afdaee895bebad06ae6b9607b6c14e39464b1ddd845709e30bd246"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyTravel.test.tsx",
@@ -51637,6 +51637,21 @@
     {
       "from": "library/ui/apps/hud/features/settings/LobbyStageTab.tsx",
       "to": "library/ui/apps/hud/lib/arrowKeys.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/LobbyStageTab.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/LobbyStageTab.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/LobbyStageTab.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
