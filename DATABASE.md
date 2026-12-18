@@ -13091,28 +13091,46 @@ every replica keeps the relay's state.
 
 ## Authenticated Social socket membership
 
-Voice-enabled Social replicas insert a random token, lowercase address and
-two-minute UTC deadline into `social.voice_socket` for each admitted
-connection. Every 30 seconds one batched update by token renews the active
-set. The address index checks for peers during disconnect. At 20,000 sockets a
-replica updates about 667 rows per second on average. The mutable deadline
-is unindexed and heap fillfactor is 45 to leave room for a full
-generation of heap-only updates on the same pages. A PostgreSQL 18 probe
-with 10,000 sockets generated a median of 797,468 WAL bytes per renewal
-over five warm updates. This projects to 2.30 GB each day at steady load
-before commits, checkpoints and connection churn. The extra heap space
-also increases the number of pages scanned for cleanup.
-The existing unanswered-call sweep scans the table for up to 1,024 stale
-registrations per pass. A cancelled upgrade can leave a temporary row.
-Expired rows neither count as peers nor authorize cancellation. The
-database transaction clock bounds the disconnect cutoff. During an outage
-replicas retry after three seconds and close only sockets whose confirmation
-is at least 110 seconds old. The private-voice
-transaction lock serializes starts, admission and final removal per wallet.
+Voice-enabled Social replicas lazily create a random generation in
+`social.voice_generation`. Each authenticated connection contributes an immutable
+`social.voice_socket` token under its lowercase wallet address. A healthy active
+replica renews one generation every 30 seconds, independent of socket count.
+Admission and release lock the generation while validating it. A new heartbeat
+locks the generation before checking its two-minute UTC deadline. Neither an
+expired owner nor an abandoned upgrade can cancel a pending call.
 
-Migrate first and drain old socket owners during cutover. Older builds can
-still act on a local disconnect and do not register tokens. Use consistent
-voice configuration and one writable database on all Social replicas.
+At 10,000 connected sockets a local PostgreSQL 18 probe measured 72 bytes of
+statement WAL per heartbeat update across five warm repetitions. The previous
+per-token batch measured 797,468 bytes. With the owner lock and commit, the
+new transaction generated 168 bytes by WAL insert position, about 0.48 MB
+per active replica per day. This projection excludes connection churn, cleanup,
+checkpoints and replication. Admission and disconnect still write per socket.
+The existing call expiry pass removes up to 1,024 expired tokens and up to 1,024
+empty, expired generations per pass. Physical removal may lag expiry.
+
+### Rolling upgrade from independent socket deadlines
+
+Use a single primary database and consistent voice configuration. Drain any
+builds that do not register tokens before relying on cross-replica verification.
+Run `catalyst schema migrate` before starting new servers. The additive object
+pass creates the generation table and the `social.voice_socket_owner` token
+mapping. The foreign key removes each mapping with its token. This costs one
+additional row per connection and avoids altering or rewriting the token table.
+
+Legacy tokens have no mapping and retain their finite deadlines. New
+tokens use PostgreSQL `infinity` for the legacy deadline so an older replica
+cannot overlook a live peer. The generation deadline controls new readers.
+A legacy expiry leader cannot clean up crashed generations. Older readers
+can conservatively keep a call ringing until its ordinary expiry during this
+transition. Complete the rollout so the new expiry sweep owns cleanup.
+
+To roll back, stop accepting new generation-backed connections, drain these
+replicas and wait two minutes after their final heartbeat. With no such owners
+running, verify that `SELECT count(*) FROM social.voice_generation WHERE
+valid_until > timezone('UTC',clock_timestamp())` returns zero. Remove remaining
+generation-backed tokens with `DELETE FROM social.voice_socket WHERE token
+IN (SELECT token FROM social.voice_socket_owner)` before leaving the fleet on old binaries. Leave the additive
+schema in place. Never clear live memberships to force cancellation.
 
 ## Estate data documents workload
 

@@ -1,46 +1,147 @@
-//! Both Social protocols publish a token before admission. Registration,
-//! last disconnect and pending-call creation share the wallet transaction lock.
-//! A lost database connection never proves a wallet went offline.
+//! Each voice-capable process renews one generation. Both Social protocols
+//! register immutable tokens before admission. A lost database connection
+//! never proves a wallet went offline.
 use super::context::Context;
 use crate::comms::gatekeeper::voice::db::{PrivateVoiceChatRow, voice_row};
 use crate::shared::rpc::ws::SocketClose;
 use sqlx::{PgPool, Postgres, Transaction};
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+    time::Duration,
+};
+use tokio::time::Instant;
 use uuid::Uuid;
 
-pub(super) struct LocalSocket {
-    close: std::sync::Weak<SocketClose>,
-    confirmed: tokio::time::Instant,
+const STOP_AFTER: Duration = Duration::from_secs(110);
+const PERIOD: Duration = Duration::from_secs(30);
+const DB_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(super) struct Presence {
+    start: tokio::sync::Mutex<()>,
+    state: parking_lot::Mutex<State>,
+    wake: tokio::sync::Notify,
 }
 
-// Stop a socket before another process can treat its token as expired.
-const STOP_AFTER: Duration = Duration::from_secs(110);
+#[derive(Default)]
+struct State {
+    draining: bool,
+    current: Option<Generation>,
+}
 
-impl LocalSocket {
-    fn check(&mut self, started: tokio::time::Instant, renewed: Option<bool>) {
-        if renewed == Some(true) {
-            self.confirmed = started;
-        }
-        if (renewed == Some(false) || self.confirmed.elapsed() >= STOP_AFTER)
-            && let Some(close) = self.close.upgrade()
-            && !close.is_ended()
+struct Generation {
+    id: Uuid,
+    confirmed: Instant,
+    sockets: HashMap<Uuid, Weak<SocketClose>>,
+    abandoned: Vec<Uuid>,
+}
+
+impl State {
+    fn live(&mut self) -> Option<&mut Generation> {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|g| g.confirmed.elapsed() >= STOP_AFTER)
         {
-            dcl_metrics::counter!("social_voice_presence_closes_total").increment(1);
-            close.end(1013, "Voice presence unavailable");
+            self.fence();
         }
+        self.current.as_mut()
+    }
+
+    fn fence(&mut self) {
+        if let Some(generation) = self.current.take() {
+            for close in generation.sockets.values().filter_map(Weak::upgrade) {
+                if !close.is_ended() {
+                    dcl_metrics::counter!("social_voice_presence_closes_total").increment(1);
+                    close.end(1013, "Voice presence unavailable");
+                }
+            }
+        }
+    }
+}
+
+fn unavailable() -> sqlx::Error {
+    sqlx::Error::Protocol("Social voice generation unavailable".into())
+}
+
+impl Presence {
+    pub(super) fn drain(&self) {
+        self.state.lock().draining = true;
+    }
+
+    // Only generation creation serializes admission. Never hold the local
+    // state lock during a pool wait, transaction or shutdown.
+    async fn reserve(
+        &self,
+        pool: &PgPool,
+        token: Uuid,
+        close: &Arc<SocketClose>,
+    ) -> sqlx::Result<Uuid> {
+        let _start = self.start.lock().await;
+        {
+            let mut state = self.state.lock();
+            if state.draining || close.is_ended() {
+                return Err(unavailable());
+            }
+            if let Some(g) = state.live()
+                && (!g.sockets.is_empty()
+                    || !g.abandoned.is_empty()
+                    || g.confirmed.elapsed() < PERIOD)
+            {
+                g.sockets.insert(token, Arc::downgrade(close));
+                return Ok(g.id);
+            }
+        }
+        let id = Uuid::new_v4();
+        let confirmed = Instant::now();
+        sqlx::query(
+            "INSERT INTO social.voice_generation(id,valid_until)
+            VALUES ($1,timezone('UTC',clock_timestamp()) + interval '2 minutes')",
+        )
+        .bind(id)
+        .execute(pool)
+        .await?;
+        let mut state = self.state.lock();
+        if state.draining || close.is_ended() || confirmed.elapsed() >= STOP_AFTER {
+            return Err(unavailable());
+        }
+        state.current = Some(Generation {
+            id,
+            confirmed,
+            sockets: HashMap::from([(token, Arc::downgrade(close))]),
+            abandoned: Vec::new(),
+        });
+        Ok(id)
+    }
+
+    fn current(&self, id: Uuid) -> bool {
+        let mut state = self.state.lock();
+        !state.draining && state.live().is_some_and(|g| g.id == id)
     }
 }
 
 pub(super) struct Membership {
     address: String,
     token: Uuid,
+    generation: Uuid,
     ctx: Context,
 }
 
 impl Drop for Membership {
     fn drop(&mut self) {
-        // An aborted upgrade stops renewing its row. The expiry pass reaps it.
-        self.ctx.0.voice_sockets.remove(&self.token);
+        // Also covers ambiguous commit, aborted upgrade and failed release.
+        // Only a verified release may cancel a call. The heartbeat removes
+        // abandoned registrations without inferring a disconnect.
+        let presence = &self.ctx.0.voice_presence;
+        let mut state = presence.state.lock();
+        if let Some(g) = &mut state.current
+            && g.id == self.generation
+            && g.sockets.remove(&self.token).is_some()
+        {
+            g.abandoned.push(self.token);
+            presence.wake.notify_one();
+        }
     }
 }
 
@@ -56,6 +157,42 @@ async fn serialized<'a>(pool: &'a PgPool, wallet: &str) -> sqlx::Result<Transact
     Ok(tx)
 }
 
+async fn renew(pool: &PgPool, id: Uuid, abandoned: &[Uuid]) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    // Check expiry *after* waiting for admissions and releases. A delayed
+    // renewal must never revive an expired generation. This also orders an
+    // ambiguous admission commit before abandoned-token cleanup.
+    sqlx::query("SELECT id FROM social.voice_generation WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if sqlx::query(
+        "UPDATE social.voice_generation
+        SET valid_until=timezone('UTC',clock_timestamp()) + interval '2 minutes'
+        WHERE id=$1 AND valid_until > timezone('UTC',clock_timestamp())",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        != 1
+    {
+        return Ok(false);
+    }
+    if !abandoned.is_empty() {
+        sqlx::query(
+            "DELETE FROM social.voice_socket s USING social.voice_socket_owner o
+            WHERE s.token=o.token AND o.generation=$1 AND o.token=ANY($2)",
+        )
+        .bind(id)
+        .bind(abandoned)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 impl Context {
     pub(super) async fn enter_voice_presence(
         &self,
@@ -65,32 +202,57 @@ impl Context {
         if !self.voice().is_configured() {
             return Ok(None);
         }
+        tokio::time::timeout(DB_TIMEOUT, self.register(wallet, close))
+            .await
+            .map_err(|_| unavailable())?
+            .map(Some)
+    }
+
+    async fn register(&self, wallet: &str, close: &Arc<SocketClose>) -> sqlx::Result<Membership> {
         let address = wallet.to_lowercase();
         let token = Uuid::new_v4();
-        let mut tx = serialized(self.db().pool(), &address).await?;
-        let confirmed = tokio::time::Instant::now();
-        sqlx::query(
-            "INSERT INTO social.voice_socket (token,address,valid_until)
-                     VALUES ($1,$2,timezone('UTC',clock_timestamp()) + interval '2 minutes')",
-        )
-        .bind(token)
-        .bind(&address)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        self.0.voice_sockets.insert(
-            token,
-            LocalSocket {
-                close: Arc::downgrade(close),
-                confirmed,
-            },
-        );
-        self.0.voice_started.notify_one();
-        Ok(Some(Membership {
+        let presence = &self.0.voice_presence;
+        let generation = presence.reserve(self.db().pool(), token, close).await?;
+        let membership = Membership {
             address,
             token,
+            generation,
             ctx: self.clone(),
-        }))
+        };
+        presence.wake.notify_one();
+        let mut tx = serialized(self.db().pool(), &membership.address).await?;
+        // Legacy owners still read valid_until, so they see every new token
+        // as a peer until it is removed. New readers check the owner row.
+        if sqlx::query(
+            "WITH admitted AS (
+               INSERT INTO social.voice_socket(token,address,valid_until)
+               SELECT $1,$2,'infinity' FROM social.voice_generation
+               WHERE id=$3 AND valid_until > timezone('UTC',clock_timestamp()) FOR SHARE
+               RETURNING token
+            )
+            INSERT INTO social.voice_socket_owner(token,generation) SELECT token,$3 FROM admitted",
+        )
+        .bind(token)
+        .bind(&membership.address)
+        .bind(generation)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            != 1
+        {
+            // A successful query with no owner is definitive. Stop that
+            // generation immediately, even when its heartbeat was idle.
+            let mut state = presence.state.lock();
+            if state.current.as_ref().is_some_and(|g| g.id == generation) {
+                state.fence();
+            }
+            return Err(unavailable());
+        }
+        tx.commit().await?;
+        if !presence.current(generation) || close.is_ended() {
+            return Err(unavailable());
+        }
+        Ok(membership)
     }
 
     pub(super) async fn leave_voice_presence(&self, membership: Option<Membership>) {
@@ -102,44 +264,58 @@ impl Context {
         }
     }
 
-    /// Expired tokens are cleaned independently of new connections. They
-    /// cannot authorize deleting a pending call. Normal call expiry still runs.
     pub(super) async fn maintain_voice_presence(&self) {
-        let mut interval = Duration::from_secs(30);
+        let presence = &self.0.voice_presence;
+        let mut retry = None;
         loop {
-            while self.0.voice_sockets.is_empty() {
-                interval = Duration::from_secs(30);
-                self.0.voice_started.notified().await;
-            }
-            tokio::time::sleep(interval).await;
-            let started = tokio::time::Instant::now();
-            let ids: Vec<_> = self.0.voice_sockets.iter().map(|e| *e.key()).collect();
-            if ids.is_empty() {
-                continue;
-            }
-            let renew=sqlx::query_scalar::<_,Uuid>("UPDATE social.voice_socket
-                SET valid_until = timezone('UTC',clock_timestamp()) + interval '2 minutes'
-                WHERE token = ANY($1) AND valid_until > timezone('UTC',clock_timestamp()) RETURNING token")
-                .bind(&ids).fetch_all(self.db().pool());
-            let renewed: Option<std::collections::HashSet<_>> =
-                match tokio::time::timeout(Duration::from_secs(5), renew).await {
-                    Ok(Ok(ids)) => Some(ids.into_iter().collect()),
-                    _ => {
-                        dcl_metrics::counter!("social_voice_presence_renewal_failures_total")
-                            .increment(1);
-                        tracing::warn!("Social socket renewal unavailable");
-                        None
-                    }
-                };
-            // Retry a transient failure without evicting newly admitted sockets.
-            interval = if renewed.is_some() {
-                Duration::from_secs(30)
-            } else {
-                Duration::from_secs(3)
+            let work = {
+                let mut state = presence.state.lock();
+                state
+                    .live()
+                    .filter(|g| !g.sockets.is_empty() || !g.abandoned.is_empty())
+                    .map(|g| (g.id, g.confirmed))
             };
-            for id in ids {
-                if let Some(mut entry) = self.0.voice_sockets.get_mut(&id) {
-                    entry.check(started, renewed.as_ref().map(|tokens| tokens.contains(&id)));
+            let Some((id, confirmed)) = work else {
+                presence.wake.notified().await;
+                continue;
+            };
+            let deadline = confirmed + STOP_AFTER;
+            let due = retry
+                .take()
+                .filter(|(owner, _)| *owner == id)
+                .map_or(confirmed + PERIOD, |(_, at)| at);
+            tokio::time::sleep_until(due.min(deadline)).await;
+            let abandoned = {
+                let mut state = presence.state.lock();
+                let Some(g) = state.live().filter(|g| g.id == id) else {
+                    continue;
+                };
+                if g.sockets.is_empty() && g.abandoned.is_empty() {
+                    continue;
+                }
+                g.abandoned.clone()
+            };
+            let started = Instant::now();
+            let result = tokio::time::timeout_at(
+                deadline.min(started + DB_TIMEOUT),
+                renew(self.db().pool(), id, &abandoned),
+            )
+            .await;
+            let mut state = presence.state.lock();
+            let Some(g) = state.live().filter(|g| g.id == id) else {
+                continue;
+            };
+            match result {
+                Ok(Ok(true)) => {
+                    g.confirmed = started;
+                    g.abandoned.drain(..abandoned.len());
+                }
+                Ok(Ok(false)) => state.fence(),
+                _ => {
+                    dcl_metrics::counter!("social_voice_presence_renewal_failures_total")
+                        .increment(1);
+                    tracing::warn!("Social generation renewal unavailable");
+                    retry = Some((id, Instant::now() + Duration::from_secs(3)));
                 }
             }
         }
@@ -147,14 +323,42 @@ impl Context {
 }
 
 impl Membership {
+    fn still_owned(&self) -> bool {
+        self.ctx
+            .0
+            .voice_presence
+            .state
+            .lock()
+            .live()
+            .is_some_and(|g| g.id == self.generation && g.sockets.contains_key(&self.token))
+    }
+
     async fn release(&self) -> sqlx::Result<Option<PrivateVoiceChatRow>> {
         let mut tx = serialized(self.ctx.db().pool(), &self.address).await?;
+        // Wait out in-flight legacy renewals and generation renewals before
+        // taking the snapshot that decides whether this wallet has peers.
+        sqlx::query("SELECT token FROM social.voice_socket WHERE address=$1 AND valid_until <> 'infinity' FOR SHARE")
+            .bind(&self.address).execute(&mut *tx).await?;
+        sqlx::query(
+            "SELECT g.id FROM social.voice_generation g
+            JOIN social.voice_socket_owner o ON o.generation=g.id
+            JOIN social.voice_socket s ON s.token=o.token WHERE s.address=$1
+            ORDER BY g.id FOR SHARE OF g",
+        )
+        .bind(&self.address)
+        .execute(&mut *tx)
+        .await?;
+        if !self.still_owned() {
+            return Ok(None);
+        }
         let owned = sqlx::query(
-            "DELETE FROM social.voice_socket WHERE token=$1 AND address=$2
-            AND valid_until > timezone('UTC',clock_timestamp())",
+            "DELETE FROM social.voice_socket s USING social.voice_generation g, social.voice_socket_owner o
+             WHERE s.token=$1 AND s.address=$2 AND o.token=s.token AND o.generation=$3 AND o.generation=g.id
+               AND g.valid_until > timezone('UTC',clock_timestamp())",
         )
         .bind(self.token)
         .bind(&self.address)
+        .bind(self.generation)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -165,23 +369,35 @@ impl Membership {
         // a fresh statement snapshot. Never select a successor after waiting.
         let candidate: Option<Uuid> = sqlx::query_scalar("SELECT id FROM social.private_voice_chats c
             WHERE (caller_address=$1 OR callee_address=$1) AND created_at <= timezone('UTC',now())
-              AND NOT EXISTS (SELECT 1 FROM social.voice_socket WHERE address=$1 AND valid_until > timezone('UTC',clock_timestamp()))
+              AND NOT EXISTS (SELECT 1 FROM social.voice_socket s
+                  LEFT JOIN social.voice_socket_owner o ON o.token=s.token
+                  LEFT JOIN social.voice_generation g ON g.id=o.generation
+                  WHERE s.address=$1 AND COALESCE(g.valid_until,s.valid_until)>timezone('UTC',clock_timestamp()))
               AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id)
             ORDER BY created_at DESC LIMIT 1 FOR UPDATE")
             .bind(&self.address).fetch_optional(&mut *tx).await?;
         let row = if let Some(id) = candidate {
+            if !self.still_owned() {
+                return Ok(None);
+            }
             sqlx::query(
                 "DELETE FROM social.private_voice_chats WHERE id=$1 AND NOT EXISTS
                  (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=$1)
+                 AND EXISTS (SELECT 1 FROM social.voice_generation WHERE id=$2
+                    AND valid_until > timezone('UTC',clock_timestamp()))
                  RETURNING id,caller_address,callee_address",
             )
             .bind(id)
+            .bind(self.generation)
             .fetch_optional(&mut *tx)
             .await?
         } else {
             None
         };
         tx.commit().await?;
+        if let Some(g) = &mut self.ctx.0.voice_presence.state.lock().current {
+            g.sockets.remove(&self.token);
+        }
         Ok(row.as_ref().map(voice_row))
     }
 }
@@ -191,21 +407,22 @@ mod tests {
     use super::*;
     use crate::rpc::{db::Db, profiles::Profiles, voice::fake::FakeVoiceRooms};
 
-    #[tokio::test]
-    async fn a_transient_failure_keeps_fresh_sockets_and_closes_only_stale_ones() {
+    #[test]
+    fn failed_renewal_fences_the_whole_generation_at_the_local_deadline() {
         let close = Arc::new(SocketClose::default());
-        let now = tokio::time::Instant::now();
-        let mut socket = LocalSocket {
-            close: Arc::downgrade(&close),
-            confirmed: now - Duration::from_secs(80),
+        let mut state = State {
+            draining: false,
+            current: Some(Generation {
+                id: Uuid::new_v4(),
+                confirmed: Instant::now() - Duration::from_secs(80),
+                sockets: HashMap::from([(Uuid::new_v4(), Arc::downgrade(&close))]),
+                abandoned: vec![],
+            }),
         };
-        socket.check(now, None);
-        socket.check(now, None);
+        let g = state.live().unwrap();
         assert!(!close.is_ended());
-        socket.check(now, Some(true));
-        assert_eq!(socket.confirmed, now);
-        socket.confirmed = now - STOP_AFTER;
-        socket.check(now, None);
+        g.confirmed = Instant::now() - STOP_AFTER;
+        assert!(state.live().is_none());
         assert!(close.is_ended());
     }
 
@@ -233,11 +450,69 @@ mod tests {
                     .unwrap()
             }
         };
-        let stale = open(a.clone()).await;
-        sqlx::query("UPDATE social.voice_socket SET valid_until=timezone('UTC',now()) - interval '1 second' WHERE token=$1").bind(stale.token).execute(&pool).await.unwrap();
+        let crashed = context();
+        let stale_close = Arc::new(SocketClose::default());
+        let stale = crashed
+            .enter_voice_presence("Alice", &stale_close)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE social.voice_generation SET valid_until=timezone('UTC',now()) - interval '1 second' WHERE id=$1").bind(stale.generation).execute(&pool).await.unwrap();
         assert!(stale.release().await.unwrap().is_none());
-        let first = open(a).await;
+        assert!(!renew(&pool, stale.generation, &[]).await.unwrap());
+        let rejected = Arc::new(SocketClose::default());
+        assert!(
+            crashed
+                .enter_voice_presence("Alice", &rejected)
+                .await
+                .is_err()
+        );
+        assert!(stale_close.is_ended());
+        let restarted = open(crashed.clone()).await;
+        assert_ne!(stale.generation, restarted.generation);
+        assert!(restarted.release().await.unwrap().is_none());
+        // A generation without live sockets sleeps. If its row disappeared,
+        // the failed admission must allow immediate startup on the next try.
+        sqlx::query("DELETE FROM social.voice_generation WHERE id=$1")
+            .bind(restarted.generation)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let retry = Arc::new(SocketClose::default());
+        assert!(crashed.enter_voice_presence("Alice", &retry).await.is_err());
+        let recovered = open(crashed).await;
+        assert_ne!(recovered.generation, restarted.generation);
+        assert!(recovered.release().await.unwrap().is_none());
+        let first = open(a.clone()).await;
+        let second = open(a.clone()).await;
+        assert_eq!(first.generation, second.generation);
+        let abandoned = second.token;
+        drop(second);
+        let ids =
+            a.0.voice_presence
+                .state
+                .lock()
+                .current
+                .as_ref()
+                .unwrap()
+                .abandoned
+                .clone();
+        assert_eq!(ids, vec![abandoned]);
+        assert!(renew(&pool, first.generation, &ids).await.unwrap());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM social.voice_socket_owner WHERE generation=$1"
+            )
+            .bind(first.generation)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
         let other = open(b.clone()).await;
+        assert_ne!(first.generation, other.generation);
+        a.end_sockets(1001, "shutdown", Duration::ZERO).await;
+        assert!(a.enter_voice_presence("alice", &close).await.is_err());
         let insert = || {
             sqlx::query_scalar::<_,Uuid>("INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES(gen_random_uuid(),'alice','bob') RETURNING id").fetch_one(&pool)
         };
@@ -252,7 +527,34 @@ mod tests {
                 .unwrap(),
             0
         );
+        b.clean_expired_sockets().await;
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM social.voice_generation WHERE id=$1)"
+            )
+            .bind(stale.generation)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        );
+        let racing = insert().await.unwrap();
+        let (left, right) = tokio::join!(open(context()), open(context()));
+        let (one, two) = tokio::join!(left.release(), right.release());
+        let ended: Vec<_> = [one.unwrap(), two.unwrap()]
+            .into_iter()
+            .flatten()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ended, vec![racing]);
         let new_id = insert().await.unwrap();
+        let mixed = open(b.clone()).await;
+        sqlx::query("INSERT INTO social.voice_socket(token,address,valid_until) VALUES(gen_random_uuid(),'alice',timezone('UTC',now()) + interval '2 minutes')")
+            .execute(&pool).await.unwrap();
+        assert!(mixed.release().await.unwrap().is_none());
+        sqlx::query("DELETE FROM social.voice_socket WHERE valid_until <> 'infinity'")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert!(first.release().await.unwrap().is_none());
         let later = open(b.clone()).await;
         sqlx::query("UPDATE social.private_voice_chats SET created_at=timezone('UTC',now())+interval '1 hour' WHERE id=$1").bind(new_id).execute(&pool).await.unwrap();
