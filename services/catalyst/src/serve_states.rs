@@ -553,7 +553,7 @@ pub(super) async fn comms_states(
     gatekeeper
         .presence
         .attach_population(archipelago.statistics.population());
-    if primary && config.node.connector_role_leased {
+    if primary {
         // No term is open until this process takes the role's lease.
         archipelago.restart.close_term();
         gatekeeper.start_island_feed_leased(
@@ -562,8 +562,6 @@ pub(super) async fn comms_states(
             archipelago::CONNECTOR_ROLE_JOB,
             archipelago.clone(),
         );
-    } else if primary {
-        gatekeeper.start_island_feed(jobs, archipelago.clone());
     }
     archipelago::spawn_jobs(&archipelago, jobs);
     Ok(CommsStage {

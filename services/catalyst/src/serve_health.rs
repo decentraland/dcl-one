@@ -120,8 +120,8 @@ impl Checks {
             "/health/live",
             get(|| async { ([(header::CACHE_CONTROL, "no-store")], "alive") }),
         );
-        // Only connector routing checks the shared lease generation. Never
-        // cache either probe across withdrawal or a change of connector term.
+        // The required server check reads listener readiness. Recheck it
+        // after asynchronous work so withdrawal takes effect immediately.
         for (path, needs_term) in [("/health/ready", false), ("/health/connector", true)] {
             let checks = checks.clone();
             let connector = connector.clone();
@@ -133,8 +133,7 @@ impl Checks {
                     let connector = connector.clone();
                     let listener = listener.clone();
                     async move {
-                        let ok = listener()
-                            && checks.report(false).await.status == Status::Pass
+                        let ok = checks.report(false).await.status == Status::Pass
                             && (!needs_term || connector().await)
                             && listener();
                         let status = if ok {

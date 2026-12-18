@@ -178,21 +178,19 @@ pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
 
 const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
 
-/// Every serve can compact shared webhook receipts. Connector candidates
-/// alone spawn CONNECTOR_ROLE_JOB, including those with fleet jobs disabled. The other cleanup leases
-/// also need a replica configured to perform their media operations.
+/// Every serve can compact shared webhook receipts. The other cleanup
+/// leases also need a replica configured to perform their media operations.
 pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
     if media_cleanup {
         &[
             WEBHOOK_COMPACTION_JOB,
-            CONNECTOR_ROLE_JOB,
             BAN_REMOVAL_JOB,
             STREAMING_CLEANUP_JOB,
             PLACE_REMOVAL_JOB,
             VOICE_EXPIRATION_JOB,
         ]
     } else {
-        &[WEBHOOK_COMPACTION_JOB, CONNECTOR_ROLE_JOB]
+        &[WEBHOOK_COMPACTION_JOB]
     }
 }
 
@@ -1091,9 +1089,8 @@ impl CommsState {
 
     /// Starts the island subscriber (`comms-cluster-subscriber`) with `sockets`, the `/ws`
     /// connector's, attached: what it mints from Pulse's cluster feed reaches them by call, and
-    /// [`Self::announce_session`] reaches it. `serve` calls this once the connector is built, in
-    /// the primary only: the one process that holds the sockets. Without `NATS_URL` the
-    /// subscriber stays idle and no island is minted.
+    /// [`Self::announce_session`] reaches it. Test harnesses run the subscriber directly.
+    /// Production candidates always use [`Self::start_island_feed_leased`].
     pub fn start_island_feed(
         self: &Arc<Self>,
         jobs: &Jobs,

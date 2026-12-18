@@ -157,9 +157,7 @@ async fn upgrade(
     let Ok(permit) = state.sockets.clone().try_acquire_owned() else {
         return unavailable();
     };
-    // Keep the generation lock through upgrade response creation. The
-    // authenticated registration checks again after the network round trip.
-    let Ok(_generation) = state.lock_upgrade().await else {
+    if !state.can_upgrade().await {
         return unavailable();
     };
     // Taken only once the socket is admitted, so a refused upgrade never evicts another socket.
@@ -422,7 +420,18 @@ async fn handle_socket(
                                         if state.restart.is_cancelled() || tokio::time::Instant::now() >= handshake_deadline {
                                             break;
                                         }
-                                        let Some(Ok(guard)) = handshake_operation(&mut socket, &state, handshake_deadline, &evicted, true, state.lock_registration()).await else { break };
+                                        let guard = match handshake_operation(&mut socket, &state, handshake_deadline, &evicted, true, state.lock_registration()).await {
+                                            Some(Ok(guard)) => guard,
+                                            Some(Err(error)) => {
+                                                tracing::warn!(%error, "connector registration fence rejected handshake");
+                                                dcl_metrics::ws::rejected("archipelago", "unavailable");
+                                                let _ = io::send(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
+                                                    code: 1012, reason: "Connector unavailable".into(),
+                                                })), None).await;
+                                                break;
+                                            }
+                                            None => break,
+                                        };
                                         if state.restart.is_cancelled() { break; }
                                         // Reserve the welcome before exposing a mailbox to concurrent producers.
                                         let Some(welcome_credit) = socket.output_budget().reserve() else { break };

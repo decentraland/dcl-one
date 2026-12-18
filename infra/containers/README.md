@@ -238,14 +238,17 @@ run `catalyst serve`. Only one presenter may receive presentation traffic.
 1. Check schema overlap with both builds and compatibility of
    the application and worker protocols. Budget database connections and storage
    for all overlapping processes. Verify the shared volumes and NATS before routing.
-2. Point `GATEWAY_PRIMARY_UPSTREAMS` at the presenter. Set
+2. **Deploy [gateway PR #5110](https://github.com/decentraland/dcl-one/pull/5110)
+   before splitting the routes.** Earlier gateways send connector sockets to the
+   presenter, which returns 404. Point `GATEWAY_PRIMARY_UPSTREAMS` at the presenter. Set
    `GATEWAY_CONNECTOR_UPSTREAMS` to two stable candidate addresses or one filtered service on a gateway that supports this override.
    Keep the existing routes until those destinations are ready. For the initial cutover
    stop the unleased connector before allowing leased candidates to start. Never mix
    unleased and leased owners. This one-time transition can interrupt signalling.
 3. Give every candidate the same database, `JOB_LEASE_NAMESPACE`, NATS, LiveKit
    settings, control audience and authentication material. Keep `JOB_LEASES_ENABLED=true`
-   with session-affine connections. Start a second candidate. Verify both APIs are ready,
+   with session-affine connections. Even the default primary now takes the lease.
+   If job leases are disabled, set `CONNECTOR_ENABLED=false`. Start a second candidate. Verify both APIs are ready,
    exactly one connector is ready and the other refuses upgrades with 503.
 4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
    for HTTP selection and `/health/connector` for connector selection. Inspect
@@ -256,11 +259,16 @@ run `catalyst serve`. Only one presenter may receive presentation traffic.
    (default 0, maximum 300000) to cover measured probe, discovery and gateway
    convergence. During that delay the listener still serves requests. Allow additional
    termination time for socket shutdown (18 seconds), workers (30 seconds) and
-   outstanding HTTP responses. Observe the last new assignment at every gateway.
+   outstanding HTTP responses. Set the orchestrator grace period above the configured
+   delay plus 48 seconds and the longest outstanding request. Observe the last new assignment at every gateway.
 6. Replace one replica at a time. A standby remains HTTP-ready while waiting for the
    connector lease. When the owner exits, clients reconnect after close code 1012.
-   Lease release, polling (`JOB_LEASE_POLL_MS` plus jitter), discovery and client
-   retry all contribute to the gap. Verify a new upgrade and island assignment.
+   The holder releases its lease during worker shutdown after the socket drain.
+   By default, polling adds up to 18.75 seconds (15 seconds plus jitter).
+   For faster takeover on dedicated candidates set `JOB_LEASE_KEEPALIVE_MS=3000`
+   and `JOB_LEASE_POLL_MS=3000` together. This limits the polling interval to
+   3.75 seconds and increases database activity for every leased job on those
+   processes. Discovery and client retry add to the gap. Verify a new upgrade and island assignment.
    Before reverting to an unleased build, stop all leased candidates.
    Confirm the pinned destination accepts upgrades before resuming traffic.
 

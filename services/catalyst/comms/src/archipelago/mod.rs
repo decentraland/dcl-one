@@ -144,6 +144,7 @@ pub async fn build_state_for_role(
                 .clamp(1, settings.server.max_sockets) as usize,
         ),
         restart: state::Restart::new(),
+        upgrade_probe: Default::default(),
         pending_handshakes_per_ip: state::IpSlots::new(
             settings.server.max_pending_handshakes_per_ip,
         ),
@@ -427,7 +428,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn primary_checks_connected_wallets_across_terms_with_social_writes_off() {
         use super::test_support::{comms_state, lazy_pool};
-        use crate::gatekeeper::admission::cluster::ConnectorTerm;
         use crate::gatekeeper::moderation::test_support::StubBanStatus;
         use std::time::Duration;
 
@@ -444,7 +444,7 @@ mod tests {
         super::spawn_jobs(&state, &jobs);
         let wallet = "0x0000000000000000000000000000000000000001";
         for session in ["first", "reacquired"] {
-            state.clone().open().await;
+            super::begin_term(&state).await;
             assert!(!state.restart.is_cancelled());
             let (link, _events, _) = state.registry.on_peer_connected(wallet, session);
             assert!(!link.was_kicked());
@@ -455,7 +455,7 @@ mod tests {
             state
                 .registry
                 .on_peer_disconnected(wallet, session, link.id);
-            state.clone().close().await;
+            super::end_term(&state).await;
             assert!(state.restart.is_cancelled());
         }
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
@@ -576,7 +576,17 @@ mod tests {
 
     #[tokio::test]
     async fn registration_rejects_the_previous_generation_before_local_cancellation() {
+        use crate::gatekeeper::admission::cluster::ConnectorTerm;
         use crate::jobs::{Jobs, LeaseSettings, Leases};
+        use crate::protocol::archipelago::archipelago::{
+            ChallengeRequestMessage, ClientPacket, ServerPacket, SignedChallengeMessage,
+            client_packet, server_packet,
+        };
+        use alloy::signers::{SignerSync, local::PrivateKeySigner};
+        use futures::{SinkExt, StreamExt};
+        use prost::Message as _;
+        use std::time::Duration;
+        use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
         };
@@ -585,7 +595,11 @@ mod tests {
         let leases = Arc::new(Leases::new(pool.clone(), settings));
         let jobs = Jobs::new();
         let gatekeeper = Arc::new(
-            super::test_support::comms_state(pool).with_bus(Arc::new(InProcessBus::new())),
+            super::test_support::comms_state(pool)
+                .with_bus(Arc::new(InProcessBus::new()))
+                .with_ban_status(Arc::new(
+                    crate::gatekeeper::moderation::test_support::StubBanStatus::default(),
+                )),
         );
         let state = super::build_state(
             Settings::for_tests(),
@@ -610,9 +624,42 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        *role.lock() = Some(old.fence().clone());
+        state.restart.close_term();
+        state.clone().open(old.fence().clone()).await;
         assert!(state.lock_registration().await.unwrap().is_some());
         assert!(state.connector_ready().await);
+        // Begin the real handshake on the owner. Move ownership after the
+        // challenge is issued but before submitting its valid signature.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let app = super::ws::routes().with_state(state.clone());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let signer = PrivateKeySigner::random();
+        let address = format!("{:#x}", signer.address());
+        let packet = |message| {
+            Message::Binary(
+                ClientPacket {
+                    message: Some(message),
+                    ..Default::default()
+                }
+                .encode_to_vec()
+                .into(),
+            )
+        };
+        ws.send(packet(client_packet::Message::ChallengeRequest(
+            ChallengeRequestMessage {
+                address: address.clone(),
+            },
+        )))
+        .await
+        .unwrap();
+        let frame = ws.next().await.unwrap().unwrap().into_data();
+        let Some(server_packet::Message::ChallengeResponse(response)) =
+            ServerPacket::decode(frame).unwrap().message
+        else {
+            panic!("expected challenge")
+        };
         old.release().await;
         let current = leases
             .try_acquire(super::CONNECTOR_ROLE_JOB)
@@ -621,12 +668,51 @@ mod tests {
             .unwrap();
         assert!(!state.restart.is_cancelled());
         assert!(state.lock_registration().await.is_err());
-        assert!(state.lock_upgrade().await.is_err());
+        let challenge = response.challenge_to_sign;
+        let chain = serde_json::json!([
+            {"type":"SIGNER","payload":address,"signature":""},
+            {"type":"ECDSA_SIGNED_ENTITY","payload":challenge,
+             "signature":signer.sign_message_sync(challenge.as_bytes()).unwrap().to_string()}
+        ]);
+        ws.send(packet(client_packet::Message::SignedChallenge(
+            SignedChallengeMessage {
+                auth_chain_json: chain.to_string(),
+            },
+        )))
+        .await
+        .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(reply, Message::Close(Some(frame)) if frame.code == CloseCode::Restart));
+        assert!(!state.registry.has_any_peer(&address));
+        task.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.can_upgrade().await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("probe must detect the superseded generation");
         assert!(!state.connector_ready().await);
         assert!(state.listener_ready());
-        *role.lock() = Some(current.fence().clone());
+        state.clone().close().await;
+        assert!(role.lock().is_none());
+        state.clone().open(current.fence().clone()).await;
+        // A fresh term ignores the stale generation even when no idle connection
+        // is available. Neither probes nor pre-auth upgrades queue for a slot.
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(state.gatekeeper.pool.acquire().await.unwrap());
+        }
         assert!(state.connector_ready().await);
+        assert!(state.can_upgrade().await);
+        drop(held);
         assert!(state.lock_registration().await.unwrap().is_some());
+        state.clone().close().await;
+        assert!(role.lock().is_none());
         current.release().await;
         jobs.shutdown(std::time::Duration::from_secs(1)).await;
     }

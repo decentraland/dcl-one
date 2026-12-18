@@ -158,31 +158,14 @@ async fn wait_for_shutdown(
     shutdown.await;
 }
 
-fn drain_delay(raw: Option<&str>) -> anyhow::Result<Duration> {
-    let millis = raw
-        .unwrap_or("0")
-        .parse::<u64>()
-        .context("SERVE_DRAIN_DELAY_MS must be an integer number of milliseconds")?;
-    anyhow::ensure!(
-        millis <= 300_000,
-        "SERVE_DRAIN_DELAY_MS exceeds five minutes"
-    );
-    Ok(Duration::from_millis(millis))
-}
-
 pub(super) async fn run_http(
     addr: String,
+    delay: Duration,
     app: axum::Router,
     connector_lifecycle: comms::archipelago::AppState,
     jobs: &Arc<jobs::Jobs>,
     catalog: crate::social::badges::SharedState,
 ) -> anyhow::Result<()> {
-    let delay = drain_delay(
-        std::env::var_os("SERVE_DRAIN_DELAY_MS")
-            .as_deref()
-            .map(|value| value.to_str().context("SERVE_DRAIN_DELAY_MS must be UTF-8"))
-            .transpose()?,
-    )?;
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| format!("binding {addr} (HTTP_SERVER_HOST + HTTP_SERVER_PORT)"))?;
@@ -271,16 +254,6 @@ mod tests {
             assert!(!wait.is_finished());
             signal.send(()).unwrap();
             wait.await.unwrap();
-        }
-    }
-
-    #[test]
-    fn withdrawal_is_opt_in_and_bounded() {
-        use super::{Duration, drain_delay};
-        assert_eq!(drain_delay(None).unwrap(), Duration::ZERO);
-        assert_eq!(drain_delay(Some("15000")).unwrap(), Duration::from_secs(15));
-        for invalid in ["300001", "-1", "10s", ""] {
-            assert!(drain_delay(Some(invalid)).is_err());
         }
     }
 

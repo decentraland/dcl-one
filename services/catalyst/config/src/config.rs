@@ -923,14 +923,14 @@ impl Config {
                 || self.node.connector_role_leased,
             "CONNECTOR_ENABLED=true on an API replica requires CONNECTOR_ROLE_LEASED=true"
         );
+        anyhow::ensure!(
+            !self.node.connector_primary() || self.node.job_leases_enabled,
+            "Every connector candidate requires JOB_LEASES_ENABLED=true. Set CONNECTOR_ENABLED=false to run without job leases."
+        );
         if self.node.connector_role_leased {
             anyhow::ensure!(
                 self.node.connector_primary(),
                 "CONNECTOR_ROLE_LEASED requires CONNECTOR_ENABLED=true or the FLEET_JOBS_ENABLED default"
-            );
-            anyhow::ensure!(
-                self.node.job_leases_enabled,
-                "CONNECTOR_ROLE_LEASED requires JOB_LEASES_ENABLED=true"
             );
             anyhow::ensure!(
                 Self::non_empty(&self.worlds.nats_url).is_some(),

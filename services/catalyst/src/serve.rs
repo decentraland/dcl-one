@@ -255,6 +255,11 @@ fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::
         .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
             config.node.comms_cleanup_standby,
         ));
+    let jobs = if config.node.connector_primary() {
+        jobs.with_standby_jobs(&[comms::gatekeeper::CONNECTOR_ROLE_JOB])
+    } else {
+        jobs
+    };
     let jobs = if config.shop.credits_wallet_flags_api_only {
         jobs.with_channel_observer(
             shop::credits::wallet_flags::CHANNEL,
@@ -1290,7 +1295,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let primary = config.node.connector_primary();
     tracing::info!(
         connector_candidate = primary,
-        connector_leased = config.node.connector_role_leased,
         cast_presenter = config.node.hosts_cast(),
         "serve role configuration"
     );
@@ -1854,7 +1858,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
-    let server = run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone());
+    let server = run_http(
+        addr,
+        Duration::from_millis(config.node.serve_drain_delay_ms),
+        app,
+        connector_lifecycle,
+        &jobs,
+        social.badges.clone(),
+    );
     tokio::pin!(server);
     if let Some(host) = &stage5.scene_host {
         // Poll HTTP first. An optional development file must never gate readiness.
