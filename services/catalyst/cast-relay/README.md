@@ -4,10 +4,10 @@ Each `catalyst serve` replica discovers active `cast-view:<access UUID>` audienc
 Gatekeeper verifies the stream and its viewers and starts one child for each eligible
 broadcast it serves. Replicas observe the output participant's heartbeat and can replace
 a stale publisher after 15 seconds. Each launch takes a per-room PostgreSQL advisory lock,
-checks LiveKit for a fresh publisher again and holds the lock for three seconds after
-startup. Budget up to eight short-lived database connections per replica outside the
-renewal pool. If publisher registration exceeds the startup window, a competing start
-can still briefly interrupt playback.
+checks LiveKit for a fresh publisher again and holds the lock until LiveKit reports
+the new publisher's unique launch ID. The supervisor stops the child if registration
+takes longer than five seconds. Budget up to eight short-lived database connections
+per replica outside the renewal pool.
 
 ## Configuration and operation
 

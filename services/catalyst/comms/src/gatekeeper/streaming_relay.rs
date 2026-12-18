@@ -100,6 +100,7 @@ fn startup_line(
     room: &str,
     row: &Broadcast,
     ingress: &str,
+    launch: &str,
 ) -> std::io::Result<Vec<u8>> {
     let reader = AccessToken::new(
         &lk.api_key,
@@ -110,6 +111,7 @@ fn startup_line(
     .to_hidden_jwt()
     .map_err(std::io::Error::other)?;
     let publisher = AccessToken::new(&lk.api_key, &lk.api_secret, PUBLISHER, grants(room, true))
+        .with_attribute(lease::LAUNCH_ID, launch)
         .with_metadata(r#"{"role":"streamer","displayName":"Cast"}"#)
         .to_jwt()
         .map_err(std::io::Error::other)?;
@@ -138,8 +140,9 @@ fn start(
     row: &Broadcast,
     ingress: &str,
     binary: &str,
+    launch: &str,
 ) -> std::io::Result<(Child, Vec<u8>)> {
-    let line = startup_line(&state.livekit, room, row, ingress)?;
+    let line = startup_line(&state.livekit, room, row, ingress, launch)?;
     let child = Command::new(binary)
         .env_clear()
         .stdin(Stdio::piped())
@@ -494,7 +497,9 @@ async fn supervise(
                             lease
                         }
                     };
-                    let Ok((child, line)) = start(state, room, &row, &ingress, binary) else {
+                    let launch = Uuid::new_v4().to_string();
+                    let Ok((child, line)) = start(state, room, &row, &ingress, binary, &launch)
+                    else {
                         tracing::error!(room, "Cast relay launch failed");
                         drop(lease);
                         drop(permit);
@@ -512,15 +517,26 @@ async fn supervise(
                         place: row.place_id,
                         ingress,
                     });
-                    if !send(&mut active.child, &line).await {
-                        break;
-                    }
-                    // Give LiveKit time to register the new publisher without
-                    // extending the lease into normal renewal or backoff.
-                    tokio::select! {
-                        _ = cancel.cancelled() => break,
-                        Some(false) = sweeps.next(), if !sweeps.is_empty() => break,
-                        _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                    let service = state.room_service();
+                    let registered = send(&mut active.child, &line).await
+                        && tokio::select! {
+                            _ = cancel.cancelled() => false,
+                            Some(false) = sweeps.next(), if !sweeps.is_empty() => false,
+                            ready = lease::registered(&launch, async || {
+                                service.get_participant(room, PUBLISHER).await.ok().flatten()
+                            }) => ready,
+                        };
+                    if !registered {
+                        // Stop a late child before another replica can claim the room.
+                        tracing::warn!(room, "Cast publisher registration failed or cancelled");
+                        if !matches!(
+                            timeout(Duration::from_secs(2), active.child.kill()).await,
+                            Ok(Ok(()))
+                        ) {
+                            tracing::warn!(room, "Cast child termination unconfirmed");
+                        }
+                        drop(worker.take());
+                        return;
                     }
                     drop(lease);
                     drop(startup.take());
@@ -760,7 +776,8 @@ mod tests {
             ingress_id: Some("ingress".into()),
         };
         let room = format!("cast-view:{}", row.id);
-        let line = String::from_utf8(startup_line(&lk, &room, &row, "obs").unwrap()).unwrap();
+        let line =
+            String::from_utf8(startup_line(&lk, &room, &row, "obs", "launch").unwrap()).unwrap();
         assert!(line.ends_with('\n'));
         assert!(!line.contains(&lk.api_secret));
         assert!(!line.contains(&lk.api_url));
@@ -778,6 +795,7 @@ mod tests {
         assert_eq!(reader["video"]["room"], row.room_id);
         let publisher = claims("Publisher");
         assert_eq!(publisher["sub"], PUBLISHER);
+        assert_eq!(publisher["attributes"][lease::LAUNCH_ID], "launch");
         assert_eq!(publisher["video"]["room"], room);
         assert!(publisher["video"].get("hidden").is_none());
     }

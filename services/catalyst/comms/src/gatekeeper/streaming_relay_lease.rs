@@ -1,6 +1,9 @@
 //! Serialize only the gap between a final LiveKit inventory and publisher startup.
-use super::{CommsState, PUBLISHER, fresh, now_ms};
+use super::{CommsState, PUBLISHER, ParticipantInfo, fresh, now_ms};
 use sqlx::{Connection, PgConnection, PgPool};
+use tokio::time::{Duration, sleep, timeout};
+
+pub(super) const LAUNCH_ID: &str = "dcl.castRelayLaunch";
 
 // A dedicated connection keeps concurrent launches out of the pool used for
 // renewal. Closing it rolls back the transaction even on task cancellation.
@@ -8,7 +11,8 @@ use sqlx::{Connection, PgConnection, PgPool};
 async fn acquire(pool: &PgPool, room: &str) -> Result<Option<PgConnection>, sqlx::Error> {
     let mut conn = PgConnection::connect_with(&pool.connect_options()).await?;
     sqlx::query("BEGIN").execute(&mut conn).await?;
-    sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '8s'")
+    // Allow for 2s inventory, 1s stdin, 5s registration and 2s termination.
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '12s'")
         .execute(&mut conn)
         .await?;
     let held: bool = sqlx::query_scalar(
@@ -49,9 +53,51 @@ pub(super) async fn claim(
     Some(lease)
 }
 
+// The fixed publisher identity alone could refer to a previous launch.
+pub(super) async fn registered(
+    launch: &str,
+    mut lookup: impl AsyncFnMut() -> Option<ParticipantInfo>,
+) -> bool {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(p) = lookup().await
+                && p.identity == PUBLISHER
+                && p.attributes.get(LAUNCH_ID).is_some_and(|id| id == launch)
+            {
+                return;
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_this_launch_and_bounds_missing_registration() {
+        let mut attempts = 0;
+        assert!(
+            registered("new", async || {
+                attempts += 1;
+                let launch = if attempts < 16 { "old" } else { "new" };
+                Some(ParticipantInfo {
+                    identity: PUBLISHER.into(),
+                    sid: launch.into(),
+                    metadata: None,
+                    attributes: [(LAUNCH_ID.into(), launch.into())].into(),
+                    joined_at: None,
+                    can_update_metadata: Some(true),
+                })
+            })
+            .await
+        );
+        assert_eq!(attempts, 16);
+        assert!(!registered("new", async || None).await);
+    }
 
     #[tokio::test]
     async fn startup_is_exclusive_per_room_and_leaves_the_pool_available() {
