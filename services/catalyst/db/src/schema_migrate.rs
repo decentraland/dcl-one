@@ -2868,30 +2868,43 @@ async fn migrate_in_one(
             "schema migrate: committed; writes to a table that took a trigger waited for the run at most this long"
         );
     }
-    // Capture is now visible to old and new collectors. Each batch commits
-    // its cursor with its results. Retry a failed migration to resume.
-    if plan.iter().any(|p| {
-        matches!(
-            &p.step, Step::Create { object: Object::Function { schema, name }, .. }
-                if schema == "presence" && name == "seed_visitors"
-        )
-    }) {
-        while sqlx::query_scalar::<_, bool>("SELECT presence.seed_visitors()")
-            .fetch_one(pool)
-            .await
-            .map_err(|e| MigrateError::AfterCommit(Box::new(e.into())))?
-        {
-            tracing::debug!("schema migrate completed a presence visitor batch");
-        }
-    }
     build_concurrently(pool, &deferred, &mut done)
         .await
         .map_err(|e| match e {
             MigrateError::InvalidIndex(_) => e,
             other => MigrateError::AfterCommit(Box::new(other)),
         })?;
+    // Run only after the indexes used by the backfill are valid. Each
+    // batch commits its cursor with its results so a retry can resume.
+    for &(namespace, function, query) in POST_COMMIT_BACKFILLS {
+        if plan.iter().any(|p| {
+            matches!(
+                &p.step, Step::Create { object: Object::Function { schema, name }, .. }
+                    if schema == namespace && name == function
+            )
+        }) {
+            while sqlx::query_scalar::<_, bool>(query)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| MigrateError::AfterCommit(Box::new(e.into())))?
+            {
+                tracing::debug!(
+                    namespace,
+                    function,
+                    "schema migrate completed a backfill batch"
+                );
+            }
+        }
+    }
     Ok(done)
 }
+
+/// Idempotent functions returning true while another batch is needed.
+const POST_COMMIT_BACKFILLS: &[(&str, &str, &str)] = &[(
+    "presence",
+    "seed_visitors",
+    "SELECT presence.seed_visitors()",
+)];
 
 /// The layout's indexes the migration builds with `CREATE INDEX CONCURRENTLY`,
 /// after its transaction commits, when their table was there before the run

@@ -25,3 +25,12 @@ take priority.
 This adds storage and write overhead to the archive. See the
 [workload and rollout](../../DATABASE.md#place-visits-workload) for the
 upgrade cost, the old worker during rollout, and rollback.
+
+### Operating the collector
+
+The migrator builds deferred indexes before seeding visitors. Live writes
+can still overlap the concurrent build. Monitor advisory lock waits in
+`pg_locks` alongside collector duration and place write latency. Each new
+sighting changes indexed timestamps. Check `n_dead_tup` and
+`last_autovacuum` for `presence.scene_visitor` in `pg_stat_user_tables`
+before tuning per-table vacuum thresholds.
