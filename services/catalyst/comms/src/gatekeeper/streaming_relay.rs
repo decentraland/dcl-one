@@ -443,7 +443,7 @@ fn monitor_tracks(
     stderr: tokio::process::ChildStderr,
     room: String,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    crate::shared::task::spawn(async move {
         let mut next_warning = tokio::time::Instant::now();
         let result = track_failures(stderr, |operation| {
             CAST_RELAY_TRACK_FAILURES.handle([operation]).increment(1);
