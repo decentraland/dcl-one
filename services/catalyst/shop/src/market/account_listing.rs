@@ -1886,9 +1886,7 @@ pub async fn stop(pool: &PgPool) -> Result<bool> {
         .await?)
 }
 
-/// The periodic pruner: once capture is on, rows and offers expired
-/// [`PRUNE_MARGIN`] ago go ([`prune`]); unreferenced missing entries are
-/// recomputed every [`MISSING_INTERVAL`] ([`recompute_missing`]).
+/// Separate dispatcher routes run one prune or missing-entry batch per pass.
 pub(super) fn spawn_prune(
     state: &std::sync::Arc<super::MarketplaceState>,
     jobs: &crate::jobs::Jobs,
@@ -1913,14 +1911,22 @@ pub(super) fn spawn_prune(
 
 // Retry a rolled-back batch with a fresh transaction. Bound retries inside
 // one dispatcher deadline so persistent contention reaches normal backoff.
-async fn listing_batch_delay<F>(mut batch: impl FnMut() -> F, idle: Duration) -> Result<Duration>
+async fn listing_batch_delay<F>(batch: impl FnMut() -> F, idle: Duration) -> Result<Duration>
+where
+    F: std::future::Future<Output = sqlx::Result<(i32, bool)>>,
+{
+    let (_, more) = retry_listing_batch(batch).await?;
+    Ok(crate::jobs::expiry_batch_delay(more, idle))
+}
+
+async fn retry_listing_batch<F>(mut batch: impl FnMut() -> F) -> Result<(i32, bool)>
 where
     F: std::future::Future<Output = sqlx::Result<(i32, bool)>>,
 {
     let mut retries = 0;
     loop {
         match batch().await {
-            Ok((_, more)) => return Ok(crate::jobs::expiry_batch_delay(more, idle)),
+            Ok(result) => return Ok(result),
             Err(err) if retries < 3 && sql_code(&err).as_deref() == Some("40001") => {
                 retries += 1;
                 tracing::debug!(
@@ -1990,10 +1996,7 @@ async fn missing_batch(pool: &PgPool) -> sqlx::Result<(i32, bool)> {
 async fn prune_expired(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
     let (mut pruned, mut batches) = (0u64, 0usize);
     loop {
-        let (n, more) = match prune_batch(pool, before).await {
-            Err(e) if sql_code(&e).as_deref() == Some("40001") => continue,
-            result => result?,
-        };
+        let (n, more) = retry_listing_batch(|| prune_batch(pool, before)).await?;
         pruned += u64::try_from(n)?;
         batches += 1;
         if !more {
@@ -2016,15 +2019,9 @@ async fn prune_expired(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
 /// collections at a time. Nothing to do is one read of the (normally empty)
 /// missing set.
 pub async fn recompute_missing(pool: &PgPool) -> Result<()> {
-    let (mut batches, mut retries) = (0usize, 0usize);
+    let mut batches = 0usize;
     loop {
-        let (named, more) = match missing_batch(pool).await {
-            Err(e) if retries < 3 && sql_code(&e).as_deref() == Some("40001") => {
-                retries += 1;
-                continue;
-            }
-            result => result?,
-        };
+        let (named, more) = retry_listing_batch(|| missing_batch(pool)).await?;
         batches += 1;
         if !more {
             break;

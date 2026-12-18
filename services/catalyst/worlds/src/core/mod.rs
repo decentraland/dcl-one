@@ -65,7 +65,9 @@ async fn eviction_pass(pool: &PgPool, ttl: Duration) -> anyhow::Result<Duration>
     let evicted = store::evict_retired_scenes(pool, ttl)
         .await
         .map_err(|e| anyhow::anyhow!("evicting retired scenes: {e:?}"))?;
-    tracing::info!(evicted, "retired world scenes evicted");
+    if evicted > 0 {
+        tracing::debug!(evicted, "retired world scenes evicted");
+    }
     Ok(crate::jobs::expiry_batch_delay(
         evicted == store::EVICTION_BATCH.unsigned_abs(),
         Duration::from_secs(3600),

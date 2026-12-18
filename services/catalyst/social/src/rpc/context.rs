@@ -829,7 +829,7 @@ impl Context {
         let next = match self.0.db.private_voice_next_expiry_ms(expiration_ms).await {
             Ok(Some(remaining)) => now.saturating_add(remaining.max(0)),
             Ok(None) => now + PRIVATE_VOICE_SWEEP_FALLBACK_MS,
-            Err(_) => now,
+            Err(_) => now + PRIVATE_VOICE_SWEEP_FALLBACK_MS,
         };
         claim.finish(next.min(now + PRIVATE_VOICE_SWEEP_FALLBACK_MS));
         total
@@ -848,14 +848,27 @@ impl Context {
                 return 0;
             }
         };
-        for chat in &expired {
-            self.publish_private_voice(chat, PrivateVoiceChatStatus::VoiceChatExpired)
-                .await;
-            if let Some(state) = self.communities() {
-                state.fire_analytics("EXPIRE_CALL", serde_json::json!({"call_id":chat.id}));
-            }
+        let count = expired.len();
+        if count == 0 {
+            return 0;
         }
-        expired.len()
+        // Once deletion commits, finish the notices even if the dispatcher
+        // drops this pass at its deadline.
+        let ctx = self.clone();
+        if let Err(error) = crate::shared::task::spawn(async move {
+            for chat in &expired {
+                ctx.publish_private_voice(chat, PrivateVoiceChatStatus::VoiceChatExpired)
+                    .await;
+                if let Some(state) = ctx.communities() {
+                    state.fire_analytics("EXPIRE_CALL", serde_json::json!({"call_id":chat.id}));
+                }
+            }
+        })
+        .await
+        {
+            tracing::warn!(%error,"private expiry publication failed");
+        }
+        count
     }
 }
 

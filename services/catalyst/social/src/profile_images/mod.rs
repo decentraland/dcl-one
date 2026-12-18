@@ -317,13 +317,12 @@ impl ProfileImagesState {
     /// Check retention hourly even without a renderer. Continue promptly
     /// when any category filled its batch.
     pub fn spawn_jobs(&self, jobs: &crate::jobs::Jobs) {
-        use std::time::Duration;
         let pool = self.pool.clone();
         jobs.register_expiry_with_delay(
             "profile-image-jobs-retention",
-            crate::jobs::PeriodicCfg::every(Duration::from_secs(5))
-                .with_jitter(Duration::from_secs(60))
-                .with_error_backoff(Duration::from_secs(60)),
+            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5))
+                .with_jitter(std::time::Duration::from_secs(60))
+                .with_error_backoff(std::time::Duration::from_secs(60)),
             move |ctx| {
                 let pool = pool.clone();
                 async move {

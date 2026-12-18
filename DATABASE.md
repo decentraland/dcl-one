@@ -598,15 +598,20 @@ backlog or repeated failure extends retention.
 The scheduled client event, profile image, retired World scene and both
 account listing handlers return after one batch. The profile and scene
 handlers resume after 10 ms when a batch fills. Listing handlers use the
-same delay for more work. Each retries a serialization conflict (SQLSTATE
+same delay for more work. The listing handlers retry a serialization conflict (SQLSTATE
 `40001`) up to three times in the same pass, with 10 ms between attempts.
 A fourth conflict fails the pass and activates the dispatcher backoff.
 Full client event batches use 18 seconds to pace writes to the primary.
-Other errors and timeouts retry after five seconds, doubling to a minute.
+Handlers with a five-second error interval retry after five seconds,
+doubling to a minute. Private voice, builder, auth and room goals retry
+at their normal interval.
 Normal intervals apply after draining.
 
 | Handler | Input and cutoff | Maximum per pass |
 | --- | --- | --- |
+| `auth-api-identity-sweep` | Every 30 seconds, expired relay claims, identities, tombstones, requests and deletion attempts | 100 relay claims and 1,000 per other category |
+| `credits-room-goal-retention` | Every minute, room events older than 30 days | 1,000 rows |
+| `builder-validation-requests` | Every ten minutes, settled requests | 1,000 rows |
 | `client-events-purge` | Hourly, client events past the configured retention | 5,000 rows |
 | `profile-image-jobs-retention` | Hourly, closed and unclaimed profile image jobs | 5,000 per category |
 | `worlds-scene-eviction` | Hourly, rows of `worlds.retired_world_scenes` older than `SCENE_EVICTION_TTL_MS` | 1,000 unlocked rows |
@@ -6532,8 +6537,8 @@ node's. Nothing references an event and an event references nothing: no FK.
 Deletion is the `client-events-purge` expiry handler only: hourly, leased, it deletes rows
 whose `created_at` is older than `CLIENT_EVENTS_RETENTION_DAYS` (default 30)
 in batches of 5,000 keys through `client_events_created_idx (created_at,
-key)`. A full batch waits 18 seconds before the next pass. This spreads
-the previous budget of 200 batches over the hour to limit write-ahead log
+key)`. A full batch waits 18 seconds before the next pass. This allows
+at most 200 full batches per hour to limit write-ahead log
 traffic and replica lag. With continuous ownership the ceiling is one
 million rows per hour. Actual throughput depends on database latency and
 new lease holders can start a fresh pass. A shorter batch restores the

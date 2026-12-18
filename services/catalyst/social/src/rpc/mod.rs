@@ -337,7 +337,10 @@ impl State {
                         .sweep_private_voice_chats_if_due(expiration_ms, batch_size)
                         .await;
                     Ok(crate::jobs::expiry_batch_delay(
-                        swept > 0 && i64::try_from(swept) == Ok(batch_size),
+                        (swept > 0 && i64::try_from(swept) == Ok(batch_size))
+                            || ctx
+                                .db()
+                                .private_voice_sweep_due(chrono::Utc::now().timestamp_millis()),
                         interval,
                     )
                     .min(interval))

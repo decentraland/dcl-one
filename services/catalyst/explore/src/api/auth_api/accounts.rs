@@ -205,11 +205,10 @@ async fn claim_attempt(
     Ok(Attempt::Claimed)
 }
 
-pub(super) async fn sweep_attempts(conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM explore_api.magic_deletion_attempts WHERE requested_at < now() - interval '1 day'")
+pub(super) async fn sweep_attempts(conn: &mut sqlx::PgConnection) -> sqlx::Result<u64> {
+    sqlx::query("DELETE FROM explore_api.magic_deletion_attempts WHERE token_key IN (SELECT token_key FROM explore_api.magic_deletion_attempts WHERE requested_at < now() - interval '1 day' ORDER BY requested_at LIMIT 1000 FOR UPDATE SKIP LOCKED)")
         .execute(conn)
-        .await?;
-    Ok(())
+        .await.map(|r|r.rows_affected())
 }
 
 fn forbidden(code: &str, message: &str) -> Response {

@@ -835,7 +835,7 @@ pub async fn store_outcome(
 pub async fn expire_stale(pool: &PgPool) -> sqlx::Result<usize> {
     let stale: Vec<String> = sqlx::query_scalar(
         "SELECT request_id FROM explore_api.auth_request_relays \
-         WHERE state = 'in_flight' AND in_flight_until < $1",
+         WHERE state = 'in_flight' AND in_flight_until < $1 ORDER BY in_flight_until LIMIT 100",
     )
     .bind(naive(Utc::now()))
     .fetch_all(pool)

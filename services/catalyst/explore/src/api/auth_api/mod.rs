@@ -109,7 +109,7 @@ async fn record_request_telemetry(req: Request, next: Next) -> Response {
 /// rows, including deletion attempts created by a Magic-enabled API replica.
 pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
     let state = std::sync::Arc::downgrade(state);
-    jobs.register_expiry(
+    jobs.register_expiry_with_delay(
         "auth-api-identity-sweep",
         crate::jobs::PeriodicCfg::every(IDENTITY_SWEEP_INTERVAL).after_first_interval(),
         move |_ctx| {
@@ -120,20 +120,30 @@ pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
                     // stopped past its ceiling ends as unknown, with the node's indeterminate
                     // outcome for the app. A failure is left to the next sweep (or the request's
                     // next claim or outcome), not to the sweeps after it.
-                    if let Err(err) = auth_relays::expire_stale(&state.pool).await {
-                        tracing::warn!(
-                            error = %err,
-                            "auth sweep: could not end stale relay claims; the next sweep retries"
-                        );
-                    }
+                    let relay_full = match auth_relays::expire_stale(&state.pool).await {
+                        Ok(n) => n == 100,
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "auth sweep: could not end stale relay claims; the next sweep retries"
+                            );
+                            false
+                        }
+                    };
                     let now = Utc::now();
                     let mut conn = state.pool.acquire().await?;
-                    sweep_expired_identities(&mut conn, now).await?;
-                    sweep_identity_tombstones(&mut conn, now).await?;
-                    sweep_expired_requests(&mut conn, now).await?;
-                    accounts::sweep_attempts(&mut conn).await?;
+                    let rows = [
+                        sweep_expired_identities(&mut conn, now).await?,
+                        sweep_identity_tombstones(&mut conn, now).await?,
+                        sweep_expired_requests(&mut conn, now).await?,
+                        accounts::sweep_attempts(&mut conn).await?,
+                    ];
+                    return Ok(crate::jobs::expiry_batch_delay(
+                        relay_full || rows.contains(&1000),
+                        IDENTITY_SWEEP_INTERVAL,
+                    ));
                 }
-                Ok(())
+                Ok(IDENTITY_SWEEP_INTERVAL)
             }
         },
     );
@@ -666,7 +676,7 @@ async fn delete_expired_requests(conn: &mut PgConnection, now: DateTime<Utc>) ->
     let expired: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT r.request_id FROM explore_api.auth_requests r \
          WHERE r.expiration < $1 AND {NOT_KEPT} \
-         FOR UPDATE OF r SKIP LOCKED"
+         ORDER BY r.expiration LIMIT 1000 FOR UPDATE OF r SKIP LOCKED"
     )))
     .bind(naive(now))
     .bind(retained)

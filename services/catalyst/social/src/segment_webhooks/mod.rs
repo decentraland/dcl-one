@@ -62,8 +62,7 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
-// Space full batches over the hour to preserve the original 200-batch
-// budget without a burst of deletes and WAL after a long outage.
+// Pace cleanup at most 200 full batches an hour without a burst of deletes and WAL after a long outage.
 fn purge_delay(deleted: u64) -> Duration {
     let hour = Duration::from_secs(3600);
     if deleted == store::PURGE_BATCH.unsigned_abs() {
