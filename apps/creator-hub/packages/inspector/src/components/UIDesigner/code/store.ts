@@ -7,6 +7,7 @@ export {
   useCodeState,
 } from './store-core';
 export type { CodeRoot, CodeState, ResolvedComponent } from './store-core';
+export type { UiFile } from './ui-files';
 export {
   codeComponentValueForLayer,
   findCodeLayoutParent,

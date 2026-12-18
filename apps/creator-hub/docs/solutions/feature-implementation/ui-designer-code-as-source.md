@@ -50,6 +50,8 @@ disk (.tsx) --parse (OXC/RPC, CH main)--> ESTree program --codeToUINodes--> Code
 
 One UI root = one exported component in one file under `src/ui/` (`CodeRoot { name, filename }`, `store.ts:40-45`). A generated `src/ui/index.tsx` aggregator (`aggregator.ts:14` `generateUiIndex`) composes every root into `setupUi()`, and `src/index.ts`'s `main()` is wired (best-effort, `ensureMainWired`, `store.ts:244`) to call it.
 
+React-ecs files elsewhere under `src/` are listed beside the roots and spliced in place, with no lifecycle ops and no aggregator entry; see [`docs/UIDesigner.md`](../../UIDesigner.md) → "UI files outside `src/ui/`".
+
 Root lifecycle ops (`store.ts:278-362`):
 
 - **`createRoot`** — write `src/ui/<Name>.tsx` (from `generateRootComponent`, which seeds an empty `interface State {}` / `const state: State = {}` so new roots start already conforming to the binding convention), `refreshRoots`, `regenerateAggregator`, `ensureMainWired`, then select it.

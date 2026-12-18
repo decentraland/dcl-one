@@ -152,3 +152,21 @@ describe('when generating the interaction-state helper', () => {
     expect(src).toContain('style.onMouseUp');
   });
 });
+
+describe('when generating the aggregator for a scene that keeps its own src/ui.tsx', () => {
+  const src = generateUiIndex([{ component: 'Hud', from: './Hud', screenInset: 'interactable' }], {
+    besideSceneUi: true,
+  });
+
+  it("should add a renderer beside the scene's main one, under its own export name", () => {
+    expect(src).toContain("import { engine } from '@dcl/sdk/ecs'");
+    expect(src).toContain('export function setupGuis()');
+    expect(src).toContain('ReactEcsRenderer.addUiRenderer(engine.addEntity(), () => (');
+    expect(src).not.toContain('setUiRenderer');
+    expect(parseSync('index.tsx', src).errors).toHaveLength(0);
+  });
+
+  it("should keep the roots' insets readable", () => {
+    expect(readRootInsets(src)).toEqual({ Hud: 'interactable' });
+  });
+});

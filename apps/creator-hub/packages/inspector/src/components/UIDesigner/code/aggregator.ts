@@ -39,8 +39,18 @@ export function readRootInsets(source: string): Record<string, UiScreenInset> {
   return insets;
 }
 
-/** Generate the ui/index.tsx aggregator wiring every top-level root (in its inset wrapper) to setUiRenderer. */
-export function generateUiIndex(roots: UiRoot[]): string {
+/** What the aggregator exports when the scene keeps its own `src/ui.tsx`; see `generateUiIndex`. */
+export const SETUP_GUIS = 'setupGuis';
+
+/**
+ * Generate the ui/index.tsx aggregator wiring every top-level root (in its inset wrapper) to a UI renderer.
+ *
+ * By default it exports `setupUi()` and takes the scene's main renderer. With
+ * `besideSceneUi`, for a scene whose own `src/ui.tsx` holds the main renderer
+ * and the `./ui` module path, it exports `setupGuis()` and adds a renderer
+ * beside that one (`addUiRenderer`, in every react-ecs the editor supports).
+ */
+export function generateUiIndex(roots: UiRoot[], opts: { besideSceneUi?: boolean } = {}): string {
   const VALID = /^[A-Za-z_][A-Za-z0-9_]*$/;
   const safeRoots = roots.filter(r => {
     if (VALID.test(r.component)) return true;
@@ -61,12 +71,17 @@ export function generateUiIndex(roots: UiRoot[]): string {
     safeRoots.some(r => INSET_WRAPPER[insetOf(r)] === tag),
   );
   const namedImports = ['UiEntity', 'ReactEcsRenderer', ...insetImports].join(', ');
+  const ecsImport = opts.besideSceneUi ? `import { engine } from '@dcl/sdk/ecs'\n` : '';
+  const setup = opts.besideSceneUi
+    ? `export function ${SETUP_GUIS}() {
+  ReactEcsRenderer.addUiRenderer(engine.addEntity(), () => (`
+    : `export function setupUi() {
+  ReactEcsRenderer.setUiRenderer(() => (`;
   return `/** @jsx ReactEcs.createElement */
-import ReactEcs, { ${namedImports} } from '@dcl/sdk/react-ecs'
+${ecsImport}import ReactEcs, { ${namedImports} } from '@dcl/sdk/react-ecs'
 ${imports}
 
-export function setupUi() {
-  ReactEcsRenderer.setUiRenderer(() => (
+${setup}
     <UiEntity uiTransform={{ width: '100%', height: '100%' }}>
 ${children}
     </UiEntity>
