@@ -524,9 +524,17 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     // The standby polls for the leases the primary holds and takes none of these.
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(holder().await, Some((original, generations.clone())));
-    // By lock key: every lease the primary holds once it has run for a while.
-    let on_primary = leases(original).await;
-    assert!(on_primary.len() > jobs.len());
+    // The default primary also owns the connector. A fleet-only standby
+    // must take every other lease without becoming a connector candidate.
+    let connector_key: i64 = sqlx::query_scalar("SELECT hashtext($1)::oid::bigint")
+        .bind(catalyst_comms::gatekeeper::CONNECTOR_ROLE_JOB)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let mut fleet_leases = leases(original).await;
+    assert!(fleet_leases.contains(&connector_key));
+    fleet_leases.retain(|key| *key != connector_key);
+    assert!(fleet_leases.len() > jobs.len());
 
     let started = tokio::time::Instant::now();
     primary.kill().await.unwrap();
@@ -597,11 +605,15 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
              last (PID, generations) was {last:?}"
         )
     });
-    // Every lease the primary held, not only the cleanup leases, is taken here.
+    // Include all fleet jobs, even those outside the cleanup standby list.
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let held = leases(successor).await;
-            if on_primary.iter().all(|lease| held.contains(lease)) {
+            assert!(
+                !held.contains(&connector_key),
+                "fleet standby took the connector lease"
+            );
+            if fleet_leases.iter().all(|lease| held.contains(lease)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -610,7 +622,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "the standby holds every lease the primary held: {}",
+            "the standby did not take every fleet lease: {}",
             crate::serve::tail(&standby_log)
         )
     });
