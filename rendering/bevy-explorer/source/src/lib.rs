@@ -836,13 +836,13 @@ impl DecentralandApp {
             .add_plugins(InputManagerPlugin)
             // before VisualsPlugin: its stars graph edge needs the highlight node SceneBoundPlugin adds
             .add_plugins(SceneBoundPlugin)
-            .add_plugins(scene_material::lod::LodPlugin)
             .add_plugins(UserInputPlugin)
             .add_plugins(UiCorePlugin)
             .add_plugins(SystemUiPlugin)
             .add_plugins(ConsolePlugin {
                 add_bevy_console: true,
             })
+            .add_plugins(scene_material::lod::LodPlugin)
             .add_plugins(VisualsPlugin)
             .add_plugins(WalletPlugin)
             .add_plugins(CommsPlugin)
@@ -946,10 +946,7 @@ impl DecentralandApp {
             actions: &[("Clear all", "/run_overrides clear all")],
             inputs: &[],
         });
-        app.add_plugins((
-            debug_panel::MemoryDebugPanelPlugin,
-            debug_panel::LodDebugPanelPlugin,
-        ));
+        app.add_plugins(debug_panel::MemoryDebugPanelPlugin);
         app.add_plugins(logging::LogLevelsDebugPanelPlugin);
 
         run_schedules_in_order(&mut app, InOrderSchedules::Small);

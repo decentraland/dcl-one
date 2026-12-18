@@ -1,7 +1,9 @@
 //! Animated LOD selection for prebuilt SceneMaterial renderer sets.
-use crate::SceneMaterial;
+mod debug;
+
+use crate::{SceneMaterial, LOD_COARSE as COARSE, LOD_FADE_MASK as FADE, LOD_FADE_SHIFT as SHIFT};
 use bevy::{
-    platform::collections::HashMap,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
         mesh::MeshTag,
@@ -10,12 +12,10 @@ use bevy::{
     },
     transform::TransformSystem,
 };
-use common::lod::{LodGroup, LodSettings, LodState};
-
-// Leave the low reveal byte and the material style flags in bits 24..29 intact.
-const SHIFT: u32 = 8;
-const FADE: u32 = 0xffff << SHIFT;
-const COARSE: u32 = 1 << 30;
+use common::{
+    lod::{LodGroup, LodSettings, LodState},
+    structs::PrimaryCamera,
+};
 
 pub(super) fn shader_defs() -> [ShaderDefVal; 3] {
     [
@@ -30,6 +30,9 @@ pub struct LodPlugin;
 
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
+        if app.is_plugin_added::<console::ConsolePlugin>() {
+            debug::register(app);
+        }
         app.init_resource::<LodSettings>()
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
@@ -49,6 +52,7 @@ struct Member {
     owner: Entity,
     levels: Vec<usize>,
     original: Visibility,
+    last_written: Option<Visibility>,
 }
 
 // Rebuild membership only on authoring changes. A renderer shared across levels
@@ -58,7 +62,11 @@ fn bind(
     groups: Query<(Entity, &LodGroup)>,
     changed: Query<(), Changed<LodGroup>>,
     mut removed: RemovedComponents<LodGroup>,
-    renderers: Query<(&Visibility, Option<&Member>), With<MeshMaterial3d<SceneMaterial>>>,
+    renderers: Query<(
+        Option<&Visibility>,
+        Option<&Member>,
+        Has<MeshMaterial3d<SceneMaterial>>,
+    )>,
     members: Query<Entity, With<Member>>,
 ) {
     if removed.read().count() == 0 && changed.is_empty() {
@@ -72,13 +80,20 @@ fn bind(
         }
         for (i, level) in group.levels.iter().enumerate() {
             for &entity in &level.renderers {
-                let Ok((visibility, previous)) = renderers.get(entity) else {
+                let Ok((visibility, previous, material)) = renderers.get(entity) else {
+                    warn!("LOD group {owner:?} refers to missing renderer {entity:?}");
                     continue;
                 };
+                // Keep membership through asynchronous mesh and material assignment.
+                if !material && previous.is_none() {
+                    warn!("LOD group {owner:?} is waiting for a scene material on {entity:?}");
+                }
                 let member = membership.entry(entity).or_insert_with(|| Member {
                     owner,
                     levels: Vec::new(),
-                    original: previous.map_or(*visibility, |m| m.original),
+                    original: previous
+                        .map_or(visibility.copied().unwrap_or_default(), |m| m.original),
+                    last_written: previous.and_then(|m| m.last_written),
                 });
                 if member.owner != owner {
                     warn!("LOD renderer {entity:?} belongs to multiple groups");
@@ -105,9 +120,9 @@ fn bind(
 fn select(
     settings: Res<LodSettings>,
     time: Res<Time<Real>>,
+    primary: Query<Entity, With<PrimaryCamera>>,
     cameras: Query<
         (
-            Entity,
             &Camera,
             &Projection,
             &GlobalTransform,
@@ -116,36 +131,47 @@ fn select(
         With<Camera3d>,
     >,
     mut groups: Query<(
-        &LodGroup,
+        Entity,
+        Ref<LodGroup>,
         &GlobalTransform,
         Option<&RenderLayers>,
         &mut LodState,
     )>,
 ) {
-    for (group, root, layers, mut state) in &mut groups {
-        if !group.enabled || !group.valid(&settings) {
+    let primary = primary.single().ok();
+    for (entity, group, root, layers, mut state) in &mut groups {
+        if !group.enabled {
             state.set_if_neq(LodState::Inactive);
             continue;
         }
-        let height = cameras
-            .iter()
-            .filter(|(entity, camera, _, _, mask)| {
-                camera.is_active
-                    && group.camera.is_none_or(|id| id == *entity)
-                    && layers
-                        .unwrap_or_default()
-                        .intersects(mask.unwrap_or_default())
-            })
-            .filter_map(|(_, _, projection, transform, _)| {
-                group.relative_height(root, transform, projection, &settings)
-            })
-            .reduce(f32::max)
+        if !group.valid(&settings) {
+            if group.is_changed() || settings.is_changed() {
+                warn!("Invalid LOD settings on {entity:?}, showing the first level");
+            }
+            state.set_if_neq(LodState::Showing(0));
+            continue;
+        }
+        let view = |id| {
+            let (camera, projection, transform, mask) = cameras.get(id).ok()?;
+            if !camera.is_active
+                || !layers
+                    .unwrap_or_default()
+                    .intersects(mask.unwrap_or_default())
+            {
+                return None;
+            }
+            group.relative_height(root, transform, projection, &settings)
+        };
+        let height = group
+            .camera
+            .and_then(view)
+            .or_else(|| primary.and_then(view))
             .unwrap_or(f32::MAX);
         let target = group.select(height);
         let duration = group
             .fade_seconds
             .unwrap_or(settings.cross_fade_animation_duration);
-        let next = if group.forced_level.is_some() {
+        let next = if group.forced_level.is_some() || duration == 0. {
             LodState::Showing(target)
         } else {
             state.advance(target, time.delta_secs() / duration)
@@ -155,13 +181,8 @@ fn select(
 }
 
 fn fade_bits(weight: f32, coarse: bool) -> u32 {
-    // Keep animated values away from zero, one and the half-way boundary
-    // before truncating the magnitude to 16 bits.
-    let value = if weight <= 0.5 {
-        weight.clamp(0.001, 0.499)
-    } else {
-        weight.clamp(0.501, 0.999)
-    };
+    // Reserve zero for steady draws and keep both endpoints inside the fade.
+    let value = weight.clamp(0.001, 0.999);
     (((value * 65535.) as u32) << SHIFT) | if coarse { COARSE } else { 0 }
 }
 
@@ -181,25 +202,76 @@ impl Member {
     }
 }
 
+// Only visit draws for changed selections, changed membership and renderer lifecycle
+// events. Keep the original visibility separate from our last override.
 fn apply(
     mut commands: Commands,
+    changed: Query<&LodGroup, Changed<LodState>>,
     groups: Query<&LodState, With<LodGroup>>,
-    mut draws: Query<(Entity, &Member, &mut Visibility, &mut MeshTag, &mut Mesh3d)>,
+    mut removed: RemovedComponents<MeshMaterial3d<SceneMaterial>>,
+    mut dirty: Local<HashSet<Entity>>,
+    mut draws: ParamSet<(
+        Query<
+            Entity,
+            (
+                With<Member>,
+                Or<(
+                    Changed<Member>,
+                    Changed<Visibility>,
+                    Added<MeshTag>,
+                    Added<Mesh3d>,
+                    Added<MeshMaterial3d<SceneMaterial>>,
+                )>,
+            ),
+        >,
+        Query<(
+            &mut Member,
+            Option<&mut Visibility>,
+            Option<&mut MeshTag>,
+            Option<&mut Mesh3d>,
+            Has<MeshMaterial3d<SceneMaterial>>,
+        )>,
+    )>,
 ) {
-    for (entity, member, mut visibility, mut tag, mut mesh) in &mut draws {
+    dirty.extend(draws.p0().iter());
+    dirty.extend(removed.read());
+    for group in &changed {
+        for level in &group.levels {
+            dirty.extend(level.renderers.iter().copied());
+        }
+    }
+    let mut draws = draws.p1();
+    for entity in dirty.drain() {
+        let Ok((mut member, visibility, tag, mut mesh, material)) = draws.get_mut(entity) else {
+            continue;
+        };
         let state = groups
             .get(member.owner)
             .ok()
             .filter(|_| !member.levels.is_empty());
-        let (visible, bits) = member.draw(state.copied().unwrap_or_default());
-        visibility.set_if_neq(visible);
-        let next = (tag.0 & !(FADE | COARSE)) | bits;
-        if tag.set_if_neq(MeshTag(next)) {
-            // Mesh extraction tracks Mesh3d changes.
-            mesh.set_changed();
-        }
         if state.is_none() {
             commands.entity(entity).remove::<Member>();
+        }
+        let Some(mut visibility) = visibility else {
+            continue;
+        };
+        if member.last_written != Some(*visibility) {
+            member.original = *visibility;
+        }
+        let active = material && tag.is_some() && mesh.is_some();
+        let (visible, bits) = member.draw(state.filter(|_| active).copied().unwrap_or_default());
+        visibility.set_if_neq(visible);
+        if member.last_written != Some(visible) {
+            member.last_written = Some(visible);
+        }
+        if let Some(mut tag) = tag {
+            let next = (tag.0 & !(FADE | COARSE)) | bits;
+            if tag.set_if_neq(MeshTag(next)) {
+                // Mesh extraction tracks Mesh3d changes.
+                if let Some(mesh) = mesh.as_mut() {
+                    mesh.set_changed();
+                }
+            }
         }
     }
 }
@@ -209,6 +281,103 @@ mod tests {
     use super::*;
     use common::lod::Lod;
     use std::time::Duration;
+
+    #[test]
+    fn late_material_and_removal_restore_visibility() {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let w = app.world_mut();
+        let renderer = w.spawn((Mesh3d::default(), Visibility::Visible)).id();
+        let fine = w
+            .spawn((
+                Mesh3d::default(),
+                MeshMaterial3d::<SceneMaterial>::default(),
+                MeshTag(0),
+            ))
+            .id();
+        let mut group = LodGroup::new(1., [Lod::new(0.5, [fine]), Lod::new(0., [renderer])]);
+        group.fade_seconds = Some(0.);
+        let root = w.spawn(group).id();
+        let player = w
+            .spawn((
+                PrimaryCamera::default(),
+                Camera3d::default(),
+                Transform::from_xyz(0., 0., 1.),
+            ))
+            .id();
+        app.update();
+        app.world_mut()
+            .entity_mut(renderer)
+            .insert((MeshMaterial3d::<SceneMaterial>::default(), MeshTag(0)));
+        app.update();
+        let visibility = |app: &App| *app.world().get::<Visibility>(renderer).unwrap();
+        assert_eq!(visibility(&app), Visibility::Hidden);
+        app.world_mut()
+            .entity_mut(renderer)
+            .remove::<(MeshMaterial3d<SceneMaterial>, MeshTag)>();
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Visible);
+        app.world_mut()
+            .entity_mut(renderer)
+            .insert((MeshMaterial3d::<SceneMaterial>::default(), MeshTag(0)));
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Hidden);
+        *app.world_mut().get_mut::<Visibility>(renderer).unwrap() = Visibility::Inherited;
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Hidden);
+        app.world_mut()
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .translation
+            .z = 10.;
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Inherited);
+        assert_eq!(
+            app.world().get::<LodState>(root),
+            Some(&LodState::Showing(1))
+        );
+        app.world_mut().get_mut::<LodGroup>(root).unwrap().bias = Some(f32::NAN);
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Hidden);
+        assert_eq!(
+            app.world().get::<LodState>(root),
+            Some(&LodState::Showing(0))
+        );
+        app.world_mut().entity_mut(renderer).remove::<MeshTag>();
+        app.world_mut().despawn(root);
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Inherited);
+        assert!(!app.world().entity(renderer).contains::<Member>());
+    }
+
+    #[test]
+    fn only_the_player_or_an_explicit_camera_selects_detail() {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let w = app.world_mut();
+        w.spawn((
+            PrimaryCamera::default(),
+            Camera3d::default(),
+            Transform::from_xyz(0., 0., 10.),
+        ));
+        let texture = w
+            .spawn((Camera3d::default(), Transform::from_xyz(0., 0., 1.)))
+            .id();
+        let mut group = LodGroup::new(1., [Lod::new(0.5, []), Lod::new(0., [])]);
+        group.fade_seconds = Some(0.);
+        let root = w.spawn(group).id();
+        let state = |app: &App| *app.world().get::<LodState>(root).unwrap();
+        app.update();
+        assert_eq!(state(&app), LodState::Showing(1));
+        app.world_mut().get_mut::<LodGroup>(root).unwrap().camera = Some(texture);
+        app.update();
+        assert_eq!(state(&app), LodState::Showing(0));
+        app.world_mut().despawn(texture);
+        app.update();
+        assert_eq!(state(&app), LodState::Showing(1));
+    }
 
     #[test]
     fn lod_independent_views_override_and_disable() {
@@ -224,6 +393,7 @@ mod tests {
                 .spawn((Camera3d::default(), Transform::from_xyz(0., 0., z)))
                 .id()
         });
+        world.entity_mut(near).insert(PrimaryCamera::default());
         let [a, b] = std::array::from_fn(|_| {
             world
                 .spawn((
@@ -266,7 +436,10 @@ mod tests {
             );
             assert_eq!(app.world().get::<MeshTag>(e).unwrap().0, 0);
         }
-        app.world_mut().despawn(near);
+        app.world_mut().entity_mut(near).remove::<PrimaryCamera>();
+        app.world_mut()
+            .entity_mut(far)
+            .insert(PrimaryCamera::default());
         let mut group = app.world_mut().get_mut::<LodGroup>(root).unwrap();
         group.enabled = true;
         group.forced_level = None;
@@ -286,6 +459,7 @@ mod tests {
         let camera = world
             .spawn((
                 Camera3d::default(),
+                PrimaryCamera::default(),
                 Projection::Perspective(PerspectiveProjection {
                     fov: std::f32::consts::FRAC_PI_2,
                     ..default()
@@ -313,6 +487,7 @@ mod tests {
                 ],
             ))
             .id();
+        world.get_mut::<LodGroup>(group).unwrap().reference_fov = None;
         let draw = |app: &App, e| {
             (
                 *app.world().get::<Visibility>(e).unwrap(),

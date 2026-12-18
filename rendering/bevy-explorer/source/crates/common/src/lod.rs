@@ -1,5 +1,30 @@
 //! Screen-relative renderer groups. Levels run from most to least detailed.
+use crate::structs::PLAYER_CAMERA_FOV;
 use bevy::prelude::*;
+
+pub const DEFAULT_LOD_BIAS: f32 = 1.0;
+
+/// Apparent height at unit distance. Divide by distance for the screen fraction,
+/// or by the threshold to get the switch distance.
+pub fn projected_size(size: f32, fov: f32, bias: f32) -> f32 {
+    size * 0.5 * bias / (fov * 0.5).tan()
+}
+
+pub fn screen_height(size: f32, distance: f32, fov: f32, bias: f32) -> f32 {
+    if distance == 0. {
+        f32::MAX
+    } else {
+        projected_size(size, fov, bias) / distance
+    }
+}
+
+/// The finer level owns equality. Falling below every threshold means culled.
+pub fn level_index(height: f32, thresholds: impl IntoIterator<Item = f32>) -> usize {
+    thresholds
+        .into_iter()
+        .take_while(|&cut| height < cut)
+        .count()
+}
 
 /// The last level's threshold is the cull boundary. Zero keeps it at all distances.
 #[derive(Clone, Debug, Reflect)]
@@ -28,8 +53,10 @@ pub struct LodGroup {
     pub local_reference_point: Vec3,
     pub enabled: bool,
     pub forced_level: Option<usize>,
-    /// Select a specific camera, or keep the finest detail any matching view needs.
+    /// Override the player camera. An unavailable override falls back to the player.
     pub camera: Option<Entity>,
+    /// Use the same reference as landscape objects. Set to None to follow camera zoom.
+    pub reference_fov: Option<f32>,
     /// Overrides for objects that don't use the shared quality settings.
     pub bias: Option<f32>,
     pub fade_seconds: Option<f32>,
@@ -45,7 +72,7 @@ pub struct LodSettings {
 impl Default for LodSettings {
     fn default() -> Self {
         Self {
-            bias: 1.,
+            bias: DEFAULT_LOD_BIAS,
             cross_fade_animation_duration: 0.5,
         }
     }
@@ -60,6 +87,7 @@ impl LodGroup {
             enabled: true,
             forced_level: None,
             camera: None,
+            reference_fov: Some(PLAYER_CAMERA_FOV),
             bias: None,
             fade_seconds: None,
         }
@@ -67,16 +95,19 @@ impl LodGroup {
 
     pub fn valid(&self, settings: &LodSettings) -> bool {
         let mut previous = f32::INFINITY;
+        let duration = self
+            .fade_seconds
+            .unwrap_or(settings.cross_fade_animation_duration);
         !self.levels.is_empty()
+            && duration.is_finite()
+            && duration >= 0.
+            && self
+                .reference_fov
+                .is_none_or(|fov| fov > 0. && fov < std::f32::consts::PI)
             && self.local_reference_point.is_finite()
-            && [
-                self.size,
-                self.bias.unwrap_or(settings.bias),
-                self.fade_seconds
-                    .unwrap_or(settings.cross_fade_animation_duration),
-            ]
-            .into_iter()
-            .all(|x| x.is_finite() && x > 0.)
+            && [self.size, self.bias.unwrap_or(settings.bias)]
+                .into_iter()
+                .all(|x| x.is_finite() && x > 0.)
             && self.forced_level.is_none_or(|i| i < self.levels.len())
             && self.levels.iter().all(|level| {
                 let height = level.screen_relative_transition_height;
@@ -93,28 +124,34 @@ impl LodGroup {
         projection: &Projection,
         settings: &LodSettings,
     ) -> Option<f32> {
-        let span = match projection {
-            Projection::Perspective(p) => {
-                let point = root.transform_point(self.local_reference_point);
-                2. * camera.translation().distance(point) * (p.fov * 0.5).tan()
-            }
-            Projection::Orthographic(p) => p.area.height(),
-            Projection::Custom(_) => return None,
-        };
-        let height =
-            self.size * root.scale().abs().max_element() * self.bias.unwrap_or(settings.bias);
-        if !height.is_finite() || !span.is_finite() || span < 0. {
+        let size = self.size * root.scale().abs().max_element();
+        let bias = self.bias.unwrap_or(settings.bias);
+        if !size.is_finite() {
             return None;
         }
-        Some(if span == 0. { f32::MAX } else { height / span })
+        let height = match projection {
+            Projection::Perspective(p) => {
+                let point = root.transform_point(self.local_reference_point);
+                let distance = camera.translation().distance(point);
+                if !distance.is_finite() {
+                    return None;
+                }
+                screen_height(size, distance, self.reference_fov.unwrap_or(p.fov), bias)
+            }
+            Projection::Orthographic(p) if p.area.height() > 0. => size * bias / p.area.height(),
+            _ => return None,
+        };
+        height.is_finite().then_some(height)
     }
 
     pub fn select(&self, height: f32) -> usize {
         self.forced_level.unwrap_or_else(|| {
-            self.levels.partition_point(|level| {
-                level.screen_relative_transition_height > 0.
-                    && height <= level.screen_relative_transition_height
-            })
+            level_index(
+                height,
+                self.levels
+                    .iter()
+                    .map(|level| level.screen_relative_transition_height),
+            )
         })
     }
 }
@@ -174,13 +211,25 @@ mod tests {
             fov: std::f32::consts::FRAC_PI_2,
             ..default()
         });
+        let fixed = group.relative_height(&root, &camera, &projection, &settings);
+        assert_eq!(
+            fixed,
+            group.relative_height(
+                &root,
+                &camera,
+                &Projection::Perspective(default()),
+                &settings
+            )
+        );
+        group.reference_fov = None;
         let height = group
             .relative_height(&root, &camera, &projection, &settings)
             .unwrap();
         assert!((height - 0.5).abs() < 1e-5);
         assert_eq!(group.select(0.5001), 0);
-        assert_eq!(group.select(0.5), 1);
-        assert_eq!(group.select(0.1), 2);
+        assert_eq!(group.select(0.5), 0);
+        assert_eq!(group.select(0.1), 1);
+        assert_eq!(group.select(0.099), 2);
         group.bias = Some(2.);
         let ortho = Projection::Orthographic(OrthographicProjection {
             area: Rect::from_center_size(Vec2::ZERO, Vec2::splat(8.)),

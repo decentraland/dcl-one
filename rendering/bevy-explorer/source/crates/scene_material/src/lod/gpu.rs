@@ -3,9 +3,8 @@ use bevy::render::render_resource::Extent3d;
 use common::{lod::Lod, sync::MutexExt};
 use std::time::Duration;
 
-use crate::{SceneBound, EMPTY_SCENE_CELLS, SCENE_MATERIAL_NO_DITHERING_MESH_TAG};
+use crate::{SceneBound, SCENE_MATERIAL_NO_DITHERING_MESH_TAG};
 use bevy::{
-    asset::RenderAssetUsages,
     core_pipeline::{
         prepass::{DepthPrepass, NormalPrepass},
         tonemapping::{DebandDither, Tonemapping},
@@ -35,13 +34,11 @@ fn setup(app: &mut App, width: u32, height: u32) -> (Handle<Image>, Entity, Vec<
         depth_or_array_layers: 1,
     });
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-    world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
-        EMPTY_SCENE_CELLS.id(),
-        ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
-    );
+    crate::SceneBoundPlugin::init_buffers(world);
     let camera = world
         .spawn((
             Camera3d::default(),
+            common::structs::PrimaryCamera::default(),
             Camera {
                 target: RenderTarget::Image(target.clone().into()),
                 clear_color: ClearColorConfig::Custom(Color::BLACK),
@@ -58,7 +55,7 @@ fn setup(app: &mut App, width: u32, height: u32) -> (Handle<Image>, Entity, Vec<
 
     let noise = world
         .resource::<Assets<ShaderStorageBuffer>>()
-        .get(&assets::LOD_NOISE)
+        .get(&crate::LOD_NOISE)
         .unwrap()
         .data
         .clone()
@@ -150,6 +147,7 @@ fn check_coverage(mut app: App) {
         ))
         .id();
     pipeline_test::compile_pipelines(&mut app);
+    pipeline_test::assert_web_binding_budget::<SceneMaterial>(&app);
     assert!(pipeline_test::fragment_pipelines(&app, "embedded://shaders/bound_material.wgsl") > 0);
     let reported = errors.lock_ignore_poison();
     assert!(reported.is_empty(), "{:?}", reported.first());
@@ -295,7 +293,7 @@ fn textured_lod_crossfade() {
         .spawn(LodGroup::new(
             2.,
             [
-                Lod::new(0.75, [left, right]),
+                Lod::new(0.55, [left, right]),
                 Lod::new(0., [left_low, right_low]),
             ],
         ))

@@ -11842,15 +11842,18 @@ dependencies = [
 name = "scene_material"
 version = "0.1.0"
 dependencies = [
- "assets",
  "bevy",
+ "bevy_console",
  "boimp",
+ "clap",
  "common",
+ "console 0.1.0",
  "half",
  "image",
  "naga_oil",
  "nonmax",
  "pipeline_test",
+ "serde_json",
 ]
 
 [[package]]
