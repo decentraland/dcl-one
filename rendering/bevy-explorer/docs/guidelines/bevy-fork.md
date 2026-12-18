@@ -78,8 +78,8 @@ across workers:
 ## GPU upload and render assets
 
 - Bloom shares one texture view per mip between its bind groups and render passes.
-  Each camera still reserves its texture from the pool every frame. It rebuilds the
-  views when the texture ID or mip count changes. WebGL uses the default view of
+  Each camera reserves its texture from the pool every frame. It rebuilds the
+  views when the texture ID changes. WebGL uses the default view of
   each single-mip texture. Each camera also reuses its bloom bind groups while
   the mip views, sampler, uniform buffer and both layouts stay the same. The
   first downsample pass binds the current scene texture separately each frame.
@@ -123,8 +123,9 @@ across workers:
   each a frame however many meshes the avatar has. Stock bevy computes and uploads a
   finished matrix per skin and joint from the CPU each frame, and still does where skins use
   uniform buffers.
-- GPU mesh preprocessing alternates two sets of phase buffers. Each phase keeps
-  one model-only group and two skinned groups for each set. Reuse requires the
+- GPU mesh preprocessing alternates two sets of phase buffers. To avoid rebuilding
+  three bind groups per phase every frame, each phase keeps one model-only group
+  and two skinned groups for each set. Reuse requires the
   same model buffer, current and previous skin buffers, and three layouts.
   Replacing any of them rebuilds that set. CPU preprocessing, morph targets
   and lightmaps continue to prepare their groups separately.

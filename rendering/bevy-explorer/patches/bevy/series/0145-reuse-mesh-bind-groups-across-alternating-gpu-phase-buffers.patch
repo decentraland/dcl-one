@@ -4,7 +4,7 @@ Date: 2026-12-18T12:38:55+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/render/mesh.rs b/crates/bevy_pbr/src/render/mesh.rs
-index d2f5f705befd7b2f8ed7e145c1ca76b275ebd8e8..0831eac21bb6102112d15b4e3e4306318575b2f7 100644
+index d2f5f705befd7b2f8ed7e145c1ca76b275ebd8e8..9c052e95a91bb8c4c28069d52fba01bd8209f536 100644
 --- a/crates/bevy_pbr/src/render/mesh.rs
 +++ b/crates/bevy_pbr/src/render/mesh.rs
 @@ -3072,6 +3072,7 @@ pub struct MeshPhaseBindGroups {
@@ -38,19 +38,7 @@ index d2f5f705befd7b2f8ed7e145c1ca76b275ebd8e8..0831eac21bb6102112d15b4e3e430631
      meshes: Res<RenderAssets<RenderMesh>>,
      mesh_pipeline: Res<MeshPipeline>,
      render_device: Res<RenderDevice>,
-@@ -3146,6 +3160,11 @@ pub fn prepare_mesh_bind_groups(
-     weights_uniform: Res<MorphUniforms>,
-     mut render_lightmaps: ResMut<RenderLightmaps>,
- ) {
-+    if cpu_batched_instance_buffer.is_some() || gpu_batched_instance_buffers.is_none() {
-+        for slot in &mut cache.0 {
-+            slot.clear();
-+        }
-+    }
-     // CPU mesh preprocessing path.
-     if let Some(cpu_batched_instance_buffer) = cpu_batched_instance_buffer {
-         if let Some(instance_data_binding) = cpu_batched_instance_buffer
-@@ -3155,6 +3174,7 @@ pub fn prepare_mesh_bind_groups(
+@@ -3155,6 +3169,7 @@ pub fn prepare_mesh_bind_groups(
              // In this path, we only have a single set of bind groups for all phases.
              let cpu_preprocessing_mesh_bind_groups = prepare_mesh_bind_groups_for_phase(
                  instance_data_binding,
@@ -58,7 +46,7 @@ index d2f5f705befd7b2f8ed7e145c1ca76b275ebd8e8..0831eac21bb6102112d15b4e3e430631
                  &meshes,
                  &mesh_pipeline,
                  &render_device,
-@@ -3174,18 +3194,26 @@ pub fn prepare_mesh_bind_groups(
+@@ -3174,18 +3189,26 @@ pub fn prepare_mesh_bind_groups(
      if let Some(gpu_batched_instance_buffers) = gpu_batched_instance_buffers {
          let mut gpu_preprocessing_mesh_bind_groups = TypeIdMap::default();
  
@@ -89,7 +77,7 @@ index d2f5f705befd7b2f8ed7e145c1ca76b275ebd8e8..0831eac21bb6102112d15b4e3e430631
                  &meshes,
                  &mesh_pipeline,
                  &render_device,
-@@ -3206,6 +3234,7 @@ pub fn prepare_mesh_bind_groups(
+@@ -3206,6 +3229,7 @@ pub fn prepare_mesh_bind_groups(
  /// Creates the per-mesh bind groups for each type of mesh, for a single phase.
  fn prepare_mesh_bind_groups_for_phase(
      model: BindingResource,
@@ -97,7 +85,7 @@ index d2f5f705befd7b2f8ed7e145c1ca76b275ebd8e8..0831eac21bb6102112d15b4e3e430631
      meshes: &RenderAssets<RenderMesh>,
      mesh_pipeline: &MeshPipeline,
      render_device: &RenderDevice,
-@@ -3215,20 +3244,50 @@ fn prepare_mesh_bind_groups_for_phase(
+@@ -3215,20 +3239,50 @@ fn prepare_mesh_bind_groups_for_phase(
  ) -> MeshPhaseBindGroups {
      let layouts = &mesh_pipeline.mesh_layouts;
  
