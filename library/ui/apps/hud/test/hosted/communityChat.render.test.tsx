@@ -8,7 +8,7 @@ import { pingModeFor, resetPingPrefs, setPingDefault, setPingMode } from '../../
 import { fakeSession } from '../harness'
 import type { ActiveCommunityVoiceChat, VoiceChatState } from '@explorer-core/engine/protocol'
 import { SessionProvider } from '../../features/session/SessionContext'
-import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { dispatchCancelLayer, dispatchOtherAction } from '@explorer-core/lib/cancelLayers'
 
 vi.mock('../../features/communities/CommunityModal', () => ({ openCommunityModal: vi.fn(() => () => undefined) }))
 import { openCommunityModal } from '../../features/communities/CommunityModal'
@@ -203,27 +203,70 @@ describe('community chat panel', () => {
     await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
   })
 
-  it('ends the hold a Cancel left after closing a pointer-opened menu on another key or a press outside the chat', async () => {
-    const chat = chatWith({ setActive: vi.fn() })
-    render(<Chat chat={chat} />)
-    const options = screen.getByRole('button', { name: 'Conversation options' })
-    const closeByCancel = async (): Promise<void> => {
-      await userEvent.click(options)
-      await userEvent.unhover(options)
+  describe('when Cancel closed a menu the pointer opened, with the pointer away from the chat', () => {
+    const closeByCancel = async (chat: ChatState, name: string): Promise<void> => {
+      const button = screen.getByRole('button', { name })
+      await userEvent.click(button)
+      await userEvent.unhover(button)
       act(() => {
         dispatchCancelLayer()
       })
       expect(screen.queryByRole('menu')).toBeNull()
       expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
     }
-    await closeByCancel()
-    // a hotkey (the map's) must leave the next Cancel to what it opens
-    fireEvent.keyDown(document.body, { key: 'm', code: 'KeyM' })
-    await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
-    expect(dispatchCancelLayer()).toBe(false)
 
-    await closeByCancel()
-    fireEvent.pointerDown(document.body)
+    it('should go idle on another action (a hotkey or gamepad button), so the next Cancel goes to what it opened', async () => {
+      const chat = chatWith({ setActive: vi.fn() })
+      render(<Chat chat={chat} />)
+      await closeByCancel(chat, 'Conversation options')
+      act(() => dispatchOtherAction())
+      await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+      expect(dispatchCancelLayer()).toBe(false)
+    })
+
+    it('should go idle on a press outside the chat', async () => {
+      const chat = chatWith({ setActive: vi.fn() })
+      render(<Chat chat={chat} />)
+      await closeByCancel(chat, 'Conversation options')
+      fireEvent.pointerDown(document.body)
+      await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
+      expect(dispatchCancelLayer()).toBe(false)
+    })
+
+    it('should stay active through the Escape the page also receives, and go idle on the next Cancel', async () => {
+      const chat = chatWith({ setActive: vi.fn() })
+      render(<Chat chat={chat} />)
+      await closeByCancel(chat, 'Conversation options')
+      fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+      expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+      act(() => {
+        dispatchCancelLayer()
+      })
+      expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false)
+    })
+
+    it("should hold the chat after the community title's menu too", async () => {
+      const chat = chatWith({ setActive: vi.fn(), channel: 'community:c1', communities: [community()] })
+      render(<Chat chat={chat} />)
+      await closeByCancel(chat, 'Decentraland Foundation options')
+      act(() => {
+        dispatchCancelLayer()
+      })
+      expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false)
+    })
+  })
+
+  it('a Cancel on a pointer-opened menu with the pointer over the chat leaves it to go idle when the pointer leaves', async () => {
+    const chat = chatWith({ setActive: vi.fn() })
+    render(<Chat chat={chat} />)
+    const options = screen.getByRole('button', { name: 'Conversation options' })
+    await userEvent.click(options)
+    act(() => {
+      dispatchCancelLayer()
+    })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
+    await userEvent.unhover(options)
     await waitFor(() => expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(false))
     expect(dispatchCancelLayer()).toBe(false)
   })

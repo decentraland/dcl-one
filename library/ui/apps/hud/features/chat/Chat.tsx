@@ -691,9 +691,14 @@ export function Chat({
   // when the pointer opened it: how many are open, since the keyboard can open both at once.
   const [menusOpen, setMenusOpen] = useState(0)
   const setMenuOpen = useCallback((opened: boolean) => setMenusOpen((n) => Math.max(0, n + (opened ? 1 : -1))), [])
-  // Cancel closed a menu the pointer opened: the chat stays active until the next Cancel, key or press outside it.
+  // Cancel closed a menu the pointer opened while the pointer was away from the chat: the chat stays active until the
+  // next Cancel, another action, a press outside it or the pointer leaving it. Over the chat, the hover keeps it.
   const [held, setHeld] = useState(false)
-  const holdChat = useCallback(() => setHeld(true), [])
+  const hoveredRef = useRef(hovered)
+  hoveredRef.current = hovered
+  const holdChat = useCallback(() => {
+    if (!hoveredRef.current) setHeld(true)
+  }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
@@ -752,23 +757,18 @@ export function Chat({
   }, [syncWithin])
   useEffect(syncWithin, [syncWithin, open, hidden, chat.channel, showMembers, picker, cardOpen, reacting])
   useEffect(() => chat.setActive(active), [active, chat.setActive])
-  // Another key (a hotkey opening a panel, walking) or a press outside the chat ends the hold, so the next
+  // Another action (a hotkey or gamepad button opening a panel) or a press outside the chat ends the hold, so the next
   // Cancel goes to what opened since; the next Cancel itself ends it otherwise.
   useEffect(() => {
     if (!held) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (!isCancelKey(e)) setHeld(false)
-    }
     const onDown = (e: PointerEvent): void => {
       const t = e.target
       if (t instanceof Element && (rootRef.current?.contains(t) || t.closest(`[${MENU_LAYER}]`) != null)) return
       setHeld(false)
     }
-    document.addEventListener('keydown', onKey, true)
     document.addEventListener('pointerdown', onDown, true)
-    const off = registerCancelLayer(() => setHeld(false))
+    const off = registerCancelLayer(() => setHeld(false), () => setHeld(false))
     return () => {
-      document.removeEventListener('keydown', onKey, true)
       document.removeEventListener('pointerdown', onDown, true)
       off()
     }
@@ -1217,7 +1217,10 @@ export function Chat({
       className={`${styles.root} ${open ? styles.open : ''} ${active ? styles.active : ''} ${focused ? styles.focused : ''} ${active && showMembers ? styles.membersOpen : ''} ${hasRail ? styles.withRail : ''}`.trim()}
       onClick={focusFromPanel}
       onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseLeave={() => {
+        setHovered(false)
+        setHeld(false)
+      }}
       onFocus={syncWithin}
       onBlur={(e) => {
         const to = e.relatedTarget as Element | null
