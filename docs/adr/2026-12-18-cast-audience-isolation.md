@@ -15,9 +15,11 @@ even with all publishing permissions disabled.
 The signed watcher endpoint requires a current scene stream credential. Only an open,
 unrestricted World is eligible. Existing scene and platform checks still apply. A successful
 response includes `isolated: true`. A hidden viewer joins `cast-view:<access UUID>` with
-subscription permission only. The signed wallet attribute lets moderation find all of that
-wallet's sessions. Device checks use the signed request and the wallet's recorded device at
-issuance. Later checks use the wallet and its recorded device.
+subscription permission only. A wallet has one live viewer session per broadcast.
+Joining the same broadcast from another tab or device replaces the earlier connection.
+The signed wallet attribute lets moderation find all sessions, including connections
+made with older credentials. Device checks use the signed request and the wallet's
+recorded device at issuance. Later checks use the wallet and its recorded device.
 
 Gatekeeper resolves the source from the stream record, verifies access and supervises
 a media relay. The relay receives two short-lived room tokens through standard input.
@@ -34,8 +36,8 @@ viewer. One background sweep per room checks the remaining wallets, eight at a t
 A large audience can take multiple intervals to sweep. Gatekeeper closes
 the audience when the source is invalid or becomes private. A confirmed ban triggers
 removal of all sessions for that wallet. If LiveKit cannot remove a viewer, Gatekeeper
-stops the broadcast to avoid sending media to a barred participant. A transient lookup failure leaves that viewer connected without counting them
-toward renewal. If nobody can be verified, the relay receives no renewal and stops after
+stops the broadcast to avoid sending media to a barred participant. A transient lookup
+failure leaves that viewer connected without counting them toward renewal. If nobody can be verified, the relay receives no renewal and stops after
 15 seconds without a successful check. Revocation is subject to polling and provider delay.
 
 Deploy the compatible Sites viewer before enabling the endpoint. Stop old watcher
