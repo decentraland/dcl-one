@@ -39,8 +39,8 @@ using the deployment's existing receiver credentials.
 
 Run the additive schema migration first. Deploy the rules, then roll the index
 workers. Older workers do not populate `meta.index_head`. During mixed versions,
-watch for the first upgraded lease holder on each endpoint before interpreting
-missing-head alerts. A rollback can leave the new table in place.
+silence `CatalystIndexHeadUnavailable` until an upgraded lease holder has
+recorded a verified head for every configured endpoint. A rollback can leave the new table in place.
 
 Each scrape refreshes the configured shop projections, LAND cursor and mirrors
 from PostgreSQL with a two-second deadline and a five-second cooldown. The

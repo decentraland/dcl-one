@@ -190,8 +190,8 @@ the curation queue from that copy and the collections index's curations.
   login delegation and a grant of one collection signed by its ephemeral key,
   for at most 10 minutes, which the node verifies with no secret or stored
   state. `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}` serves that
-  collection's files by the signer's role on it, and a published item's to
-  any signer. A
+  collection's files by the signer's role on it, and a published item's
+  public ones to any signer. A
   signed `GET /v1/collections/{id}/preview-access` answers
   `{"ok":true,"data":{"collectionId"}}` when such a grant would open files;
   it grants nothing. A grant issued more than 60 seconds ahead of the node's
@@ -216,7 +216,9 @@ bound counts and what a request past it gets.
   reads or writes a minute, and a verified signer from its wallet's, before
   the body is read; past either, 429 with `Retry-After`.
 - **Unpublished uploads.** A wallet's unpublished uploads are its upload
-  records whose file no published item names. Before an upload's body is
+  records whose file is not public: no published item names it, or only as a
+  change not sent to review
+  ([ADR](../../../docs/adr/2026-12-16-builder-unsent-files-stay-private.md)). Before an upload's body is
   read, its declared length, else the route's largest body, counts as
   stored; a declared length past the route's body answers 413 at once,
   before the upload takes a place: past the wallet's bound the upload answers 413 with `maxBytes`
@@ -404,8 +406,17 @@ refuses a service given some of its settings without the others
 `NEWSLETTER_SERVICE_URL` or `FORUM_URL` that is not a public `https://` URL,
 because each carries a token or key. It also refuses the forum without
 `BUILDER_SERVER_URL`, the origin of the thumbnails a topic shows, and a
-`NEWSLETTER_PUBLICATION_ID` other than letters, digits, `_` and `-`. `SLACK_BOT_TOKEN` is also the bot social's Slack notices
-use: set alone, it leaves the curators' notices off.
+`NEWSLETTER_PUBLICATION_ID` other than letters, digits, `_` and `-`.
+
+`BUILDER_SERVER_URL` is the public base of this node's own builder API,
+without `/v1` (`https://<node>/builder-api`): a thumbnail's URL is that base
+followed by `/v1/storage/contents/{hash}`. It does not name the
+builder-server this node replaces, and it is not the `BUILDER_SERVER_URL` of
+Decentraland's creators website, which is the API that site calls and ends in
+`/v1`.
+
+`SLACK_BOT_TOKEN` is also the bot social's Slack notices use: set alone, it
+leaves the curators' notices off.
 `SLACK_CURATION_CHANNEL` turns them on; set without the token, the node
 refuses to start.
 

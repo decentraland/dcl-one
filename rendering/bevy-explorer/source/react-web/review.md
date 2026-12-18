@@ -186,7 +186,7 @@ from the communities the account is a member of; `library/ui/apps/hud/test/hoste
 `apps/bevy-explorer/e2e/specs/community-chat.test.ts` with a member account), creating, editing
 and deleting a community (it needs an account with a claimed NAME), linking places to it (an account
 that owns a LAND or a World with a deployed scene; `library/ui/apps/hud/test/hosted/communities.clicks.test.tsx` covers the
-form, the places picker, the card's ADD PLACE and place delete, the content-check screens, the picture checks, the card's Edit and Delete, the member row and menu, and the browse grid's search, paging and card buttons; `library/ui/apps/hud/test/hosted/communities.invites.test.tsx` covers the Invites & Requests section and its counter, accepting and rejecting invites, the card's Banned, Join Requests and Invited sections, the Invite to Community submenu and the notifications that open a card; `library/ui/apps/hud/test/hosted/communities.announcements.test.tsx` covers the Announcements tab's paging, posting, deleting, liking, marks and toasts, `library/ui/apps/hud/test/hosted/communities.photos.test.tsx` covers the card's Places and Photos tabs (a place's creator, a World's access, the empty texts, the photos' paging and the photo viewer), and `src/test/bridgeCommunities.test.ts` the bridge's posts and photos calls and the service's official mark; posting needs an owner or moderator account, and the official mark an author in the explorer feature flags' `alfa-official-wallets` list on a dcl-one node; acting on a member needs a second account in a community the first owns or moderates, an invite or a join request needs a second account too, and finding a community past the first browse page needs a service with more than 20) — these need seeded
+form, the places picker, the card's ADD PLACE and place delete, the content-check screens, the picture checks, the card's Edit and Delete, the member row and menu, and the browse grid's search, paging and card buttons (Join on a public card, Request to Join on a private one, and a sent request's two labels under the name of what pressing does; no member count) and the card's stream tag (the listeners, or Listening for the stream the user is in); `library/ui/apps/hud/test/hosted/communities.invites.test.tsx` covers the Invites & Requests section and its counter, accepting and rejecting invites (Reject asks first), a received request's card (the member's profile, REJECT, ACCEPT and the menu as separate controls), the card's Banned, Join Requests and Invited sections, the Invite to Community submenu and the notifications that open a card; `library/ui/apps/hud/test/hosted/communities.announcements.test.tsx` covers the Announcements tab's paging, posting, deleting, liking, marks and toasts, `library/ui/apps/hud/test/hosted/communities.photos.test.tsx` covers the card's Places and Photos tabs (a place's creator, a World's access, the empty texts, the photos' paging and the photo viewer), and `src/test/bridgeCommunities.test.ts` the bridge's posts and photos calls and the service's official mark; posting needs an owner or moderator account, and the official mark an author in the explorer feature flags' `alfa-official-wallets` list on a dcl-one node; acting on a member needs a second account in a community the first owns or moderates, an invite or a join request needs a second account too, and finding a community past the first browse page needs a service with more than 20) — these need seeded
 data and are covered deterministically in tier 1. **TODO to deepen tier 2** (would need engine query commands or
 fixtures): map *UI* teleport by clicking a parcel, a `/mic_state` query to confirm the mic toggle,
 logout via the profile chip.
@@ -200,8 +200,7 @@ The 3D nametags, the pointer-lock crosshair, and projected proximity tips are dr
 can't show them and screenshots can't be deterministic. Verify these by hand (or have an agent drive
 the Chrome extension against a live world) after any change to `crates/avatar/src/nametag`,
 `bridge-scene/src/domains/{pointer,proximity,avatarPointer,passportPreview}.*`,
-`apps/bevy-explorer/src/play/shell/shop/purchaseAvatar.*`, `library/ui/apps/hud/features/profile/PassportAvatar.tsx`
-or `library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx`. `/nametag_state` reports every shown
+`library/ui/apps/hud/features/profile/PassportAvatar.tsx` or `library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx`. `/nametag_state` reports every shown
 tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test bubble:
 
 - [ ] **Nametags** appear above every avatar's head, follow them while walking, and **face the camera**.
@@ -299,42 +298,12 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       player's, shows a spinner in its left column, then the live avatar fading in and waving once,
       on the panel's own background with no edge where the column meets the rest of the panel, at
       any window size. A left drag turns it with the rotate cursor in the pointer's place and it
-      coasts to a stop; the wheel and a right drag do nothing here (the stage zooms only for the
-      purchase dialog's avatar, below). Badges hides it; back on another tab it faces front and does
-      not wave again. A click on an equipped emote's tile plays that emote. Nothing under the passport
+      coasts to a stop; the wheel and a right drag do nothing here. Badges hides it; back on another
+      tab it faces front and does not wave again. A click on an equipped emote's tile plays that
+      emote. Nothing under the passport
       shows in the column or takes its clicks: open it over the world's chat, the Backpack, the Shop,
       the lobby and another passport (the Photos tab's people), and close it: what was under it draws
       again. With no engine (`?mock=1`) the column shows the profile's picture at once.
-- [ ] **Purchase dialog avatar** (`apps/bevy-explorer/src/play/shell/shop/purchaseAvatar.tsx`,
-      `library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx`, on the passport's stage): BUY on
-      one wearable or emote in the in-world Shop opens the dialog with a spinner in the avatar's
-      window, then the buyer wearing the item, on the dialog's own colour, with no edge at the
-      window's rounded corners; a cart or a NAME shows no window. "Drag to rotate · Scroll to zoom"
-      sits at the avatar's feet until the first drag or wheel. A left drag turns the avatar (a press
-      on the hint too) and the wheel zooms toward the pointer, both only inside the window; outside
-      it the dialog scrolls as before. An emote plays at once, with STOP (then PLAY) at the window's
-      foot and the hint just above it, each on its own rounded see-through pill with the avatar showing
-      right around it (no dark box behind either). In a dialog taller than the screen, its scroll area
-      cuts the window as it cuts the card: only the part in view is opened and painted (the pills
-      too), with a straight edge where it is cut, its own corners still round, and the avatar still
-      framed in the whole window. Past that edge the window is the scrim's: STOP shows no hover and no
-      hand there, and a fresh press there, or one on STOP let go there, is not STOP's (a press there
-      is outside the card); a drag that started in view keeps turning the avatar past the edge.
-      A passport opened over the dialog takes the avatar and the window
-      closes, empty; once the passport closes the avatar is drawn anew at the whole body and the
-      wheel starts over. A passport open under the dialog shows its picture until the dialog closes,
-      then gets its avatar back, its spinner up until the engine draws it anew. STOP / PLAY shows a
-      ring inside its own box when Tab reaches it; with the keyboard on it when the avatar goes (a
-      passport takes the stage), the focus moves to CANCEL, where Tab and Escape keep working, and STOP
-      back does not take it. An avatar that can't be drawn, or no answer from
-      the engine within 15 seconds (the app's deadline; the shell gives up after 20 if the app itself
-      never answers, its frame reloaded), leaves the window closed and empty; the purchase still
-      works. Covered by `apps/bevy-explorer/src/play/test/purchaseAvatar.test.tsx` and
-      `apps/bevy-explorer/src/play/test/browser/purchaseAvatar.browser.test.ts` (the cut, the scroll
-      cut, real presses, drags, the wheel, STOP's focus ring, Enter and its focus handed to CANCEL in Chrome), and by `library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx`
-      and `passportAvatar.test.tsx` (the stage shared with the passport). No visual baseline: the dialog
-      is drawn by the `/play` shell, not by `?mock=1`; the browser test checks its paint instead (what is
-      under the window shows at the corners of STOP's and the hint's boxes, at HUD scales 1 and 0.75).
 - [ ] **Minimap Camera style** (`bridge-scene/src/domains/minimap.tsx`, map region): picking Camera in
       Minimap settings, expanding the minimap in that style and entering a World each show the map
       square black until the engine reports `minimapReady`, then the top-down view, with nothing of

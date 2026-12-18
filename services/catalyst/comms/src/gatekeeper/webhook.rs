@@ -419,7 +419,8 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
                 });
             // A start hint cannot replace a stored incarnation. Before the
             // first projection, an exact signed finish ends initialization
-            // for that SID. It says nothing about provider room deletion.
+            // for that SID. Older replicas can leave only the finish receipt
+            // until compaction. Neither form proves provider room deletion.
             let skip_start = if matches!(event.kind, EventKind::RoomStarted)
                 && receipt.session.is_none()
                 && let Some(sid) = sid.filter(|sid| !sid.is_empty())
@@ -430,10 +431,16 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
                     "SELECT COALESCE(
                         (SELECT room_sid <> $2 FROM social.room_metadata_projection WHERE room_name=$1),
                         EXISTS(SELECT 1 FROM social.livekit_webhook_rooms WHERE room=$1 AND sid=$2 AND finished)
+                        OR EXISTS(SELECT 1 FROM social.livekit_webhook_effects
+                                  WHERE event_id=$3 AND effect='room_finished' AND completed)
+                        OR EXISTS(SELECT 1 FROM social.livekit_webhook_events
+                                  WHERE session IS NULL AND payload->>'kind'='RoomFinished'
+                                    AND payload->>'room'=$1 AND payload->>'room_sid'=$2)
                     )",
                 )
                 .bind(room)
                 .bind(sid)
+                .bind(&event.id)
                 .fetch_one(&mut *tx)
                 .await?;
                 tx.commit().await?;

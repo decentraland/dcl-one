@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const WRITE_WINDOW_SECONDS: u32 = 15;
+
 /// Keep provider credentials out of the database and metric labels.
 pub fn endpoint(url: &str) -> Vec<u8> {
     Sha256::digest(url.as_bytes()).to_vec()
@@ -40,10 +42,9 @@ impl<'a> Recorder<'a> {
                 .last_attempt
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
+            if !reserve_write(&mut last, Instant::now()) {
                 return;
             }
-            *last = Some(Instant::now());
         }
         let pool = self.pool.clone();
         let key = endpoint(url);
@@ -74,17 +75,42 @@ async fn write(pool: &PgPool, key: Vec<u8>, chain_id: u64, head: u64, observed_a
          VALUES ($1,$2,$3,$4)
          ON CONFLICT (endpoint, chain_id) DO UPDATE SET
              height = excluded.height, observed_at = excluded.observed_at
-         WHERE h.observed_at <= excluded.observed_at - interval '15 seconds'
+         WHERE h.observed_at <= excluded.observed_at - $5::bigint * interval '1 second'
             OR h.observed_at > timezone('UTC',now()) + interval '1 minute'",
     )
     .bind(key)
     .bind(chain)
     .bind(height)
     .bind(observed_at.naive_utc())
+    .bind(i64::from(WRITE_WINDOW_SECONDS))
     .execute(pool);
     match tokio::time::timeout(Duration::from_millis(250), write).await {
         Ok(Ok(_)) => (),
         Ok(Err(error)) => tracing::warn!(%error, "could not persist index head"),
-        Err(_) => tracing::debug!("index head write timed out"),
+        Err(_) => tracing::warn!("index head write timed out"),
+    }
+}
+
+fn reserve_write(last: &mut Option<Instant>, now: Instant) -> bool {
+    if last.is_some_and(|t| {
+        now.duration_since(t) < Duration::from_secs(u64::from(WRITE_WINDOW_SECONDS))
+    }) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_observations_do_not_extend_the_write_window() {
+        let mut last = None;
+        let now = Instant::now();
+        assert!(reserve_write(&mut last, now));
+        assert!(!reserve_write(&mut last, now + Duration::from_secs(14)));
+        assert!(reserve_write(&mut last, now + Duration::from_secs(15)));
     }
 }

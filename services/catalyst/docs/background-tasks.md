@@ -56,18 +56,18 @@ working tree including local changes and writes JSON to standard output.
 python3 -B tooling/catalyst-background-tasks.py
 ```
 
-The 2026-12-17 source snapshot measured **612 call sites in 208 files**.
+Run the exporter for exact counts at the current revision. The table gives approximate sizes.
 The six categories are mutually exclusive per call. One function can
 contribute several calls. One spawn inside a loop may launch many tasks.
 
 | JSON kind | Sites | What matches |
 | --- | ---: | --- |
-| spawn | 142 | Direct Tokio, task helper, thread and read-scope launches, including the implementation of wrappers |
-| method | 62 | Receiver calls such as `.spawn`, including registered jobs, join sets, child processes and domain wrappers |
-| interval | 28 | Interval and delayed-start interval constructors |
-| sleep | 151 | Sleeps and absolute deadlines, including one-off retry waits and backpressure |
-| receive | 158 | Receive, try-receive, watch-change and notification waits, including nonblocking checks |
-| blocking | 71 | Blocking pool calls for CPU or synchronous I/O |
+| spawn | ~140 | Direct Tokio, task helper, thread and read-scope launches, including the implementation of wrappers |
+| method | ~60 | Receiver calls such as `.spawn`, including registered jobs, join sets, child processes and domain wrappers |
+| interval | ~30 | Interval and delayed-start interval constructors |
+| sleep | ~150 | Sleeps and absolute deadlines, including one-off retry waits and backpressure |
+| receive | ~160 | Receive, try-receive, watch-change and notification waits, including nonblocking checks |
+| blocking | ~70 | Blocking pool calls for CPU or synchronous I/O |
 
 The export contains counts, source file and line, nearest preceding function,
 call spelling and kind. The review tables below supply the lifecycle, purpose

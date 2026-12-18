@@ -347,10 +347,12 @@ impl Monitor {
                     && u64::try_from(h.chain_id).ok() == Some(c.chain_id)
                     && h.observed_at <= now + chrono::Duration::minutes(1)
             });
-            c.target.set(
-                HEAD_AGE_SECONDS,
-                age(now, observation.map(|h| h.observed_at)),
-            );
+            if c.endpoint.is_some() {
+                c.target.set(
+                    HEAD_AGE_SECONDS,
+                    age(now, observation.map(|h| h.observed_at)),
+                );
+            }
             let head = observation
                 .filter(|h| (now - h.observed_at).to_std().unwrap_or_default() <= c.max_age)
                 .and_then(|h| u64::try_from(h.height).ok());

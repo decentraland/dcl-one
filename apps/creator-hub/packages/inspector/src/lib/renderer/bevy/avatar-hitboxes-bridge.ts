@@ -1,6 +1,6 @@
 import type { Entity } from '@dcl/ecs';
 
-import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
+import { EDITOR_BUS_CHANNEL, FIRST_SCENE_ENTITY } from '@dcl/inspector-bevy-protocol';
 import type {
   AgentToPage,
   AvatarHitbox,
@@ -20,8 +20,6 @@ import type { BevySceneContext } from './BevySceneContext';
  */
 
 const AVATAR_SHAPE = 'core::AvatarShape';
-// Below this are reserved entities: an AvatarShape on the Player changes the player's own avatar.
-const FIRST_SCENE_ENTITY = 512;
 
 interface Channel {
   postMessage(msg: unknown): void;
@@ -59,6 +57,7 @@ export function createAvatarHitboxesBridge(
     if (!avatarShape || isRunning()) return [];
     const npcs: Entity[] = [];
     for (const [entity] of context.engine.getEntitiesWith(avatarShape)) {
+      // An AvatarShape on the Player changes the player's own avatar.
       if (entity < FIRST_SCENE_ENTITY || Hide.getOrNull(entity)?.value) continue;
       npcs.push(entity);
     }

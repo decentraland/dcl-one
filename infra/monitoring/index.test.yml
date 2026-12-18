@@ -542,6 +542,8 @@ tests:
         values: 'NaN+0x40'
       - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="sales"}'
         values: '37x40'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="rentals"}'
+        values: '37x40'
       - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="rentals"}'
         values: 'NaN+0x40'
       - series: 'catalyst_index_last_block{job="catalyst-index",source="rentals"}'
