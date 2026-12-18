@@ -435,10 +435,11 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `landing`, `jump-ahead-ms`, `edges two-piece|shared|old|linear`, `spring`, `extrapolation`,
   `extrapolation-ms`, `snap-m`, `offscreen-snap`, `closing-share`, `closing-floor`, `catch-up`
   (the drawn speed's cap as a multiple of the sender's, 1.7), `accel-limit` (m/s², 0: off; above
-  0 a correction closes by velocity, never drawing the avatar back along a path moving forward)
-  and `run-on decay|constant` (past the newest state: fade after half `extrapolation-ms`, or keep
-  the velocity for all of it, then fade); a value out of its range is refused, changing nothing. The debug panel's
-  "Multiplayer snapshot interpolation" section sets the same keys.
+  0 a correction closes by a velocity on top of the path's that changes no faster than this,
+  never drawing the avatar back along a path moving forward) and `run-on decay|constant` (past
+  the newest state: fade after half `extrapolation-ms`, or keep the velocity for all of it, then
+  fade); a value out of its range is refused, changing nothing. The debug panel's "Multiplayer
+  snapshot interpolation" section sets the same keys.
 - What other players see of the player (preview only, as `/noclip`): `/self_replica start
   [--offset <m>] [--seed <n>]` shows a ghost of the player, drawn `--offset`
   metres east of where it plays (0 by default: on the player). It plays what this client sends

@@ -293,9 +293,10 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
 /// of the sender's speed), `closing-floor` (0.5 to 50, 5: m/s, for a sender that stands),
 /// `catch-up` (1 to 3, 1.7: the avatar is drawn across the ground no faster than this many times
-/// the sender's speed), `accel-limit` (0 to 500, 0: m/s², the most the drawn velocity across the
-/// ground changes in a second; above 0, with the spring on, a correction closes by velocity and
-/// never draws the avatar back along a path that moves forward) and `run-on` (`decay`, the
+/// the sender's speed), `accel-limit` (0 to 500, 0: m/s², the most a correction's velocity
+/// across the ground changes in a second; above 0, with the spring on, a correction closes by
+/// velocity on top of the path's and never draws the avatar back along a path that moves forward)
+/// and `run-on` (`decay`, the
 /// default: past the newest state the path keeps its velocity for half `extrapolation-ms` and
 /// fades over the other half; `constant`: keeps it for the whole of `extrapolation-ms`, then
 /// fades). Switches take `on` or `off`
@@ -534,7 +535,7 @@ const INPUTS: &[DebugInput<'static>] = &[
         },
     },
     DebugInput {
-        label: "Acceleration limit of the drawn velocity (m/s², 0: springs)",
+        label: "Acceleration limit of a correction's velocity (m/s², 0: springs)",
         field: "accelLimit",
         command: "/remote_playback accel-limit {value}",
         kind: DebugInputKind::Number {
@@ -548,8 +549,8 @@ const INPUTS: &[DebugInput<'static>] = &[
         field: "runOn",
         command: "/remote_playback run-on {value}",
         kind: DebugInputKind::Select(&[
-            ("Decay: half the reach, then fade", "decay"),
-            ("Constant: the whole reach, then fade", "constant"),
+            ("Decay: half extrapolation-ms, then fade", "decay"),
+            ("Constant: all of extrapolation-ms, then fade", "constant"),
         ]),
     },
 ];

@@ -55,10 +55,11 @@ const OFFSET_UNSEEN_SNAP: f64 = 4.0;
 /// view is run over.
 const OFFSET_SNAP: f64 = 100.0;
 /// An offset closes no faster than this many times the sender's recent speed (see
-/// [`closing_cap`]), so the avatar catching its path is drawn at most 1.7 times the sender's
-/// speed, path and offset together ([`drawn_cap`]): a walk caught up at that pace still reads as
-/// the sender's walk hurried, while a faster one reads as a different motion. A start after a
-/// gap runs the path the gap hid within the same 1.7 times (`buffer::start_secs`).
+/// [`closing_cap`]), and the avatar catching its path is drawn at most [`CATCH_UP`], 1 and this
+/// share, times the sender's speed, path and offset together ([`drawn_cap`]): a walk caught up
+/// at that pace still reads as the sender's walk hurried, while a faster one reads as a different
+/// motion. A start after a gap runs the path the gap hid within the same 1.7 times
+/// (`buffer::start_secs`).
 pub(super) const CLOSING_SHARE: f64 = 0.7;
 /// How fast a correction closes, m/s, for a sender that stands: by its packets it moves slower
 /// than [`REST_SPEED`], the speed the buffer reads a sample at rest below, so 1.7 times its speed
@@ -69,6 +70,10 @@ const CLOSING_FLOOR: f64 = 5.0;
 /// The avatar is drawn across the ground no faster than this many times the sender's speed
 /// ([`drawn_cap`]): the path and an offset closing at [`CLOSING_SHARE`] on top of it.
 const CATCH_UP: f64 = 1.0 + CLOSING_SHARE;
+/// A correction in a frame shorter than this, seconds, keeps the velocity of the offset before
+/// it ([`PoseSampler::follow`]): across a shorter one, the rounding of the drawn positions is a
+/// large share of how far the avatar moved.
+const FOLLOW_MIN_SECS: f64 = 1e-3;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
 /// The longest a frame settles the offsets, seconds: a longer one (a hidden tab, a dragged window)
@@ -111,9 +116,10 @@ pub(crate) struct Shaping {
     /// The avatar is drawn across the ground no faster than this many times the sender's speed
     /// ([`CATCH_UP`]).
     pub(crate) catch_up: f64,
-    /// The most the drawn velocity across the ground changes, m/s²; zero, as shipped, leaves the
-    /// offset on its springs. Above zero, with the springs on, the drawn avatar follows its path
-    /// by velocity ([`PoseSampler::follow`]).
+    /// The most the velocity of a correction across the ground changes, m/s²; zero, as shipped,
+    /// leaves the offset on its springs. Above zero, with the springs on, a correction closes by
+    /// velocity under this limit ([`PoseSampler::follow`]); the offset's height stays on its
+    /// spring.
     pub(crate) accel_limit: f64,
     /// How the path runs on past its newest point.
     pub(crate) run_on: RunOnMode,
@@ -882,9 +888,6 @@ pub(crate) struct PoseSampler {
     blocked_at: Option<Vec3>,
     /// Where the last frame drew the avatar, path and offset.
     drawn: Option<Vec3>,
-    /// How fast the last frame drew the avatar moving across the ground, m/s: the path's velocity
-    /// and the offset's, which [`Self::follow`] changes no faster than the acceleration limit.
-    drawn_velocity: Vec3,
     /// The sender's speeds over the points of the buffer revision they were read for.
     speeds: Option<(u64, SenderSpeeds)>,
 }
@@ -906,7 +909,6 @@ impl PoseSampler {
             path: Vec::new(),
             blocked_at: None,
             drawn: None,
-            drawn_velocity: Vec3::ZERO,
             speeds: None,
         }
     }
@@ -1019,16 +1021,21 @@ impl PoseSampler {
         };
         // The pose starts here this frame, its step from the last frame not held to the cap.
         let mut snapped = self.last.is_none();
+        // Whether this frame corrects the path under the avatar, and the velocity of the offset
+        // across the ground before it did.
+        let mut corrected_now = false;
+        let mut across_velocity = DVec3::ZERO;
         match self.last {
             None => self.clear(),
             Some((t_last, seen)) => {
-                // Following by velocity, the offset across the ground moves by the drawn
-                // velocity alone, not on its spring.
+                // Closing by velocity, the offset across the ground moves by its own velocity
+                // alone ([`Self::follow`]), not on its spring.
                 let across = shaping.follows().then(|| std::mem::take(&mut self.across));
                 self.settle(&speeds, now.velocity, dt_real);
                 if let Some(across) = across {
                     self.across = across;
                 }
+                across_velocity = self.across.velocity;
                 // The largest correction this frame, m.
                 let mut corrected = 0.0f64;
                 if seen != revision || step.hard_reset || drawn_shaping.draws_otherwise(&shaping) {
@@ -1053,6 +1060,7 @@ impl PoseSampler {
                             old.yaw - now.yaw,
                         );
                         corrected = corrected.max(jump.length());
+                        corrected_now = true;
                     }
                 }
                 if !step.hard_reset {
@@ -1064,6 +1072,7 @@ impl PoseSampler {
                             let jump = (a.position - b.position).as_dvec3();
                             self.correct(jump, DVec3::ZERO, a.yaw - b.yaw);
                             corrected = corrected.max(jump.length());
+                            corrected_now = true;
                         }
                     }
                 }
@@ -1096,7 +1105,8 @@ impl PoseSampler {
         self.last = Some((step.t_play, revision));
         let drawn = self.drawn.filter(|_| shaping.spring && !snapped);
         if let Some(drawn) = drawn.filter(|_| shaping.follows()) {
-            self.follow(drawn, &now, &speeds, dt_real);
+            let before = corrected_now.then_some(across_velocity);
+            self.follow(drawn, &now, step.rate, &speeds, dt_real, before);
         } else if let Some(drawn) = drawn {
             // The path itself may run faster than the cap: a playhead closing on its goal, a
             // start after a gap, a pair whose receive stamps the sender's uplink packed close.
@@ -1110,9 +1120,6 @@ impl PoseSampler {
             if length > reach {
                 self.across.offset -= step.as_dvec3() * (1.0 - reach / length);
             }
-        }
-        if !shaping.follows() || drawn.is_none() {
-            self.drawn_velocity = horizontal(now.velocity + self.across.velocity.as_vec3());
         }
         let offset = (self.across.offset + self.height.offset).as_vec3();
         self.drawn = Some(now.position + offset);
@@ -1128,53 +1135,103 @@ impl PoseSampler {
     }
 
     /// Moves the avatar drawn at `drawn` last frame across the ground for a frame of `dt` seconds
-    /// toward its path at `now`, its velocity changing by at most the acceleration limit times
-    /// `dt`: the offset across the ground closes by velocity alone, never stepping it.
+    /// toward its path at `now`, played at `rate`, by the velocity of its offset from the path,
+    /// which changes by at most the acceleration limit times `dt`: the offset closes by velocity
+    /// alone, never stepping it, while the path's own motion carries the avatar as it is, its
+    /// run-on's fade and the collider that stops a run-on included.
     ///
-    /// The velocity heads for the path's own plus a closing velocity toward where the path is:
-    /// the spring's rate times the offset, no faster than [`closing_cap`], than the speed the limit
-    /// can still brake from within the offset (`√(2·a·|o|)`) and than closes it within the frame.
-    /// That aim is drawn no faster than [`drawn_cap`]. While the path moves, a run-on fading out
-    /// included, the aim never points back along its course: an avatar drawn ahead of its path
-    /// slows, down to a halt at most, and waits for the path to reach it. Inertialization (Bollo,
-    /// GDC 2018) and the smoothing of Unreal's character movement close a correction by velocity
-    /// the same way.
-    fn follow(&mut self, drawn: Vec3, now: &CurvePose, speeds: &SenderSpeeds, dt: f64) {
+    /// The offset's velocity heads for a closing velocity toward the path: the spring's rate
+    /// times the offset, no faster than [`closing_cap`], than the speed the limit can still brake
+    /// from within the offset (`√(2·a·|o|)`) and than closes it within the frame. Path and offset
+    /// together are drawn no faster than [`drawn_cap`] and, while the path moves, never back along
+    /// its course, in velocity or in the frame's step: an avatar drawn ahead of its path slows,
+    /// down to a halt at most, and waits for the path to reach it. Inertialization (Bollo, GDC
+    /// 2018) and the smoothing of Unreal's character movement close a correction by velocity the
+    /// same way.
+    ///
+    /// In a frame that corrects the path, the avatar moves on with the old path and the offset's
+    /// velocity `before` the correction, and the offset takes the velocity the avatar moved at in
+    /// the frame less the new path's: the drawn velocity does not step.
+    fn follow(
+        &mut self,
+        drawn: Vec3,
+        now: &CurvePose,
+        rate: f64,
+        speeds: &SenderSpeeds,
+        dt: f64,
+        before: Option<DVec3>,
+    ) {
         let shaping = self.shaping;
-        let dt = dt.clamp(0.0, SETTLE_MAX_SECS);
-        let path = horizontal(now.velocity).as_dvec3();
-        // Where the avatar would stand against the path had it kept the path's pace this frame.
-        let offset = horizontal(drawn - now.position).as_dvec3() + path * dt;
-        let gap = offset.length();
-        let rate = if path.length() < f64::from(REST_SPEED) {
-            2.0 * OFFSET_RATE
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, SETTLE_MAX_SECS)
         } else {
-            OFFSET_RATE
+            0.0
         };
-        let mut closing = (rate * gap)
-            .min(closing_cap(speeds, &shaping))
-            .min((2.0 * shaping.accel_limit * gap).sqrt());
-        if dt > 0.0 {
-            closing = closing.min(gap / dt);
-        }
-        let mut aim = path - offset.normalize_or_zero() * closing;
-        // The course the path moves along: a run-on fading out keeps its course to the halt.
-        let moving = path.length() >= f64::from(REST_SPEED) || now.extrapolating;
+        let path = horizontal(now.velocity).as_dvec3() * rate;
+        let cap = drawn_cap(speeds, &shaping);
+        let moving = path.length() >= f64::from(REST_SPEED);
         let course = path.normalize_or_zero();
-        let back = aim.dot(course);
-        if moving && back < 0.0 {
-            aim -= course * back;
-        }
-        aim = aim.clamp_length_max(drawn_cap(speeds, &shaping));
-        let velocity = self.drawn_velocity.as_dvec3();
-        let velocity = velocity + (aim - velocity).clamp_length_max(shaping.accel_limit * dt);
-        let at = horizontal(drawn).as_dvec3() + velocity * dt;
-        self.across = Settling {
-            offset: at - horizontal(now.position).as_dvec3(),
-            velocity: velocity - path,
-            floor: 0.0,
+        // A drawn velocity under the cap and, while the path moves, not back along its course.
+        let bound = |mut velocity: DVec3| {
+            let back = velocity.dot(course);
+            if moving && back < 0.0 {
+                velocity -= course * back;
+            }
+            velocity.clamp_length_max(cap)
         };
-        self.drawn_velocity = velocity.as_vec3();
+        // The same for the offset's velocity on top of the path's.
+        let held = |velocity: DVec3| bound(path + velocity) - path;
+        let from = horizontal(drawn).as_dvec3();
+        let path_at = horizontal(now.position).as_dvec3();
+        let offset = self.across.offset;
+        let (offset, velocity) = match before {
+            Some(before) => {
+                let offset = offset + before * dt;
+                let velocity = if dt >= FOLLOW_MIN_SECS {
+                    held((path_at + offset - from) / dt - path)
+                } else {
+                    before
+                };
+                (offset, velocity)
+            }
+            None => {
+                let gap = offset.length();
+                let spring = if moving {
+                    OFFSET_RATE
+                } else {
+                    2.0 * OFFSET_RATE
+                };
+                let mut closing = (spring * gap)
+                    .min(closing_cap(speeds, &shaping))
+                    .min((2.0 * shaping.accel_limit * gap).sqrt());
+                if dt > 0.0 {
+                    closing = closing.min(gap / dt);
+                }
+                let aim = held(-offset.normalize_or_zero() * closing);
+                let velocity = self.across.velocity;
+                let velocity =
+                    held(velocity + (aim - velocity).clamp_length_max(shaping.accel_limit * dt));
+                (offset + velocity * dt, velocity)
+            }
+        };
+        // The step the frame draws, the path's included, is bound as the velocity is: the path
+        // moves by its velocity over the frame, not at its end.
+        let offset = if dt > 0.0 {
+            from + bound((path_at + offset - from) / dt) * dt - path_at
+        } else {
+            offset
+        };
+        self.across = if offset.length() < OFFSET_NEGLIGIBLE
+            && velocity.length() <= shaping.accel_limit * dt
+        {
+            Settling::default()
+        } else {
+            Settling {
+                offset,
+                velocity,
+                floor: 0.0,
+            }
+        };
     }
 
     /// Adds a correction: the old path drawn `jump` away from the new one, moving `change` faster,
@@ -3788,34 +3845,42 @@ mod tests {
 
     #[test]
     fn passing_a_teleport_clears_the_offset() {
-        let speed = 4.0;
-        let mut buffer = run_at(speed);
-        let mut sampler = PoseSampler::new(EdgeMode::default());
-        let dt = 1.0 / 60.0;
-        // Extrapolating past the run's end at 1.0 s.
-        let mut t = 1.0;
-        while t < 1.1 {
-            sampler.sample(&buffer, &step(t, false), dt, in_view);
-            t += dt;
-        }
-        let target = Vec3::new(10.0, 0.0, 2.0);
-        buffer.insert(sample(
-            1.2,
-            SampleKind::Teleport,
-            moving(target, Vec3::ZERO, true),
-        ));
-        let pose = sampler
-            .sample(&buffer, &step(t, false), dt, in_view)
-            .unwrap();
-        assert!(pose.offset.length() > 0.1, "{}", pose.offset);
-        while t < 1.2 {
-            t += dt;
+        // On the springs and closing by velocity alike: nothing of the run before it carries
+        // past the teleport.
+        for accel_limit in [0.0, 20.0] {
+            let speed = 4.0;
+            let mut buffer = run_at(speed);
+            let mut sampler = PoseSampler::new(EdgeMode::default());
+            sampler.tune(Shaping {
+                accel_limit,
+                ..Shaping::default()
+            });
+            let dt = 1.0 / 60.0;
+            // Extrapolating past the run's end at 1.0 s.
+            let mut t = 1.0;
+            while t < 1.1 {
+                sampler.sample(&buffer, &step(t, false), dt, in_view);
+                t += dt;
+            }
+            let target = Vec3::new(10.0, 0.0, 2.0);
+            buffer.insert(sample(
+                1.2,
+                SampleKind::Teleport,
+                moving(target, Vec3::ZERO, true),
+            ));
             let pose = sampler
                 .sample(&buffer, &step(t, false), dt, in_view)
                 .unwrap();
-            if t >= 1.2 {
-                assert_eq!(pose.offset, Vec3::ZERO);
-                assert_eq!(pose.position, target);
+            assert!(pose.offset.length() > 0.1, "{}", pose.offset);
+            while t < 1.3 {
+                t += dt;
+                let pose = sampler
+                    .sample(&buffer, &step(t, false), dt, in_view)
+                    .unwrap();
+                if t >= 1.2 {
+                    assert_eq!(pose.offset, Vec3::ZERO, "{accel_limit} m/s², {t}");
+                    assert_eq!(pose.position, target, "{accel_limit} m/s², {t}");
+                }
             }
         }
     }
@@ -4100,13 +4165,14 @@ mod tests {
     #[test]
     fn an_acceleration_limit_keeps_a_rejoin_after_a_gap_within_it() {
         // A run at 6 m/s whose states from 1.1 to 1.5 s are lost: past 1.0 s the path runs on
-        // and fades, and the states coming again move it metres ahead. On the springs the drawn
-        // velocity steps by metres a second in the frame they come; with the limit at 20 m/s² it
-        // changes by no more than 20/60 m/s from frame to frame, throughout, and the avatar still
-        // reaches its path.
+        // and fades, and the state at 1.6 s, received at 1.62 s, moves it metres ahead, where it
+        // runs at 6 m/s again. On the springs the drawn velocity steps by metres a second in the
+        // frame it comes; with the limit at 20 m/s² it changes by no more than 20/60 m/s from
+        // frame to frame from the frame before on, and the avatar still reaches its path.
         let arrivals = run_with_gap(6.0, 6.0, (1.0, 1.6));
+        let rejoin = 1.6;
         let shipped = play_shaped(Shaping::default(), &arrivals, 4.0);
-        let step = largest_velocity_step(&shipped, 0.5);
+        let step = largest_velocity_step(&shipped, rejoin);
         assert!(
             step > 2.0,
             "the springs step the drawn velocity by {step} m/s"
@@ -4118,7 +4184,7 @@ mod tests {
             ..Shaping::default()
         };
         let limited = play_shaped(shaping, &arrivals, 4.0);
-        let step = largest_velocity_step(&limited, 0.0);
+        let step = largest_velocity_step(&limited, rejoin);
         assert!(
             step <= limit as f32 / 60.0 + 2e-3,
             "a frame changes the drawn velocity by {step} m/s"
@@ -4164,6 +4230,107 @@ mod tests {
                 last.offset.length() < 1e-2,
                 "{limit} m/s², {now}: {} m off",
                 last.offset
+            );
+        }
+    }
+
+    #[test]
+    fn an_acceleration_limit_closes_behind_a_path_that_stops_dead_without_passing_it() {
+        // The run at 6 m/s that loses its states from 1.1 to 1.5 s stops dead at 2.0 s, at 12 m,
+        // while the avatar still catches up on it: the path's own stop stops the avatar's share
+        // of the path at once, and the rest of the way closes as the limit can brake it, never
+        // past where the path stops.
+        let arrivals: Vec<Arrival> = (0..=40)
+            .map(|k| 0.1 * f64::from(k))
+            .filter(|s| *s <= 1.0 + 1e-9 || *s >= 1.6 - 1e-9)
+            .map(|s| {
+                let (x, v) = if s < 2.0 - 1e-9 {
+                    (6.0 * s as f32, 6.0)
+                } else {
+                    (12.0, 0.0)
+                };
+                Arrival {
+                    r: s + 0.02,
+                    sample: sample(s, SampleKind::Delta, moving(Vec3::X * x, Vec3::X * v, true)),
+                }
+            })
+            .collect();
+        for limit in [10.0, 20.0, 40.0] {
+            let shaping = Shaping {
+                accel_limit: limit,
+                ..Shaping::default()
+            };
+            let frames = play_shaped(shaping, &arrivals, 4.0);
+            let furthest_path = frames
+                .iter()
+                .map(|(_, pose)| (pose.position - pose.offset).x)
+                .fold(f32::MIN, f32::max);
+            let behind_at_stop = frames
+                .iter()
+                .find(|(now, _)| *now >= 2.15)
+                .map(|(_, pose)| pose.offset.x)
+                .unwrap();
+            assert!(behind_at_stop < -0.3, "{limit} m/s²: {behind_at_stop} m");
+            for (now, pose) in &frames {
+                assert!(
+                    pose.position.x <= furthest_path + 1e-2,
+                    "{limit} m/s², {now}: drawn at {} past the path's {furthest_path}",
+                    pose.position.x
+                );
+            }
+            let (now, last) = frames.last().unwrap();
+            assert!(
+                last.offset.length() < 1e-2,
+                "{limit} m/s², {now}: {} m off",
+                last.offset
+            );
+        }
+    }
+
+    #[test]
+    fn an_acceleration_limit_keeps_a_run_on_where_a_collider_stops_it() {
+        // A run at 4 m/s whose newest state is at 1.0 s, against a wall there: the capsule's
+        // sweep holds the run-on at the newest point. With the limit on, the avatar stops there
+        // too rather than braking into the wall.
+        let buffer = run_at(4.0);
+        let wall = buffer.points().last().unwrap().position.x;
+        let mut sampler = PoseSampler::new(EdgeMode::default());
+        sampler.tune(Shaping {
+            accel_limit: 20.0,
+            ..Shaping::default()
+        });
+        let dt = 1.0 / 60.0;
+        for k in 0..60 {
+            let t = 0.8 + f64::from(k) * dt;
+            let blocked = sampler
+                .run_on(&buffer, t)
+                .map_or(Vec3::ZERO, |run_on| -run_on.so_far);
+            let pose = sampler
+                .sample_on(&buffer, &step(t, false), dt, in_view, blocked)
+                .unwrap();
+            assert!(pose.position.x <= wall + 1e-3, "{t}: {pose:?}");
+        }
+    }
+
+    #[test]
+    fn the_catch_up_caps_the_drawn_speed() {
+        // The rejoin after the lost states catches the avatar up at the catch-up times the
+        // run's speed and no faster, on the springs and under the acceleration limit alike.
+        let arrivals = run_with_gap(6.0, 6.0, (1.0, 1.6));
+        for accel_limit in [0.0, 20.0] {
+            let shaping = Shaping {
+                catch_up: 1.3,
+                accel_limit,
+                ..Shaping::default()
+            };
+            let frames = play_shaped(shaping, &arrivals, 4.0);
+            let fastest = drawn_velocities(&frames, 0.0)
+                .iter()
+                .map(|(_, drawn, _)| drawn.length())
+                .fold(0.0, f32::max);
+            assert!(
+                fastest <= 1.3 * 6.0 + 1e-2 && fastest >= 1.25 * 6.0,
+                "{accel_limit} m/s²: drawn at {fastest} m/s"
             );
         }
     }
