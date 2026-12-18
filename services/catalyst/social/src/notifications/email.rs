@@ -1378,6 +1378,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn follower_waits_when_a_peer_wins_takeover() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let url = "https://example.invalid/domains".to_owned();
+        let sender = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: url,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        )
+        .with_domain_cache(pool.clone());
+        let source = sender.source.as_ref().unwrap();
+        let first = Uuid::new_v4();
+        assert!(source.claim(first).await.unwrap());
+        assert!(source.finish(first, None).await.unwrap());
+        // The first claim sees the retry delay. Simulate a peer winning
+        // precisely as this follower issues its second INSERT.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE attempts;
+             CREATE FUNCTION win_takeover() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF nextval('attempts') = 2 THEN
+                     UPDATE social.disposable_email_domains
+                     SET owner='00000000-0000-0000-0000-000000000001', retry_at=now()+interval '45 seconds';
+                     RETURN NULL;
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER race BEFORE INSERT ON social.disposable_email_domains
+             FOR EACH ROW EXECUTE FUNCTION win_takeover()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let publish = async {
+            while !source.downloading().await.unwrap() {
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                source
+                    .finish(Uuid::from_u128(1), Some(b"peer.example"))
+                    .await
+                    .unwrap()
+            );
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(sender.refresh(), publish)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert!(sender.is_domain_blacklisted("x@peer.example"));
+    }
+
+    #[tokio::test]
     async fn follower_reclaims_an_expired_slot() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
