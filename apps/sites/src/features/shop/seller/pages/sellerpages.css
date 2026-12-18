@@ -70,19 +70,7 @@
   }
 }
 
-.shop-chrome .seller-token .mk-action-layout__media {
-  width: 240px;
-  max-width: 100%;
-  border-radius: 16px;
-}
-.shop-chrome .seller-token .assetaction__subtitle b {
-  color: #fff;
-  font-weight: 700;
-}
 @media (max-width: 768px) {
-  .shop-chrome .seller-token .mk-action-layout__media {
-    width: 100%;
-  }
   .shop-chrome .seller-market-signin {
     min-height: calc(100vh - var(--shop-nav-h, 64px) - 120px);
   }

@@ -2629,6 +2629,7 @@ impl map::LandMarket for FixedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         let answer = self.0.lock().clone();
         Box::pin(async move {
@@ -2693,6 +2694,7 @@ impl map::LandMarket for RewindingLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         Box::pin(async move {
             Ok(map::build::Marks {
@@ -2774,6 +2776,7 @@ impl map::LandMarket for ScriptedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         use std::sync::atomic::Ordering::SeqCst;
         let unready = *self.answer.lock();
@@ -2858,6 +2861,7 @@ impl map::LandMarket for GatedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         Box::pin(async move {
             Ok(map::build::Marks {
@@ -2928,6 +2932,7 @@ impl map::LandMarket for ParcelDataStub {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         unreachable!("the parcel documents never read the marks")
     }

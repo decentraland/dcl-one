@@ -90,6 +90,42 @@ describe('Modal', () => {
       document.documentElement.style.overflow = ''
     })
 
+    it('restores the page when navigation unmounts both nested dialogs together', () => {
+      const { style } = document.documentElement
+      const original = style.cssText
+      try {
+        style.overflow = 'auto'
+        style.paddingRight = '7px'
+        const { rerender, unmount } = render(<Modal title="Profile" onClose={vi.fn()} />)
+        rerender(
+          <Modal title="Profile" onClose={vi.fn()}>
+            <Modal title="Place" onClose={vi.fn()} />
+          </Modal>
+        )
+        expect(screen.getAllByRole('dialog')).toHaveLength(2)
+        expect(style.overflow).toBe('hidden')
+        unmount()
+        expect(style.overflow).toBe('auto')
+        expect(style.paddingRight).toBe('7px')
+      } finally {
+        style.cssText = original
+      }
+    })
+
+    it('keeps scrolling locked when the first of two dialogs closes first', () => {
+      const dialogs = (first: boolean) => (
+        <>
+          {first && <Modal title="Profile" onClose={vi.fn()} />}
+          <Modal title="Place" onClose={vi.fn()} />
+        </>
+      )
+      const { rerender, unmount } = render(dialogs(true))
+      rerender(dialogs(false))
+      expect(document.documentElement.style.overflow).toBe('hidden')
+      unmount()
+      expect(document.documentElement.style.overflow).toBe('')
+    })
+
     it('closes the native dialog when it is removed', () => {
       const { unmount } = render(<Modal title="Saved" onClose={() => {}} />)
       unmount()

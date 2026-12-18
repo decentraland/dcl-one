@@ -126,7 +126,7 @@ impl ImageCache {
     }
 
     /// Whether (`entity`, `kind`) has a row within the TTL, without reading
-    /// its blob (the warm workers' check). A lookup that fails says no.
+    /// its blob (the warm drain's check). A lookup that fails says no.
     pub async fn holds(&self, entity: &str, kind: ImageKind) -> bool {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM social.profile_images \

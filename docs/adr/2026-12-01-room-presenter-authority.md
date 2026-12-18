@@ -42,7 +42,11 @@ receive complete presenter repair.
 
 Before an initial projection exists, a signed `room_finished` recorded for the
 exact room and SID ends the corresponding start hint's initialization work.
-This leaves any established projection and its repair obligations intact.
+The start retains this evidence when the room name is reused and the lifecycle
+row tracks a different SID. The evidence expires with the start, so compaction
+of the finish cannot interrupt recovery. A delayed start can use a finish
+still retained at admission. This leaves any established projection and its
+repair obligations intact.
 
 An authenticated `room_started` hint with an explicit SID different from a known
 SQL projection completes its metadata effect as not applicable. This hint has no
