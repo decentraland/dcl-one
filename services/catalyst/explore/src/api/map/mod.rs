@@ -568,6 +568,7 @@ pub(super) struct PassInputs {
 
 pub struct MapState {
     grid: RwLock<Option<Arc<Grid>>>,
+    reload_failure: parking_lot::Mutex<Option<(i64, Instant, Duration)>>,
     /// The source the last pass found unpublished, and why: what the map
     /// routes name while no grid is held.
     waiting: parking_lot::Mutex<Option<(Source, String)>>,
@@ -628,6 +629,7 @@ impl MapState {
     pub fn new() -> Self {
         Self {
             grid: RwLock::new(None),
+            reload_failure: Default::default(),
             waiting: parking_lot::Mutex::new(None),
             checked_at: Default::default(),
             held_until: parking_lot::Mutex::new(None),
@@ -933,7 +935,7 @@ where
 /// commits only while the job's lease is the latest claim
 /// ([`JobContext::check_fence`]), and the time noted for `/v2/tiles/info`
 /// when this process serves that revision.
-async fn confirm_current(
+pub(super) async fn confirm_current(
     state: &Shared,
     ctx: &JobContext,
     rev: &Current,
@@ -984,6 +986,44 @@ async fn reload_past(state: &Shared, stored: Option<i64>) -> anyhow::Result<bool
 // field so an absent error cannot look like an incomplete record.
 type GridHead = (Option<i64>, Option<NaiveDateTime>, String);
 
+#[derive(PartialEq, Debug)]
+enum GridAction {
+    Keep,
+    Check(i64),
+    Load(i64),
+}
+
+fn grid_action(
+    installed: i64,
+    checked_ms: i64,
+    revision: Option<i64>,
+    checked: Option<NaiveDateTime>,
+) -> GridAction {
+    match revision {
+        Some(stamp) if stamp > installed => GridAction::Load(stamp),
+        Some(stamp) if stamp == installed => checked
+            .map(|at| at.and_utc().timestamp_millis())
+            .filter(|ms| *ms > checked_ms)
+            .map_or(GridAction::Keep, GridAction::Check),
+        _ => GridAction::Keep,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_installed_grid_can_receive_a_new_check_time() {
+    let time = Some(
+        chrono::DateTime::from_timestamp_millis(12)
+            .unwrap()
+            .naive_utc(),
+    );
+    assert_eq!(grid_action(5, 10, Some(4), time), GridAction::Keep);
+    assert_eq!(grid_action(5, 10, Some(5), time), GridAction::Check(12));
+    assert_eq!(grid_action(5, 12, Some(5), time), GridAction::Keep);
+    assert_eq!(grid_action(5, 12, Some(6), time), GridAction::Load(6));
+    assert_eq!(MIRROR, "map-grid");
+}
+
 /// Compare against the installed grid. A failed or interrupted load leaves
 /// its stamp behind and the same observation will retry the read.
 pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration) {
@@ -991,6 +1031,7 @@ pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration)
     jobs.watch_cache(
         &state.pool,
         RELOAD_TOPIC,
+        // Keep the static SQL literal aligned with MIRROR.
         "(SELECT ROW(g.last_updated_at, g.checked_at, COALESCE(p.last_error, '')) FROM (VALUES (1)) v(id)
           LEFT JOIN explore_api.map_grid g ON g.id = v.id
           LEFT JOIN explore_api.mirror_passes p ON p.mirror = 'map-grid')",
@@ -999,13 +1040,7 @@ pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration)
             let state = replica.clone();
             async move {
                 if let Some((revision, checked, error)) = head
-                    && revision.is_none_or(|stamp| {
-                        stamp < state.map.last_updated_at()
-                            || (stamp == state.map.last_updated_at()
-                                && checked.is_none_or(|at| {
-                                    at.and_utc().timestamp_millis() <= state.map.checked_at()
-                                }))
-                    })
+                    && grid_action(state.map.last_updated_at(), state.map.checked_at(), revision, checked) == GridAction::Keep
                     && *state.map.waiting.lock() == recorded_wait(&error)
                 {
                     return Ok(());
@@ -1016,6 +1051,27 @@ pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration)
             }
         },
     );
+}
+
+/// The follower retries corrupt or unavailable bodies on a bounded backoff.
+/// New revisions bypass an older failure. Stagger body downloads across replicas.
+async fn reload_observed(state: &Shared, stamp: i64) -> anyhow::Result<()> {
+    let previous = *state.map.reload_failure.lock();
+    let prior = previous.filter(|(failed, _, _)| *failed == stamp);
+    if prior.is_some_and(|(_, retry, _)| Instant::now() < retry) {
+        anyhow::bail!("map grid revision {stamp} waiting to retry after a failed load");
+    }
+    tokio::time::sleep(Duration::from_millis(u64::from(rand::random::<u8>()))).await;
+    let result = reload_past(state, Some(stamp)).await;
+    *state.map.reload_failure.lock() = if result.is_err() {
+        let delay = prior.map_or(Duration::from_secs(2), |(_, _, delay)| {
+            (delay * 2).min(Duration::from_secs(60))
+        });
+        Some((stamp, Instant::now() + delay, delay))
+    } else {
+        None
+    };
+    result.map(|_| ())
 }
 
 /// A hint, changed observation or failed probe triggers an independent read.
@@ -1030,14 +1086,27 @@ pub async fn follow(state: &Shared) -> anyhow::Result<()> {
     .await
     .context("reading explore_api.map_grid's revision");
     let reloaded = match &stored {
-        Ok(row) => reload_past(state, row.map(|(stamp, _)| stamp)).await,
-        Err(_) => Ok(false),
+        Ok(Some((stamp, checked))) => match grid_action(
+            state.map.last_updated_at(),
+            state.map.checked_at(),
+            Some(*stamp),
+            *checked,
+        ) {
+            GridAction::Load(revision) => reload_observed(state, revision).await,
+            _ => Ok(()),
+        },
+        _ => Ok(()),
     };
-    // A check of the served revision, never of one this process has not loaded.
-    if let Ok(Some((stamp, Some(at)))) = &stored
-        && *stamp == state.map.last_updated_at()
+    // Recheck after loading. A concurrent publication may already have won.
+    if let Ok(Some((stamp, checked))) = &stored
+        && let GridAction::Check(ms) = grid_action(
+            state.map.last_updated_at(),
+            state.map.checked_at(),
+            Some(*stamp),
+            *checked,
+        )
     {
-        state.map.note_checked(at.and_utc().timestamp_millis());
+        state.map.note_checked(ms);
     }
     let marker = sqlx::query_scalar::<_, Option<String>>(
         "SELECT last_error FROM explore_api.mirror_passes WHERE mirror = $1",

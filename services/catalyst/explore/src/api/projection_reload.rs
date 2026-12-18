@@ -145,6 +145,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.world_manifest.snapshot().unwrap().cid, cid);
+        let checked = chrono::Utc::now().naive_utc();
+        let stamp = checked.and_utc().timestamp_millis();
+        super::super::map::store_guarded(&pool, None, stamp, "grid", 0, &[], checked)
+            .await
+            .unwrap();
+        state.map.set(super::super::map::Grid::from_tiles(
+            Default::default(),
+            stamp,
+            checked,
+        ));
+        super::super::map::follow(&state).await.unwrap();
+        assert_eq!(state.map.checked_at(), stamp);
         let jobs = Jobs::new();
         let before = checkouts.load(Ordering::Relaxed);
         spawn(&state, &jobs, Duration::from_millis(500), RELOAD_TIMEOUT);
