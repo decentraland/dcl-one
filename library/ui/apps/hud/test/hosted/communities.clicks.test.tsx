@@ -87,15 +87,15 @@ describe('communities page clicks', () => {
     ])
     expect(screen.getAllByText('Private')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: /^Join community:/ })).toBeNull()
-    // a private card's button reads Join and is named for what it does: it sends a request
     const request = screen.getByRole('button', { name: 'Request to join community: Locked' })
-    expect(request).toHaveTextContent('Join')
+    expect(request).toHaveTextContent(/^Request to Join$/)
     await userEvent.click(request)
     expect(vi.mocked(communities.requestToJoin)).toHaveBeenCalledWith('p1')
     expect(vi.mocked(communities.join)).not.toHaveBeenCalled()
-    // a request in flight shows Cancel request at rest, with no other label under the pointer
+    // a request in flight holds both labels (Request Sent at rest, Cancel Request under the pointer or
+    // keyboard focus, swapped by the stylesheet) under one name that says what pressing does
     const cancel = screen.getByRole('button', { name: 'Cancel request to join community: Asked' })
-    expect(cancel).toHaveTextContent(/^Cancel request$/)
+    expect(cancel).toHaveTextContent(/^Request SentCancel Request$/)
     await userEvent.click(cancel)
     expect(vi.mocked(communities.cancelRequest)).toHaveBeenCalledWith('p2', 'r2')
     // neither click opened the card

@@ -3,7 +3,7 @@
 // button `Open community: <name>` (see specs/communities.test.ts) followed in the document by its
 // action: `View` for a member, `Join community: <name>` for a public community, `Request to join
 // community: <name>` for a private one (`Cancel request to join community: <name>` once sent), and
-// `Delete invite` then `Accept invite` for an invitation. Its detail is a popup with the community's name
+// `Reject invite` then `Accept invite` for an invitation. Its detail is a popup with the community's name
 // as a heading, Join (`Joined, Leave` once a member: it asks, then LEAVE leaves and the detail stays),
 // `Request to Join` (`Cancel join request` once sent) for a private one, `Open chat` for a member,
 // the `More` menu (the Notifications switch for a member, Copy Link, Leave Community for a

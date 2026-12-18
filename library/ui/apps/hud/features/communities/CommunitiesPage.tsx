@@ -6,9 +6,9 @@
 // it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
 // join requests their communities received and their own requests.
 
-import { Button, CommunityCard, CountBadge, EmptyState, MaskIcon, Spinner, Tag, Tooltip } from '@dcl/one-ui'
+import { Button, CommunityCard, CountBadge, EmptyState, GeneralMenu, MaskIcon, ProfilePic, Spinner, Tag, Tooltip } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Avatar, Chip, ControlButton, Kebab, People, Search, SearchField, VerifiedBadge } from '../../design'
+import { Avatar, Chip, People, Search, SearchField, VerifiedBadge } from '../../design'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { knownUserColor } from '../session/profileStore'
 import { MainMenuShell } from '../menu/MainMenuShell'
@@ -147,17 +147,19 @@ interface CardActions {
   onRejectInvite: (id: string, inviteId: string) => void
 }
 
-// A member views; anyone invited accepts or deletes the invite (asked first); anyone may join a
-// public community; a private one's Join sends a request, which can be cancelled while it waits.
-// The buttons are Figma's community-card ones: tertiary-light (`outline`) for Join, secondary-light
-// for View, Cancel request and Delete, primary for Accept.
+// A member views; anyone invited accepts or rejects the invite (asked first); anyone may join a
+// public community; a private one takes a request, which can be cancelled while it waits.
+// The buttons are Figma's community-card ones: tertiary-light (`outline`) for Join and Request to
+// Join, secondary-light for View and Reject, primary for Accept. A sent request is Figma's
+// button-community pair: Request Sent at rest, Cancel Request in a red outline under the pointer or
+// keyboard focus; its accessible name says what pressing does.
 function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcceptInvite, onRejectInvite }: CardActions & { c: Community; onOpen: () => void }): React.JSX.Element {
   const inviteId = !isMember(c.role) ? c.pendingInviteId : undefined
   if (inviteId != null) {
     return (
       <span className={styles.cardBtns}>
-        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Delete invite" onClick={() => void confirmRejectInvite(c).then((yes) => yes && onRejectInvite(c.id, inviteId))}>
-          Delete
+        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Reject invite" onClick={() => void confirmRejectInvite(c).then((yes) => yes && onRejectInvite(c.id, inviteId))}>
+          Reject
         </Button>
         <Button size="md" variant="primary" className={styles.cardBtn} aria-label="Accept invite" onClick={() => onAcceptInvite(c.id, inviteId)}>Accept</Button>
       </span>
@@ -172,12 +174,13 @@ function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcc
   const requestId = c.pendingRequestId
   if (requestId != null) {
     return (
-      <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label={'Cancel request to join community: ' + c.name} onClick={() => onCancelRequest(c.id, requestId)}>
-        Cancel request
+      <Button size="md" variant="outline" className={`${styles.cardBtn} ${styles.requestSent}`} aria-label={'Cancel request to join community: ' + c.name} onClick={() => onCancelRequest(c.id, requestId)}>
+        <span className={styles.requestSentIdle}>Request Sent</span>
+        <span className={styles.requestSentCancel}>Cancel Request</span>
       </Button>
     )
   }
-  return <Button size="md" variant="outline" className={styles.cardBtn} aria-label={'Request to join community: ' + c.name} onClick={() => onRequestToJoin(c.id)}>Join</Button>
+  return <Button size="md" variant="outline" className={styles.cardBtn} aria-label={'Request to join community: ' + c.name} onClick={() => onRequestToJoin(c.id)}>Request to Join</Button>
 }
 
 /** A community's live voice stream as its card shows it: how many listen, and whether the user is one of them. */
@@ -232,9 +235,10 @@ function openRequestMenu(member: CommunityRequestMember, anchor: HTMLElement, se
   })
 }
 
-/** One join request in Requests Received, laid out like the community cards beside it: the member's
- *  picture over their name, REJECT and ACCEPT under them, and the member menu at the top right while
- *  the card is hovered, focused or its menu is open. Selecting the picture or name opens the passport. */
+/** One join request in Requests Received, Figma's MembersCell: the member's picture over their name,
+ *  REJECT and ACCEPT under them, and the member menu at the top right while the card is hovered,
+ *  focused or its menu is open. Selecting the card anywhere else opens the passport: the picture and
+ *  name are its button, whose hit area covers the card under the other controls. */
 function RequestCard({
   member,
   self,
@@ -255,10 +259,12 @@ function RequestCard({
 }): React.JSX.Element {
   const color = knownUserColor(member.address, member.name)
   const { base, tag } = splitName(member.name)
+  const src = nativeProfileImage(member.picture)
+  const picture = useRetriedPicture(src)
   return (
     <div className={`${styles.requestCard} ${menuOpen ? styles.requestCardActive : ''}`.trim()}>
       <button type="button" className={styles.requestCardMain} aria-label={`View ${base}'s profile`} onClick={onView}>
-        <Avatar src={member.picture} name={base} color={color} size={50} />
+        <ProfilePic className={styles.requestCardPic} size={48} name={base} alt="" src={src && !picture.failed ? src : undefined} nameColor={color} onPictureLoad={picture.onLoad} onPictureError={picture.onError} />
         <span className={styles.requestCardName}>
           <span className={styles.requestCardBase} style={{ color }}>{base}</span>
           {member.hasClaimedName === true ? <VerifiedBadge /> : <span className={styles.requestCardTag}>{tag !== '' ? tag : `#${member.address.slice(-4)}`}</span>}
@@ -269,20 +275,19 @@ function RequestCard({
         <Button size="md" className={styles.requestCardBtn} disabled={busy} onClick={() => onAnswer('accepted')}>ACCEPT</Button>
       </span>
       {!self && (
-        <ControlButton
-          shape="circle"
-          size="sm"
+        <Button
+          iconOnly
+          square="md"
+          variant="transparentLight"
           className={styles.requestCardMenu}
           aria-label={`More options for ${base}`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-pressed={undefined}
-          active={menuOpen}
           disabled={busy}
           onClick={(e) => onMenu(e.currentTarget)}
         >
-          <Kebab vertical />
-        </ControlButton>
+          <GeneralMenu />
+        </Button>
       )}
     </div>
   )

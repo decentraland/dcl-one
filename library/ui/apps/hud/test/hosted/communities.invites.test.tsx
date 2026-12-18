@@ -86,24 +86,47 @@ describe('the browser’s Invites & Requests', () => {
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalledTimes(1)
   })
 
-  it('focuses Delete before Accept on an invitation card', async () => {
+  it("draws a received request as a card of separate controls: the member's profile, REJECT, ACCEPT and the menu", async () => {
+    renderPage({
+      list: [community({ id: 'c8', name: 'Mine', role: 'owner' })],
+      invites: invites({ requestsReceived: [{ community: community({ id: 'c8', name: 'Mine', role: 'owner' }), requests: [person(1, { hasClaimedName: true })], total: 1 }] })
+    })
+    await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
+    const profile = screen.getByRole('button', { name: "View Person1's profile" })
+    const card = profile.parentElement!
+    // the picture is the shared 48px ProfilePic, decoration beside the name
+    expect(profile.querySelector('[data-size="48"]')).not.toBeNull()
+    expect(within(card).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(["View Person1's profile", 'REJECT', 'ACCEPT', 'More options for Person1'])
+    // no control sits inside another
+    expect(card.querySelector('button button')).toBeNull()
+    const menu = within(card).getByRole('button', { name: 'More options for Person1' })
+    expect(menu).toHaveAttribute('aria-haspopup', 'menu')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(menu).toHaveAttribute('data-square', 'md')
+    expect(menu).toHaveAttribute('data-variant', 'transparentLight')
+    await userEvent.click(menu)
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('focuses Reject before Accept on an invitation card', async () => {
     renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
     screen.getByRole('button', { name: 'Open community: Invited' }).focus()
 
     await userEvent.tab()
-    expect(screen.getByRole('button', { name: 'Delete invite' })).toHaveFocus()
-    expect(screen.getByRole('button', { name: 'Delete invite' })).toHaveTextContent('Delete')
+    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveTextContent('Reject')
     await userEvent.tab()
     expect(screen.getByRole('button', { name: 'Accept invite' })).toHaveFocus()
   })
 
-  it('accepts an invite, and deletes one only after asking', async () => {
+  it('accepts an invite, and rejects one only after asking', async () => {
     const c = renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
     await userEvent.click(screen.getByRole('button', { name: 'Accept invite' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'accepted')
-    await userEvent.click(screen.getByRole('button', { name: 'Delete invite' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Reject invite' }))
     expect(screen.getByText('Are you sure you want to delete your invitation to Invited?')).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to Invited?' }).querySelector('img[data-rim]')).not.toBeNull()
     expect(vi.mocked(c.manageRequest)).not.toHaveBeenCalledWith('c3', 'i3', 'rejected')

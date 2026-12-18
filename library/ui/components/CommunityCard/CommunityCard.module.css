@@ -227,6 +227,11 @@
     }
   }
 
+  /* Figma's loading card is 354px high at the design width. */
+  .loading {
+    min-height: calc(100cqw * 354 / 280);
+  }
+
   .loading .body {
     gap: var(--dcl-space-12);
   }
