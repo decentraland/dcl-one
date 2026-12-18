@@ -11951,7 +11951,12 @@ include Polygon and have no item, contract, URN, price or listing-type
 filter, the reader shares the off-chain orders between ranking and page
 details. A store mint, an eligible off-chain mint or an off-chain resale
 already puts the item on sale. Other Polygon items need one verified
-legacy order. The rank uses the later of the first off-chain mint listing
+legacy order. For each such item the reader seeks its contract and token
+interval in `legacy_order_token_idx`, checks open status and expiry, and
+stops at the first seller who owns the token at the published NFT fold.
+The expiry predicate stays outside the token range scan so a bitmap
+intersection cannot read the whole live expiry range once per item.
+The rank uses the later of the first off-chain mint listing
 and the item's first listing for `newest`, and the item's sale time for
 `recently_sold`. The reader counts all qualifying items before pagination
 and fetches complete legacy listing values for the page keys.
@@ -15229,6 +15234,14 @@ browsing, search, sale filters and sorting. A missing required publication retur
 for the whole page. The rental-status filter, page, count, estate members,
 rental listings and open order enrichment all use the same snapshot. An empty
 rental filter result is returned only after the publication checks.
+
+For a LAND-only `isOnRent` read in default mint order with only category,
+rental status and estate size filters, the page and count start with the
+rental lookup's distinct registry and token pairs (at most 1,000 listings).
+Each pair looks up its right by primary key. The same token number in
+another registry is a different asset. Membership probes stop at the
+requested size bounds. Only the selected page loads full token metadata
+and exact estate sizes. Other combinations use the general NFT reader.
 
 An owner filter that includes LAND also reads the Rentals publication for its
 Ethereum chain. On Sepolia the raw history uses the `rentals_sepolia` cursor
