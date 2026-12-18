@@ -3024,8 +3024,8 @@ mod tests {
         assert_eq!(first.ended, 0);
         assert!(first.more);
         assert_eq!(
-            crate::jobs::expiry_batch_delay(first.more, IDENTITY_SWEEP_INTERVAL),
-            std::time::Duration::from_millis(10)
+            crate::jobs::RetentionBatch::new(first.more, IDENTITY_SWEEP_INTERVAL),
+            crate::jobs::RetentionBatch::More
         );
         let tail = cursor.sweep(&state.pool).await.unwrap();
         assert_eq!(tail.ended, 1);

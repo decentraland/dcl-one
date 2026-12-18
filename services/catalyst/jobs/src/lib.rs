@@ -2226,7 +2226,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retention_pacing_samples_saturation_before_the_batch_and_uses_dispatcher_time() {
+    async fn retention_pacing_samples_saturation_before_the_batch() {
         let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -2240,7 +2240,10 @@ mod tests {
             saturated.after(RetentionBatch::More),
             Duration::from_millis(250)
         );
-        tokio::time::pause();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retention_pacing_uses_dispatcher_time() {
         let started = tokio::time::Instant::now();
         let timed = RetentionPace {
             started,

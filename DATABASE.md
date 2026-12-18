@@ -6214,7 +6214,8 @@ Invariants:
   day after they closed, drawn and failed ones after 30 days (`profile_image_jobs_closed_idx`,
   `(status, updated_at)`), deployment and backfill jobs nobody claimed within 7 days and
   readers' jobs nobody claimed within a day, up to 5,000 per category. A full
-  batch schedules another pass after 10 ms. Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
+  batch schedules another pass after 10–250 ms (see Shared expiry scheduling).
+  Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
   stays. A backlog or failed passes can delay removal beyond the retention window.
 - a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
   of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
