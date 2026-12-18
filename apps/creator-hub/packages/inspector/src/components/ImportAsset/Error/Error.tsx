@@ -73,9 +73,10 @@ export function Error({
 
 function ErrorMessage({ asset, message }: { asset: PropTypes['assets'][0]; message: string }) {
   const errorMessage = asset.error?.message;
-  // A rejected size is the whole story, so it reads inline; the other types
+  // A rejected size or compression is the whole story, so it reads inline; the other types
   // carry long validator output that only belongs in the tooltip.
-  const showInline = asset.error?.type === 'dimensions' && !!errorMessage;
+  const type = asset.error?.type;
+  const showInline = (type === 'dimensions' || type === 'compression') && !!errorMessage;
   return (
     <span>
       <strong>{formatFileName(asset)}</strong>
