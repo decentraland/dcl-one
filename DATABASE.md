@@ -2928,12 +2928,10 @@ trigger configuration requires investigation before either operation.
 
 ## Place visits workload
 
-`explore.place_visits` is the `user_visits` a place without a mirrored figure
-answers (a Genesis place derived from this node's content): the distinct
-wallets this node's presence archive saw in it in the last 30 days. Explore
-reads `presence.snapshots` (`id`, `taken_at`) and `presence.scene_occupancy`
-(`snapshot_id`, `taken_at`, `pointer`, `addresses`) by shared SQL and writes
-neither; the presence collector owns them.
+A Genesis place without a mirrored figure answers the number of distinct
+wallets observed in its current parcels over the previous 30 days.
+Presence owns `presence.scene_visitor` and its snapshot lifecycle. Explore
+reads this projection and uses occupancy history only for clock skew.
 
 - Input: one occupancy row per hot scene (at most 100) per collector pass,
   every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (60 s by default), a few wallets
@@ -2953,50 +2951,41 @@ neither; the presence collector owns them.
   same view; the snapshot interval fell from 300 s to 60 s. Compare a series
   across that date with care. The `scene_occupancy.realm` label is the node's
   `REALM_NAME` (default `main`); `PRESENCE_GENESIS_REALM` is no longer read.
-- Update rule: the leased `place-visits` job runs hourly, in one transaction
-  that sets its own `statement_timeout` (300 s, instead of the serve pool's
-  60 s) and `work_mem` (64 MB). One statement finds the window's first and
-  last snapshot ids (`snapshots_pkey`, `snapshots_taken_at_idx`) and scans
-  the occupancy primary key's `snapshot_id` range between them, so the scan
-  follows the window and not the archive's age; `taken_at` still decides
-  membership. It maps each distinct pointer to one enabled non-world
-  `explore.place` row. A base position match wins, found by a hash join on
-  `base_position`. Otherwise a row whose `raw->'positions'` holds the
-  pointer, through `place_positions_path_gin`. Ties go to the newest
-  `deployed_at`, then `id`. The statement deduplicates (place, wallet) pairs
-  across all pointers and realms of a place, counts them, upserts those rows
-  and deletes every other row. Readers see the old table or the new one,
-  never a mix.
-- Measured cost (local measurements, PostgreSQL 17.12 on an arm64 laptop,
-  default 128 MB `shared_buffers`; `EXPLAIN ANALYZE` of the shipped statement
-  inside a rolled-back transaction). The archive held 60 days of 300 s passes
-  (17,280 snapshots, 1.73 million occupancy rows, 577 MB), 100 scenes per
-  pass out of 400 pointers (one in eight off a base position), five wallets
-  each, and 5,000 places; the window held 864,000 rows and 4.32 million
-  pairs. With repeat visitors (regulars per scene changing hourly plus one
-  random wallet from 50,000: 1.47 million distinct pairs, 45,900 wallets),
-  warm runs took 5.0 s and 5.4 s at 64 MB `work_mem` (9.7 s at 4 MB, where
-  the deduplication spills 236 MB). In the worst case of no repeats (4.32
-  million distinct pairs), warm runs took 5.4 s and 7.7 s; a cold cache
-  took up to 27 s, nearly all of it reading occupancy pages. The previous
-  form of the statement, a full join on the window's snapshots with a
-  sequential scan of the archive, took 29.4 s on the worst case at 4 MB. The
-  figures are from the former 300 s interval. At 60 s the volumes are five
-  times larger, so the cold worst case scales to about 135 s against the
-  300 s bound (about two times of headroom) and the 64 MB `work_mem`
-  deduplication spills; measure it on a node with a full window. A failure
-  leaves the previous table in place and shows in the job's `last_error`.
-- Invariants: `place_id` is the primary key, and a row exists only for a
-  count above zero (`CHECK`). There is no FK to `explore.place`, because the
-  mirror's sweep and the derive delete places. A deleted, disabled or
-  world place loses its row on the next successful pass. The table is
-  derived and can be rebuilt from the archive by the next pass.
-- Read: `rows::USER_VISITS_SQL` answers the mirrored `user_visits_num`, else
-  this count (one primary-key probe per row without a mirrored figure), else
-  0. A mirrored place keeps the network-wide figure even when this node saw
-  it. The `user_visits` order sorts on the same expression. Only
-  `POST /api/places` reaches that order, over at most 100 ids, so no index
-  serves it.
+Each occupancy insert upserts the latest (time, snapshot ID) per pointer and
+wallet. The primary key collapses repeat sightings across realms. An older
+snapshot cannot supersede newer evidence. A reference to the winning
+snapshot cascades deletion through `scene_visitor_snapshot` during the
+archive's oldest-first retention sweep. Each new snapshot prunes up to 4096
+expired rows through `scene_visitor_expiry`. The read window applies even if
+the collector stops or cleanup falls behind.
+
+`explore.local_visits` resolves each pointer of the requested place to an
+enabled Genesis place through `place_visit_base_idx` and
+`place_positions_path_gin`. The base wins, then the newest deployment and
+smallest ID. One winning pointer uses a range count through
+`scene_visitor_window`. Multiple pointers require distinct wallets. If a
+newest sample is in the future, the query checks for an earlier valid
+observation via `scene_occupancy_pointer_idx`. Mirrored figures short
+circuit the lookup. Sorting by visits uses the same projection as display.
+
+Run `catalyst schema migrate` before deploying new APIs. The additive pass
+installs the capture trigger before seeding the new table once from the
+archive. Budget for a 30-day scan and temporary sort files. The trigger
+installation holds a write lock on the archive tables through this seed.
+Schedule the migration outside peak sampling traffic. Existing collectors
+populate the new table through the same insert. The legacy
+`explore.place_visits` table remains available to old API replicas and to
+a rollback. Their hourly refresh may lag current observations.
+
+A local PostgreSQL 18 test used 43,200 snapshots of 100 scenes, each with
+four regular wallets and one rotating across 5,000 values. The seed took
+20.6 seconds for 4.32 million occupancy rows and 500,400 latest sightings.
+After vacuum and analyze, inserting the next 100 scenes took 9.7 ms.
+A read-only sort by the function for 100 single-pointer places took
+19.5–33.6 ms using an index-only range scan. Applying that sort to 5,000
+places, including 4,900 unvisited ones, took 120 ms. These measurements
+cover SQL only. Larger wallets, more distinct visitors, cold storage or
+multi-parcel places can increase costs.
 
 ## Read request statement bound
 
