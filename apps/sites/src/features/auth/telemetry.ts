@@ -11,7 +11,7 @@
 // out too: an approval request's id is a short-lived capability, which the auth source never sends (track.ts AUTH_ROUTES).
 import { useEffect, useMemo } from "react";
 
-import { lookupSession } from "@/core/lib/telemetry/page-view";
+import { lookupSession, useAnalyticsSid } from "@/core/lib/telemetry/page-view";
 import { createTelemetryClient } from "@/core/lib/telemetry/track";
 
 import type { ConnectionOption } from "./login/options";
@@ -27,6 +27,8 @@ export type LoginErrorContext =
   | "WalletConnect sign-in"
   | "Email code request"
   | "Email code resend"
+  | "Email code verification"
+  | "Email code sign-in"
   | "App handoff";
 
 /**
@@ -118,8 +120,12 @@ export type AuthTracker = {
   loginSuccess(account: string, type: LoginType, method?: ConnectionOption): void;
   /** `Login Error`: a sign-in that failed, as its category (authErrorCategory), and where. */
   loginError(error: unknown, context: LoginErrorContext): void;
+  /** `OTP Verification Success`: the code was accepted, whatever happens to the sign-in after it. */
   otpVerified(): void;
-  /** `OTP Verification Failure`, as the failure's category. */
+  /**
+   * The code was refused: `OTP Verification Failure` and, as upstream's handler also counted it, `Login Error`
+   * (context `Email code verification`), both as the failure's category.
+   */
   otpFailed(error: unknown): void;
   otpResent(): void;
   /** `Deep link auth success`: the app's sign-in request got the session (the identity was posted for it). */
@@ -153,7 +159,10 @@ export function authTracker(sid: string): AuthTracker {
     },
     loginError: (error, context) => client.track("Login Error", { error: authErrorCategory(error), context }),
     otpVerified: () => client.track("OTP Verification Success", {}),
-    otpFailed: (error) => client.track("OTP Verification Failure", { error: authErrorCategory(error) }),
+    otpFailed: (error) => {
+      client.track("OTP Verification Failure", { error: authErrorCategory(error) });
+      client.track("Login Error", { error: authErrorCategory(error), context: "Email code verification" });
+    },
     otpResent: () => client.track("OTP Resend", {}),
     handoffSucceeded: () => client.track("Deep link auth success", { type: "success" }),
   };
@@ -191,7 +200,12 @@ export type RequestTracker = {
   loadFailed(error: unknown, requestType?: string): void;
   /** `Login Error` with context `Wallet interaction`: the wallet failed the approved request, as upstream counted it. */
   interactionFailed(error: unknown): void;
+  /** `Transaction review restarted`: the request is looked up and reviewed again, with upstream's reason. */
+  reviewRestarted(reason: ReviewRestartReason): void;
 };
+
+/** Why a review starts over, in upstream's words; this page restarts one only when a lookup couldn't answer. */
+export type ReviewRestartReason = "lookup_unavailable";
 
 const NO_REQUEST_EVENTS: RequestTracker = {
   interaction() {},
@@ -205,6 +219,7 @@ const NO_REQUEST_EVENTS: RequestTracker = {
   deepLinkSucceeded() {},
   loadFailed() {},
   interactionFailed() {},
+  reviewRestarted() {},
 };
 
 /** The request page's tracker for a visitor's session id, or one that sends nothing without one. */
@@ -238,17 +253,32 @@ export function requestTracker(sid: string): RequestTracker {
         requestType: requestType ?? "Unknown",
       }),
     interactionFailed: (error) => client.track("Login Error", { error: authErrorCategory(error), context: "Wallet interaction" }),
+    reviewRestarted: (reason) => client.track("Transaction review restarted", { reason }),
   };
 }
 
 type Methods<T> = { [K in keyof T]: (...args: never[]) => void };
 
 /**
- * A tracker that sends once the visitor's session is known (`/internal/session`, one lookup per document, shared): the
- * sign-in pages also render outside the site's router, where the root loader's data isn't there to read. Calls keep
- * their order, and none is lost while the lookup runs; with no session they send nothing.
+ * The root loader's session id, or "" where the page renders outside the site's router (no root data to read). The
+ * hook's own calls are the same either way, so the order of hooks holds.
  */
-function sessionTracker<T extends Methods<T>>(make: (sid: string) => T, nothing: T): T & { start(): void } {
+function useRootSid(): string {
+  try {
+    return useAnalyticsSid();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * A tracker for the visitor's session: the root loader's when the page has it (`sid`), sent at once, so a sign-in that
+ * navigates away right after its success still counts it. Without one (the sign-in pages also render outside the
+ * site's router) it sends once `/internal/session` answers (one lookup per document, shared): calls keep their order,
+ * none is lost while the lookup runs, and with no session they send nothing.
+ */
+function sessionTracker<T extends Methods<T>>(make: (sid: string) => T, nothing: T, sid = ""): T & { start(): void } {
+  if (sid) return { ...make(sid), start: () => {} };
   let ready: Promise<T> | null = null;
   const start = () => (ready ??= lookupSession().then((session) => (session ? make(session.sid) : nothing)));
   type Call = (...args: unknown[]) => void;
@@ -262,8 +292,8 @@ function sessionTracker<T extends Methods<T>>(make: (sid: string) => T, nothing:
 }
 
 /** The sign-in pages' tracker; a failure nobody expects is also reported, at once (reportUnexpectedFailure). */
-function signInTracker(): AuthTracker & { start(): void } {
-  const tracker = sessionTracker(authTracker, NOTHING);
+function signInTracker(sid: string): AuthTracker & { start(): void } {
+  const tracker = sessionTracker(authTracker, NOTHING, sid);
   return {
     ...tracker,
     loginError: (error, context) => {
@@ -282,14 +312,15 @@ function signInTracker(): AuthTracker & { start(): void } {
  * starts on mount, so a sign-in that ends in a redirect finds it done and its success leaves before the page does.
  */
 export function useAuthTracker(): AuthTracker {
-  const tracker = useMemo(signInTracker, []);
+  const sid = useRootSid();
+  const tracker = useMemo(() => signInTracker(sid), [sid]);
   useEffect(() => tracker.start(), [tracker]);
   return tracker;
 }
 
 /** The request page's tracker; a load or wallet failure nobody expects is also reported (reportUnexpectedFailure). */
-function approvalTracker(): RequestTracker & { start(): void } {
-  const tracker = sessionTracker(requestTracker, NO_REQUEST_EVENTS);
+function approvalTracker(sid: string): RequestTracker & { start(): void } {
+  const tracker = sessionTracker(requestTracker, NO_REQUEST_EVENTS, sid);
   return {
     ...tracker,
     loadFailed: (error, requestType) => {
@@ -305,7 +336,8 @@ function approvalTracker(): RequestTracker & { start(): void } {
 
 /** The request page's tracker, as useAuthTracker. */
 export function useRequestTracker(): RequestTracker {
-  const tracker = useMemo(approvalTracker, []);
+  const sid = useRootSid();
+  const tracker = useMemo(() => approvalTracker(sid), [sid]);
   useEffect(() => tracker.start(), [tracker]);
   return tracker;
 }

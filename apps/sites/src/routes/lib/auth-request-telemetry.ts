@@ -66,6 +66,11 @@ export type DescribeContext = {
   relayChainId: number;
   /** Whether `address` has no code on `chainId`, read from a trusted RPC. */
   isWithoutCode: (address: string, chainId: number) => Promise<boolean>;
+  /**
+   * The chain the reader's wallet sends on, when the page knows it. The wallet gets a transaction without its `chainId`
+   * (buildWalletRequest), so it sends on its own chain: without this a plain transfer's recipient stays unverified.
+   */
+  walletChainId?: number | null;
   /** Whether a Decentraland collection factory deployed `address` on `chainId`. */
   isCollection: (address: string, chainId: number) => Promise<boolean>;
   /** Now, in unix seconds, for a credits purchase's expiry. */
@@ -267,24 +272,29 @@ async function describeTransaction(
       branded: RELAYED_BRANDING[route.contract.kind],
     };
   }
-  const [{ to, data }] = buildTransactionParams(params);
-  // The chain the wallet sends on: the one the request names, or, as upstream without a wallet's chain, the relay chain.
+  const [{ to, data, value }] = buildTransactionParams(params);
+  // The chain the request names, for the contract it calls; the wallet itself sends on its own (walletChainId).
   const chainId = requestedChain(params[0]) ?? context.relayChainId;
   if (data === "0x") {
-    // Empty calldata still runs a contract's receive function: only an address confirmed without code is a plain transfer.
-    const withoutCode = await context.isWithoutCode(to, chainId).catch(() => false);
+    // Empty calldata still runs a contract's receive function: only an address confirmed without code, on the chain the
+    // wallet sends on, is a plain transfer. Upstream checked its connected wallet's chain; one the page doesn't know
+    // leaves the recipient unverified.
+    const walletChain = context.walletChainId;
+    const withoutCode = walletChain != null && (await context.isWithoutCode(to, walletChain).catch(() => false));
     return withoutCode ? { kind: "native_transfer" } : { kind: "unknown_transaction", reason: "unverified_recipient" };
   }
   // Another Decentraland contract than the two the page relays to: the page hands its call to the wallet, as it is.
   const known =
     (chainId !== context.relayChainId ? registryContract(to, chainId) : null) ?? registryContract(to, context.relayChainId);
   if (!known) return { kind: "unknown_transaction", reason: "unknown_contract" };
+  // A Decentraland contract takes only a call its ABI decodes, with no value: anything else is broken or hostile, and
+  // upstream refuses it unclassified rather than count it as recognized.
   const call = decodeKnownCall(known, data);
+  if (!call || BigInt(value) !== 0n) return null;
   return {
     kind: "dcl_transaction",
     contractName: known.name,
-    // A function none of the ABIs here declares is named by nobody.
-    functionName: call?.functionName ?? null,
+    functionName: call.functionName,
     relayed: false,
     branded: null,
   };

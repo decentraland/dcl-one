@@ -25,6 +25,7 @@ const tracker = vi.hoisted(() => ({
   deepLinkSucceeded: vi.fn(),
   loadFailed: vi.fn(),
   interactionFailed: vi.fn(),
+  reviewRestarted: vi.fn(),
 }));
 vi.mock("@/features/auth/telemetry", () => ({ useRequestTracker: () => tracker }));
 const handoff = vi.hoisted(() => ({ post: vi.fn() }));
@@ -152,6 +153,25 @@ describe("the request page's analytics", () => {
     expect(tracker.denied).toHaveBeenCalledTimes(1);
     expect(tracker.outcomeSent).toHaveBeenCalledWith({ sender: ACCOUNT, error: { code: -32003, message: "Request rejected" } });
     expect(tracker.approved).not.toHaveBeenCalled();
+  });
+
+  it("counts a wallet's refusal as the declined outcome alone, not as a failed sign-in", async () => {
+    serve(PERSONAL_SIGN);
+    (window as { ethereum?: unknown }).ethereum = {
+      request: vi.fn(async ({ method }: { method: string }) => {
+        if (method === "eth_accounts" || method === "eth_requestAccounts") return [ACCOUNT];
+        if (method === "personal_sign") throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+        throw new Error(`unexpected ${method}`);
+      }),
+    };
+    open();
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I take full responsibility/ }));
+    const approve = screen.getByRole("button", { name: /Approve/ });
+    await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(approve);
+    await waitFor(() => expect(tracker.outcomeSent).toHaveBeenCalledTimes(1));
+    expect(tracker.outcomeSent).toHaveBeenCalledWith(expect.objectContaining({ error: expect.objectContaining({ code: -32003 }) }));
+    expect(tracker.interactionFailed).not.toHaveBeenCalled();
   });
 
   it("counts a request on screen that runs out of time, once", async () => {

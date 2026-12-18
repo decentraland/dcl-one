@@ -97,13 +97,25 @@ describe("describeRequest: a transaction", () => {
     });
   });
 
-  it("calls a plain transfer one only to an address confirmed without code", async () => {
-    expect(await send({ to: TO, value: "0x1" })).toEqual({ kind: "native_transfer" });
-    expect(await send({ to: TO, value: "0x1" }, wallet, context({ isWithoutCode: async () => false }))).toEqual({
+  it("calls a plain transfer one only to an address confirmed without code on the wallet's chain", async () => {
+    const checked: number[] = [];
+    const onEthereum = context({
+      walletChainId: 1,
+      isWithoutCode: async (_address, chainId) => {
+        checked.push(chainId);
+        return true;
+      },
+    });
+    // The request names Polygon, but the wallet gets no chainId and sends on its own: Ethereum is what is checked.
+    expect(await send({ to: TO, value: "0x1", chainId: "0x89" }, wallet, onEthereum)).toEqual({ kind: "native_transfer" });
+    expect(checked).toEqual([1]);
+    // A wallet's chain the page doesn't know leaves the recipient unverified, whatever the request names.
+    expect(await send({ to: TO, value: "0x1", chainId: "0x89" })).toEqual({ kind: "unknown_transaction", reason: "unverified_recipient" });
+    expect(await send({ to: TO, value: "0x1" }, wallet, context({ walletChainId: 137, isWithoutCode: async () => false }))).toEqual({
       kind: "unknown_transaction",
       reason: "unverified_recipient",
     });
-    const unavailable = context({ isWithoutCode: async () => Promise.reject(new Error("rpc down")) });
+    const unavailable = context({ walletChainId: 137, isWithoutCode: async () => Promise.reject(new Error("rpc down")) });
     expect(await send({ to: TO, value: "0x1" }, wallet, unavailable)).toEqual({
       kind: "unknown_transaction",
       reason: "unverified_recipient",
@@ -119,6 +131,11 @@ describe("describeRequest: a transaction", () => {
       branded: null,
     });
     expect(await send({ to: TO, data: "0xa9059cbb" })).toEqual({ kind: "unknown_transaction", reason: "unknown_contract" });
+  });
+
+  it("refuses unclassified a Decentraland contract call that doesn't decode, or that carries a value", async () => {
+    expect(await send({ to: ETHEREUM_MARKETPLACE_V3, data: "0xdeadbeef", chainId: "0x1" })).toBeNull();
+    expect(await send({ to: ETHEREUM_MARKETPLACE_V3, data: acceptCall(), chainId: "0x1", value: "0x1" })).toBeNull();
   });
 });
 

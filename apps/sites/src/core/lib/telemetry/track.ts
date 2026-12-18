@@ -1,5 +1,7 @@
 import { isbot } from "isbot";
 
+import { parseReferrer } from "../referrer";
+
 import type { TelemetryEventName, TelemetryEvents } from "./events";
 
 /**
@@ -431,8 +433,15 @@ export function authDestination(search: string, origin: string): string | null {
   if (!first) return `${origin}/`;
   if (!SECTION.test(first)) return null;
   if (first.toLowerCase() === "auth" && second?.toLowerCase() === "requests") return `${origin}/auth/requests/`;
-  return `${origin}/${first.toLowerCase()}/`;
+  const section = first.toLowerCase();
+  return `${origin}/${WAREHOUSE_SECTIONS[section] ?? section}/`;
 }
+
+/**
+ * This site's sections under the names the warehouse's `sign_in_from` knows them by: the Shop is the old Marketplace
+ * and Create the old Builder, which it would otherwise count as Landing. Only the analytics field is renamed.
+ */
+const WAREHOUSE_SECTIONS: Record<string, string> = { shop: "marketplace", create: "builder" };
 
 /** A campaign value worth keeping: short plain words, never an e-mail or a wallet. */
 const SAFE_CAMPAIGN_VALUE = /^[A-Za-z0-9 ._+-]{1,100}$/;
@@ -447,11 +456,22 @@ function safeCampaign(utm: SegmentCampaign | undefined): SegmentCampaign | undef
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/**
+ * The referring page as a Sites page reports it: a sign-in page of this site keeps only its origin and route
+ * (reportedPageUrl), since its query holds a nested `redirectTo`; any other drops its credential parameters.
+ */
+function reportedReferrer(referrer: string): string {
+  if (!referrer) return "";
+  const origin = originOf(referrer);
+  const here = typeof window !== "undefined" ? originOf(window.location.href) : "";
+  return origin && origin === here ? reportedPageUrl(referrer) : withoutSensitiveParams(referrer);
+}
+
 function currentPage(): SegmentPage {
   return {
     url: withoutSensitiveParams(window.location.href),
     path: withoutSensitivePath(window.location.pathname),
-    referrer: withoutSensitiveParams(typeof document !== "undefined" ? document.referrer : ""),
+    referrer: reportedReferrer(typeof document !== "undefined" ? document.referrer : ""),
     search: withoutSensitiveParams(window.location.search ?? ""),
     title: typeof document !== "undefined" ? document.title : "",
   };
@@ -601,8 +621,70 @@ function suppressedInBrowser(body: SegmentBody, ctx: GateContext): boolean {
   return sites && legacyParity && exemptSession();
 }
 
+/**
+ * What a sign-in carries beyond its page, on every message to the auth source, as upstream's sources did: the mobile
+ * app's user and session ids (its middleware put them on every event's properties and identify's traits) and the
+ * inviter's wallet, which the referral funnel reads on `reached_auth`, `attempted_login` and `completed_login`. The
+ * inviter goes as the `referrer_address` property (a page's own `referrer` is the referring page), never back into a
+ * reported URL.
+ */
+export type AuthAttribution = {
+  mobileUserId?: string | null;
+  mobileSessionId?: string | null;
+  referrer?: string | null;
+};
+
+let authAttribution: AuthAttribution = {};
+
+/** Sets what this document's sign-in carries; a field left out keeps its value, a null one is dropped. */
+export function setAuthAttribution(next: AuthAttribution): void {
+  authAttribution = { ...authAttribution, ...next };
+}
+
+/** For tests: forgets what setAuthAttribution set. */
+export function resetAuthAttribution(): void {
+  authAttribution = {};
+}
+
+// The app's ids are opaque, but a link sets them: anything longer than an id is not kept (as mobile-flow's).
+const MAX_APP_ID_LENGTH = 128;
+const appId = (value: unknown): string | null =>
+  typeof value === "string" && value.length > 0 && value.length <= MAX_APP_ID_LENGTH ? value : null;
+
+/** The attribution fields, from setAuthAttribution or, before a page sets them, the sign-in URL itself. */
+function authAttributionFields(): Record<string, string> {
+  if (!isBrowser()) return {};
+  const params = new URLSearchParams(window.location.search ?? "");
+  let onMobile = false;
+  try {
+    onMobile = authPagePath(decodeURIComponent(window.location.pathname)) === "/auth/mobile";
+  } catch {
+  }
+  const userId = appId(authAttribution.mobileUserId) ?? (onMobile ? appId(params.get("u")) : null);
+  const sessionId = appId(authAttribution.mobileSessionId) ?? (onMobile ? appId(params.get("s")) : null);
+  const referrer = parseReferrer(authAttribution.referrer) ?? parseReferrer(params.get("referrer"));
+  return {
+    ...(userId ? { mobile_user_id: userId } : {}),
+    ...(sessionId ? { mobile_session_id: sessionId } : {}),
+    ...(referrer ? { referrer_address: referrer } : {}),
+  };
+}
+
+/** An auth message with the sign-in's attribution under its own fields: what the caller set wins. */
+function withAuthAttribution(body: SegmentBody): SegmentBody {
+  const fields = authAttributionFields();
+  if (Object.keys(fields).length === 0) return body;
+  if (body.type === "identify") {
+    // The inviter describes a sign-in, not the account: only the app's ids are traits, as upstream's.
+    const { referrer_address: _inviter, ...traits } = fields;
+    return { ...body, traits: { ...traits, ...body.traits } };
+  }
+  return { ...body, properties: { ...fields, ...body.properties } };
+}
+
 /** Sends `body` unless a gate holds it back; true when it left for Segment. */
-function sendToSegment(body: SegmentBody, ctx: GateContext): boolean {
+function sendToSegment(sent: SegmentBody, ctx: GateContext): boolean {
+  const body = ctx.source === "auth" ? withAuthAttribution(sent) : sent;
   const writeKey = segmentWriteKey(ctx.source);
   if (!writeKey) return false;
   const browser = isBrowser();
@@ -732,9 +814,10 @@ export function track<K extends TelemetryEventName>(
 /** A caller's `url`, `path`, `referrer` or `search` cannot bring a credential back into a page call. */
 function sanitizedPageProperties(properties: Record<string, unknown>): Record<string, unknown> {
   const out = { ...properties };
-  for (const key of ["url", "referrer", "search"] as const) {
+  for (const key of ["url", "search"] as const) {
     if (typeof out[key] === "string") out[key] = withoutSensitiveParams(out[key]);
   }
+  if (typeof out.referrer === "string") out.referrer = reportedReferrer(out.referrer);
   if (typeof out.path === "string") out.path = withoutSensitivePath(out.path);
   return out;
 }

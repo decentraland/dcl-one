@@ -451,10 +451,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
   // Nothing was answered while the contract couldn't be checked: the request is looked up and reviewed again.
   const onLookAgain = useCallback(() => {
+    tracker.reviewRestarted("lookup_unavailable");
     startedRef.current = false;
     setPhase("loading");
     setAttempt((n) => n + 1);
-  }, []);
+  }, [tracker]);
 
   // Where the request's answer moves the page: a phase, and the error shown with it when there is one.
   const onPhase = useCallback((next: Phase, nextError?: string) => {
@@ -1028,11 +1029,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           }
           // The wallet refused, or failed before anything was sent. For a relayed request that answer goes through its
           // lock and record: a page that lost to another one follows it.
-          tracker.interactionFailed(cause);
+          // A refusal is the declined outcome alone, as upstream counts it; only a wallet that failed is a login error.
           if (isUserRejection(cause)) {
             await answerRequest(sender, DECLINED, () => setPhase("denied"));
             return;
           }
+          tracker.interactionFailed(cause);
           const message = (err as Error)?.message ?? "The wallet couldn't complete the request.";
           await answerRequest(sender, { outcome: { error: { code: failureCode(cause), message } }, ending: "failed" }, () => {
             setError(message);

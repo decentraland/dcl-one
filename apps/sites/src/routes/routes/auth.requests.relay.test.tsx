@@ -32,6 +32,7 @@ const tracker = vi.hoisted(() => ({
   deepLinkSucceeded: vi.fn(),
   loadFailed: vi.fn(),
   interactionFailed: vi.fn(),
+  reviewRestarted: vi.fn(),
 }));
 vi.mock("@/features/auth/telemetry", async (original) => ({
   ...(await original<typeof import("@/features/auth/telemetry")>()),
@@ -474,9 +475,13 @@ describe("a gift from the Explorer: a transfer on a collection", () => {
     expect(await screen.findByText("We couldn't verify this request yet")).toBeTruthy();
     expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
 
+    expect(tracker.reviewRestarted).not.toHaveBeenCalled();
+
     factories = TRUE_WORD;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Confirm Gift for")).toBeTruthy();
+    // Upstream's restart of a review the reader asked for, with its reason.
+    expect(tracker.reviewRestarted).toHaveBeenCalledExactlyOnceWith("lookup_unavailable");
   });
 
   it("goes to the wallet, as before, when no factory deployed the contract", async () => {

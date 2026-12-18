@@ -29,6 +29,11 @@ const tracker = vi.hoisted(() => ({
   handoffSucceeded: vi.fn(),
 }));
 vi.mock("../telemetry", () => ({ useAuthTracker: () => tracker }));
+const attribution = vi.hoisted(() => vi.fn());
+vi.mock("@/core/lib/telemetry/track", async (original) => ({
+  ...(await original<typeof import("@/core/lib/telemetry/track")>()),
+  setAuthAttribution: attribution,
+}));
 
 const assign = vi.fn();
 const replace = vi.fn();
@@ -88,6 +93,8 @@ describe("returning from Magic", () => {
     });
     expect(finish).not.toHaveBeenCalled();
     expect(replace).toHaveBeenCalledWith("/auth/login?redirectTo=%2Fshop");
+    // A cancel is the reader's choice: no failure is counted.
+    expect(tracker.loginError).not.toHaveBeenCalled();
     cleanup();
 
     finish.mockRejectedValueOnce(Object.assign(new Error("used"), { code: "MISSING_PKCE_METADATA" }));
@@ -133,6 +140,8 @@ describe("returning from Magic", () => {
     });
     expect(finish).not.toHaveBeenCalled();
     expect(screen.getByTestId("connection-error-detail").textContent).toBe("Provider unavailable");
+    // Counted by the provider's code, which the tracker sends as a category; its description stays here.
+    expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith("server_error", "Social sign-in return");
   });
 
   it("says social sign-in is not configured where the site has no Magic key", async () => {
@@ -142,6 +151,10 @@ describe("returning from Magic", () => {
     });
     expect(finish).not.toHaveBeenCalled();
     expect(screen.getByTestId("connection-error-detail").textContent).toBe("Social sign-in is not configured on this site.");
+    expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "Social sign-in is not configured on this site." }),
+      "Social sign-in return",
+    );
   });
 
   it("shows the failure with Try Again, which returns to sign-in", async () => {
@@ -191,6 +204,8 @@ describe("returning from Magic in the mobile app's sign-in", () => {
       expect.any(Function),
     );
     expect(screen.getByText("handing over")).toBeTruthy();
+    // The app's ids, carried through the provider, go on the sign-in's events here too.
+    expect(attribution).toHaveBeenCalledWith({ mobileUserId: "user-1", mobileSessionId: "session-1" });
     // The success waits for the app to have the session, and names the social method picked.
     expect(tracker.loginSuccess).not.toHaveBeenCalled();
     const onHandedOff = handoff.mock.lastCall![2];

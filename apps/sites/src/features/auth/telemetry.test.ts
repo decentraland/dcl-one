@@ -58,6 +58,8 @@ describe("authTracker", () => {
       ["Login Error", { error: "user_rejected", context: "Browser wallet sign-in" }],
       ["OTP Verification Success", {}],
       ["OTP Verification Failure", { error: "invalid_code" }],
+      // A refused code is also a failed sign-in, as upstream's handler counted it.
+      ["Login Error", { error: "invalid_code", context: "Email code verification" }],
       ["OTP Resend", {}],
     ]);
     for (const body of bodies) {
@@ -84,6 +86,7 @@ describe("authTracker", () => {
     tracker.loginError(null, "Social sign-in");
     expect(tracks()).toEqual([
       ["OTP Verification Failure", { error: "invalid_code" }],
+      ["Login Error", { error: "invalid_code", context: "Email code verification" }],
       ["Login Error", { error: "unknown", context: "Social sign-in return" }],
       ["Login Error", { error: "unknown", context: "WalletConnect sign-in" }],
       ["Login Error", { error: "network", context: "Social sign-in" }],
@@ -167,6 +170,35 @@ describe("useAuthTracker", () => {
     expect(bodies[2]).toMatchObject({ anonymousId: "sid-9", userId: ACCOUNT.toLowerCase() });
   });
 
+  it("sends at once with the root loader's session, never waiting on a lookup", async () => {
+    const { render } = await import("@testing-library/react");
+    const { createElement, useEffect } = await import("react");
+    const { createRoutesStub } = await import("react-router");
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/internal/session") throw new Error("no lookup expected");
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { useAuthTracker } = await import("./telemetry");
+    let sentOnRender = -1;
+    function Probe() {
+      const tracker = useAuthTracker();
+      useEffect(() => {
+        tracker.loginSuccess(ACCOUNT, "web2", "google");
+        // Before any await: a page that navigates right after its success has already sent it.
+        sentOnRender = bodies.length;
+      }, [tracker]);
+      return null;
+    }
+    const Stub = createRoutesStub([{ id: "root", path: "/", Component: Probe, loader: () => ({ sid: "sid-root" }) }]);
+    render(createElement(Stub, { initialEntries: ["/"], hydrationData: { loaderData: { root: { sid: "sid-root" } } } }));
+    await vi.waitFor(() => expect(sentOnRender).toBe(2));
+    expect(bodies.map((b) => b.event ?? b.type)).toEqual(["Login Success", "identify"]);
+    expect(bodies[0]).toMatchObject({ anonymousId: "sid-root", properties: { method: "google" } });
+    expect(fetchMock.mock.calls.some(([url]) => url === "/internal/session")).toBe(false);
+  });
+
   it("sends nothing when there is no session to send as", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/internal/session" ? new Response(null, { status: 500 }) : new Response(null))));
     const { renderHook } = await import("@testing-library/react");
@@ -195,6 +227,7 @@ describe("requestTracker", () => {
     tracker.loadFailed(new Error("Failed to fetch"));
     tracker.interactionFailed(Object.assign(new Error("User rejected the request."), { code: 4001 }));
     tracker.classified({ stage: "credits_charge_unverified", reason: "unavailable" });
+    tracker.reviewRestarted("lookup_unavailable");
     vi.restoreAllMocks();
     expect(tracks()).toEqual([
       ["Request interaction", { type: "Wallet interaction", requestType: "eth_sendTransaction" }],
@@ -219,6 +252,7 @@ describe("requestTracker", () => {
       ],
       ["Login Error", { error: "user_rejected", context: "Wallet interaction" }],
       ["Request classified", { stage: "credits_charge_unverified", reason: "unavailable" }],
+      ["Transaction review restarted", { reason: "lookup_unavailable" }],
     ]);
     for (const body of bodies) {
       expect(body.writeKey).toBe("auth-key");
