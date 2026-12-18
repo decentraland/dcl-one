@@ -309,6 +309,7 @@ async fn the_limiter_gauge_and_bypass_counter_are_recorded_once_per_event() {
     let options = server.ip_limiter_options.clone();
     assert!(server.ip_limiter.acquire(1, "192.0.2.1", &options));
     assert!(server.ip_limiter.acquire(2, "192.0.2.1", &options));
+    server.ip_limiter.admitted(2);
     assert!(server.ip_limiter.acquire(3, "192.0.2.2", &options));
 
     server.flush_metrics(&mut transports);
@@ -330,6 +331,44 @@ async fn the_limiter_gauge_and_bypass_counter_are_recorded_once_per_event() {
         ),
         0
     );
+}
+
+#[tokio::test]
+async fn a_whitelisted_connection_refused_as_server_full_is_not_a_bypass() {
+    let (handle, _guard) = recorder();
+    let (mut transports, _client, _slot) = connected_enet(2).await;
+    let mut server = PulseServer::new();
+    server.ip_limiter_options = crate::pulse::ip_limiter::IpLimiterOptions {
+        enabled: true,
+        max_concurrency: 1,
+        whitelist: crate::pulse::hardening::IpWhitelist::parse("192.0.2.1").unwrap(),
+        ..Default::default()
+    };
+    let bypasses = |server: &mut PulseServer, transports: &mut Transports| {
+        server.flush_metrics(transports);
+        gauge(
+            &handle.render(),
+            "pulse_ip_limiter_whitelist_bypass_total{class=\"player\"}",
+        )
+    };
+    server
+        .connect_pending(1, "192.0.2.1".into(), 0, Transport::Enet)
+        .unwrap();
+
+    // The address is at its cap and the server is full: the connection is refused, so no bypass.
+    server.max_admitted_connections = 1;
+    assert_eq!(
+        server.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet),
+        Err(DisconnectReason::ServerFull)
+    );
+    assert_eq!(bypasses(&mut server, &mut transports), 0);
+
+    // With room, the same connection is admitted past the cap and counts.
+    server.max_admitted_connections = 2;
+    server
+        .connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet)
+        .unwrap();
+    assert_eq!(bypasses(&mut server, &mut transports), 1);
 }
 
 #[tokio::test]

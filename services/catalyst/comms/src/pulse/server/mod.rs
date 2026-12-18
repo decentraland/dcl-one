@@ -2207,6 +2207,7 @@ impl PulseServer {
             self.ip_limiter.release(peer);
             return Err(reason);
         }
+        self.ip_limiter.admitted(peer);
         self.admitted_connections.insert(peer);
         self.disconnects_counted.remove(&peer);
         self.open_connections[transport.index()] += 1;

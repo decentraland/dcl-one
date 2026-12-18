@@ -1,5 +1,8 @@
 //! Concurrent connections per observed source IP, owned by the server event loop.
-use std::{collections::HashMap, net::IpAddr};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+};
 
 use super::hardening::IpWhitelist;
 use super::metrics::capacity::BypassClass;
@@ -36,6 +39,9 @@ pub struct IpLimiter {
     reservations: HashMap<u32, (IpAddr, Class)>,
     /// Whitelisted connections admitted past a cap since the last [`IpLimiter::take_bypasses`].
     bypasses: Tally<2>,
+    /// Peers whose player slot went past the cap and that the server has not admitted yet. They
+    /// count as a bypass once [`IpLimiter::admitted`] confirms them; a refusal drops them.
+    pending_bypasses: HashSet<u32>,
 }
 
 impl IpLimiter {
@@ -68,11 +74,20 @@ impl IpLimiter {
             if !options.whitelist.contains(&ip.to_string()) {
                 return false;
             }
-            self.bypasses.add(BypassClass::Player.index(), 1);
+            self.pending_bypasses.insert(peer);
         }
         self.counts.entry(ip).or_default()[0] += 1;
         self.reservations.insert(peer, (ip, Class::Player));
         true
+    }
+
+    /// Confirms that the server admitted `peer` after [`IpLimiter::acquire`] reserved its slot: a
+    /// reservation that went past the cap counts as a bypass only now, not when a later check
+    /// refuses the connection.
+    pub fn admitted(&mut self, peer: u32) {
+        if self.pending_bypasses.remove(&peer) {
+            self.bypasses.add(BypassClass::Player.index(), 1);
+        }
     }
 
     /// Validate the target before changing either counter. Refusal preserves the player slot.
@@ -98,6 +113,7 @@ impl IpLimiter {
     }
 
     pub fn release(&mut self, peer: u32) {
+        self.pending_bypasses.remove(&peer);
         let Some((ip, class)) = self.reservations.remove(&peer) else {
             return;
         };
@@ -137,6 +153,9 @@ mod tests {
         assert!(limiter.acquire(3, "192.0.2.1", &options));
         assert_eq!(limiter.take_bypasses(), [0, 0]);
         assert!(limiter.acquire(4, "192.0.2.1", &options));
+        // The bypass counts once the server admits the peer, not when the slot is reserved.
+        assert_eq!(limiter.take_bypasses(), [0, 0]);
+        limiter.admitted(4);
         assert!(limiter.reclassify_listener(2, &options));
         assert_eq!(limiter.take_bypasses(), [1, 1]);
         assert_eq!(limiter.take_bypasses(), [0, 0]);
@@ -150,6 +169,19 @@ mod tests {
         // With enforcement off no cap applies, so nothing is a bypass.
         options.enabled = false;
         assert!(limiter.acquire(8, "192.0.2.1", &options));
+        assert_eq!(limiter.take_bypasses(), [0, 0]);
+    }
+
+    #[test]
+    fn a_bypass_reservation_that_is_refused_counts_nothing() {
+        let mut limiter = IpLimiter::default();
+        let mut options = enabled();
+        options.whitelist = IpWhitelist::parse("192.0.2.1").unwrap();
+        assert!(limiter.acquire(1, "192.0.2.1", &options));
+        assert!(limiter.acquire(2, "192.0.2.1", &options));
+        assert!(limiter.acquire(3, "192.0.2.1", &options));
+        limiter.release(3);
+        limiter.admitted(3);
         assert_eq!(limiter.take_bypasses(), [0, 0]);
     }
 
