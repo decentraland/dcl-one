@@ -209,19 +209,19 @@ pub fn create_delta_message(
         delta.point_at_z = Some(v);
     }
 
-    if tier == PeerViewSimulationTier::TIER_0 || tier == PeerViewSimulationTier::TIER_1 {
-        if from.velocity_x != to.velocity_x {
-            delta.velocity_x = Some(to.velocity_x);
-        }
-        if from.velocity_y != to.velocity_y {
-            delta.velocity_y = Some(to.velocity_y);
-        }
-        if from.velocity_z != to.velocity_z {
-            delta.velocity_z = Some(to.velocity_z);
-        }
-        if from.movement_blend != to.movement_blend {
-            delta.movement_blend = Some(to.movement_blend);
-        }
+    // Every tier: a far observer extrapolates the subject between its 200 ms deltas and picks its
+    // gait from these, so without them it draws a stale speed (a chased player in a game of tag).
+    if from.velocity_x != to.velocity_x {
+        delta.velocity_x = Some(to.velocity_x);
+    }
+    if from.velocity_y != to.velocity_y {
+        delta.velocity_y = Some(to.velocity_y);
+    }
+    if from.velocity_z != to.velocity_z {
+        delta.velocity_z = Some(to.velocity_z);
+    }
+    if from.movement_blend != to.movement_blend {
+        delta.movement_blend = Some(to.movement_blend);
     }
 
     delta
