@@ -85,11 +85,16 @@ const PRUNE_MARGIN_SECS: f64 = 0.6;
 const CADENCE_GAPS: usize = 6;
 /// The far tier sends a delta every 200 ms, the nearer ones every 100 ms, and a lost delta leaves
 /// one 200 ms gap among 100 ms ones. A delta is stamped when its input reached the server, up to a
-/// sender's interval (100 ms) before the tick that sends it, so one far pair can be under 140 ms
-/// apart, but never two in a row: they span at least 300 ms, and six at least 1.1 s. So the far
+/// sender's interval before the tick that sends it, so one far pair can be under 140 ms apart,
+/// but never two in a row: they span at least 300 ms, and six at least 1.1 s. That holds while
+/// the lead stays under 100 ms and no far delta is lost; a longer sender interval or a lost uplink
+/// input breaks it, and so does a gap over the cap, which is skipped and leaves the gaps on either
+/// side of it in the same window. A sender paced over 100 ms apart (125 ms at 24 fps, about 111 ms
+/// at 45 or 72 fps) leaves such a pair every two to five gaps, with no jitter or loss. So the far
 /// tier is taken once the last [`CADENCE_GAPS`] gaps average over the first bound with none under
-/// the second, and left once they average no more than the first bound, on two gaps in a row
-/// under the second, or on a delta that carries a velocity or a gait blend.
+/// the second, or once that many windows in a row average over the first bound with no two gaps
+/// in a row under the second; and left once they average no more than the first bound, on two
+/// gaps in a row under the second, or on a delta that carries a velocity or a gait blend.
 const FAR_CADENCE_ABOVE_SECS: f64 = 0.17;
 const NEAR_CADENCE_BELOW_SECS: f64 = 0.14;
 
@@ -760,6 +765,9 @@ struct Cadence {
     filled: usize,
     /// The newest gap was under [`NEAR_CADENCE_BELOW_SECS`].
     short: bool,
+    /// Windows in a row, up to [`CADENCE_GAPS`], that average over [`FAR_CADENCE_ABOVE_SECS`]
+    /// with no two gaps in a row under [`NEAR_CADENCE_BELOW_SECS`].
+    steady: usize,
     far: bool,
 }
 
@@ -775,6 +783,7 @@ impl Cadence {
         );
         if carries_motion && delta {
             self.far = false;
+            self.steady = 0;
         }
         if sample.kind != SampleKind::Delta {
             return;
@@ -801,12 +810,14 @@ impl Cadence {
             return;
         };
         let mean = self.gaps.iter().sum::<f64>() / CADENCE_GAPS as f64;
-        self.far = mean > FAR_CADENCE_ABOVE_SECS
-            && if self.far {
-                !two_short
-            } else {
-                shortest >= NEAR_CADENCE_BELOW_SECS
-            };
+        let steady = mean > FAR_CADENCE_ABOVE_SECS && !two_short;
+        self.steady = if steady {
+            (self.steady + 1).min(CADENCE_GAPS)
+        } else {
+            0
+        };
+        self.far = steady
+            && (self.far || shortest >= NEAR_CADENCE_BELOW_SECS || self.steady == CADENCE_GAPS);
     }
 
     /// The shortest of the last [`CADENCE_GAPS`] gaps between regular deltas, server seconds,
@@ -2394,6 +2405,30 @@ mod tests {
         assert_eq!(cadence.tier(), Tier::Far);
     }
 
+    /// A sender paces its movement at least 100 ms apart, on the first frame past that: 125 ms
+    /// at 24 fps, about 111 ms at 45 or 72 fps, 133 ms at 15 fps. A far delta carries the newest
+    /// input that reached the server before its 200 ms tick, so a gap under 140 ms comes every two
+    /// to five gaps, never two in a row: the far tier shows after eleven gaps, 2.2 s, and stays.
+    /// The same sender at a nearer tier, one delta per input, never shows it.
+    #[test]
+    fn a_far_tier_sender_paced_over_a_tenth_of_a_second_is_the_far_tier() {
+        for spacing_ms in [111u32, 125, 133] {
+            let mut far = Cadence::default();
+            for k in 1..=40u32 {
+                let input_ms = 200 * k / spacing_ms * spacing_ms;
+                far.observe(&received_far(f64::from(input_ms) / 1000.0).sample, false);
+                let tier = if k < 12 { Tier::Mid } else { Tier::Far };
+                assert_eq!(far.tier(), tier, "{spacing_ms} ms apart, at far delta {k}");
+            }
+            let near = cadence_of((0..40u32).map(|i| f64::from(i * spacing_ms) / 1000.0));
+            assert_eq!(
+                near.tier(),
+                Tier::Mid,
+                "{spacing_ms} ms apart at a nearer tier"
+            );
+        }
+    }
+
     /// Two 100 ms gaps in a row, which the far tier never sends, leave it: a nearer tier at a
     /// steady velocity, whose deltas carry none until it changes.
     #[test]
@@ -2521,10 +2556,10 @@ mod tests {
 
     /// A player who joined standing runs on at the far tier, whose deltas carry no velocity and
     /// no gait blend, each stamped when its input reached the server: up to 90 ms before the 200
-    /// ms tick that sends it, so some pairs are under 140 ms apart. The velocity and blend the
-    /// decoder still holds are the join's, zero, and are not the runner's: once the cadence shows
-    /// the far tier, the avatar is never drawn stepping back while the player runs forward, nor
-    /// plays the idle gait, short pairs or not.
+    /// ms tick that sends it, so a pair every 0.8 s is under 140 ms apart, from the join. The
+    /// velocity and blend the decoder still holds are the join's, zero, and are not the runner's:
+    /// once the cadence shows the far tier, the avatar is never drawn stepping back while the
+    /// player runs forward, nor plays the idle gait, short pairs or not.
     #[test]
     fn a_far_tier_runner_is_drawn_running_through_short_pairs() {
         use comms::{
@@ -2555,12 +2590,9 @@ mod tests {
         };
         let tick = |s: f64| (s * 1000.0).round() as u32;
         let start = SERVER_AHEAD + 0.5;
-        // How long before its tick each delta's input reached the server: steady while the
-        // cadence settles on the far tier, then a short pair every fourth delta.
-        let lead = |k: usize| match k {
-            ..=8 => 0.02,
-            _ => [0.03, 0.0, 0.09, 0.03][k % 4],
-        };
+        // How long before its tick each delta's input reached the server, from the join: a
+        // short pair every fourth delta.
+        let lead = |k: usize| [0.03, 0.0, 0.09, 0.03][k % 4];
 
         let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
         let mut states = Vec::new();
@@ -2600,7 +2632,7 @@ mod tests {
         take(decoder.handle_received(message, at, at, true), received);
         let mut held = (1, joined);
         let mut last = start;
-        for k in 1..=30 {
+        for k in 1..=36 {
             let tick_s = start + 0.2 * k as f64;
             let s = tick_s - lead(k);
             let state = state_at(X0 + RUN * (s - start) as f32, RUN, 3.0);
@@ -2612,7 +2644,7 @@ mod tests {
             held = (seq, state);
             last = s;
         }
-        assert_eq!(states.len(), 31);
+        assert_eq!(states.len(), 37);
 
         let mut feed = feed(states);
         until_first_state(&mut app, avatar, &mut feed);
@@ -2624,8 +2656,8 @@ mod tests {
             if t >= last - 0.1 {
                 break;
             }
-            // the far tier shows after six steady gaps, by 1.4 s
-            if t < start + 2.0 {
+            // with a short gap in every six, the far tier shows after eleven gaps, by 2.4 s
+            if t < start + 3.0 {
                 continue;
             }
             let x = rendered_x(&app, avatar);
