@@ -156,8 +156,11 @@
 .bodyPreview {
   position: absolute;
   inset: var(--profile-avatar-top-padding) 0 0;
-  /* The rendering canvas suppresses touch scrolling when it is the hit target. */
-  pointer-events: none;
+  cursor: grab;
+}
+
+.bodyPreview:active {
+  cursor: grabbing;
 }
 
 .bodyPreview[aria-hidden='true'] {

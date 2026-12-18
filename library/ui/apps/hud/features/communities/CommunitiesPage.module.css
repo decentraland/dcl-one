@@ -455,16 +455,6 @@
   padding-inline: var(--dcl-space-8);
 }
 
-/* A live voice stream on the card's cover. */
-.live {
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-  background: var(--voice-live);
-  color: var(--text);
-  font-size: var(--fs-2xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.04em;
-}
 .loading {
   display: flex;
   justify-content: center;
@@ -508,11 +498,39 @@
   font-weight: var(--fw-semibold);
 }
 
-/* An invited card's Accept and Reject. */
+/* A sent request: under the pointer or keyboard focus its ring turns red and it reads Cancel Request. */
+.cardBtn.requestSent {
+  --button-background: var(--black-40);
+  --button-hover: var(--black-40);
+  --button-pressed: var(--black-40);
+  box-shadow: inset 0 0 0 2px var(--ink-6);
+}
+.cardBtn.requestSent:hover,
+.cardBtn.requestSent:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--dcl-system-red);
+}
+.requestSent [data-button-label] {
+  color: var(--dcl-neutrals-white);
+  font-weight: var(--fw-semibold);
+  line-height: 1;
+  letter-spacing: 0;
+}
+.requestSentCancel,
+.requestSent:hover .requestSentIdle,
+.requestSent:focus-visible .requestSentIdle {
+  display: none;
+}
+.requestSent:hover .requestSentCancel,
+.requestSent:focus-visible .requestSentCancel {
+  display: inline;
+}
+
+/* An invited card's Reject and Accept: equal columns, whatever border each button draws. */
 .cardBtns {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
-  gap: var(--dcl-space-4);
+  gap: var(--dcl-space-8);
 }
 
 /* The section: Invites, Requests Received, Requests Sent, 40px apart, each title 20px over its list. */
@@ -585,26 +603,39 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 15px;
 }
-/* A 165px card, 40% black and 12px-round: the member's 50px picture, 10px over their name, and
-   REJECT and ACCEPT side by side, 14px apart, 16px from its edges. */
 .requestCard {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   box-sizing: border-box;
   min-width: 0;
-  height: 165px;
-  padding: 16px;
+  padding: 14px 12px;
   border-radius: var(--r-md);
   background: var(--black-40);
+}
+.requestCard:hover,
+.requestCard:focus-within,
+.requestCardActive {
+  background: var(--black-60);
+}
+/* The design rings this picture at 3px, thicker than ProfilePic's 48px default. */
+.requestCardPic {
+  --profile-pic-ring: 3px;
+}
+/* The profile button's hit area covers the whole card. */
+.requestCardMain::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-md);
 }
 .requestCardMain {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   max-width: 100%;
   padding: 0;
   border: none;
@@ -633,21 +664,25 @@
   margin-left: 2px;
   color: var(--text-dim);
 }
+/* The buttons and the menu sit above the card-wide hit area of the picture and name. */
 .requestCardActions {
-  display: flex;
-  gap: 14px;
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
   width: 100%;
 }
 .requestCardBtn.requestCardBtn {
-  flex: 1;
   min-width: 0;
-  padding-inline: var(--dcl-space-8);
+  padding-inline: var(--dcl-space-16);
 }
-/* The member menu: hidden until the card is hovered, focused within or its menu is open. */
-.requestCardMenu {
+/* Hidden until the card is hovered, focused within or its menu is open. */
+.requestCardMenu.requestCardMenu {
   position: absolute;
+  z-index: 1;
   top: 10px;
-  right: 6px;
+  right: 10px;
   opacity: 0;
 }
 .requestCard:hover .requestCardMenu,

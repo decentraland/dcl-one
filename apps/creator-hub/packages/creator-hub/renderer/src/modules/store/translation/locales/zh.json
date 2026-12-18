@@ -752,6 +752,10 @@
           "toggle": "使用开发环境资源 CDN",
           "help": "从开发环境 CDN（而非生产环境）加载智能物件，以便在合并前测试从 pull request 上传的资源。更改此项后请重启编辑器并重新添加物件。仅限开发版本。"
         },
+        "dcl_dev_play": {
+          "toggle": "网页预览使用 dcl.dev/play",
+          "help": "在 dcl.dev/play 中打开网页（Bevy）预览，而不是 decentraland.org 上的旧版本。下次点击“运行”时生效。如果浏览器请求访问设备上的应用，请允许，以便加载场景。仅限开发版本。"
+        },
         "ai_assistant": {
           "label": "启用 AI 助手",
           "help": "使用你已安装的 Claude、Codex、Cursor 或 Gemini CLI 运行，拥有与终端相同的对你机器的完全访问权限。只有在你信任所要求的操作时才启用。"
