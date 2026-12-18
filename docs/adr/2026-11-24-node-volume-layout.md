@@ -238,7 +238,7 @@ refuses a path with `%`, `?`, `#`, a backslash or a control character.
 
 | Key on the imposter mount | Authoritative record | Who writes | Precondition for a write | What removes it |
 | --- | --- | --- | --- | --- |
-| `v<version>/<level>/<x>,<y>.<key>.zip`: version from 1, level 0 to 5, coordinates multiples of `2^level`, a non-zero key of 32 lowercase hex digits | File and its `ops.file_publications` row | The upstream read-through, only for a tile inside the bake bounds; the bake lease holder's harvest; `catalyst bvimposters seed` | The archive matches its key (its spec names the key) | Nothing |
+| `v<version>/<level>/<x>,<y>.<key>.zip`: version from 1, level 0 to 5, coordinates multiples of `2^level`, a non-zero key of 32 lowercase hex digits | File and its `ops.file_publications` row | The upstream read-through, only for a tile inside the bake bounds; the bake lease holder's harvest; `catalyst bvimposters seed` | The archive matches its key (its spec names the key and the bake version) | Nothing |
 | `realms/…`: archives of the earlier per-realm layout | File | Nobody: never read | | The operator |
 
 What a reader does in each state:

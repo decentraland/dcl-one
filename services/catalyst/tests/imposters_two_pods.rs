@@ -57,7 +57,7 @@ fn keyed_zip(x: i32, y: i32, key: u128, fill: u8) -> Vec<u8> {
         (
             format!("{x},{y}-spec.json"),
             // as the engine writes it: the key a bare JSON number
-            format!(r#"{{"imposters":{{}},"crc":{key}}}"#).into_bytes(),
+            format!(r#"{{"version":1,"imposters":{{}},"crc":{key}}}"#).into_bytes(),
         ),
         (format!("{x},{y}.boimp"), vec![fill; 64]),
         (format!("{x},{y}-floor.boimp"), vec![fill; 32]),

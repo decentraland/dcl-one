@@ -2,8 +2,8 @@
 //! --zip-output <dir>` run wrote (`<dir>/imposters/v<version>/<level>/
 //! <x>,<y>.<key>.zip`; `<dir>` may also be that `imposters` directory) into
 //! the store, under the same names. An archive whose name is no key, or
-//! whose spec does not name its key ([`zips::verify_zip`]), is counted
-//! invalid and left out; one the store already has is left alone.
+//! whose spec does not name its key and version ([`zips::verify_zip`]), is
+//! counted invalid and left out; one the store already has is left alone.
 //!
 //! [`seed_published`] imports the same tree into the durable publications
 //! (`IMPOSTERS_DIR`) instead. Archives belong to no realm, so none is named.

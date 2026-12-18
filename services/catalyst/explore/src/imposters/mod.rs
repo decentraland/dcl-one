@@ -769,7 +769,8 @@ async fn prefer_published(
 }
 
 /// Whether `bytes` are an archive of `key` that may be served: the zip
-/// carries the key's spec member, and the spec names the key.
+/// carries the key's spec member, and the spec names the key and its bake
+/// version.
 pub(crate) fn verify_archive(bytes: &[u8], key: &ImposterKey) -> anyhow::Result<()> {
     zips::verify_zip(bytes, key)
 }
@@ -1768,7 +1769,7 @@ mod tests {
     /// An archive of `x`,`y` keyed by [`k`]`(n)`, its bodies filled with `fill`.
     fn realm_zip(x: i32, y: i32, n: u64, fill: u8) -> Vec<u8> {
         // as the engine writes it: the key a bare JSON number
-        let spec = format!(r#"{{"imposters":{{}},"crc":{}}}"#, k(n));
+        let spec = format!(r#"{{"version":1,"imposters":{{}},"crc":{}}}"#, k(n));
         zips::stored_zip_bytes(&[
             (format!("{x},{y}-spec.json"), spec.into_bytes()),
             (format!("{x},{y}.boimp"), vec![fill; 64]),

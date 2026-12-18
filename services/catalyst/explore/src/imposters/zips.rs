@@ -1,7 +1,8 @@
 //! The imposter zip's contract: a `{x},{y}-spec.json` member whose `crc`
-//! (the tile's key, a JSON number of up to 128 bits) must equal the key of
-//! the request before the archive lands (a bake that wrote a stale or
-//! foreign tile is refused), and beside it at most the tile's two textures,
+//! (the tile's key, a JSON number of up to 128 bits) and `version` (the bake
+//! version) must equal those of the request before the archive lands (a bake
+//! that wrote a stale or foreign tile is refused, and the Explorer draws no
+//! tile of another version), and beside it at most the tile's two textures,
 //! `{x},{y}.boimp` and `{x},{y}-floor.boimp`. The Explorer unpacks an archive
 //! into the one directory it keeps a realm's tiles of a level in, so any other
 //! member could stand in for another tile.
@@ -12,14 +13,17 @@ use anyhow::{Context, Result, anyhow};
 
 use super::key::ImposterKey;
 
-/// The part of a spec the contract reads: a typed field, since a JSON value
+/// The part of a spec the contract reads: typed fields, since a JSON value
 /// keeps only 64 bits of an integer.
 #[derive(serde::Deserialize)]
 struct SpecKey {
     crc: u128,
+    /// 0, no version, in a spec written before it named one.
+    #[serde(default)]
+    version: u16,
 }
 
-pub fn spec_key(bytes: &[u8], spec_member: &str) -> Result<u128> {
+fn spec_key(bytes: &[u8], spec_member: &str) -> Result<SpecKey> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).context("unreadable zip")?;
     let mut member = archive
         .by_name(spec_member)
@@ -28,9 +32,7 @@ pub fn spec_key(bytes: &[u8], spec_member: &str) -> Result<u128> {
     member
         .read_to_end(&mut buf)
         .context("reading spec member")?;
-    let spec: SpecKey = serde_json::from_slice(&buf)
-        .context("spec member is no json with a crc of at most 128 bits")?;
-    Ok(spec.crc)
+    serde_json::from_slice(&buf).context("spec member is no json with a crc of at most 128 bits")
 }
 
 pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<()> {
@@ -43,10 +45,18 @@ pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<()> {
         }
     }
     let found = spec_key(bytes, &key.spec_member_name())?;
-    if found != key.key {
+    if found.crc != key.key {
         return Err(anyhow!(
-            "spec key {found:032x} does not match key {}",
+            "spec key {:032x} does not match key {}",
+            found.crc,
             key.hex()
+        ));
+    }
+    if found.version != key.version {
+        return Err(anyhow!(
+            "spec of bake version {} in an archive of version {}",
+            found.version,
+            key.version
         ));
     }
     Ok(())
@@ -71,8 +81,13 @@ pub fn stored_zip_bytes(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 pub fn test_zip_bytes(x: i32, y: i32, key: u128) -> Vec<u8> {
+    test_zip_bytes_of(1, x, y, key)
+}
+
+#[cfg(test)]
+pub fn test_zip_bytes_of(version: u16, x: i32, y: i32, key: u128) -> Vec<u8> {
     // as the engine writes it: the key a bare JSON number
-    let spec = format!(r#"{{"imposters":{{}},"crc":{key}}}"#);
+    let spec = format!(r#"{{"version":{version},"imposters":{{}},"crc":{key}}}"#);
     stored_zip_bytes(&[
         (format!("{x},{y}-spec.json"), spec.into_bytes()),
         (format!("{x},{y}.boimp"), vec![1u8; 64]),
@@ -104,6 +119,21 @@ mod tests {
         );
     }
 
+    /// The Explorer draws only a spec of its own bake version.
+    #[test]
+    fn verify_rejects_a_spec_of_another_version_or_none() {
+        let key = ImposterKey::new(2, 0, 0, 100, KEY).unwrap();
+        for (version, good) in [
+            (r#""version":2,"#, true),
+            (r#""version":1,"#, false),
+            ("", false),
+        ] {
+            let spec = format!(r#"{{{version}"imposters":{{}},"crc":{KEY}}}"#);
+            let zip = stored_zip_bytes(&[(key.spec_member_name(), spec.into_bytes())]).unwrap();
+            assert_eq!(verify_zip(&zip, &key).is_ok(), good, "{version}");
+        }
+    }
+
     /// An archive with a good spec and another tile's files, or a path out of
     /// the directory it is unpacked into, is refused whole.
     #[test]
@@ -111,7 +141,7 @@ mod tests {
         let key = ImposterKey::new(1, 0, 0, 100, KEY).unwrap();
         let spec = (
             key.spec_member_name(),
-            format!(r#"{{"crc":{KEY}}}"#).into_bytes(),
+            format!(r#"{{"version":1,"crc":{KEY}}}"#).into_bytes(),
         );
         let alone = stored_zip_bytes(std::slice::from_ref(&spec)).unwrap();
         verify_zip(&alone, &key).unwrap();

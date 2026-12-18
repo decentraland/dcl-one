@@ -33,7 +33,7 @@ fn archive_bytes(key: &ImposterKey, fill: u8) -> Vec<u8> {
     zips::stored_zip_bytes(&[
         (
             format!("{x},{y}-spec.json"),
-            format!(r#"{{"imposters":{{}},"crc":{}}}"#, key.key).into_bytes(),
+            format!(r#"{{"version":1,"imposters":{{}},"crc":{}}}"#, key.key).into_bytes(),
         ),
         (format!("{x},{y}.boimp"), vec![fill; 64]),
         (format!("{x},{y}-floor.boimp"), vec![fill; 32]),

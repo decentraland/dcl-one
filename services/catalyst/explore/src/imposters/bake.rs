@@ -1887,7 +1887,7 @@ mod tests {
             let other = zips::stored_zip_bytes(&[
                 (
                     key.spec_member_name(),
-                    format!("{{\"crc\":{}}}", k(crc)).into_bytes(),
+                    format!(r#"{{"version":1,"crc":{}}}"#, k(crc)).into_bytes(),
                 ),
                 (format!("{x},{y}.boimp"), vec![9; 32]),
             ])
@@ -2520,19 +2520,19 @@ exit 1"#,
         )
         .unwrap();
         let staging = dir.0.join("bakes/staging/bake-x");
-        let stage = |version: &str, x: i32| {
-            let level = staging.join("imposters").join(version).join("0");
+        let stage = |dir: &str, version: u16, x: i32| {
+            let level = staging.join("imposters").join(dir).join("0");
             std::fs::create_dir_all(&level).unwrap();
             std::fs::write(
                 level.join(format!("{x},4.00000000000003090000000000000309.zip")),
-                zips::test_zip_bytes(x, 4, k(777)),
+                zips::test_zip_bytes_of(version, x, 4, k(777)),
             )
             .unwrap();
         };
-        stage("v1", 2);
-        stage("v2", 3);
+        stage("v1", 1, 2);
+        stage("v2", 2, 3);
         for skipped in ["realms", "v0", "v01", "enc"] {
-            stage(skipped, 4);
+            stage(skipped, 1, 4);
         }
         let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
         let harvested = tokio::task::block_in_place(|| harvest(&target, &staging, 0)).unwrap();
