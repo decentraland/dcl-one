@@ -137,6 +137,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
         review,
         bid,
         token,
+        account: openedAs ?? "",
         wait,
         onStep: (next) => {
           step = next;

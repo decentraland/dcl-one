@@ -11,14 +11,16 @@ import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { setShopClient } from "@shop/api/document-client";
 import { toMyAsset, type Bid } from "@shop/market/lib/api";
-import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { createBidTrade, type Trade } from "../lib/trades";
+import { WalletAccountChangedError } from "../lib/tx";
+import { acceptBid, cancelBid, OfferMismatchError } from "../purchase/bids";
 import { resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { fakeChain, fakeShop, fakeWallet, noWait } from "../testing";
+import { fakeChain, fakeShop, fakeWallet, legacyBidStub, noWait, type ContractStub } from "../testing";
 import { AcceptOfferDialog } from "./AcceptOfferDialog";
 import { CancelOfferDialog } from "./CancelOfferDialog";
 
@@ -37,13 +39,15 @@ let posts = 0;
 let approved = true;
 const originalFetch = globalThis.fetch;
 
-function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}) {
+/** The chain of these tests: `over` for what the network does, `more` for other contracts it holds. */
+function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, more: Record<string, ContractStub> = {}) {
   restoreChain?.();
   restoreChain = fakeChain({
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
+      ...more,
     },
     ...over,
   });
@@ -287,7 +291,11 @@ describe("CancelOfferDialog", () => {
   });
 
   it("should say what a legacy offer costs, and send it to the Bid contract alone", async () => {
-    const mine = (wallet: ReturnType<typeof fakeWallet>) => ({ ...LEGACY_BID_ROW, bidder: wallet.address });
+    const mine = (wallet: ReturnType<typeof fakeWallet>) => {
+      const row = { ...LEGACY_BID_ROW, bidder: wallet.address };
+      setChain({}, legacyBidStub(row));
+      return row;
+    };
     const { wallet } = await review({ row: mine });
     expect(await screen.findByTestId("shop-cancel-offer-confirm")).toHaveTextContent("Your wallet pays the network fee on Polygon.");
     await cancel();
@@ -300,5 +308,109 @@ describe("CancelOfferDialog", () => {
     await cancel();
     expect(await screen.findByRole("alert")).toHaveTextContent("nothing was sent");
     expect(wallet.sent).toHaveLength(0);
+  });
+});
+
+/** A provider that answers as `wallet`, but names `account()` as its account. */
+const naming = (wallet: ReturnType<typeof fakeWallet>, account: () => string) => ({
+  request: (request: { method: string; params?: unknown }) =>
+    request.method === "eth_accounts" || request.method === "eth_requestAccounts" ? Promise.resolve([account()]) : wallet.request(request as never),
+});
+const A = () => fakeWallet();
+const B = () => fakeWallet({ key: `0x${"5".repeat(64)}` });
+
+describe("every write of an offer is the account that confirmed it", () => {
+  const token = { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON };
+
+  it("asks nothing for an approval when the wallet answers as another account", async () => {
+    approved = false;
+    const owner = A();
+    const bid = await signedOffer(bidderWallet());
+    await expect(acceptBid({ review: reviewAttempt(), provider: B(), account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect(posts).toBe(0);
+  });
+
+  it("sends no acceptance when the wallet moves to another account after the approval", async () => {
+    approved = false;
+    const owner = A();
+    const other = B();
+    const bid = await signedOffer(bidderWallet());
+    let moved = false;
+    relay = () => ((moved = true), took());
+    const provider = naming(owner, () => (moved ? other.address : owner.address));
+    await expect(acceptBid({ review: reviewAttempt(), provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect([posts, owner.sent.length]).toEqual([1, 0]);
+  });
+
+  it("posts no approval that another account signed", async () => {
+    approved = false;
+    const owner = A();
+    const other = B();
+    const bid = await signedOffer(bidderWallet());
+    const provider = { request: (request: { method: string; params?: unknown }) => (request.method === "eth_signTypedData_v4" ? other.request(request as never) : owner.request(request as never)) };
+    await expect(acceptBid({ review: reviewAttempt(), provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect(posts).toBe(0);
+  });
+
+  it("sends no cancellation of a legacy offer once the wallet moves to another account", async () => {
+    const bidder = A();
+    const other = B();
+    const row = { ...LEGACY_BID_ROW, bidder: bidder.address };
+    setChain({}, legacyBidStub(row));
+    let reads = 0;
+    // The first read is the bidder's check; by the send it is another account.
+    const provider = naming(bidder, () => (++reads > 1 ? other.address : bidder.address));
+    await expect(cancelBid({ review: reviewAttempt(), provider, bid: row, mode: "direct", wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect([bidder.sent.length, other.sent.length]).toEqual([0, 0]);
+  });
+});
+
+describe("a cancellation takes down the offer on screen and no other", () => {
+  it.each<[string, (bid: Bid) => Bid, Partial<Trade>]>([
+    ["shows another price", (bid) => ({ ...bid, price: MANA(100) }), {}],
+    ["names another marketplace", (bid) => ({ ...bid, tradeContractAddress: deployedOffChainMarketplaces(CHAIN.POLYGON)[1]!.address }), {}],
+    ["gets more than the token", (bid) => bid, { received: [] }],
+  ])("refuses a trade when the row %s", async (_what, row, over) => {
+    const bidder = A();
+    const bid = row(await signedOffer(bidder, over.received ? null : {}));
+    if (over.received) {
+      const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+      const extra = { ...trade.received[0]!, tokenId: "999" };
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => ({ body: { ok: true, data: { ...trade, id: "t-1", contract: MARKET, received: [trade.received[0]!, extra] } } }) }], { signer: bidder.address }).client);
+    }
+    bidder.signed.length = 0;
+    await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
+    expect([posts, bidder.signed.length, bidder.sent.length]).toEqual([0, 0, 0]);
+  });
+
+  it.each<[string, (bid: Bid) => Bid]>([
+    ["a token's", (bid) => bid],
+    ["one whose price can't be read", (bid) => ({ ...bid, price: "invalid" })],
+  ])("cancels %s offer that is the one on screen", async (_what, row) => {
+    const bidder = A();
+    const bid = row(await signedOffer(bidder));
+    await cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
+    expect(posts).toBe(1);
+  });
+
+  it("cancels an item's offer that is the one on screen", async () => {
+    const bidder = A();
+    const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, itemId: "7" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+    bidder.signed.length = 0;
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-7$/, reply: () => ({ body: { ok: true, data: { ...trade, id: "t-7", contract: MARKET } } }) }], { signer: bidder.address }).client);
+    const bid = { ...RECEIVED_BIDS[0]!, id: "b-7", tradeId: "t-7", tradeContractAddress: MARKET, bidder: bidder.address, price: MANA(8), contractAddress: BOOK.collection, tokenId: undefined, itemId: "7", chainId: CHAIN.POLYGON } as Bid;
+    await cancelBid({ review: reviewAttempt(), provider: bidder, bid, mode: "gasless-only", wait: noWait });
+    expect(posts).toBe(1);
+  });
+
+  it.each<[string, (row: Bid) => Record<string, ContractStub>, (row: Bid) => Bid]>([
+    ["another offer of the same bidder took its place", (row) => legacyBidStub(row, { id: `0x${"34".repeat(32)}` }), (row) => row],
+    ["it names no id on chain", (row) => legacyBidStub(row), (row) => ({ ...row, blockchainId: undefined })],
+  ])("sends nothing for a legacy offer when %s", async (_when, stub, shown) => {
+    const bidder = A();
+    const row = { ...LEGACY_BID_ROW, bidder: bidder.address };
+    setChain({}, stub(row));
+    await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid: shown(row), mode: "direct", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
+    expect(bidder.sent).toHaveLength(0);
   });
 });
