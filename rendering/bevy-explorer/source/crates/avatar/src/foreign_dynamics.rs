@@ -1243,7 +1243,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use comms::pulse::PulseReceipt;
     use dcl_component::{
-        proto_components::kernel::comms::rfc4::movement::GlideState,
+        proto_components::{kernel::comms::rfc4::movement::GlideState, pulse},
         transform_and_parent::{DclQuat, DclTranslation},
     };
 
@@ -2355,6 +2355,161 @@ mod tests {
             assert_eq!(newest.movement_blend.is_none(), k >= 6, "delta {k}");
             assert_eq!(timeline.newest.unwrap().velocity, Vec3::X);
         }
+    }
+
+    /// One far-tier delta from the state at sequence `from_seq` to the one at `seq`: the fields
+    /// that changed, without the velocity and the gait blend, which the far tier never sends.
+    fn far_delta(
+        (from_seq, from): (u32, &pulse::PlayerState),
+        (seq, to): (u32, &pulse::PlayerState),
+        server_tick: u32,
+    ) -> pulse::ServerMessage {
+        let changed = |a: u32, b: u32| (a != b).then_some(b);
+        pulse::ServerMessage {
+            message: Some(pulse::server_message::Message::PlayerStateDelta(
+                pulse::PlayerStateDeltaTier0 {
+                    subject_id: 1,
+                    baseline_seq: from_seq,
+                    new_seq: seq,
+                    server_tick,
+                    parcel_index: (from.parcel_index != to.parcel_index).then_some(to.parcel_index),
+                    position_x: changed(from.position_x, to.position_x),
+                    position_y: changed(from.position_y, to.position_y),
+                    position_z: changed(from.position_z, to.position_z),
+                    rotation_y: changed(from.rotation_y, to.rotation_y),
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+
+    /// A player who joined standing runs on at the far tier, whose deltas carry no velocity and
+    /// no gait blend, each stamped when its input reached the server: up to 90 ms before the 200
+    /// ms tick that sends it, so some pairs are under 140 ms apart. The velocity and blend the
+    /// decoder still holds are the join's, zero, and are not the runner's: the avatar is never
+    /// drawn stepping back while the player runs forward, nor plays the idle gait.
+    #[test]
+    fn a_far_tier_runner_is_drawn_running_through_short_pairs() {
+        use comms::{
+            global_crdt::position_event,
+            pulse::{from_movement, PulseDecoder, PulseEvent, PulseParcelGrid},
+        };
+        use dcl_component::proto_components::kernel::comms::rfc4;
+
+        const RUN: f32 = 6.0;
+        const X0: f32 = 8.0;
+        const PATH: f64 = 0.05;
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let first = app.world().resource::<Time<Real>>().first_update().unwrap();
+        let grid = PulseParcelGrid::default();
+        let state_at = |x: f32, speed: f32, blend: f32| {
+            from_movement(
+                &rfc4::Movement {
+                    position_x: x,
+                    position_z: 8.0,
+                    velocity_x: speed,
+                    movement_blend_value: blend,
+                    is_grounded: true,
+                    ..Default::default()
+                },
+                &grid,
+            )
+            .unwrap()
+        };
+        let tick = |s: f64| (s * 1000.0).round() as u32;
+        let start = SERVER_AHEAD + 0.5;
+        // How long before its tick each delta's input reached the server: steady while the
+        // cadence settles on the far tier, then a short pair every fourth delta.
+        let lead = |k: usize| match k {
+            ..=8 => 0.02,
+            _ => [0.03, 0.0, 0.09, 0.03][k % 4],
+        };
+
+        let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+        let mut states = Vec::new();
+        let mut take = |events: Vec<PulseEvent>, received: f64| {
+            for event in events {
+                if let PulseEvent::Movement {
+                    movement,
+                    timestamp,
+                    teleport,
+                    receipt,
+                    ..
+                } = event
+                {
+                    let ev = position_event(&movement, avatar, timestamp, teleport, receipt);
+                    states.push((received, ev));
+                }
+            }
+        };
+        let joined = state_at(X0, 0.0, 0.0);
+        let received = start - SERVER_AHEAD + PATH;
+        let message = pulse::ServerMessage {
+            message: Some(pulse::server_message::Message::PlayerJoined(
+                pulse::PlayerJoined {
+                    user_id: format!("{:#x}", alloy_core::primitives::Address::repeat_byte(0xbb)),
+                    profile_version: 1,
+                    state: Some(pulse::PlayerStateFull {
+                        subject_id: 1,
+                        sequence: 1,
+                        server_tick: tick(start),
+                        state: Some(joined.clone()),
+                    }),
+                    realm: "far".to_owned(),
+                },
+            )),
+        };
+        let at = first + Duration::from_secs_f64(received);
+        take(decoder.handle_received(message, at, at, true), received);
+        let mut held = (1, joined);
+        let mut last = start;
+        for k in 1..=30 {
+            let tick_s = start + 0.2 * k as f64;
+            let s = tick_s - lead(k);
+            let state = state_at(X0 + RUN * (s - start) as f32, RUN, 3.0);
+            let seq = 1 + 2 * k as u32;
+            let message = far_delta((held.0, &held.1), (seq, &state), tick(s));
+            let received = tick_s - SERVER_AHEAD + PATH;
+            let at = first + Duration::from_secs_f64(received);
+            take(decoder.handle_received(message, at, at, false), received);
+            held = (seq, state);
+            last = s;
+        }
+        assert_eq!(states.len(), 31);
+
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        let mut previous: Option<f32> = None;
+        let mut checked = 0;
+        for _ in 0..1000 {
+            frame(&mut app, &mut feed);
+            let t = t_play(&app, avatar);
+            if t >= last - 0.1 {
+                break;
+            }
+            if t < start + 0.4 {
+                continue;
+            }
+            let x = rendered_x(&app, avatar);
+            if let Some(before) = previous {
+                assert!(
+                    x >= before - 0.001,
+                    "drawn stepping back {:.3} m at {:.3} s",
+                    before - x,
+                    t - start
+                );
+            }
+            previous = Some(x);
+            let gait = *app.world().get::<RemoteGait>(avatar).unwrap();
+            assert_ne!(
+                gait.move_kind(),
+                Some(MoveKind::Idle),
+                "idle while running at {:.3} s: {gait:?}",
+                t - start
+            );
+            checked += 1;
+        }
+        assert!(checked > 200, "{checked} frames checked");
     }
 
     /// One movement state with no receipt, stamped with the virtual clock, then the frames until
