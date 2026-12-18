@@ -111,7 +111,14 @@ describe('when a profile tab is loading', () => {
       <CollectiblesPanel state={{ kind: 'loading', label: 'Loading assets', cards: 8 }} />
     )
     expect(screen.getByRole('status').textContent).toBe('\u00a0Loading assets')
-    expect(container.querySelectorAll('ul[aria-hidden="true"] > li')).toHaveLength(8)
+    const cells = [...container.querySelectorAll('ul[aria-hidden="true"] > li')]
+    expect(cells).toHaveLength(8)
+    // Each cell holds one card skeleton, and no spinner stands in for them.
+    expect(screen.getAllByTestId('profile-item-skeleton')).toHaveLength(8)
+    expect(cells.every((cell) => cell.querySelector('[data-testid="profile-item-skeleton"]'))).toBe(
+      true
+    )
+    expect(screen.queryByRole('progressbar', { hidden: true })).toBeNull()
   })
 
   it('keeps the spinner for a loading list that asks for no skeleton', () => {
@@ -119,5 +126,9 @@ describe('when a profile tab is loading', () => {
       <CollectiblesPanel state={{ kind: 'loading', label: 'Loading photos' }} />
     )
     expect(container.querySelector('ul')).toBeNull()
+    expect(screen.queryByTestId('profile-item-skeleton')).toBeNull()
+    expect(
+      screen.getByRole('status').contains(screen.getByRole('progressbar', { hidden: true }))
+    ).toBe(true)
   })
 })

@@ -316,7 +316,7 @@ export function CollectiblesPanel({
           <ul className={styles.grid} aria-hidden="true">
             {Array.from({ length: state.cards }, (_, index) => (
               <li key={index} className={styles.skeletonCell}>
-                <ShopCardSkeleton variant="catalogue" />
+                <ShopCardSkeleton variant="catalogue" data-testid="profile-item-skeleton" />
               </li>
             ))}
           </ul>
