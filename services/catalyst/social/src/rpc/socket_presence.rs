@@ -503,13 +503,14 @@ impl Membership {
             return Ok(None);
         }
         let deadline = Instant::now() + RELEASE_TIMEOUT;
+        let timed_out = |_| sqlx::Error::Protocol("Social voice release timed out".into());
         let mut connection = tokio::time::timeout_at(deadline, self.ctx.db().pool().acquire())
             .await
-            .map_err(|_| sqlx::Error::PoolTimedOut)??;
+            .map_err(timed_out)??;
         let Some((tx, call)) =
             tokio::time::timeout_at(deadline, self.prepare_release(&mut connection))
                 .await
-                .map_err(|_| sqlx::Error::Protocol("Social voice release timed out".into()))??
+                .map_err(timed_out)??
         else {
             return Ok(None);
         };
