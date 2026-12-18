@@ -1,3 +1,4 @@
+//! Remote cases include selection before each solve. At 20 rigs both budgets skip ranking.
 //! Times `apply_foot_ik` over rigged avatars on a floor of 30 colliders: avatars that walk (no
 //! idle emote, so the IK weight is zero) and avatars that stand idle. Run in release:
 //! `cargo test --release -p avatar --lib -- --ignored --nocapture --test-threads=1 foot_ik::bench::`
@@ -95,7 +96,7 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, limit: Option<usiz
     world.init_resource::<common::structs::AppConfig>();
     world
         .resource_mut::<common::structs::AppConfig>()
-        .max_avatars_unlimited = avatars >= 100;
+        .max_avatars_unlimited = avatars >= crate::remote_ik::IkLimit::default().0;
     world.init_resource::<Time>();
     world.init_resource::<ScenePointers>();
     world.init_resource::<LiveScenes>();
@@ -116,13 +117,18 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32, limit: Option<usiz
     } else {
         10
     };
+    let rows = if limit.is_some() {
+        avatars.div_ceil(columns)
+    } else {
+        10
+    };
     let spacing = if limit.is_some() { 1. } else { 2. };
     let spawned: Vec<Entity> = (0..avatars)
         .map(|index| {
             let at = Vec3::new(
                 ((index % columns) as f32 - (columns - 1) as f32 * 0.5) * spacing,
                 0.0,
-                ((index / columns) as f32 - (avatars.div_ceil(columns) - 1) as f32 * 0.5) * spacing,
+                ((index / columns) as f32 - (rows - 1) as f32 * 0.5) * spacing,
             );
             let root = spawn_avatar(&mut world, at, idle);
             if limit.is_some() {

@@ -42,7 +42,7 @@ impl Plugin for MaxAvatarsPlugin {
 }
 
 /// First excluded key, or None if every player fits. Reorders the keys in place.
-/// Visibility compares squared distances. IK breaks distance ties by entity.
+/// The visibility cap includes the local player at distance zero. IK breaks ties by entity.
 pub(super) fn cutoff<T: PartialOrd + Copy>(distances: &mut [T], cap: usize) -> Option<T> {
     if distances.len() > cap {
         Some(

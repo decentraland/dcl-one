@@ -164,7 +164,7 @@ fn ik_command(
                     .and_then(|v| v.parse::<usize>().ok())
                     .filter(|&n| field == "limit" && n <= MAX_IK_LIMIT)
                 else {
-                    cmd.reply_failed(format!("expected /ik crowd limit 0..{MAX_IK_LIMIT}"));
+                    cmd.reply_failed(format!("expected /ik crowd limit 0..={MAX_IK_LIMIT}"));
                     return;
                 };
                 limit.0 = n;

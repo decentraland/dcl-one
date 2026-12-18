@@ -23,7 +23,12 @@ impl Plugin for HeadIkPlugin {
         // point_at write and the head jitters during a body rotation.
         app.add_systems(
             PostUpdate,
-            (cache_head_ik_rig, apply_head_ik.after(apply_point_at_ik))
+            (
+                cache_head_ik_rig.before(crate::remote_ik::RankRemoteIk),
+                apply_head_ik
+                    .after(crate::remote_ik::RankRemoteIk)
+                    .after(apply_point_at_ik),
+            )
                 .chain()
                 .in_set(PostUpdateSets::InverseKinematics),
         );
@@ -56,6 +61,17 @@ pub struct HeadIkRig {
     /// direction along with it for a frame or two while the smoother
     /// catches up.
     prev_dcl_avatar_yaw: Option<f32>,
+}
+
+#[cfg(all(test, feature = "explorer"))]
+pub(super) fn test_rig() -> HeadIkRig {
+    HeadIkRig {
+        head: Entity::PLACEHOLDER,
+        chain: vec![],
+        yaw_offset_deg: 0.,
+        pitch_deg: 0.,
+        prev_dcl_avatar_yaw: None,
+    }
 }
 
 /// Exponential-smoothing time constant (seconds) — time for the smoothed
@@ -380,8 +396,11 @@ mod tests {
             ))
             .insert_resource(crate::remote_ik::IkLimit(1));
         for x in [47., 48.] {
-            app.world_mut()
-                .spawn((ForeignAvatar, GlobalTransform::from_xyz(x, 0., 0.)));
+            app.world_mut().spawn((
+                ForeignAvatar,
+                crate::head_ik::test_rig(),
+                GlobalTransform::from_xyz(x, 0., 0.),
+            ));
         }
         app.world_mut()
             .resource_mut::<Time>()

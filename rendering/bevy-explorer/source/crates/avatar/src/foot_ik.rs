@@ -33,7 +33,10 @@ impl Plugin for FootIkPlugin {
         app.init_resource::<FootIkConfig>();
         app.add_systems(
             PostUpdate,
-            (cache_foot_ik_rig, apply_foot_ik)
+            (
+                cache_foot_ik_rig.before(crate::remote_ik::RankRemoteIk),
+                apply_foot_ik.after(crate::remote_ik::RankRemoteIk),
+            )
                 .chain()
                 .in_set(PostUpdateSets::InverseKinematics),
         );
@@ -820,7 +823,10 @@ mod tests {
         .init_resource::<PortableScenes>()
         .add_systems(
             PostUpdate,
-            (cache_foot_ik_rig, apply_foot_ik)
+            (
+                cache_foot_ik_rig.before(crate::remote_ik::RankRemoteIk),
+                apply_foot_ik.after(crate::remote_ik::RankRemoteIk),
+            )
                 .chain()
                 .in_set(PostUpdateSets::InverseKinematics),
         );
@@ -910,8 +916,11 @@ mod tests {
         let (mut app, root, _) = foot_ik_test_app();
         app.world_mut().entity_mut(root).insert(ForeignAvatar);
         for x in [18., 19.] {
-            app.world_mut()
-                .spawn((ForeignAvatar, GlobalTransform::from_xyz(x, 0., 0.)));
+            app.world_mut().spawn((
+                ForeignAvatar,
+                crate::head_ik::test_rig(),
+                GlobalTransform::from_xyz(x, 0., 0.),
+            ));
         }
         let camera = app
             .world_mut()

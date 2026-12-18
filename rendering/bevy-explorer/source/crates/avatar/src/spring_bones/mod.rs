@@ -323,11 +323,7 @@ fn simulate_spring_bones(
         ),
         With<AvatarProcessed>,
     >,
-    owners: Query<(
-        &GlobalTransform,
-        Has<PrimaryUser>,
-        Option<&crate::remote_ik::RemoteIk>,
-    )>,
+    owners: Query<(&GlobalTransform, Has<PrimaryUser>)>,
     camera: Query<&GlobalTransform, With<PrimaryCamera>>,
     ranking_camera: Query<&GlobalTransform, (With<SpringBonesCamera>, Without<PrimaryCamera>)>,
     // poses are read for every avatar before any rotation is written
@@ -351,19 +347,15 @@ fn simulate_spring_bones(
             if chains.0.is_empty() || !visibility.get() {
                 continue;
             }
-            let Ok((position, is_player, remote)) = owners.get(owner.parent()) else {
+            let Ok((position, is_player)) = owners.get(owner.parent()) else {
                 continue;
             };
             if is_player {
                 ranked.push((0.0, entity));
             } else if let Some(camera) = camera {
-                // Reuse the IK pass for crowds. Preview cameras, NPCs and
-                // uncapped IK still need a distance here.
-                let distance = remote
-                    .and_then(|r| r.distance)
-                    .unwrap_or_else(|| crate::remote_ik::CameraDistance::new(camera, position));
-                if distance.in_front {
-                    ranked.push((distance.squared, entity));
+                let offset = position.translation() - camera.translation();
+                if camera.forward().dot(offset) >= 0.0 {
+                    ranked.push((offset.length_squared(), entity));
                 }
             }
         }
