@@ -7,6 +7,7 @@ export function createAvatarScene(container: HTMLElement, options: AvatarSceneOp
   if (!host) throw new Error("Bevy preview host is unavailable");
   const canvas = document.createElement("canvas");
   canvas.style.cssText = "width:100%;height:100%;display:block;touch-action:none;object-fit:contain";
+  if (options.controls === "rotate") canvas.style.touchAction = "pan-y";
   canvas.dataset.renderer = "bevy";
   container.append(canvas);
   const context = canvas.getContext("bitmaprenderer");
@@ -98,7 +99,7 @@ export function createAvatarScene(container: HTMLElement, options: AvatarSceneOp
   };
   const up = () => { drag = undefined; };
   const wheel = (event: WheelEvent) => {
-    if (options.controls === false) return;
+    if (options.controls === false || options.controls === "rotate") return;
     event.preventDefault();
     camera.zoom = Math.max(0.3,Math.min(5,(camera.zoom ?? 1) * Math.exp(-event.deltaY * 0.001)));
     sendCamera();

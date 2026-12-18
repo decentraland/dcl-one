@@ -26,6 +26,7 @@ import type { ProfileAsset } from "@/data/lib/catalyst/marketplace/profile-colle
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { PROFILE_COLLECTIBLES_PAGE, profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileShell } from "./ProfileShell";
 import { ProfileAssetsScreen } from "./ProfileAssetsScreen";
 
 const A = "0x09bc69a986e1b37fb01ef36124f4c2e14fa0ab6b";
@@ -61,7 +62,9 @@ function profile(): ProfileVM {
 function show({ own = true } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileAssetsScreen profile={profile()} own={own} tabs={tabs} onTab={vi.fn()} /> }],
+    [{ path: "*", element: <ProfileShell profile={profile()} own={own} tabs={tabs} active="assets" onTab={vi.fn()}>
+      <ProfileAssetsScreen profile={profile()} />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}/assets`] },
   );
   render(

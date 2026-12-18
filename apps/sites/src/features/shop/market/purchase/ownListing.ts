@@ -3,7 +3,7 @@
 
 import type { ShopClient } from "@shop/api/shop";
 import { fetchLegacyOrders, type MyAsset, type Order } from "@shop/market/lib/api";
-import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
+import { LEGACY_MARKETPLACE, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { fetchTrade, TRADE_ASSET, TradeNotFoundError, type Trade } from "../lib/trades";
@@ -24,7 +24,7 @@ export function listingOf(token: Pick<MyAsset, "isOnSale" | "listing">, dead: (t
 
 export const sameListing = (a: ListingRef | null, b: ListingRef | null): boolean => a?.kind === b?.kind && a?.id === b?.id;
 
-/** `seller`'s signed listing `id` of `token`. */
+/** `seller`'s signed listing `id` of `token`, at one of its chain's marketplaces. */
 export async function fetchOwnTrade(id: string, seller: string, token: ListedToken): Promise<Trade | null> {
   const trade = await fetchTrade(id).catch((e: unknown) => {
     // Gone from the node: it was sold, or taken down.
@@ -32,7 +32,11 @@ export async function fetchOwnTrade(id: string, seller: string, token: ListedTok
     throw e;
   });
   if (!trade) return null;
-  const isIt = trade.id === id && sameAddress(trade.signer, seller) && trade.sent.some((asset) => asset.assetType === TRADE_ASSET.ERC721 && sameToken({ ...asset, chainId: trade.chainId }, token));
+  const isIt =
+    trade.id === id &&
+    sameAddress(trade.signer, seller) &&
+    marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId }) !== null &&
+    trade.sent.some((asset) => asset.assetType === TRADE_ASSET.ERC721 && sameToken({ ...asset, chainId: trade.chainId }, token));
   return isIt ? trade : null;
 }
 

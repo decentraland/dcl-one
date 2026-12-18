@@ -195,27 +195,46 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       step = next;
       setPhase({ kind: "working", step: next });
     };
-    try {
-      go("approve");
-      // The token as it is now, whatever this page last read.
+    /** The token as it is now, whatever this page last read: another owner, or another listing than this one, sends nothing. */
+    const checkToken = async () => {
       const live = await fetchToken(shopClient(), token.contractAddress, token.tokenId);
       if (!live || !sameToken(live, token) || !sameAddress(live.owner, account) || isAnother(listingOf(live, dead), down)) {
         if (live) qc.setQueryData(["token", token.contractAddress, token.tokenId], live);
         throw new ListingChangedError();
       }
-      // The Marketplace's permission comes first: a step that fails here leaves the current listing as it is.
-      await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait }));
-      if (replaces) {
+    };
+    /** The listing this sale replaces, read again: one gone, or not this seller's listing of this token, sends nothing. */
+    const readCurrent = async () => {
+      if (!replaces) return null;
+      const read =
+        current.kind === "trade"
+          ? await fetchOwnTrade(current.id, account, token).then((trade) => trade && ({ kind: "trade", trade } as const))
+          : await fetchOwnOrder(shopClient(), current.id, account, token).then((order) => order && ({ kind: "order", order } as const));
+      if (!read) throw new ListingChangedError();
+      return read;
+    };
+    try {
+      go("approve");
+      await checkToken();
+      // Checked before any wallet work, so a listing that changed asks for no permission either.
+      let old = await readCurrent();
+      // The Marketplace's permission comes before the current listing goes down: a step that fails here leaves it on sale.
+      const approval = await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait }));
+      if (approval !== null) {
+        // The permission waited for the wallet and the network: the date, the token and its listing are read again.
+        if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
+        await checkToken();
+        old = await readCurrent();
+      }
+      if (old) {
         go("cancel");
-        if (current.kind === "trade") {
-          const old = await fetchOwnTrade(current.id, account, token);
-          if (!old) throw new ListingChangedError();
-          await guardStep(provider, (to) => cancelTrade({ ...to, review, trade: old, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait }));
+        if (old.kind === "trade") {
+          const trade = old.trade;
+          await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait }));
           setRemoved((down = true));
-          markListingCancelled(qc, old.id);
+          markListingCancelled(qc, trade.id);
         } else {
-          const order = await fetchOwnOrder(shopClient(), current.id, account, token);
-          if (!order) throw new ListingChangedError();
+          const order = old.order;
           await guardStep(provider, (to) => cancelLegacyOrder({ provider: to.provider, review, order, wait }));
           setRemoved((down = true));
         }
@@ -370,7 +389,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           </dl>
           <DialogWarning testId="shop-sell-warning">
             Anyone can buy it at this price, so check it before you go on.
-            {replaces ? " Your wallet takes the current listing down first, and then signs the new one." : ""}
+            {" Your wallet may first ask to let the Marketplace sell items of this whole collection."}
+            {replaces ? " Then it takes the current listing down and signs the new one." : ""}
             {pays ? ` Your wallet pays the network fee on ${chainLabel(chainId)}.` : ""}
           </DialogWarning>
           <DialogCtas stack>
