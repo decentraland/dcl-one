@@ -16,10 +16,7 @@
 use bevy::{animation::AnimationTarget, prelude::*};
 use common::structs::Clips;
 
-use crate::animate::URN_IDLE;
-
-/// The key `process_avatar` files an avatar's idle under in its `Clips`, as it starts it.
-const BUILT_IDLE: &str = "Idle_Male";
+use crate::animate::{BUILT_IDLE, URN_IDLE};
 
 /// On an avatar held in its idle's first frame: the holder its bones are animated by, once its
 /// idle is known.
@@ -55,6 +52,7 @@ pub(super) fn hold_poses(
         Option<&AnimationGraphHandle>,
     )>,
     holders: Query<(Entity, &PoseHolder)>,
+    children: Query<&Children>,
     mut targets: Query<&mut AnimationTarget>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
@@ -97,12 +95,15 @@ pub(super) fn hold_poses(
         );
     }
 
-    for mut target in &mut targets {
-        let Ok((_, pose, ..)) = held.get(target.player) else {
+    for (avatar, pose, ..) in &held {
+        let Some(holder) = pose.holder.filter(|holder| holders.contains(*holder)) else {
             continue;
         };
-        if let Some(holder) = pose.holder.filter(|holder| holders.contains(*holder)) {
-            target.player = holder;
+        let mut bones = targets.iter_many_mut(children.iter_descendants(avatar));
+        while let Some(mut target) = bones.fetch_next() {
+            if target.player == avatar {
+                target.player = holder;
+            }
         }
     }
 }

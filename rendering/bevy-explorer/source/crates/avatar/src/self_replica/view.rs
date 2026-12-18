@@ -77,10 +77,14 @@ pub(super) fn hide_avatar(
 pub(super) fn animate(
     commands: &mut Commands,
     view: &mut View,
-    avatars: impl IntoIterator<Item = Entity>,
+    player: Option<Entity>,
+    ghost: Option<Entity>,
     on: bool,
-) {
-    for avatar in avatars {
+) -> Result<(), String> {
+    let Some(player) = player else {
+        return Err("there is no player to hold".to_owned());
+    };
+    for avatar in [player].into_iter().chain(ghost) {
         if on {
             commands.entity(avatar).try_remove::<HeldPose>();
         } else {
@@ -90,4 +94,5 @@ pub(super) fn animate(
         }
     }
     view.held = !on;
+    Ok(())
 }

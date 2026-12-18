@@ -78,6 +78,9 @@ pub struct AvatarAnimPlayer(pub Entity);
 
 // engine-emote urns used every frame by the velocity selector; parsed once
 // (EmoteUrn::new re-validates and re-allocates several times per call)
+/// The idle `process_avatar` starts a new avatar's player on, and the key it files that clip
+/// under in the avatar's `Clips`.
+pub(crate) const BUILT_IDLE: &str = "Idle_Male";
 pub(crate) static URN_IDLE: std::sync::LazyLock<EmoteUrn> =
     std::sync::LazyLock::new(|| EmoteUrn::new("idle_male").unwrap());
 pub(crate) static URN_JUMP: std::sync::LazyLock<EmoteUrn> =

@@ -56,6 +56,11 @@ impl RemoteTimeline {
         }
     }
 
+    /// Corrections the pose snapped rather than settled, since the avatar's playback started.
+    pub(crate) fn snaps(&self) -> u64 {
+        self.sampler.snaps()
+    }
+
     pub(crate) fn view(&self) -> PlaybackView {
         let points = self.buffer.points();
         let (past, next) = match self.step {

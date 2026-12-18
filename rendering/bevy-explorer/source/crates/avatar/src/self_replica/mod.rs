@@ -24,7 +24,8 @@
 //! ghost's trajectory and the trails of the ghost and the player are traced and drawn while asked
 //! ([`gizmos`], [`trails`], `PostUpdate`); with animations off, the bones of the player and the
 //! ghost are held in their idle's first frame before the animation is evaluated ([`held_pose`],
-//! `PostUpdate`); the player and the ghost are recorded as drawn ([`record`], `Last`).
+//! `PostUpdate`); the player and the ghost are recorded as drawn ([`record`], `Last`), their
+//! clips as their players play them, held or not.
 
 pub(crate) mod loopback;
 pub(crate) mod server;
@@ -177,7 +178,7 @@ const INPUTS: &[DebugInput<'static>] = &[
         label: "Trail length (s)",
         field: "view.trailSecs",
         command: "/self_replica trail-secs {value}",
-        // on tenths of a second, as the command takes them
+        // on tenths of a second, the default among them
         kind: DebugInputKind::Number {
             min: *trails::SECS.start(),
             max: *trails::SECS.end(),
@@ -197,7 +198,7 @@ const INPUTS: &[DebugInput<'static>] = &[
         kind: DebugInputKind::Toggle,
     },
     DebugInput {
-        label: "Animations (off: mine and the ghost stand in the idle's first frame)",
+        label: "Animations (off: the player and the ghost stand in the idle's first frame)",
         field: "view.animations",
         command: "/self_replica animations {value}",
         kind: DebugInputKind::Toggle,
@@ -793,12 +794,7 @@ fn set_view(
         "trail-secs" => view.trail.secs = trails::secs(value)?,
         "animations" => {
             let ghost = run.as_ref().map(|run| run.ghost);
-            view::animate(
-                commands,
-                view,
-                player.into_iter().chain(ghost),
-                switch(action, value)?,
-            );
+            view::animate(commands, view, player, ghost, switch(action, value)?)?;
         }
         _ => view::hide_avatar(commands, view, player, switch(action, value)?)?,
     }
@@ -1003,10 +999,9 @@ fn stop(
 /// avatar does, by the settings `/remote_playback` sets. The other actions set, with their value,
 /// what reaches the ghost and where it is drawn, the ghost alone, for this run and the next:
 /// `silence-probe` (off: no resync request when silent in motion), `shift-loss` (on: the player's
-/// unreliable sends
-/// are lost while Shift is held), `shift-loss-mode` (`fields`: the conditions' Loss % and burst
-/// apply only while Shift is held, the default; `full`: every unreliable send is lost while it is
-/// held) and `offset` (metres east of where it plays the ghost is drawn, 0 included; a running
+/// unreliable sends are lost while Shift is held), `shift-loss-mode` (`fields`: the conditions'
+/// Loss % and burst apply only while Shift is held, the default; `full`: every unreliable send is
+/// lost while it is held) and `offset` (metres east of where it plays the ghost is drawn, 0 included; a running
 /// ghost moves there). Each replies the settings. `hide-avatar` stops drawing the player's avatar,
 /// `gizmos` draws the ghost's states, path and playhead, and `trails` draws where the ghost
 /// (yellow) and the player (cyan) were, over everything at body height (`on` or `off`);
@@ -1854,7 +1849,7 @@ fn record_frame(
 #[cfg(test)]
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy, transform::TransformPlugin};
-    use common::structs::{HidePlayerAvatar, PlayerAddress};
+    use common::structs::{HidePlayerAvatar, OutOfWorld, PlayerAddress};
     use comms::global_crdt::ForeignPlayer;
 
     use bevy::ecs::event::{EventCursor, Events};
@@ -3253,6 +3248,34 @@ mod tests {
             .send_event(PlayerTeleported { position: to });
         stand(&mut app, 1.0);
         assert_eq!(strips(&app), (2, 2));
+        assert_no_line_across(&app);
+
+        // `/goto` moves the player at once and out of the world, and announces the teleport only
+        // once it is placed back, frames later: the trail is cut in the frame it moved
+        let to = Vec3::new(60.0, 0.0, 0.0);
+        let mut entity = app.world_mut().entity_mut(player);
+        entity.get_mut::<Transform>().unwrap().translation = to;
+        entity.insert(OutOfWorld::default());
+        stand(&mut app, 0.25);
+        app.world_mut().entity_mut(player).remove::<OutOfWorld>();
+        app.world_mut()
+            .send_event(PlayerTeleported { position: to });
+        stand(&mut app, 0.25);
+        assert_no_line_across(&app);
+    }
+
+    /// No piece of either trail goes further than a walk between two frames.
+    fn assert_no_line_across(app: &App) {
+        let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+        for (name, trail) in [("player", &run.trails.player), ("ghost", &run.trails.ghost)] {
+            for strip in trail.strips() {
+                let points: Vec<Vec3> = strip.collect();
+                assert!(
+                    points.windows(2).all(|w| w[0].distance(w[1]) < 1.0),
+                    "{name}: {points:?}"
+                );
+            }
+        }
     }
 
     /// Let the frames of `secs` pass, the player as it is.

@@ -8,7 +8,7 @@
 use std::{collections::VecDeque, ops::RangeInclusive};
 
 use bevy::{color::palettes::css, prelude::*};
-use common::structs::{PlayerTeleported, PrimaryUser};
+use common::structs::{OutOfWorld, PlayerTeleported, PrimaryUser};
 
 use super::{SelfReplica, SelfReplicaGhost};
 use crate::foreign_dynamics::{remote_playback::number, RemoteTimeline};
@@ -138,12 +138,15 @@ impl Trails {
     }
 }
 
-/// Sample both trails while they are on, after the frame's poses are placed: the player's cut
-/// where it was teleported, the ghost's where its pose snapped.
+/// Sample both trails while they are on, after the frame's poses are placed. The player's is cut
+/// where it was teleported: from the frame a teleport takes it out of the world (`OutOfWorld`, set
+/// in the frame it moves) until it is placed back, and where a move announces a teleport
+/// (`PlayerTeleported`). The ghost's is cut where its pose snapped, as its playback counts snaps:
+/// with the playback's springs off every correction snaps, so the ghost's trail is cut at each.
 pub(super) fn sample_trails(
     mut replica: ResMut<SelfReplica>,
     ghosts: Query<(&GlobalTransform, &RemoteTimeline), With<SelfReplicaGhost>>,
-    player: Query<&GlobalTransform, With<PrimaryUser>>,
+    player: Query<(&GlobalTransform, Has<OutOfWorld>), With<PrimaryUser>>,
     mut teleports: EventReader<PlayerTeleported>,
     real: Res<Time<Real>>,
 ) {
@@ -157,15 +160,18 @@ pub(super) fn sample_trails(
     }
     let now = real.elapsed_secs_f64();
     let secs = view.trail.secs;
-    if let Ok(transform) = player.single() {
-        run.trails
-            .player
-            .sample(now, transform.translation(), secs, teleported);
+    if let Ok((transform, out_of_world)) = player.single() {
+        run.trails.player.sample(
+            now,
+            transform.translation(),
+            secs,
+            teleported || out_of_world,
+        );
     }
     // drawn once a state reached it
     if let Ok((transform, timeline)) = ghosts.get(run.ghost) {
         if timeline.probe().t_play.is_some() {
-            let snaps = timeline.view().snaps;
+            let snaps = timeline.snaps();
             let snapped = run.trails.ghost_snaps.is_some_and(|last| last != snaps);
             run.trails.ghost_snaps = Some(snaps);
             run.trails
