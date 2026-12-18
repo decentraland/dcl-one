@@ -31,6 +31,8 @@ export async function issueTokens(opts: {
 }): Promise<string> {
   const { beneficiaries, itemIds } = buildIssueArgs(opts.entries, opts.itemId);
   if (beneficiaries.length === 0) throw new Error("No copies to issue");
+  // Relay-only with the relay turned off would leave only the wallet's own send: refused, never sent.
+  if (opts.relayOnly && opts.gasless === false) throw new Error("Issuing with no fee needs the relay");
   const args = [beneficiaries as `0x${string}`[], itemIds.map((id) => BigInt(id))] as const;
   if (opts.gasless !== false) {
     try {
