@@ -452,7 +452,12 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/self_replica status` replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and
   `/self_replica stop` removes the ghost.
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
-  nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
+  nor movement. `/self_replica trails on|off` draws where the ghost (yellow) and the player
+  (cyan) were over the last seconds, at body height and over everything, to compare the two
+  paths; `/self_replica trail-width <px>` (1 to 32, 4 by default) and `trail-secs <s>` (0.1 to
+  30, 3 by default) set their width and length. `/self_replica gizmos on|off` draws the ghost's
+  received states, the path its playback draws through them and its playhead.
+  `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
   uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
   [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit]` sets that model's conditions,
   and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
