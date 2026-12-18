@@ -9,7 +9,7 @@ import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirmati
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
-import deleteImage from '../../assets/confirmation/delete.png'
+import deleteImage from '../../assets/modal/illustration-delete.png'
 import kickIcon from '../../assets/confirmation/kick-icon.png'
 import banIcon from '../../assets/confirmation/ban-icon.png'
 import transferIcon from '../../assets/confirmation/transfer-icon.png'

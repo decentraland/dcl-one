@@ -9,7 +9,7 @@ import { Avatar, TextArea, Trash, VerifiedBadge, showConfirmation } from '../../
 import heartOutline from '../../assets/communities/favourite-outline.png'
 import heartSolid from '../../assets/communities/favourite-solid.png'
 import emptyImage from '../../assets/communities/announcements-img.png'
-import deleteImage from '../../assets/confirmation/delete.png'
+import deleteImage from '../../assets/modal/illustration-delete.png'
 import { splitName } from '@explorer-core/lib/identity'
 import type { CommunityPost } from '@explorer-core/engine/protocol'
 import { CharRing } from '../chat/CharRing'

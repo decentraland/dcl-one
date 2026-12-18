@@ -60,7 +60,7 @@ import {
 } from '.'
 import { SHOWCASE_INDEX, type ShowcaseName } from './ShowcaseIndex'
 import { releasePointerFocus, useMenuOpener } from '../lib/pressedWith'
-import confirmDeleteImage from '../assets/confirmation/delete.png'
+import confirmDeleteImage from '../assets/modal/illustration-delete.png'
 import confirmWarningImage from '../assets/confirmation/warning.png'
 import confirmBanIcon from '../assets/confirmation/ban-icon.png'
 import confirmTransferIcon from '../assets/confirmation/transfer-icon.png'
