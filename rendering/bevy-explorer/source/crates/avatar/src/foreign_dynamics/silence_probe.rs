@@ -8,11 +8,11 @@
 //! ([`comms::pulse::PulseDecoder::probe_at`]): the server answers with the newer state it holds, or
 //! with the same one, which the decoder drops.
 //!
-//! The playback raises a [`SilenceProbe`] every frame while the silence lasts, only at a nearer
-//! tier's cadence (the far tier sends no velocity). Comms decides which go: once a silence, one a
-//! second for an avatar, ten a second on average for the client, in bursts of up to ten, and while
-//! the whole connection is silent, none until it has been for a second (`send_silence_probes` in
-//! `comms::pulse::plugin`).
+//! The playback raises a [`SilenceProbe`] every frame while the silence lasts, only while the
+//! newest state moves at a velocity of the sender's (the far tier sends none). Comms decides which
+//! go: once a silence, one a second for an avatar, ten a second on average for the client, in
+//! bursts of up to ten, and while the whole connection is silent, none until it has been for a
+//! second (`send_silence_probes` in `comms::pulse::plugin`).
 
 use bevy::prelude::*;
 use common::structs::PlayerAddress;
@@ -52,7 +52,7 @@ impl RemoteTimeline {
             .pose
             .velocity
             .is_some_and(|velocity| velocity.length() >= REST_SPEED);
-        // a far-tier state carries no velocity, so never moves here
+        // a far-tier delta carries no velocity, so never moves here
         if !moving {
             return None;
         }
@@ -146,6 +146,7 @@ mod tests {
             seq,
             clock_epoch: 0,
             received_at: first + Duration::from_secs_f64(received),
+            carries_motion: true,
         });
         let movement = rfc4::Movement {
             position_x: x,
@@ -287,7 +288,12 @@ mod tests {
         states.extend(walk(&app, avatars[1], s0, 10, 0.1, pulse));
         states.extend(walk(&app, avatars[2], s0, 10, 0.0, pulse));
         states.extend(walk(&app, avatars[3], s0, 10, 1.0, None));
-        states.extend(walk_every(&app, avatars[4], (s0, 0.2), 10, 1.0, pulse));
+        // the far tier sends no velocity
+        let mut far = walk_every(&app, avatars[4], (s0, 0.2), 10, 1.0, pulse);
+        for (_, ev) in &mut far {
+            ev.receipt.as_mut().unwrap().carries_motion = false;
+        }
+        states.extend(far);
         let probes = play(&mut app, states, 5.0);
         let mut probed: Vec<_> = probes.iter().map(|(_, probe)| probe.address).collect();
         probed.sort();

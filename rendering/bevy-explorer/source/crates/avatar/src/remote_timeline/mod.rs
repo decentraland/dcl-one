@@ -62,7 +62,7 @@ pub(crate) struct Pose {
     pub(crate) jump_count: u32,
     pub(crate) announced: legacy_animation::Announced,
     /// The sender's `movement_blend`, 0 to 3 over idle, walk, jog and run. `None` where the
-    /// server sends none (the far tier).
+    /// server sent none (a far-tier delta or scene-animation change).
     pub(crate) movement_blend: Option<f32>,
     /// The sender plays a movement animation, so its velocity is how the body moves, the ground
     /// it stands on included, and no gait is read from it.
