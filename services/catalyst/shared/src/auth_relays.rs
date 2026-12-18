@@ -698,7 +698,14 @@ pub async fn begin_settlement(
     request_id: &str,
     token: &str,
 ) -> sqlx::Result<Settlement> {
-    let mut tx = begin(pool).await?;
+    settlement_in(begin(pool).await?, request_id, token).await
+}
+
+async fn settlement_in(
+    mut tx: Transaction<'static, Postgres>,
+    request_id: &str,
+    token: &str,
+) -> sqlx::Result<Settlement> {
     let mut locked = lock(&mut tx, request_id).await?;
     if let Some(locked) = locked.as_mut() {
         expire_if_stale(&mut tx, request_id, locked).await?;

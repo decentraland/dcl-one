@@ -315,3 +315,126 @@ async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
     assert_eq!(confirmed_hash(&pool, &user).await, Some(hash));
     assert_eq!(sends.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn a_cancelled_hosted_id_cannot_be_recovered_as_a_replacement() {
+    use std::sync::atomic::AtomicBool;
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (user, id, call) = approval(&pool).await;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let read = cancelled.clone();
+    let delete = cancelled.clone();
+    let check = pool.clone();
+    let rpc = empty_relayer_list(axum::Router::new())
+        .route("/api/v1/relayers/{relayer_id}/transactions", post(|| async {
+            Json(json!({"success":true,"data":{"id":"pending-1","status":"pending"}}))
+        }))
+        .route("/api/v1/relayers/{relayer_id}/transactions/pending-1", axum::routing::get(move || {
+            let replaced = read.load(Ordering::SeqCst);
+            async move {
+                let status = if replaced {"confirmed"} else {"pending"};
+                Json(json!({"success":true,"data":{"id":"pending-1","status":status,"hash":format!("0x{:064x}", 0xbeef)}}))
+            }
+        }).delete(move || {
+            let check=check.clone();
+            let delete=delete.clone();
+            async move {
+                let pending: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM explore_api.auth_relay_recovery)").fetch_one(&check).await.unwrap();
+                assert!(!pending);
+                delete.store(true,Ordering::SeqCst);
+                axum::http::StatusCode::OK
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+    let (chain, _) = spawn_fake_chain().await;
+    let service = state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain),
+            oz_relayer_url: Some(url),
+            oz_relayer_id: Some("test-relayer".into()),
+            oz_relayer_api_key: Some("test-only".into()),
+            oz_sleep_between_checks: Duration::from_millis(100),
+            oz_max_status_checks: 1,
+            ..Settings::for_tests()
+        },
+    );
+    let app = router(service.clone());
+    assert_ne!(
+        post_for_request(&app, &user, COLLECTION, &call, &id)
+            .await
+            .0,
+        200
+    );
+    assert!(cancelled.load(Ordering::SeqCst));
+    due(&pool).await;
+    recover(&service).await;
+    assert!(confirmed_hash(&pool, &user).await.is_none());
+    assert_eq!(relay_claim_row(&pool, &id).await.unwrap().0, "unknown");
+}
+
+#[tokio::test]
+async fn only_matching_evidence_can_replace_a_checkpoint_and_retention_bounds_retries() {
+    use crate::shared::auth_relays::recovery::{ClaimRef, Evidence, take_due};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (_, id, _) = approval(&pool).await;
+    sqlx::query("INSERT INTO explore_api.auth_request_relays (request_id,call_hash,reviewed_call,verified_as,token,state,claimed_at,in_flight_until) VALUES ($1,'call','review','verified','session','in_flight',timezone('UTC',now()),timezone('UTC',now())+interval '5 minutes')")
+        .bind(&id).execute(&pool).await.unwrap();
+    let claim = ClaimRef {
+        pool: &pool,
+        request_id: &id,
+        token: "session",
+    };
+    let hash = format!("0x{:064x}", 1);
+    claim
+        .save(Evidence::Direct {
+            hash: &hash,
+            signer: &format!("0x{:040x}", 2),
+            chain_id: 137,
+            nonce: 1,
+        })
+        .await
+        .unwrap();
+    assert!(
+        claim
+            .save(Evidence::Accepted(&format!("0x{:064x}", 3)))
+            .await
+            .is_err()
+    );
+    claim.save(Evidence::Accepted(&hash)).await.unwrap();
+    due(&pool).await;
+    let page = take_due(&pool).await.unwrap();
+    assert_eq!(page[0].accepted_hash.as_ref(), Some(&hash));
+    assert!(page[0].signed_hash.is_none());
+    // Missing quota evidence retires the lookup without fabricating success.
+    due(&pool).await;
+    recover(&state(pool.clone(), Settings::for_tests())).await;
+    due(&pool).await;
+    assert!(take_due(&pool).await.unwrap().is_empty());
+    assert_ne!(relay_claim_row(&pool, &id).await.unwrap().0, "sent");
+    claim
+        .save(Evidence::Oz {
+            provider: &[1; 32],
+            id: "provider-id",
+        })
+        .await
+        .unwrap();
+    due(&pool).await;
+    let pending = take_due(&pool).await.unwrap().pop().unwrap();
+    claim.save(Evidence::Accepted(&hash)).await.unwrap();
+    let mut locked = crate::shared::auth_relays::begin_settlement(&pool, &id, "session")
+        .await
+        .unwrap();
+    assert!(!pending.current(&mut locked).await.unwrap());
+    drop(locked);
+    sqlx::query("UPDATE explore_api.auth_requests SET expiration=timezone('UTC',now())-interval '2 hours' WHERE request_id=$1").bind(&id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE explore_api.auth_request_relays SET in_flight_until=timezone('UTC',now())-interval '2 hours' WHERE request_id=$1").bind(&id).execute(&pool).await.unwrap();
+    due(&pool).await;
+    assert!(take_due(&pool).await.unwrap().is_empty());
+}

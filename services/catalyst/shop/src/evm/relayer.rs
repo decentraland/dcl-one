@@ -522,7 +522,7 @@ impl Relayer {
                 );
             }
         }
-        self.wait_for_broadcast(&tx_data.id, signed).await
+        self.wait_for_broadcast(&tx_data.id, signed, claim).await
     }
 
     /// Recovery only reads a matching transaction at the original provider.
@@ -549,6 +549,7 @@ impl Relayer {
         &self,
         tx_id: &str,
         mut signed: Option<String>,
+        claim: Option<ClaimRef<'_>>,
     ) -> Result<String, ApiError> {
         let url = self.transaction_url(tx_id);
         // The checks run until the configured budget, `sleep × checks`: the
@@ -597,6 +598,7 @@ impl Relayer {
                 continue;
             };
             if FAILED_STATUSES.contains(&data.status.as_str()) {
+                Self::retire_lookup(claim, tx_id).await;
                 super::metrics::provider_event("oz", &data.status);
                 if let Some(err) = data.broadcast_failure() {
                     return Err(err);
@@ -630,7 +632,9 @@ impl Relayer {
                 signed = Some(hash);
             }
         }
-        self.cancel_transaction(tx_id).await;
+        if Self::retire_lookup(claim, tx_id).await {
+            self.cancel_transaction(tx_id).await;
+        }
         Err(ApiError::RelayerTimeout(
             "The relayer took too long to respond: The limit of status checks was reached".into(),
         ))
@@ -644,6 +648,23 @@ impl Relayer {
         std::iter::successors(Some(sleep.min(Duration::from_millis(250))), move |d| {
             Some(d.saturating_mul(2).min(sleep))
         })
+    }
+
+    async fn retire_lookup(claim: Option<ClaimRef<'_>>, id: &str) -> bool {
+        let Some(claim) = claim else {
+            return true;
+        };
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(2), claim.retire_hosted(id)).await,
+            Ok(Ok(()))
+        ) {
+            return true;
+        }
+        tracing::warn!(
+            request_id = claim.request_id,
+            "could not retire hosted approval lookup, leaving provider transaction untouched"
+        );
+        false
     }
 
     async fn cancel_transaction(&self, tx_id: &str) {
@@ -719,7 +740,7 @@ mod tests {
             );
             let result = tokio::time::timeout(
                 Duration::from_secs(2),
-                relayer.wait_for_broadcast("tx", None),
+                relayer.wait_for_broadcast("tx", None, None),
             )
             .await
             .unwrap()
@@ -766,7 +787,7 @@ mod tests {
         );
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            relayer.wait_for_broadcast("tx", None),
+            relayer.wait_for_broadcast("tx", None, None),
         )
         .await
         .unwrap();

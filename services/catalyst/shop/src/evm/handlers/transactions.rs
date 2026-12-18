@@ -700,12 +700,13 @@ pub(crate) async fn recover_approvals(
             };
             let mut settlement =
                 auth_relays::begin_settlement(&state.pool, &item.request_id, &item.token).await?;
-            if !settlement.owns_unsettled() {
+            if !settlement.owns_unsettled() || !item.current(&mut settlement).await? {
                 return Ok(true);
             }
             if !confirm_reservation_with(settlement.conn(), &item.token, &hash).await? {
                 // E.g. a terminal OZ failure already consumed the reservation.
-                return Ok(false);
+                item.retire(settlement).await?;
+                return Ok(true);
             }
             settlement.finish(Settled::Sent(&hash)).await?;
             Ok::<_, sqlx::Error>(true)

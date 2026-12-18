@@ -28,7 +28,44 @@ impl ClaimRef<'_> {
     /// Direct signing requires a committed checkpoint before sending.
     /// A hosted provider can only supply its identifier after submission.
     pub async fn save(self, evidence: Evidence<'_>) -> sqlx::Result<()> {
+        let locked = super::begin_settlement(self.pool, self.request_id, self.token).await?;
+        self.save_locked(locked, evidence).await
+    }
+
+    /// Use capacity reserved before acquiring a separate signer nonce lock.
+    pub async fn save_reserved(
+        self,
+        connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
+        evidence: Evidence<'_>,
+    ) -> sqlx::Result<()> {
+        let mut tx = sqlx::Transaction::begin(connection, None).await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        let locked = super::settlement_in(tx, self.request_id, self.token).await?;
+        self.save_locked(locked, evidence).await
+    }
+
+    /// A cancelled hosted ID can later refer to a replacement transaction.
+    /// Serialize with settlement and commit revocation before contacting the provider.
+    pub async fn retire_hosted(self, id: &str) -> sqlx::Result<()> {
         let mut locked = super::begin_settlement(self.pool, self.request_id, self.token).await?;
+        if !locked.owns_unsettled() {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        sqlx::query("DELETE FROM explore_api.auth_relay_recovery WHERE request_id=$1 AND oz_id=$2")
+            .bind(self.request_id)
+            .bind(id)
+            .execute(locked.conn())
+            .await?;
+        locked.tx.commit().await
+    }
+
+    async fn save_locked(
+        self,
+        mut locked: super::Settlement,
+        evidence: Evidence<'_>,
+    ) -> sqlx::Result<()> {
         if !locked.owns_unsettled() {
             return Err(sqlx::Error::RowNotFound);
         }
@@ -115,4 +152,39 @@ pub async fn take_due(pool: &PgPool) -> sqlx::Result<Vec<Pending>> {
     .bind(i64::try_from(LIMIT).expect("small page"))
     .fetch_all(pool)
     .await
+}
+
+impl Pending {
+    /// A provider read runs without locks. Check that its lookup key wasn't
+    /// retired or promoted to accepted evidence before applying its answer.
+    pub async fn current(&self, settlement: &mut super::Settlement) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM explore_api.auth_relay_recovery WHERE request_id=$1
+            AND accepted_hash IS NOT DISTINCT FROM $2 AND signed_hash IS NOT DISTINCT FROM $3
+            AND oz_id IS NOT DISTINCT FROM $4 AND oz_provider IS NOT DISTINCT FROM $5)",
+        )
+        .bind(&self.request_id)
+        .bind(&self.accepted_hash)
+        .bind(&self.signed_hash)
+        .bind(&self.oz_id)
+        .bind(&self.oz_provider)
+        .fetch_one(settlement.conn())
+        .await
+    }
+
+    /// No reservation remains to confirm. Preserve the indeterminate outcome.
+    pub async fn retire(&self, mut settlement: super::Settlement) -> sqlx::Result<()> {
+        if settlement.request_id != self.request_id
+            || settlement.token != self.token
+            || !settlement.owns_unsettled()
+            || !self.current(&mut settlement).await?
+        {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        sqlx::query("DELETE FROM explore_api.auth_relay_recovery WHERE request_id=$1")
+            .bind(&self.request_id)
+            .execute(settlement.conn())
+            .await?;
+        settlement.tx.commit().await
+    }
 }

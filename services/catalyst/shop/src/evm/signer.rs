@@ -382,11 +382,34 @@ impl DirectSigner {
         claim: Option<ClaimRef<'_>>,
     ) -> Result<String, ApiError> {
         let guard = self.send_lock.clone().lock_owned().await;
-        let mut lock = self.lock_nonce().await?;
+        // Never queue for checkpoint capacity while holding the nonce lock.
+        // Keep the reservation idle outside a transaction until signing completes.
+        let reserved = if let Some(claim) = claim {
+            let busy =
+                || ApiError::RelayerFailed("approval checkpoint capacity unavailable".into());
+            if self.nonce_lock.is_some() && claim.pool.options().get_max_connections() < 2 {
+                return Err(busy());
+            }
+            Some(
+                tokio::time::timeout(Duration::from_secs(2), claim.pool.acquire())
+                    .await
+                    .map_err(|_| busy())?
+                    .map_err(|_| busy())?,
+            )
+        } else {
+            None
+        };
+        let mut lock = if reserved.is_some() {
+            tokio::time::timeout(Duration::from_secs(2), self.lock_nonce())
+                .await
+                .map_err(|_| ApiError::RelayerFailed("approval nonce lock unavailable".into()))??
+        } else {
+            self.lock_nonce().await?
+        };
         let wallet = self.wallet();
         let prepared = async {
             let (signed, allocation) = self.sign_call(to, data, &mut lock).await?;
-            if let Some(claim) = claim {
+            if let (Some(claim), Some(connection)) = (claim, reserved) {
                 // A separate committed transaction must survive loss of this
                 // nonce-lock session during eth_sendRawTransaction.
                 let refused = || {
@@ -395,12 +418,15 @@ impl DirectSigner {
                     )
                 };
                 let signer = format!("{:#x}", self.relayer_address);
-                let checkpoint = claim.save(Evidence::Direct {
-                    hash: &signed.hash,
-                    signer: &signer,
-                    chain_id: i64::try_from(self.chain_id).map_err(|_| refused())?,
-                    nonce: i64::try_from(allocation.nonce).map_err(|_| refused())?,
-                });
+                let checkpoint = claim.save_reserved(
+                    connection,
+                    Evidence::Direct {
+                        hash: &signed.hash,
+                        signer: &signer,
+                        chain_id: i64::try_from(self.chain_id).map_err(|_| refused())?,
+                        nonce: i64::try_from(allocation.nonce).map_err(|_| refused())?,
+                    },
+                );
                 if !matches!(
                     tokio::time::timeout(Duration::from_secs(2), checkpoint).await,
                     Ok(Ok(()))
