@@ -427,6 +427,16 @@ mod tests {
         place(pool, "tower", "0,1", &["0,1"], false).await;
         assert_eq!(served(pool, "plaza").await, 2);
         assert_eq!(served(pool, "tower").await, 2);
+        // Both the single-pointer shortcut and the estate path must match
+        // an exact read at the timestamp used by the trigger.
+        let totals: Vec<(i32, i32)> = sqlx::query_as(
+            "SELECT visitors, explore.local_visits(place_id, valid_from)
+             FROM explore.place_visit_totals ORDER BY place_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(totals, vec![(2, 2), (2, 2)]);
         sqlx::query("DELETE FROM explore.place WHERE id = 'tower'")
             .execute(pool)
             .await

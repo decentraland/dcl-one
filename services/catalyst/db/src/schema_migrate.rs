@@ -4017,6 +4017,7 @@ mod tests {
                DROP FUNCTION presence.observe_visitors() CASCADE;
                DROP FUNCTION presence.expire_visitors() CASCADE;
                DROP FUNCTION explore.local_visits;
+               DROP FUNCTION explore.distinct_visitors;
                INSERT INTO explore.place(id,base_position,raw) VALUES ('test','0,0','{}');
                WITH sample AS (INSERT INTO presence.snapshots(taken_at)
                     VALUES (timezone('UTC',now()) - interval '2 days') RETURNING id,taken_at)

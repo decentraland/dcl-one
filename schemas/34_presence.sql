@@ -159,6 +159,18 @@ CREATE FUNCTION explore.visit_pointers(target text) RETURNS SETOF text LANGUAGE 
     SELECT pointer FROM owned
 $$;
 
+CREATE FUNCTION explore.distinct_visitors(pointers text[], as_of timestamp) RETURNS integer LANGUAGE sql STABLE AS $$
+    WITH owned AS MATERIALIZED (SELECT unnest(pointers) AS pointer)
+    SELECT count(DISTINCT v.wallet COLLATE "C")::integer FROM owned x JOIN presence.scene_visitor v USING (pointer)
+    WHERE v.taken_at > as_of - interval '30 days'
+      AND (v.taken_at <= as_of OR EXISTS (
+          -- Clock skew can put the latest sample in the future.
+          SELECT 1 FROM presence.scene_occupancy o WHERE o.pointer = v.pointer
+            AND o.taken_at > as_of - interval '30 days' AND o.taken_at <= as_of
+            AND o.addresses ? v.wallet
+      ))
+$$;
+
 CREATE FUNCTION explore.local_visits(target text, as_of timestamp) RETURNS integer LANGUAGE sql STABLE AS $$
     WITH owned AS MATERIALIZED (SELECT explore.visit_pointers(target) AS pointer)
     -- A single pointer has one row per wallet already. With a skewed
@@ -170,14 +182,7 @@ CREATE FUNCTION explore.local_visits(target text, as_of timestamp) RETURNS integ
         SELECT count(*)::integer FROM presence.scene_visitor
         WHERE pointer = (SELECT min(pointer) FROM owned) AND taken_at > as_of - interval '30 days'
     ) ELSE (
-        SELECT count(DISTINCT v.wallet COLLATE "C")::integer FROM owned x JOIN presence.scene_visitor v USING (pointer)
-        WHERE v.taken_at > as_of - interval '30 days'
-          AND (v.taken_at <= as_of OR EXISTS (
-              -- Clock skew can put the latest sample in the future.
-              SELECT 1 FROM presence.scene_occupancy o WHERE o.pointer = v.pointer
-                AND o.taken_at > as_of - interval '30 days' AND o.taken_at <= as_of
-                AND o.addresses ? v.wallet
-          ))
+        SELECT explore.distinct_visitors(ARRAY(SELECT pointer FROM owned), as_of)
     ) END
 $$;
 
@@ -221,7 +226,7 @@ BEGIN
     -- Use index endpoints for the deadline. Keep exact reads enabled when
     -- clock skew hides the newest observation until a later snapshot.
     WITH bounds AS MATERIALIZED (
-        SELECT id, min(first_seen) + interval '30 days' AS deadline, max(last_seen) AS latest
+        SELECT id, array_agg(x) AS pointers, min(first_seen) + interval '30 days' AS deadline, max(last_seen) AS latest
         FROM unnest(ids) id CROSS JOIN LATERAL explore.visit_pointers(id) x
         CROSS JOIN LATERAL (
             SELECT min(taken_at) first_seen, max(taken_at) last_seen
@@ -229,7 +234,12 @@ BEGIN
         ) times GROUP BY id
     ), saved AS (
         INSERT INTO explore.place_visit_totals(place_id, visitors, valid_from, valid_until)
-        SELECT id, explore.local_visits(id, as_of), as_of,
+        -- Reuse ownership from the same statement snapshot. A single parcel
+        -- already has unique wallets. Future observations need archive checks.
+        SELECT id, CASE WHEN cardinality(pointers) = 1 AND latest <= as_of THEN (
+                   SELECT count(*)::integer FROM presence.scene_visitor
+                   WHERE pointer = pointers[1] AND taken_at > as_of - interval '30 days'
+               ) ELSE explore.distinct_visitors(pointers, as_of) END, as_of,
                CASE WHEN latest > as_of THEN as_of ELSE deadline END
         FROM bounds WHERE deadline IS NOT NULL ORDER BY id
         ON CONFLICT (place_id) DO UPDATE SET visitors = excluded.visitors,
