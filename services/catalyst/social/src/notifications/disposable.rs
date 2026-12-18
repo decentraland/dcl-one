@@ -20,15 +20,24 @@ impl Source {
     }
 
     pub async fn load(&self) -> sqlx::Result<Option<(Vec<u8>, Duration)>> {
+        self.load_from(&self.pool).await
+    }
+
+    async fn load_from(
+        &self,
+        db: impl sqlx::PgExecutor<'_>,
+    ) -> sqlx::Result<Option<(Vec<u8>, Duration)>> {
+        // Match the claim clock at PostgreSQL precision. Rounding up to a
+        // second could mark a follower due before any replica may claim.
         let row: Option<(Vec<u8>, i64)> = sqlx::query_as(
-            "SELECT body, GREATEST(0,ceil(extract(epoch FROM now()-fetched_at)))::bigint
+            "SELECT body, GREATEST(0,extract(epoch FROM now()-fetched_at)*1000000)::bigint
              FROM social.disposable_email_domains WHERE source=$1 AND body IS NOT NULL
              AND fetched_at > now() - interval '24 hours'",
         )
         .bind(&self.key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(db)
         .await?;
-        Ok(row.map(|(body, age)| (body, Duration::from_secs(age.unsigned_abs()))))
+        Ok(row.map(|(body, age)| (body, Duration::from_micros(age.unsigned_abs()))))
     }
 
     pub async fn claim(&self, owner: Uuid) -> sqlx::Result<bool> {
@@ -69,5 +78,31 @@ impl Source {
             crate::jobs::shared_cache::hint(&self.pool, TOPIC);
         }
         Ok(published)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn follower_preserves_the_fraction_before_the_hourly_claim() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let source = Source::new(pool.clone(), "https://example.org/domains", 1);
+        let owner = Uuid::new_v4();
+        assert!(source.claim(owner).await.unwrap());
+        assert!(source.finish(owner, Some(b"example.org")).await.unwrap());
+
+        // now() is stable for the transaction, even on slow runners.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE social.disposable_email_domains SET fetched_at=now()-interval '3599.75 seconds' WHERE source=$1")
+            .bind(&source.key)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let (_, age) = source.load_from(&mut *tx).await.unwrap().unwrap();
+        assert_eq!(age, Duration::from_millis(3_599_750));
     }
 }

@@ -409,7 +409,7 @@ impl EmailSender {
                         }
                         Err(error) => {
                             if failure.replace(Instant::now()).is_none() {
-                                tracing::warn!(%error, "disposable email domain refresh unavailable");
+                                tracing::warn!(error = %format!("{error:#}"), "disposable email domain refresh unavailable");
                             }
                         }
                     }
