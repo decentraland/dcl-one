@@ -19,10 +19,12 @@ and spellings that said which directory a request read.
 
 ## Decision
 
-- **The key** is the first 128 bits of a SHA-256 digest: of the scene's
-  entity id for a level-0 tile, and of the four children's keys in order for
-  a larger one, 0 only when all four are. File names write it as 32 lowercase
-  hex digits.
+- **The key** is the first 16 bytes of a SHA-256 digest: of the scene's
+  entity id for a level-0 tile, and of the four children's keys (16 bytes
+  each, at (0, 0), (1, 0), (0, 1) and (1, 1) of x and y) for a larger one, 0
+  only when all four are. File names and the database write it as the
+  digest's first 32 lowercase hex digits. The Explorer and the node compute it
+  with one crate, `library/dcl-imposter-tiles`.
 - **The path** is `v<version>/<level>/<x>,<y>.<key>.zip`, the same in the
   Explorer's requests, `impost`'s output, the node's local store and its
   publications. `<version>` is the engine's bake version: the key names the
@@ -44,8 +46,7 @@ and spellings that said which directory a request read.
   for the tile's parcels. A miss whose key those scenes don't give its tile
   queues nothing. Scenes are held for a minute, and read again after 10
   seconds for a key they don't give, so a redeployed scene's new key is taken
-  soon. A realm whose scenes cannot be read queues nothing. The Explorer and
-  the node compute keys with one crate, `library/dcl-imposter-tiles`.
+  soon. A realm whose scenes cannot be read queues nothing.
 - **A bake names the archive asked for.** The queue keeps the key a miss
   asked for, and the renderer is given it (`impost --expect-key`): when the
   realm's scenes give the tile another key, or the renderer writes another

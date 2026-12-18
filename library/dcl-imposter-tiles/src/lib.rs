@@ -1,5 +1,8 @@
 //! The keys of imposter tiles. The Explorer asks a store for the tile of the key it derives from a
 //! realm's scenes, and the node derives the same key before it queues a bake: both use these.
+//!
+//! A key is the first 16 bytes of a SHA-256 digest, the first byte the most significant, so its 32
+//! hex digits, as file names and the database write it, are the digest's first 32.
 
 use sha2::{Digest, Sha256};
 
@@ -19,7 +22,7 @@ pub fn parent_key(children: [u128; 4]) -> u128 {
     }
     let mut hasher = Sha256::new();
     for child in children {
-        hasher.update(child.to_le_bytes());
+        hasher.update(child.to_be_bytes());
     }
     truncated_digest(hasher.finalize().into())
 }
@@ -28,12 +31,24 @@ pub fn parent_key(children: [u128; 4]) -> u128 {
 fn truncated_digest(digest: [u8; 32]) -> u128 {
     let mut key = [0; 16];
     key.copy_from_slice(&digest[..16]);
-    u128::from_le_bytes(key).max(1)
+    // a digest of 16 zero bytes would read as "no scene"
+    u128::from_be_bytes(key).max(1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Computed with another SHA-256: `sha256("a")`, and that of the 64 bytes of the children.
+    #[test]
+    fn keys_are_the_start_of_the_digest() {
+        let (a, b) = (scene_key("a"), scene_key("b"));
+        assert_eq!(a, 0xca97_8112_ca1b_bdca_fac2_31b3_9a23_dc4d);
+        assert_eq!(
+            parent_key([a, b, 0, a]),
+            0xa134_0bcd_a075_3f33_f6b0_017c_42f3_229b
+        );
+    }
 
     #[test]
     fn a_parent_of_empty_children_is_empty_and_the_order_counts() {
