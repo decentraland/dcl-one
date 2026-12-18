@@ -68,6 +68,12 @@ export function profileHref(address: string, tab: ProfileTab = "overview"): stri
   return tab === "overview" ? base : `${base}/${tab}`;
 }
 
+/** The link a profile is shared by: its canonical page on this site. */
+export function profileShareUrl(address: string): string {
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
+  return `${origin}${profileHref(address)}`;
+}
+
 /** Whether the signed-in wallet is the profile's own address. */
 export function isOwnProfile(address: string, wallet: string | null | undefined): boolean {
   const me = normalizeAddress(wallet);

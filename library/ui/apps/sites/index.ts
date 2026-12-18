@@ -182,7 +182,8 @@ export { AvatarBody, EquippedItems, ProfileOverview } from './profile/ProfileOve
 export {
   ProfileFriendsButton,
   ProfileFriendsDialog,
-  ProfileInviteButton
+  ProfileInviteButton,
+  ProfileShareMenu
 } from './profile/ProfileOwnerActions'
 export {
   OWNER_EMPTY_TITLE,

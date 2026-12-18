@@ -27,7 +27,7 @@ import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { ProfileDialogNavigation } from "./profile-dialog";
 import { profileHref, readProfileTab, type ProfileTab } from "./tabs";
 import { ProfileMemberActions } from "./ProfileMemberActions";
-import { ProfileFriendsCount, ProfileInviteFriends } from "./ProfileOwnerActions";
+import { ProfileFriendsCount, ProfileInviteFriends, ProfileShareOwn } from "./ProfileOwnerActions";
 
 /**
  * A NAME is bought in the Shop's NAMEs page (the canonical path, not `/shop/items?category=names`);
@@ -103,6 +103,7 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
       )}
       <ProfileFriendsCount address={profile.address} />
       <ProfileInviteFriends profile={profile} />
+      <ProfileShareOwn address={profile.address} />
     </>
   ) : (
     // Keyed by address: another profile starts with no result of the last one's actions.
