@@ -57,7 +57,7 @@ export function AccountSidebar({ address, active, linkState, className }: Accoun
     <Link to={href} state={linkState} className={styles.item} aria-current={active === id ? "page" : undefined}>
       <Icon size={20} aria-hidden="true" />
       <span className={styles.itemLabel}>{ACCOUNT_COPY.sections[id]}</span>
-      <GeneralRightArrow className={styles.chevron} size={18} aria-hidden="true" />
+      <GeneralRightArrow className={styles.chevron} size={20} aria-hidden="true" />
     </Link>
   );
 

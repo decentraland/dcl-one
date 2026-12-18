@@ -151,7 +151,16 @@
 @media (max-width: 1023.98px) {
   .root {
     flex: 1;
+    padding: var(--dcl-space-24) var(--dcl-space-16);
     border-radius: 0;
+  }
+
+  .items {
+    gap: var(--dcl-space-16);
+  }
+
+  .item {
+    height: 44px;
   }
 
   .sectionLabel {
@@ -179,7 +188,7 @@
     align-self: flex-start;
     width: 384px;
     min-height: calc(
-      100dvh - var(--site-header-h, 92px) - var(--dcl-space-48) - var(--dcl-space-12) - var(--dcl-space-32)
+      100dvh - var(--site-header-h, 92px) - var(--dcl-space-48) - var(--dcl-space-12) - var(--dcl-space-32) - var(--dcl-space-8)
     );
   }
 }

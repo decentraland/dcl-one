@@ -3,14 +3,14 @@
 .root {
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-24);
+  gap: var(--dcl-space-12);
 }
 
 .card {
   display: flex;
   flex-direction: column;
   gap: var(--dcl-space-16);
-  padding: var(--dcl-space-16);
+  padding: var(--dcl-space-12);
   border-radius: var(--dcl-radius-lg);
   background: var(--dcl-transparencies-black-20);
 }
@@ -30,7 +30,7 @@
 }
 
 .lostItem {
-  composes: text626f64792f736d from '@dcl/one-ui/text-styles.module.css';
+  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
   display: flex;
   align-items: center;
   gap: var(--dcl-space-8);
@@ -44,8 +44,9 @@
   composes: text626f64792f6d642d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
 }
 
+/* The way to Security: drawn on the desktop frame only. */
 .end {
-  display: flex;
+  display: none;
   justify-content: flex-end;
 }
 
@@ -61,8 +62,20 @@
 }
 
 @media (min-width: 1024px) {
+  .root {
+    gap: var(--dcl-space-24);
+  }
+
   .card {
     padding: var(--dcl-space-24);
+  }
+
+  .lostItem {
+    font-size: var(--dcl-font-size-body-sm);
+  }
+
+  .end {
+    display: flex;
   }
 
   .delete {

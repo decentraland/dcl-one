@@ -116,12 +116,12 @@
 }
 
 @media (min-width: 1024px) {
-  /* Figma: the frame starts 59px below the 92px bar (the tokens' 60px stand in) and ends 32px above
+  /* Figma: the frame starts 59px below the 92px bar (the tokens' 60px stand in) and ends 40px above
    * the fold; from 1440px it keeps 100px of margin on each side. */
   .root,
   .root[data-view='menu'] {
     padding-top: calc(var(--site-header-h, 92px) + var(--dcl-space-48) + var(--dcl-space-12));
-    padding-bottom: var(--dcl-space-32);
+    padding-bottom: calc(var(--dcl-space-32) + var(--dcl-space-8));
   }
 
   .frame {

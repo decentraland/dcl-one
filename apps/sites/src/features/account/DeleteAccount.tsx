@@ -124,7 +124,7 @@ export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
       {available ? (
         <>
           <CheckboxLabel label={COPY.acknowledge} checked={acknowledged} onCheckedChange={setAcknowledged} />
-          <Button ref={deleteRef} className={styles.delete} size="md" disabled={!acknowledged} onClick={() => setConfirming(true)}>
+          <Button ref={deleteRef} className={styles.delete} size="md" viewport="responsive" disabled={!acknowledged} onClick={() => setConfirming(true)}>
             {COPY.action}
           </Button>
         </>
@@ -182,6 +182,7 @@ function ConfirmDeletion({
 
   return (
     <Modal
+      variant="web"
       title={COPY.confirmTitle}
       description={COPY.irreversible}
       returnFocusRef={returnFocusRef}
@@ -189,10 +190,12 @@ function ConfirmDeletion({
       dismissible={!deletion.isPending}
       actions={
         <>
-          <Button variant="outline" disabled={deletion.isPending} onClick={close}>
+          <Button variant="outline" size="md" viewport="responsive" disabled={deletion.isPending} onClick={close}>
             {copy.cancel}
           </Button>
           <Button
+            size="md"
+            viewport="responsive"
             disabled={typed.trim() !== COPY.word}
             loading={deletion.isPending}
             onClick={() => deletion.mutate()}

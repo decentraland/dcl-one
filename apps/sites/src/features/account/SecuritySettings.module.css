@@ -29,6 +29,14 @@
   color: var(--dcl-text-secondary);
 }
 
+/* Figma draws the phone's paragraphs in body/sm. */
+@media (max-width: 1023.98px) {
+  .text {
+    font-size: var(--dcl-font-size-body-sm);
+    line-height: 20px;
+  }
+}
+
 /* Full width on a phone; Figma's 381px from 1024px. */
 .reveal {
   width: 100%;

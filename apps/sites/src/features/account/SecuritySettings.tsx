@@ -34,7 +34,7 @@ export function SecuritySettings() {
       {magic ? (
         <div className={styles.block}>
           <p className={styles.text}>{COPY.reveal}</p>
-          <Button className={styles.reveal} size="md" href={COPY.revealHref} target="_blank" rel="noopener noreferrer">
+          <Button className={styles.reveal} size="md" viewport="responsive" href={COPY.revealHref} target="_blank" rel="noopener noreferrer">
             {COPY.revealAction}
           </Button>
         </div>
