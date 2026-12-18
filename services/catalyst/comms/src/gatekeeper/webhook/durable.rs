@@ -1835,6 +1835,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generated_webhook_switch_commits_the_destination_and_retires_an_inactive_call() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut listener = state(pool.clone());
+        let (url, _, resume, server) = delayed_room_service().await;
+        listener.livekit.api_url = url;
+        listener.livekit.configured = true;
+        let a = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let c = "0xcccccccccccccccccccccccccccccccccccccccc";
+        let old = private_call(&pool, a, b, "connected").await;
+        let old_id = crate::rooms::private_call_id_from_room_name(&old).unwrap();
+        let new = private_call(&pool, a, c, "not_connected").await;
+        let new_id = crate::rooms::private_call_id_from_room_name(&new).unwrap();
+        sqlx::query("UPDATE social.private_voice_chats SET room_generation=gen_random_uuid()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let generation: Uuid = sqlx::query_scalar(
+            "SELECT room_generation FROM social.private_voice_chats WHERE id=$1",
+        )
+        .bind(new_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let new = crate::rooms::private_room(new_id, Some(generation));
+        let at = chrono::Utc::now().timestamp_millis();
+        let join = event("switch", &new, "PA_new", true, at, 0);
+        admit(&listener, &join, crate::casts::unix_secs() + 300)
+            .await
+            .unwrap();
+        let receipt = claim(&pool, &join.id).await.unwrap().unwrap();
+        resume.notify_one();
+        crate::gatekeeper::voice::apply_webhook_plan(&listener, &receipt)
+            .await
+            .unwrap();
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM social.private_voice_chats WHERE id=$1)"
+            )
+            .bind(old_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        );
+        assert_eq!(sqlx::query_scalar::<_,String>("SELECT status FROM social.private_voice_chat_participants WHERE call_id=$1 AND address=$2").bind(new_id).bind(a).fetch_one(&pool).await.unwrap(),"connected");
+
+        // A new admission for an already inactive call must also retire it.
+        let inactive = private_call(&pool, a, b, "disconnected").await;
+        let id = crate::rooms::private_call_id_from_room_name(&inactive).unwrap();
+        let generation:Uuid=sqlx::query_scalar("UPDATE social.private_voice_chats SET room_generation=gen_random_uuid() WHERE id=$1 RETURNING room_generation").bind(id).fetch_one(&pool).await.unwrap();
+        let inactive = crate::rooms::private_room(id, Some(generation));
+        let join = event("inactive", &inactive, "PA_inactive", true, at + 1, 0);
+        admit(&listener, &join, crate::casts::unix_secs() + 300)
+            .await
+            .unwrap();
+        let receipt = claim(&pool, &join.id).await.unwrap().unwrap();
+        resume.notify_one();
+        crate::gatekeeper::voice::apply_webhook_plan(&listener, &receipt)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM social.private_voice_chats")
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            vec![new_id]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn generated_webhook_retry_cannot_delete_reopened_private_call() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
