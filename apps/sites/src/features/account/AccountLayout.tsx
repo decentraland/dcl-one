@@ -89,7 +89,9 @@ export function AccountLayout({ active, creditsSettings, children }: AccountLayo
                       className={styles.back}
                       aria-label={`${ACCOUNT_COPY.sections[active]}, ${ACCOUNT_COPY.back}`}
                     >
-                      <GeneralLeftArrow size={16} aria-hidden="true" />
+                      <span className={styles.backIcon}>
+                        <GeneralLeftArrow size={20} aria-hidden="true" />
+                      </span>
                       {ACCOUNT_COPY.sections[active]}
                     </Link>
                   </h1>

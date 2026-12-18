@@ -56,7 +56,16 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--dcl-space-16);
-  padding-bottom: var(--dcl-space-16);
+  padding-bottom: var(--dcl-space-12);
+}
+
+.backIcon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
 }
 
 .mobileTitle {
@@ -64,11 +73,13 @@
   margin: 0;
 }
 
+/* Figma's page-header: a 32px back control with a 20px chevron, then the heading/4 title. */
 .back {
-  composes: text626f64792f6c67 from '@dcl/one-ui/text-styles.module.css';
+  composes: text68656164696e672f34 from '@dcl/one-ui/text-styles.module.css';
   display: inline-flex;
   align-items: center;
   gap: var(--dcl-space-8);
+  min-height: 32px;
   padding: 0;
   border: 0;
   border-radius: var(--dcl-radius-sm);

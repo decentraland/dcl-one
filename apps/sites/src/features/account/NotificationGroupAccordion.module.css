@@ -1,5 +1,6 @@
-/* A notification category (Figma Account Settings > Notifications): a plain row with the category
- * icon and name that takes an outline and a dark fill on hover, and the types once opened. */
+/* A notification category (Figma notification-category): closed, a plain row; on hover and open, a card on
+ * Transparencies/Black 20 (Black 40 and a border on hover), 12px corners. The header carries a 20px icon, the
+ * body/md-strong title and a 24px chevron; once open, the types follow as menu-item rows with a switch. */
 .root {
   overflow: hidden;
   box-sizing: border-box;
@@ -11,9 +12,14 @@
     border-color 0.2s ease;
 }
 
+.root:has(> .heading [aria-expanded='true']) {
+  padding-bottom: var(--dcl-space-8);
+  background: var(--dcl-transparencies-black-20);
+}
+
 @media (hover: hover) {
   .root:hover {
-    border-color: var(--dcl-transparencies-white-10);
+    border-color: var(--dcl-border-default);
     background: var(--dcl-transparencies-black-40);
   }
 }
@@ -23,14 +29,14 @@
 }
 
 .header {
-  composes: text626f64792f736d2d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
+  composes: text626f64792f6d642d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--dcl-space-8);
+  gap: var(--dcl-space-12);
   box-sizing: border-box;
   width: 100%;
-  /* Figma's filter-section is 53px closed: the root's 1px outline is taken off the header's 16px. */
+  /* 16px less the root's 1px border, so a closed category is 56px tall. */
   padding: calc(var(--dcl-space-16) - 1px) var(--dcl-space-12);
   border: 0;
   background: transparent;
@@ -47,7 +53,7 @@
 .label {
   display: flex;
   align-items: center;
-  gap: var(--dcl-space-8);
+  gap: var(--dcl-space-12);
   min-width: 0;
 }
 
@@ -65,27 +71,28 @@
 }
 
 .content {
-  padding: 0 var(--dcl-space-12) var(--dcl-space-8);
+  padding: 0 var(--dcl-space-4) 0 var(--dcl-space-32);
 }
 
 .types {
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-4);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-/* Figma's menu-item rows: 44px on a phone, 36px from 1024px. */
+/* Figma's bold/menu-item with a switch: a 44px row, 12px in, its name in body/sm-strong. */
 .typeSwitch {
+  box-sizing: border-box;
   width: 100%;
+  min-height: 44px;
+  padding: 0 var(--dcl-space-12);
 }
 
-@media (min-width: 1024px) {
-  .typeSwitch {
-    min-height: 36px;
-  }
+.typeSwitch > span:first-child {
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
 }
 
 @media (prefers-reduced-motion: reduce) {

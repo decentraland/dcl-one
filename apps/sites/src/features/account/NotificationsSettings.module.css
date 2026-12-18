@@ -101,14 +101,14 @@
 .columns {
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-8);
 }
 
 .column {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-8);
   min-width: 0;
 }
 
@@ -157,6 +157,6 @@
   }
 
   .column {
-    gap: var(--dcl-space-16);
+    gap: var(--dcl-space-8);
   }
 }
