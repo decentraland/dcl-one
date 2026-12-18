@@ -2,7 +2,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver as StdReceiver, Sender as StdSender};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use crate::pulse::transport::webtransport::quic::{
 };
 
 use crate::pulse::hardening::DisconnectReason;
+use crate::pulse::metrics::capacity::RTT_SAMPLE_INTERVAL;
 use crate::pulse::transport::application_budget::{
     ApplicationBudget, ApplicationGlobal, ApplicationPayload, ApplicationPermit,
 };
@@ -50,6 +51,9 @@ pub struct WtMetrics {
     /// Microseconds each pass that drained the command queue took, kept until the server takes
     /// them.
     pub drain_samples: Mutex<Vec<u32>>,
+    /// Commands the server has queued for the transport thread that it has not drained yet. Not
+    /// cumulative: it rises on every send and falls on every drain.
+    pub outbound_depth: AtomicI64,
 }
 
 impl Default for WtMetrics {
@@ -66,6 +70,7 @@ impl Default for WtMetrics {
             send_failures_host_stopped: AtomicU64::default(),
             stream_write_failures: Arc::default(),
             drain_samples: Mutex::new(Vec::with_capacity(Self::DRAIN_SAMPLES)),
+            outbound_depth: AtomicI64::default(),
         }
     }
 }
@@ -93,6 +98,36 @@ impl WtMetrics {
     /// capacity, so neither side allocates.
     pub(crate) fn take_drain_samples(&self, into: &mut Vec<u32>) {
         std::mem::swap(&mut *self.drain_samples.lock(), into);
+    }
+}
+
+/// The smoothed round-trip time of each WebTransport peer's connection in microseconds, by slot.
+/// The transport thread writes it (when a peer connects, then every
+/// [`RTT_SAMPLE_INTERVAL`]) and the server reads it.
+#[derive(Debug, Default)]
+struct RttBoard(Mutex<HashMap<u32, u64>>);
+
+impl RttBoard {
+    fn set(&self, peer: u32, micros: u64) {
+        self.0.lock().insert(peer, micros);
+    }
+
+    fn remove(&self, peer: u32) {
+        self.0.lock().remove(&peer);
+    }
+
+    fn get(&self, peer: u32) -> Option<Duration> {
+        self.0.lock().get(&peer).copied().map(Duration::from_micros)
+    }
+
+    /// Reads every session's round-trip time from `quic`, then takes the lock once to store them,
+    /// so the server's reads never wait on QUIC.
+    fn refresh(&self, quic: &QuicHost, quic_by_peer: &HashMap<u32, u64>) {
+        let readings: Vec<(u32, u64)> = quic_by_peer
+            .iter()
+            .filter_map(|(&peer, &connection)| Some((peer, quic.rtt_us(connection)?)))
+            .collect();
+        self.0.lock().extend(readings);
     }
 }
 
@@ -132,6 +167,7 @@ pub struct WtHost {
     outbound_tx: StdSender<Outbound>,
     local_addr: SocketAddr,
     metrics: Arc<WtMetrics>,
+    rtt: Arc<RttBoard>,
     application: Arc<ApplicationSenders>,
     max_message_bytes: usize,
     max_datagram_bytes: usize,
@@ -184,6 +220,8 @@ impl WtHost {
         let (events_tx, events_rx) = unbounded_channel::<Event>();
         let (outbound_tx, outbound_rx) = std::sync::mpsc::channel::<Outbound>();
         let thread_metrics = metrics.clone();
+        let rtt = Arc::new(RttBoard::default());
+        let thread_rtt = rtt.clone();
         let application = Arc::new(ApplicationSenders {
             global: ApplicationBudget::global(),
             peers: Mutex::new(HashMap::new()),
@@ -199,10 +237,12 @@ impl WtHost {
                     quic,
                     config,
                     events_tx,
-                    outbound_rx,
-                    thread_metrics,
+                    &outbound_rx,
+                    thread_metrics.clone(),
+                    thread_rtt,
                     thread_application,
-                )
+                );
+                discard_queued(&outbound_rx, &thread_metrics);
             })?;
 
         Ok((
@@ -210,6 +250,7 @@ impl WtHost {
                 outbound_tx,
                 local_addr,
                 metrics,
+                rtt,
                 application,
                 max_message_bytes,
                 max_datagram_bytes,
@@ -218,13 +259,25 @@ impl WtHost {
         ))
     }
 
+    /// Queues `command` for the transport thread and counts it in the outbound depth until the
+    /// thread drains it.
+    fn enqueue(&self, command: Outbound) -> Result<(), std::sync::mpsc::SendError<Outbound>> {
+        self.metrics.outbound_depth.fetch_add(1, Ordering::Relaxed);
+        let sent = self.outbound_tx.send(command);
+        if sent.is_err() {
+            self.metrics.outbound_depth.fetch_sub(1, Ordering::Relaxed);
+        }
+        sent
+    }
+
+    /// Bytes of the global data and control send budgets held by queued application packets.
+    pub(in crate::pulse::transport) fn application_budget_used(&self) -> (usize, usize) {
+        self.application.global.used()
+    }
+
     /// Hands `packet` to the WebTransport thread; `false` when the thread had stopped.
     pub fn send(&self, peer: u32, packet: Packet) -> bool {
-        if self
-            .outbound_tx
-            .send(Outbound::Send { peer, packet })
-            .is_err()
-        {
+        if self.enqueue(Outbound::Send { peer, packet }).is_err() {
             self.metrics
                 .send_failures_host_stopped
                 .fetch_add(1, Ordering::Relaxed);
@@ -267,33 +320,36 @@ impl WtHost {
                 )
             })?;
         let permit = destination.budget.reserve(packet.data.len() + 4, control)?;
-        self.outbound_tx
-            .send(Outbound::Application {
-                peer,
-                connection: destination.connection,
-                packet,
-                permit,
-            })
-            .map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "application transport closed",
-                )
-            })
+        self.enqueue(Outbound::Application {
+            peer,
+            connection: destination.connection,
+            packet,
+            permit,
+        })
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "application transport closed",
+            )
+        })
     }
 
     pub fn disconnect(&self, peer: u32, reason: u32) {
-        let _ = self.outbound_tx.send(Outbound::Disconnect { peer, reason });
+        let _ = self.enqueue(Outbound::Disconnect { peer, reason });
     }
 
     pub(in crate::pulse::transport) fn refuse_connection(&self, connection: u64, reason: u32) {
-        let _ = self
-            .outbound_tx
-            .send(Outbound::RefuseConnection { connection, reason });
+        let _ = self.enqueue(Outbound::RefuseConnection { connection, reason });
     }
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// The smoothed round-trip time of `peer`'s connection as the transport thread last read it;
+    /// `None` for a slot with no session.
+    pub(in crate::pulse::transport) fn peer_rtt(&self, peer: u32) -> Option<Duration> {
+        self.rtt.get(peer)
     }
 
     pub fn metrics(&self) -> Arc<WtMetrics> {
@@ -311,12 +367,22 @@ struct WtSession {
     deduper: DatagramDeduper,
 }
 
+/// Drops the commands left in the queue once the thread has stopped and takes them off the outbound
+/// depth, so the gauge does not keep reporting commands that will never run.
+fn discard_queued(outbound_rx: &StdReceiver<Outbound>, metrics: &WtMetrics) {
+    let left = outbound_rx.try_iter().count();
+    metrics
+        .outbound_depth
+        .fetch_sub(i64::try_from(left).unwrap_or(i64::MAX), Ordering::Relaxed);
+}
+
 fn run_loop(
     mut quic: QuicHost,
     config: WtConfig,
     events_tx: UnboundedSender<Event>,
-    outbound_rx: StdReceiver<Outbound>,
+    outbound_rx: &StdReceiver<Outbound>,
     metrics: Arc<WtMetrics>,
+    rtt: Arc<RttBoard>,
     application: Arc<ApplicationSenders>,
 ) {
     let mut sessions = Sessions {
@@ -326,13 +392,21 @@ fn run_loop(
             .rev()
             .collect(),
         application,
+        rtt,
     };
 
     let timeout = Duration::from_millis(config.service_timeout_ms);
+    let mut next_rtt_refresh = std::time::Instant::now() + RTT_SAMPLE_INTERVAL;
 
     loop {
+        let now = std::time::Instant::now();
+        if now >= next_rtt_refresh {
+            sessions.rtt.refresh(&quic, &sessions.quic_by_peer);
+            next_rtt_refresh = now + RTT_SAMPLE_INTERVAL;
+        }
         let mut drain_started = None;
         while let Ok(cmd) = outbound_rx.try_recv() {
+            metrics.outbound_depth.fetch_sub(1, Ordering::Relaxed);
             drain_started.get_or_insert_with(std::time::Instant::now);
             match cmd {
                 Outbound::Application {
@@ -499,6 +573,7 @@ struct Sessions {
     quic_by_peer: HashMap<u32, u64>,
     free_slots: Vec<u32>,
     application: Arc<ApplicationSenders>,
+    rtt: Arc<RttBoard>,
 }
 
 fn send_event(events_tx: &UnboundedSender<Event>, event: Event) -> Forward {
@@ -519,6 +594,7 @@ fn handle_connect(
         quic_by_peer,
         free_slots,
         application,
+        rtt,
     } = sessions;
     let Some(slot) = free_slots.pop() else {
         metrics.peers_refused_full.fetch_add(1, Ordering::Relaxed);
@@ -535,6 +611,9 @@ fn handle_connect(
         },
     );
     quic_by_peer.insert(slot, peer_id);
+    if let Some(micros) = quic.rtt_us(peer_id) {
+        rtt.set(slot, micros);
+    }
     application.peers.lock().insert(
         slot,
         ApplicationPeer {
@@ -646,11 +725,13 @@ fn handle_disconnect(
         quic_by_peer,
         free_slots,
         application,
+        rtt,
     } = sessions;
     let Some(session) = by_quic.remove(&peer_id) else {
         return Ok(());
     };
     quic_by_peer.remove(&session.our_peer);
+    rtt.remove(session.our_peer);
     application.peers.lock().remove(&session.our_peer);
     free_slots.push(session.our_peer);
     tracing::debug!(peer = session.our_peer, "webtransport peer disconnected");
@@ -672,6 +753,62 @@ fn parse_ip(remote_addr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pulse::transport::packet::PacketFlags;
+
+    /// A host whose command queue nobody drains.
+    fn undrained() -> (WtHost, StdReceiver<Outbound>) {
+        let (outbound_tx, outbound_rx) = std::sync::mpsc::channel();
+        let host = WtHost {
+            outbound_tx,
+            local_addr: "127.0.0.1:0".parse().unwrap(),
+            metrics: Arc::new(WtMetrics::default()),
+            rtt: Arc::new(RttBoard::default()),
+            application: Arc::new(ApplicationSenders {
+                global: ApplicationBudget::global(),
+                peers: Mutex::new(HashMap::new()),
+            }),
+            max_message_bytes: 4096,
+            max_datagram_bytes: 1200,
+        };
+        (host, outbound_rx)
+    }
+
+    fn depth(host: &WtHost) -> i64 {
+        host.counters().outbound_depth.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn webtransport_queue_depth_reports_undrained_commands() {
+        let (host, commands) = undrained();
+        assert_eq!(depth(&host), 0);
+
+        host.disconnect(1, 0);
+        host.refuse_connection(7, 0);
+        let packet = Packet {
+            channel: 0,
+            flags: PacketFlags(0),
+            data: bytes::Bytes::from_static(b"x"),
+        };
+        assert!(host.send(2, packet));
+        assert_eq!(depth(&host), 3);
+
+        // A command the stopped thread cannot take is not queued, so it does not count.
+        drop(commands);
+        host.disconnect(3, 0);
+        assert_eq!(depth(&host), 3);
+    }
+
+    #[test]
+    fn commands_left_when_the_thread_stops_leave_the_depth() {
+        let (host, commands) = undrained();
+        host.disconnect(1, 0);
+        host.refuse_connection(7, 0);
+        assert_eq!(depth(&host), 2);
+
+        discard_queued(&commands, host.counters());
+        assert_eq!(depth(&host), 0);
+        assert!(commands.try_recv().is_err());
+    }
 
     #[test]
     fn a_send_to_a_peer_with_no_session_is_counted_as_unknown_peer() {
