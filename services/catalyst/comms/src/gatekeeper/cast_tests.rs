@@ -6721,6 +6721,24 @@ async fn optional_admin_capture_releases_slow_provider_within_inline_budget() {
 }
 
 #[tokio::test]
+async fn inventory_and_repairs_share_six_slots_before_sql_and_provider_work() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool, None, PermissionDecision::Allowed, None).await;
+    let all = h.state.background_rooms.try_acquire_many(6).unwrap();
+    assert_eq!(h.state.background_rooms.available_permits(), 0);
+    let inventory = crate::gatekeeper::moderation::maintenance::refresh(&h.state);
+    tokio::pin!(inventory);
+    assert!(futures::poll!(&mut inventory).is_pending());
+    assert_eq!(h.livekit.full_inventory_calls.load(Ordering::SeqCst), 0);
+    drop(all);
+    inventory.await.unwrap();
+    assert_eq!(h.livekit.full_inventory_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.state.background_rooms.available_permits(), 6);
+}
+
+#[tokio::test]
 async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty_seconds() {
     use crate::gatekeeper::room_metadata as metadata;
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {

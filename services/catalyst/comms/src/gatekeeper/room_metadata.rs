@@ -731,7 +731,8 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
         let inventory = state.clone();
         recovery.register(
             "comms-room-inventory",
-            crate::jobs::PeriodicCfg::every(Duration::from_secs(60)),
+            crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
+                .with_jitter(Duration::from_secs(15)),
             move |_ctx| {
                 let state = inventory.clone();
                 async move {
@@ -767,6 +768,7 @@ async fn recover(state: &CommsState) -> Result<(), ApiError> {
     use futures::StreamExt;
     futures::stream::iter(due)
         .for_each_concurrent(4, |room| async move {
+            let _permit = state.background_room().await;
             if let Err(error) = recover_room(state, &room).await {
                 tracing::warn!(room, %error, "room metadata remains pending");
             }

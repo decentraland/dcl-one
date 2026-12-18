@@ -24,7 +24,11 @@ pass. Both retain their own schedules, retries, and per-operation metrics.
 Use `spawn_local_group` for related per-replica operations. Its configuration
 closure completes registration before launch. A forced shutdown reports
 the single parent task. Claims expire if the process stops during repair.
-Each admits four projections, allowing eight to overlap per serve. A successful complete absence may
+Inventory starts with up to fifteen seconds of jitter to spread replica startup.
+Each operation admits up to four projections. Both draw on six shared background
+room permits per serve. The listing releases its permit before dispatching rooms.
+Permits cover local futures including SQL work, excluding interactive requests
+and provider work that survives a client timeout. A successful complete absence may
 park only unchanged captured schedules, preserving the incarnation, grants and
 initialization. Explicit edits and inventory rediscovery wake them again;
 absence never becomes authority to delete or reseed facts. Errors remain retryable.
