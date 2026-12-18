@@ -25,7 +25,9 @@
 //!
 //! The `*_warm` cells play their scenario twice over and measure the second play only: the Pulse
 //! server and the receiver have each clip's scene file registered by then, and the receiver has
-//! settled, as in a longer session.
+//! settled, as in a longer session. The playhead's moves, its hard resets among them, and the lag
+//! by second are still counted over both plays. N4 has no warm cell: its stall falls in the first
+//! play, which leaves the second N1's.
 
 use std::f32::consts::{PI, TAU};
 
@@ -308,7 +310,7 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
         bar.velocity_jump_p99,
         format!("velocity jump p99 {:.2} m/s", m.velocity_jump_p99),
     );
-    let resets = m.playhead.jumps_far + m.playhead.jumps_other;
+    let resets = m.playhead.jumps_past_start;
     add(
         Miss::HardResets,
         resets as f64,
@@ -705,7 +707,6 @@ cells! {
     jog_scene_pulse_n1_warm: Scenario::jog_start_stop(true).over_pulse().warmed(), Net::N1 => [Latency(155.0), VelocityJumps(1.15)];
     jog_scene_pulse_n2_warm: Scenario::jog_start_stop(true).over_pulse().warmed(), Net::N2 => [Latency(180.0), PosP95(241.9), VelocityJumps(8.54), Extrapolating(39.8), ClipOffset(200.0)];
     jog_scene_pulse_n3_warm: Scenario::jog_start_stop(true).over_pulse().warmed(), Net::N3 => [Latency(210.0), PosP95(33.1), VelocityJumps(7.44), Extrapolating(29.6), ClipOffset(104.2)];
-    jog_scene_pulse_n4_warm: Scenario::jog_start_stop(true).over_pulse().warmed(), Net::N4 => [];
     jog_scene_pulse_n5_livekit_late_warm: Scenario::jog_start_stop(true).over_pulse().warmed(), Net::N5_LIVEKIT_LATE => [Latency(155.0), VelocityJumps(1.15)];
     jog_scene_pulse_n5_pulse_late_warm: Scenario::jog_start_stop(true).over_pulse().warmed(), Net::N5_PULSE_LATE => [Latency(175.0), VelocityJumps(1.28)];
     jog_scene_pulse_n6_warm: Scenario::jog_start_stop(true).over_pulse().warmed(), Net::N6 => [VelocityJumps(4.74)];
@@ -1138,6 +1139,7 @@ fn the_lag_velocity_jumps_hard_resets_and_extrapolation_are_held() {
             jumps_starting: 1,
             jumps_far: 1,
             jumps_other: 1,
+            jumps_past_start: 2,
             ..Playhead::default()
         },
         extrapolating: 0.45,
@@ -1176,6 +1178,25 @@ fn the_lag_velocity_jumps_hard_resets_and_extrapolation_are_held() {
         ..meets_the_clean_bar()
     };
     assert!(judge(&unmeasured, &CLEAN, &[]).passes());
+}
+
+/// A cell's hard resets are the most of any one of its runs: one run's far jump and another's
+/// other jump are one reset each, not two in one run.
+#[test]
+fn a_cells_hard_resets_are_its_worst_runs() {
+    let run = |far, other| Metrics {
+        playhead: Playhead {
+            jumps_far: far,
+            jumps_other: other,
+            jumps_past_start: far + other,
+            ..Playhead::default()
+        },
+        ..meets_the_clean_bar()
+    };
+    let cell = worst(run(1, 0), run(0, 1));
+    assert_eq!(cell.playhead.jumps_past_start, 1);
+    assert!(judge(&cell, &CLEAN, &[]).passes());
+    assert!(!judge(&worst(run(1, 1), run(0, 0)), &CLEAN, &[]).passes());
 }
 
 /// A missed clip change is held exactly: one the cell does not list is a new miss, and a listed

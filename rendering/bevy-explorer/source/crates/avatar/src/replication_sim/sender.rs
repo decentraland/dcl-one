@@ -140,8 +140,7 @@ mod tests {
     use super::*;
     use crate::replication_sim::{rig::SOURCE_WALLET, source::Scenario};
 
-    /// a player standing on a moving platform sends the platform's velocity as its own, and its
-    /// own clip: the gait is read from its own velocity, which is zero
+    /// a player standing on a moving platform sends the platform's velocity as its own
     #[test]
     fn a_rider_sends_the_velocity_its_ground_carries_it_at() {
         let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default(), false);

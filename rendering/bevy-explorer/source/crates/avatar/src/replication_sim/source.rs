@@ -302,11 +302,12 @@ impl Scenario {
     }
 
     /// This scenario with its script played `times` over, back to back: each play starts with the
-    /// body where and as the one before left it.
+    /// body where and as the one before left it. It keeps its server, tier and warm-up.
     pub fn repeated(&self, times: usize) -> Self {
         Self {
             clips_over_pulse: self.clips_over_pulse,
             tier: self.tier,
+            warm_up: self.warm_up,
             ..Self::play(self.name, self.period, times, self.script.clone())
         }
     }

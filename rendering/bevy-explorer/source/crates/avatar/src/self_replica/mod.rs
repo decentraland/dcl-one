@@ -550,6 +550,8 @@ struct Run {
     start_real: f64,
     next_tick_ms: f64,
     offset_east: f32,
+    /// How often the server model sends the ghost the player.
+    tier: Tier,
     seed: u64,
     anim_state: RemoteAnimState,
     io: FrameIo,
@@ -822,6 +824,7 @@ fn start(
         next_tick_ms: TICK_SECS * 1000.0,
         offset_east: options.offset_east,
         seed: options.seed,
+        tier: options.tier,
         anim_state: RemoteAnimState::default(),
         io: FrameIo::default(),
         clip_names: HashMap::default(),
@@ -1063,6 +1066,7 @@ fn status(
     let point =
         |point: Option<Point>| point.map(|point| record::point_json(&point, run.offset_east));
     report["seed"] = json!(run.seed);
+    report["tier"] = json!(run.tier.name());
     report["offsetEast"] = json!(run.offset_east);
     report["ghost"] = json!({
         "entity": format!("{:?}", run.ghost),
@@ -2319,7 +2323,10 @@ mod tests {
             .map(|command| command.tier)
         };
         for tier in [Tier::Near, Tier::Mid, Tier::Far] {
-            assert_eq!(parse(&["--tier", tier.name()]).unwrap(), Some(tier));
+            assert_eq!(
+                parse(&["--tier", tier.name().as_str()]).unwrap(),
+                Some(tier)
+            );
         }
         assert!(parse(&["--tier", "farther"]).is_err());
         assert_eq!(parse(&[]).unwrap(), None);
@@ -2338,6 +2345,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(reply["tier"], tier.name());
+            assert_eq!(status_now(&mut app)["tier"], tier.name());
             walk(&mut app, player, WALKED_TICKS * TICK_SECS);
             stop_run(&mut app);
             let lines = drain_all(&mut app);

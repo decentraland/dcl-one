@@ -177,6 +177,9 @@ pub struct Playhead {
     /// Every other jump. The rig's clock never starts over, so it is one of a playhead without
     /// dilation, from further behind its goal than that plays on at rate 1.
     pub jumps_other: usize,
+    /// The jumps past a playhead's first frame, far or other, of one run: of two runs, the larger
+    /// run's, where the larger of each kind may come from different runs.
+    pub jumps_past_start: usize,
 }
 
 impl Playhead {
@@ -197,6 +200,7 @@ impl Playhead {
             jumps_starting: self.jumps_starting.max(other.jumps_starting),
             jumps_far: self.jumps_far.max(other.jumps_far),
             jumps_other: self.jumps_other.max(other.jumps_other),
+            jumps_past_start: self.jumps_past_start.max(other.jumps_past_start),
         }
     }
 }
@@ -228,6 +232,7 @@ fn playhead(source: &[Sample], observer: &[Sample]) -> Playhead {
                 Some(jump) if jump > pace.jump_ahead => p.jumps_far += 1,
                 Some(_) => p.jumps_other += 1,
             }
+            p.jumps_past_start = p.jumps_far + p.jumps_other;
             continue;
         }
         let Some(rate) = playback.rate else {

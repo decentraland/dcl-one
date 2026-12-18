@@ -17,7 +17,7 @@
 //!   `matches_player_state` below compares, the state [`Server::teleport`] leaves and the pointing
 //!   target a state keeps ([`kept`]);
 //! - `services/catalyst/comms/src/pulse/server/mod.rs`, `DEFAULT_SIMULATION_STEPS`, with the tier
-//!   pacing of `simulate_tick` and the fields of `create_delta_message` in
+//!   pacing of `process_visible_subjects` and the fields of `create_delta_message` in
 //!   `services/catalyst/comms/src/pulse/simulation/mod.rs`: [`TICK_SECS`] is the first step and
 //!   [`Tier`] the three, each with the fields its delta carries; a resync is answered at the next
 //!   tick whatever the tier. The server picks the tier by the observer's distance
@@ -79,12 +79,12 @@ pub enum Tier {
 
 impl Tier {
     /// The tier's name, as `/self_replica start --tier` takes it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Tier::Near => "near",
-            Tier::Mid => "mid",
-            Tier::Far => "far",
-        }
+    pub fn name(self) -> String {
+        use clap::ValueEnum;
+        self.to_possible_value()
+            .expect("no tier is skipped")
+            .get_name()
+            .to_owned()
     }
 
     /// How many ticks apart the observer is sent the subject.
@@ -390,8 +390,9 @@ impl Server {
 
         let tick = self.ticks;
         self.ticks = self.ticks.wrapping_add(1);
-        // a resync is answered whatever the tier
-        if !self.resync_requested && !tick.is_multiple_of(self.tier.every()) {
+        // a resync is answered whatever the tier, once the observer has the subject
+        let resync = self.sent.is_some() && self.resync_requested;
+        if !resync && !tick.is_multiple_of(self.tier.every()) {
             return Vec::new();
         }
         let Some(latest) = self.latest.as_ref() else {
@@ -850,9 +851,8 @@ mod tests {
         assert_eq!(server.input(10.0, pointing(None)), None);
     }
 
-    /// the first input after a teleport gets through even when it states what the teleport left,
-    /// as the model already let it through before its teleport test moved into
-    /// `matches_player_state`: this holds that behaviour, it does not add it
+    /// the first input after a teleport gets through even when it states what the teleport left, as
+    /// `PeerSnapshot::matches_player_state` lets it
     #[test]
     fn the_first_input_after_a_teleport_always_gets_through() {
         let mut server = Server::new(WALLET);
