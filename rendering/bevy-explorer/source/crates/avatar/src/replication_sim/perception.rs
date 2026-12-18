@@ -1215,7 +1215,7 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
         .iter()
         .map(|pair| {
             (
-                f64::from(u8::from(rejected(*pair))),
+                f64::from(u8::from(rejected(pair))),
                 ((pair.to - pair.from) - STATE_INTERVAL).abs(),
             )
         })
@@ -1638,7 +1638,7 @@ fn facing_turns(
 /// and the hard resets.
 fn tempo(p: &mut Perception, frames: &[Frame]) {
     let mut step = f64::NAN;
-    let mut last = None;
+    let mut last: Option<f64> = None;
     for f in frames {
         let Some(rate) = f.rate.filter(|_| !f.hard_reset) else {
             last = None;
