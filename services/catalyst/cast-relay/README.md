@@ -29,6 +29,14 @@ concurrent broadcasts and measure the effect of the retry delay. Follow the
 [cutover procedure](../../../docs/adr/2026-12-18-cast-audience-isolation.md)
 before declaring the rollout complete.
 
+## Media limitations
+
+The relay strips RTP header extensions because each connection negotiates them
+independently. This also removes the dependency descriptor used for AV1 and VP9
+scalable video coding (SVC). Layer selection and playback with these streams are
+unverified. Use single-layer video when testing playback. A track failure ends
+that publication while other tracks continue forwarding.
+
 ## Local verification
 
 Start an isolated development server in one terminal.
@@ -47,3 +55,36 @@ TEST_RELAY_BIN=/tmp/cast-relay go test -count=1 ./...
 The test uses synthetic Opus and VP8 packets. It checks streamer selection, player
 exclusion, presentation mute and unmute, blocked viewer data, departed tracks and
 shutdown. It does not validate playback quality in a browser.
+
+## Draining legacy viewers
+
+Stop legacy token issuance on every replica first. Use an authorized terminal with
+the intended project's LiveKit credentials supplied through the environment. The
+following read-only inventory uses the `livekit-cli` v1.5.2 command names.
+
+```sh
+livekit-cli list-rooms
+```
+
+For each verified scene room (`scene:`, `w1:` or legacy `world-scene-room-`), set
+`ROOM` to the exact room name and inspect the participants.
+
+```sh
+livekit-cli list-participants --room "$ROOM"
+```
+
+Exclude all `cast-view:` rooms. Review each legacy `watch:` identity before setting
+`VIEWER` to its exact value. The following separate command disconnects one viewer.
+Never delete the scene room. Keep inventory and credentials out of shared logs.
+
+```sh
+case "$ROOM" in
+  scene:*|w1:*|world-scene-room-*)
+    case "$VIEWER" in
+      watch:?*) livekit-cli remove-participant --room "$ROOM" --identity "$VIEWER" ;;
+    esac ;;
+esac
+```
+
+Repeat the inventory after the last old token expires. Treat failed queries or
+removals as incomplete and retry them before declaring the cutover complete.

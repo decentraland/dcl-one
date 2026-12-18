@@ -136,15 +136,16 @@ func run(done context.Context, stop func(int)) int {
 	cb.OnDisconnected = func() { stop(4) }
 	subscribe := func(pub *lk.RemoteTrackPublication, p *lk.RemoteParticipant) {
 		if c.allowed(p.Identity(), p.Kind()) {
+			// A failed subscription must not interrupt unrelated publications.
 			if err := pub.SetSubscribed(true); err != nil {
-				stop(6)
+				os.Stderr.WriteString("cast-relay: track subscription failed\n")
 			}
 		}
 	}
 	cb.OnTrackPublished = subscribe
 	cb.OnTrackSubscribed = func(t *webrtc.TrackRemote, pub *lk.RemoteTrackPublication, p *lk.RemoteParticipant) {
 		if c.allowed(p.Identity(), p.Kind()) {
-			go forward(output, t, pub, p, register, func() { stop(7) })
+			go forward(output, t, pub, p, register)
 		}
 	}
 	source, err := lk.ConnectToRoomWithToken(c.URL, c.Reader, cb, lk.WithAutoSubscribe(false))
@@ -170,7 +171,7 @@ func run(done context.Context, stop func(int)) int {
 	}
 }
 
-func forward(output *lk.Room, t *webrtc.TrackRemote, pub *lk.RemoteTrackPublication, p *lk.RemoteParticipant, register func(lk.TrackPublication, *lk.LocalTrackPublication) func(), stop func()) {
+func forward(output *lk.Room, t *webrtc.TrackRemote, pub *lk.RemoteTrackPublication, p *lk.RemoteParticipant, register func(lk.TrackPublication, *lk.LocalTrackPublication) func()) {
 	track, err := lk.NewLocalTrack(t.Codec().RTPCodecCapability, lk.WithRTCPHandler(func(packet rtcp.Packet) {
 		switch packet.(type) {
 		case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
@@ -178,7 +179,7 @@ func forward(output *lk.Room, t *webrtc.TrackRemote, pub *lk.RemoteTrackPublicat
 		}
 	}))
 	if err != nil {
-		stop()
+		os.Stderr.WriteString("cast-relay: track creation failed\n")
 		return
 	}
 	defer track.Close()
@@ -189,7 +190,7 @@ func forward(output *lk.Room, t *webrtc.TrackRemote, pub *lk.RemoteTrackPublicat
 	}
 	local, err := output.LocalParticipant.PublishTrack(track, opts)
 	if err != nil {
-		stop()
+		os.Stderr.WriteString("cast-relay: track publication failed\n")
 		return
 	}
 	defer output.LocalParticipant.UnpublishTrack(local.SID())
@@ -208,7 +209,7 @@ func forward(output *lk.Room, t *webrtc.TrackRemote, pub *lk.RemoteTrackPublicat
 		packet.Extensions = nil
 		packet.CSRC = nil
 		if track.WriteRTP(packet, nil) != nil {
-			stop()
+			os.Stderr.WriteString("cast-relay: track write failed\n")
 			return
 		}
 	}

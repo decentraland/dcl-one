@@ -113,7 +113,7 @@ func TestLocalBroadcast(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = r.LocalParticipant.PublishTrack(track, nil); err != nil {
+		if _, err = r.LocalParticipant.PublishTrack(track, &lk.TrackPublicationOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		done := make(chan struct{})
