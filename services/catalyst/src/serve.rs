@@ -1856,7 +1856,17 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
-    run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
+    let server = run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone());
+    tokio::pin!(server);
+    if let Some(host) = &stage5.scene_host {
+        // Poll HTTP first. An optional development file must never gate readiness.
+        tokio::select! {
+            biased;
+            result = &mut server => return result,
+            () = host.preload_local() => {}
+        }
+    }
+    server.await
 }
 
 /// Shared rate limit buckets that are full again, deleted by one process.

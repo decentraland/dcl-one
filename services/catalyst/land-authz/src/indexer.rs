@@ -2558,7 +2558,10 @@ pub(crate) async fn run_job_pass(
         let Some(url) = state.settings.rpc_url.as_deref() else {
             return;
         };
-        let source = RpcSource::new(Rpc::at(&state.http, url));
+        // LAND reads block hashes and height, neither of which verifies the
+        // chain. A previous pass (even at this URL) may predate a failover.
+        let cost = land_rpc_cost(&state.settings.network, "observation");
+        let source = RpcSource::new(Rpc::at(&state.http, url).with_cost(&cost));
         let verify = async {
             let Ok(chain) = source.chain_id().await else {
                 return;

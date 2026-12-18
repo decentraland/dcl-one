@@ -300,6 +300,8 @@ worlds = [
 # cached projection shares.
 [triggers]
 "content.denylist" = ["meta.advance_projection_revision"]
+"content.denylist_remote" = ["meta.advance_projection_revision"]
+"content.denylist_remote_source" = ["meta.advance_projection_revision"]
 "content.deployments" = ["social.profile_deployed"]
 "explore.event" = ["social.note_ranking_event", "social.note_ranking_rebuild"]
 "explore.satellite_region" = ["meta.advance_projection_revision"]
