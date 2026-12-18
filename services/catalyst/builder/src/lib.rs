@@ -567,6 +567,7 @@ impl State {
         settings: Settings,
     ) -> anyhow::Result<Self> {
         let notices = curation::slack::Notices::new(settings.slack.clone(), settings.links.clone());
+        let content = blobs.clone();
         let blobs = blobs
             .item_files()
             .cloned()
@@ -585,6 +586,7 @@ impl State {
         }
         Ok(Self {
             items: ItemsComponent::new(pool.clone(), blobs)
+                .with_content(content)
                 .with_denylist(denylist.clone())
                 .with_network(settings.network),
             market,

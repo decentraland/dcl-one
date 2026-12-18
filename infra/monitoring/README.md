@@ -39,8 +39,8 @@ using the deployment's existing receiver credentials.
 
 Run the additive schema migration first. Deploy the rules, then roll the index
 workers. Older workers do not populate `meta.index_head`. During mixed versions,
-watch for the first upgraded lease holder on each endpoint before interpreting
-missing-head alerts. A rollback can leave the new table in place.
+silence `CatalystIndexHeadUnavailable` until an upgraded lease holder has
+recorded a verified head for every configured endpoint. A rollback can leave the new table in place.
 
 Each scrape refreshes the configured shop projections, LAND cursor and mirrors
 from PostgreSQL with a two-second deadline and a five-second cooldown. The
@@ -49,8 +49,11 @@ last block. Indexers share observations only for the same endpoint and chain.
 Check `catalyst_index_head_age_seconds` to see how recent that height is.
 After the index interval plus three minutes without a fresh observation,
 lag becomes unknown. If all writers stop, the live distance is unknown too.
-An unavailable comparison warns after five minutes and becomes critical
-after 15 minutes on upgraded replicas. Inspect lease ownership, provider
+If the head query fails or times out, cursor, quarantine and mirror metrics
+still update. Lag and head age become unknown until the next successful read.
+An unavailable comparison warns after five minutes. The critical alert after
+15 minutes requires a cursor and, for LAND, a completed fold. A missing
+cursor or an initial LAND replay remains visible through the warning. Inspect lease ownership, provider
 identity, connectivity and observation writes. Held and quarantined cursors
 are exempt from these two alerts.
 

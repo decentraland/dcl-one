@@ -165,7 +165,7 @@ impl Sampler {
 
     pub(super) async fn refresh(&self) {
         // Coalesce simultaneous requests, including the first scrape. Never
-        // advance the sample timestamp on error or publish a partial sample.
+        // advance the timestamp when a required progress read fails.
         let mut last = self.last_attempt.lock().await;
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
             return;
@@ -265,7 +265,7 @@ impl Monitor {
     }
 }
 
-// The schema bounds both reads by the number of source/network pairs.
+// Cursor and mirror rows are bounded by the number of source/network pairs.
 #[derive(sqlx::FromRow)]
 struct Cursor {
     source: String,
@@ -297,14 +297,7 @@ struct Head {
 
 impl Monitor {
     async fn sample(&self, pool: &PgPool) -> anyhow::Result<()> {
-        let endpoints: Vec<_> = self
-            .cursors
-            .iter()
-            .filter_map(|c| c.endpoint.clone())
-            .collect();
-        let heads = sqlx::query_as::<_,Head>(
-            "SELECT endpoint, chain_id, height, observed_at FROM meta.index_head WHERE endpoint = ANY($1)"
-        ).bind(endpoints).fetch_all(pool).await?;
+        let started = Instant::now();
         let cursors = sqlx::query_as::<_, Cursor>(
             "SELECT indexer AS source, network, last_block, folded_block, folded_at, chain_id, full_history,
                     quarantined_at IS NOT NULL AS quarantined FROM shop.chain_cursor
@@ -320,6 +313,30 @@ impl Monitor {
              UNION ALL SELECT 'trades', 'offchain', upstream_url, completed_at, pages_fetched
                     FROM shop.trades_mirror WHERE id = 1"
         ).fetch_all(pool).await?;
+        // Optional during a rolling migration. Read progress first and leave
+        // room to publish it even if the head table is locked or unavailable.
+        let endpoints: Vec<_> = self
+            .cursors
+            .iter()
+            .filter_map(|c| c.endpoint.clone())
+            .collect();
+        let read_heads = sqlx::query_as::<_,Head>(
+            "SELECT endpoint, chain_id, height, observed_at FROM meta.index_head WHERE endpoint = ANY($1)"
+        ).bind(endpoints).fetch_all(pool);
+        let budget = Duration::from_millis(1900)
+            .saturating_sub(started.elapsed())
+            .min(Duration::from_millis(250));
+        let heads = match tokio::time::timeout(budget, read_heads).await {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "index head read failed, reporting unknown lag");
+                Vec::new()
+            }
+            Err(_) => {
+                tracing::warn!("index head read timed out, reporting unknown lag");
+                Vec::new()
+            }
+        };
         let now = Utc::now().naive_utc();
         for c in &self.cursors {
             let row = cursors
@@ -330,10 +347,12 @@ impl Monitor {
                     && u64::try_from(h.chain_id).ok() == Some(c.chain_id)
                     && h.observed_at <= now + chrono::Duration::minutes(1)
             });
-            c.target.set(
-                HEAD_AGE_SECONDS,
-                age(now, observation.map(|h| h.observed_at)),
-            );
+            if c.endpoint.is_some() {
+                c.target.set(
+                    HEAD_AGE_SECONDS,
+                    age(now, observation.map(|h| h.observed_at)),
+                );
+            }
             let head = observation
                 .filter(|h| (now - h.observed_at).to_std().unwrap_or_default() <= c.max_age)
                 .and_then(|h| u64::try_from(h.height).ok());
@@ -531,6 +550,20 @@ mod tests {
         let source = RpcSource::new(Rpc::at(&http, &url)).recording(&recorder);
         source.chain_id().await.unwrap();
         source.head().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM meta.index_head WHERE endpoint=$1 AND chain_id=1)",
+            )
+            .bind(observation::endpoint(&url))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("verified head was not persisted");
         server.abort();
         let _ = server.await;
         let monitor = Monitor::configured(&market, &land, Some(true));
@@ -581,6 +614,48 @@ mod tests {
         assert_eq!(gauge(&text, "source_observed", "sales", "matic"), 0.0);
         assert!(gauge(&text, "mirror_age_seconds", "items", "ethereum") >= 3600.0);
         assert_eq!(gauge(&text, "mirror_pages", "items", "ethereum"), 7.0);
+        // Mixed rollout: the cursor and mirror advance before the head table exists.
+        sqlx::query("ALTER TABLE meta.index_head RENAME TO pending_head")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.mirror_state SET pages_fetched=8")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=89 WHERE indexer='nft'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        monitor.sample(&pool).await.unwrap();
+        let degraded = handle.render();
+        assert_eq!(gauge(&degraded, "last_block", "nft", "ethereum"), 89.0);
+        assert_eq!(gauge(&degraded, "mirror_pages", "items", "ethereum"), 8.0);
+        assert_eq!(gauge(&degraded, "quarantined", "rentals", "ethereum"), 1.0);
+        assert!(gauge(&degraded, "lag_blocks", "nft", "ethereum").is_nan());
+        assert!(gauge(&degraded, "head_age_seconds", "nft", "ethereum").is_nan());
+        sqlx::query("ALTER TABLE meta.pending_head RENAME TO index_head")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=88 WHERE indexer='nft'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE meta.index_head IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), monitor.sample(&pool))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            gauge(&handle.render(), "last_block", "nft", "ethereum"),
+            88.0
+        );
+        blocker.rollback().await.unwrap();
         sqlx::query(
             "UPDATE shop.chain_cursor SET folded_at = timezone('UTC',now()) WHERE indexer = 'nft'",
         )

@@ -18,7 +18,7 @@ groups:
           ((catalyst_index_lag_limit_blocks{job="catalyst-index"}
             unless ((catalyst_index_lag_blocks{job="catalyst-index"} >= 0)
                     and (catalyst_index_source_observed{job="catalyst-index"} == 1)))
-           unless (catalyst_index_held_at_stop == 1 or catalyst_index_quarantined == 1))
+           unless (catalyst_index_held_at_stop{job="catalyst-index"} == 1 or catalyst_index_quarantined{job="catalyst-index"} == 1))
           or (catalyst_index_mirror_age_limit_seconds{job="catalyst-index"}
               unless (catalyst_index_source_observed{job="catalyst-index"} == 1))
         for: 5m
@@ -26,11 +26,16 @@ groups:
         annotations:
           summary: 'Missing cursor, mirror or chain head for {{ $labels.source }} on {{ $labels.network }}'
       # A stopped fleet cannot keep measuring its own distance from the chain.
+      # Missing cursors stay on the source warning. A first LAND replay
+      # has no deadline and can outlive its starting head before the fold.
+      # Keep the source warning during replay and page only after a fold.
       - alert: CatalystIndexHeadUnavailable
         expr: |
-          ((catalyst_index_head_age_seconds{job="catalyst-index"}
-            unless (catalyst_index_lag_blocks{job="catalyst-index"} >= 0))
-           unless (catalyst_index_held_at_stop == 1 or catalyst_index_quarantined == 1))
+          (catalyst_index_head_age_seconds{job="catalyst-index"}
+           unless (catalyst_index_lag_blocks{job="catalyst-index"} >= 0))
+          and (catalyst_index_last_block{job="catalyst-index",source!="land_authz"} >= -1
+               or catalyst_index_folded_block{job="catalyst-index",source="land_authz"} >= 0)
+          unless (catalyst_index_held_at_stop{job="catalyst-index"} == 1 or catalyst_index_quarantined{job="catalyst-index"} == 1)
         for: 15m
         labels: {team: operators, severity: critical}
         annotations:
@@ -41,7 +46,7 @@ groups:
       - record: catalyst_index:behind_head_blocks
         expr: |
           (catalyst_index:last_valid_lag_blocks > catalyst_index_lag_limit_blocks)
-          unless (catalyst_index_held_at_stop == 1 or catalyst_index_quarantined == 1)
+          unless (catalyst_index_held_at_stop{job="catalyst-index"} == 1 or catalyst_index_quarantined{job="catalyst-index"} == 1)
       - alert: CatalystIndexLagging
         expr: catalyst_index:behind_head_blocks
         for: 5m

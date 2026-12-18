@@ -195,10 +195,8 @@ impl LogSource for RpcSource<'_> {
     async fn head(&self) -> Result<Read<u64>, RpcError> {
         let at = chrono::Utc::now();
         let head = self.rpc.head_block().await?;
-        if let Some(recorder) = self.recorder
-            && let Some(&chain) = recorder.chain.get()
-        {
-            crate::observation::record(recorder.pool, self.rpc.url, chain, head, at).await;
+        if let Some(recorder) = self.recorder {
+            recorder.observe(self.rpc.url, head, at);
         }
         Ok(Read::one(head))
     }
