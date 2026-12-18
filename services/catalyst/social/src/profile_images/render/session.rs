@@ -28,6 +28,12 @@ impl Session {
         })
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) async fn stop(&mut self) {
+        self.child.kill().await.expect("kill idle renderer");
+        self._group.0 = None;
+    }
+
     pub(super) fn running(mut self) -> Option<Self> {
         matches!(self.child.try_wait(), Ok(None)).then_some(self)
     }

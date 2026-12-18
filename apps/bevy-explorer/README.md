@@ -372,12 +372,13 @@ and wait for the matching line on stdout before sending another.
 {"id":"job-1","path":"/tmp/run-1/avatars.json"}
 ```
 
-The ID contains ASCII letters, digits and hyphens. Each line, including its newline,
+The ID is 1 to 128 ASCII letters, digits, dots, underscores or hyphens, excluding
+`.` and `..`. Each line, including its newline,
 must fit in 8192 bytes. Use absolute paths for the payload and output files. Keep
 `baseUrl` the same for the session. A successful job writes `@avatar_render job-1 0`
 on its own line after all files have been written. Ignore log lines. A failure exits
 with the same code as a single run. Closing stdin between jobs exits successfully.
-The [worker image](../../infra/containers/README.md) limits reuse and stops the process
+The [worker](../../infra/containers/README.md) defaults to one job per process. With reuse enabled it stops the process
 when the backlog drains.
 
 ## Profile picture parity

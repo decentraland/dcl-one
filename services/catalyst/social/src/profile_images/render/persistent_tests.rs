@@ -9,21 +9,24 @@ use crate::profile_images::RawSettings;
 // Write files the worker accepts and record the actual process that handled each request.
 const RENDERER: &str = r#"#!/bin/sh
 set -eu
-test "$HOME" = "$DCL_PROFILE_DIR"
-test -d "$HOME"
 root=$(dirname "$DCL_PROFILE_DIR")
 case "$1" in
   --avatars) echo once >> "$root/runs"; exit 3 ;;
   --serve) test "$*" = "--serve --realm https://peer.test --content-server https://peer.test" ;;
   *) exit 2 ;;
 esac
+test "$HOME" = "$DCL_PROFILE_DIR"
+test -d "$HOME"
 while IFS= read -r line; do
   id=$(echo "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
   path=$(echo "$line" | sed 's/.*"path":"\([^"]*\)".*/\1/')
   test -f "$path"
   dir=$(dirname "$path")
   echo "$$ $dir" >> "$root/runs"
-  case "$(cat "$root/mode")" in
+  mode=$(cat "$root/mode")
+  case "$mode" in
+    noisy) dd if=/dev/zero bs=1024 count=256 >&2 2>/dev/null ;;
+    closed) exec 0<&- ;;
     download) exit 4 ;;
     refused) exit 3 ;;
     crash) exit 101 ;;
@@ -38,6 +41,7 @@ while IFS= read -r line; do
   if test "$(cat "$root/mode")" = "late"; then sleep 60; fi
   echo "log output"
   echo "@avatar_render $id 0"
+  if test "$mode" = "closed"; then sleep 60; fi
 done
 "#;
 
@@ -99,6 +103,7 @@ impl Fixture {
 
 #[tokio::test]
 async fn only_single_avatar_batches_with_reuse_enabled_start_a_session() {
+    assert_eq!(Fixture::new(u64::MAX, 1).renderer.cfg.jobs_per_process, 8);
     for (jobs, batch) in [(0, 1), (1, 1), (8, 2)] {
         let f = Fixture::new(jobs, batch);
         assert_eq!(f.draw("ok").await.fault, None);
@@ -137,7 +142,7 @@ async fn a_failed_job_discards_the_process_and_never_reuses_a_previous_picture()
         ("refused", None),
         ("crash", Some(Fault::Crashed)),
         ("wrong", Some(Fault::Crashed)),
-        ("missing", Some(Fault::Crashed)),
+        ("missing", None),
     ] {
         assert!(f.draw("ok").await.pictures.contains_key("ok"));
         let run = f.draw(mode).await;
@@ -146,6 +151,38 @@ async fn a_failed_job_discards_the_process_and_never_reuses_a_previous_picture()
         assert!(f.renderer.spare.lock().is_none());
         f.scratch_is_clean();
     }
+}
+
+#[tokio::test]
+async fn diagnostics_larger_than_a_pipe_do_not_block_the_reply() {
+    let f = Fixture::new(8, 1);
+    assert!(f.draw("noisy").await.pictures.contains_key("noisy"));
+    assert!(f.draw("ok").await.pictures.contains_key("ok"));
+    assert!(f.renderer.spare.lock().is_some());
+}
+
+#[tokio::test]
+async fn a_closed_input_pipe_discards_the_session() {
+    let f = Fixture::new(8, 1);
+    assert!(f.draw("closed").await.pictures.contains_key("closed"));
+    let run = f.draw("next").await;
+    assert_eq!(run.fault, Some(Fault::Crashed));
+    assert!(f.renderer.spare.lock().is_none());
+}
+
+#[tokio::test]
+async fn a_dead_spare_is_replaced_before_the_next_draw() {
+    let f = Fixture::new(8, 1);
+    assert!(f.draw("first").await.pictures.contains_key("first"));
+    let mut spare = f.renderer.spare.lock().take().unwrap();
+    spare.stop().await;
+    *f.renderer.spare.lock() = Some(spare);
+    assert!(f.draw("next").await.pictures.contains_key("next"));
+    let runs = f.runs();
+    assert_ne!(
+        runs.lines().next().unwrap().split_once(' ').unwrap().0,
+        runs.lines().nth(1).unwrap().split_once(' ').unwrap().0
+    );
 }
 
 #[tokio::test]

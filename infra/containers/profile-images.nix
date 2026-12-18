@@ -22,8 +22,6 @@ let
       # Measured under software Vulkan, one avatar to a run drains a backlog 2.4 to 3.6 times faster
       # than the default runs of eight (docs/adr/2026-12-01-profile-image-worker.md).
       "PROFILE_IMAGES_RENDER_BATCH=1"
-      # Reuse the device for consecutive jobs and release it as soon as the queue drains.
-      "PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8"
       # `serve`'s blob store, on the volume `serve` mounts at /data (images.nix). A deployment that
       # moves a tree with `STORAGE_CONTENT_DIR` or another `STORAGE_*_DIR` sets the same values here.
       "STORAGE_ROOT_FOLDER=/data/content"

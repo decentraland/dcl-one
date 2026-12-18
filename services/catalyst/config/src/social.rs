@@ -967,7 +967,7 @@ pub struct SocialConfig {
     pub profile_images_render_batch: u64,
 
     /// How many consecutive jobs a Bevy process can draw with a batch of one.
-    /// Zero and one both start a fresh process for every job.
+    /// Zero and one start a fresh process for every job. Values above eight use eight.
     #[arg(
         long,
         env = "PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS",

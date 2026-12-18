@@ -268,7 +268,7 @@ impl RenderSettings {
                     0 => DEFAULT_RENDER_BATCH,
                     n => crate::casts::to_usize(n),
                 },
-                jobs_per_process: raw.render_jobs_per_process.max(1),
+                jobs_per_process: raw.render_jobs_per_process.clamp(1, 8),
                 workdir_root: non_empty(&raw.render_workdir)
                     .unwrap_or_else(|| format!("{cache_dir}/.render-tmp")),
             })

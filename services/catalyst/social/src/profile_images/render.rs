@@ -294,21 +294,26 @@ impl AvatarRenderer {
         if let Some(display) = &self.cfg.display {
             cmd.env("DISPLAY", display);
         }
+        let reuse = self.cfg.backend == RenderBackend::Bevy
+            && self.cfg.batch == 1
+            && entries.len() == 1
+            && self.cfg.jobs_per_process > 1;
         if self.cfg.backend == RenderBackend::Bevy {
-            // All runs share the same on-disk, content-addressed wearable cache.
+            // The engine rejects relative paths. Runs can share one wearable cache
+            // because each write uses a unique staging file before the rename.
             let engine = std::path::absolute(Path::new(&self.cfg.workdir_root).join("engine"))?;
-            tokio::fs::create_dir_all(&engine).await?;
-            cmd.env("HOME", &engine).env("DCL_PROFILE_DIR", engine);
+            cmd.env("DCL_PROFILE_DIR", &engine);
+            if reuse {
+                // Keep the long-lived child's home off the shared blob volume.
+                tokio::fs::create_dir_all(&engine).await?;
+                cmd.env("HOME", engine);
+            }
         }
 
         let limit = self.time_limit(entries.len());
         let mut reusable = None;
-        let end = if self.cfg.backend == RenderBackend::Bevy
-            && self.cfg.batch == 1
-            && entries.len() == 1
-            && self.cfg.jobs_per_process > 1
-        {
-            // A process can outlive the job directory. Its working directory cannot be that directory.
+        let end = if reuse {
+            // The process can outlive the job directory.
             cmd.current_dir(&self.cfg.workdir_root)
                 .stdin(Stdio::piped())
                 .args(["--serve", "--realm", &peer, "--content-server", &peer])
@@ -346,7 +351,7 @@ impl AvatarRenderer {
                 });
             }
             End::Acknowledged => (
-                None,
+                Some(0),
                 "avatar renderer acknowledged missing pictures".to_owned(),
             ),
             End::Broken(error) => (None, error),

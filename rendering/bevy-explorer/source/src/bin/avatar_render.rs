@@ -8,7 +8,7 @@
 //! ```
 //!
 //! `--serve` reads one JSON line per run from stdin, `{"id":"<token>","path":"<absolute path>"}`.
-//! The file is the same payload as for `--avatars`. All runs use the first payload's base URL.
+//! The file is the same payload as for `--avatars`. Changing baseUrl between requests exits 2.
 //! On success the renderer flushes `@avatar_render <token> 0` on stdout, then waits for input.
 //! EOF ends the process successfully. A failed run ends it with the usual exit code and no reply.
 //!
@@ -130,11 +130,14 @@ const DEFAULT_FACE_SIZE: (u32, u32) = (256, 256);
 /// The height in metres of the head frame when the payload names none.
 const DEFAULT_FACE_ZOOM: f32 = 0.55;
 
-use common::sync::MutexExt;
+use common::{sync::MutexExt, util::DespawnWith};
 use std::{
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        mpsc::{self, Receiver, TryRecvError},
+        Arc, Mutex,
+    },
 };
 
 use avatar::{
@@ -162,10 +165,7 @@ use comms::profile::UserProfile;
 use dcl_deno_ipc::init_runtime;
 use platform::default_camera_components;
 use serde::Deserialize;
-use webgpu_build::{
-    offline_app::{offline_app, offline_app_with_comms},
-    serialized_app_config,
-};
+use webgpu_build::{offline_app::offline_app, serialized_app_config};
 
 /// Booth avatars start on this layer, one layer per payload entry, so each entry's
 /// cameras see only its own avatar.
@@ -216,6 +216,7 @@ struct Job {
 
 #[derive(Resource)]
 struct Jobs {
+    one_shot: bool,
     jobs: Vec<Job>,
     settle_frames: u32,
     max_frames: u32,
@@ -224,7 +225,6 @@ struct Jobs {
 #[derive(Resource)]
 struct Booths {
     live: Vec<LiveBooth>,
-    cameras: Vec<Entity>,
     started: u32,
 }
 
@@ -236,7 +236,6 @@ struct LiveBooth {
 
 #[derive(Resource, Default)]
 struct RenderState {
-    finished: bool,
     ready_at: Option<u32>,
     captured: bool,
     /// Frames since setup when the pictures were requested.
@@ -352,8 +351,24 @@ struct Request {
 
 #[derive(Resource)]
 struct Session {
-    id: String,
+    id: Option<String>,
     base_url: String,
+    inbox: Mutex<Receiver<Result<Request, String>>>,
+}
+
+/// Only the reader thread waits for input. At most one request can be queued.
+fn inbox() -> Mutex<Receiver<Result<Request, String>>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        while let Some(request) = read_request(&mut input).transpose() {
+            let failed = request.is_err();
+            if sender.send(request).is_err() || failed {
+                break;
+            }
+        }
+    });
+    Mutex::new(receiver)
 }
 
 fn read_request(input: impl BufRead) -> Result<Option<Request>, String> {
@@ -371,14 +386,8 @@ fn read_request(input: impl BufRead) -> Result<Option<Request>, String> {
         return Err("expected a request line of at most 8192 bytes".into());
     }
     let request: Request = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-    if request.id.is_empty()
-        || !request
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        || !request.path.is_absolute()
-    {
-        return Err("expected an alphanumeric or hyphenated id and an absolute path".into());
+    if !picture::valid_id(&request.id) || !request.path.is_absolute() {
+        return Err("expected a valid request id and an absolute path".into());
     }
     Ok(Some(request))
 }
@@ -452,38 +461,30 @@ fn main() -> AppExit {
     };
 
     let content_server = content_server.unwrap_or(root);
-    let mut app = if serve {
-        offline_app_with_comms(
-            AppConfig {
-                scene_load_distance: -1.0,
-                scene_unload_extra_distance: 0.0,
-                ..final_config
-            },
-            &realm,
-            content_server,
-            comms::LocalSceneCommsPlugin,
-        )
-    } else {
-        offline_app(final_config, &realm, content_server)
-    };
+    let mut app = offline_app(final_config, &realm, content_server);
     picture::add_avatar_plugins(&mut app);
 
     if let Some(id) = id {
         app.insert_resource(Session {
-            id,
+            id: Some(id),
             base_url: payload.base_url.clone(),
+            inbox: inbox(),
         });
-        app.add_systems(PreUpdate, setup.run_if(resource_changed::<Jobs>));
-        // Leave one update for the avatar plugin to collect the previous booth.
-        app.add_systems(First, release_finished);
         app.add_systems(
-            Last,
-            next_request.run_if(|state: Res<RenderState>, booths: Option<Res<Booths>>| {
-                state.finished && booths.is_none()
-            }),
+            Update,
+            (
+                take_job.run_if(|jobs: Res<Jobs>| jobs.jobs.is_empty()),
+                setup.run_if(|jobs: Res<Jobs>, booths: Option<Res<Booths>>| {
+                    booths.is_none() && !jobs.jobs.is_empty()
+                }),
+                drive_capture.run_if(resource_exists::<Booths>),
+                picture::pace::<Booths>,
+            )
+                .chain(),
         );
     } else {
         app.add_systems(Startup, setup);
+        app.add_systems(Update, drive_capture);
     }
     let jobs = match prepare(
         payload,
@@ -493,19 +494,14 @@ fn main() -> AppExit {
         Err(e) => return usage(&e),
     };
     app.insert_resource(Jobs {
+        one_shot: !serve,
         jobs,
         settle_frames,
         max_frames,
     });
     app.init_resource::<RenderState>();
     log_panics::init();
-    app.add_systems(
-        Update,
-        (
-            drive_capture.run_if(resource_exists::<Booths>),
-            end_on_frozen_pose_failure,
-        ),
-    );
+    app.add_systems(Update, end_on_frozen_pose_failure);
     app.run()
 }
 
@@ -593,6 +589,9 @@ fn end_on_frozen_pose_failure(
     }
 }
 
+#[derive(Component)]
+struct ShotCamera;
+
 fn setup(
     mut booth: PhotoBooth,
     jobs: Res<Jobs>,
@@ -607,16 +606,19 @@ fn setup(
         depth_or_array_layers: 1,
     };
     let mut booths = Vec::new();
-    let mut cameras = Vec::new();
     for job in jobs.jobs.iter() {
+        let instance = booth
+            .spawn_booth(job.layer.clone(), job.shape.clone(), placeholder)
+            .frozen(&mut commands);
+        let owner = instance.camera;
         booths.push(LiveBooth {
             entity: job.entity.clone(),
-            booth: booth
-                .spawn_booth(job.layer.clone(), job.shape.clone(), placeholder)
-                .frozen(&mut commands),
+            booth: instance,
         });
         for shot in job.shots.iter() {
-            let camera = commands.spawn((
+            commands.spawn((
+                ShotCamera,
+                DespawnWith(owner),
                 Camera3d::default(),
                 Camera {
                     // as a texture camera
@@ -645,29 +647,17 @@ fn setup(
                 job.layer.clone(),
                 shot.transform,
             ));
-            cameras.push(camera.id());
         }
     }
     commands.insert_resource(Booths {
         live: booths,
-        cameras,
         started: frame.0,
     });
 }
 
-/// Dropping the booth lets the avatar plugin despawn its hierarchy in Update.
-fn release_finished(mut commands: Commands, state: Res<RenderState>, booths: Option<Res<Booths>>) {
-    let Some(booths) = booths.filter(|_| state.finished) else {
-        return;
-    };
-    for camera in &booths.cameras {
-        commands.entity(*camera).despawn();
-    }
-    commands.remove_resource::<Booths>();
-}
-
-/// Block between jobs so an idle renderer cannot spin the frame loop.
-fn next_request(
+/// Wait for the previous booth's cameras to leave before reusing their render layers.
+fn take_job(
+    cameras: Query<(), With<ShotCamera>>,
     mut session: ResMut<Session>,
     mut jobs: ResMut<Jobs>,
     mut state: ResMut<RenderState>,
@@ -675,24 +665,28 @@ fn next_request(
     mut wearables: ResMut<Collectibles<Wearable>>,
     mut exit: EventWriter<AppExit>,
 ) {
-    jobs.jobs.clear();
-    let mut out = io::stdout().lock();
-    if writeln!(out, "@avatar_render {} 0", session.id)
-        .and_then(|_| out.flush())
-        .is_err()
-    {
-        exit.write(AppExit::from_code(EXIT_FAILED));
+    if !cameras.is_empty() {
         return;
     }
-    drop(out);
-    let request = match read_request(io::stdin().lock()) {
-        Ok(Some(request)) => request,
-        Ok(None) => {
-            exit.write(AppExit::Success);
+    if let Some(id) = session.id.take() {
+        let mut out = io::stdout().lock();
+        if writeln!(out, "@avatar_render {id} 0")
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            exit.write(AppExit::from_code(EXIT_FAILED));
             return;
         }
-        Err(e) => {
+    }
+    let request = match session.inbox.lock_ignore_poison().try_recv() {
+        Ok(Ok(request)) => request,
+        Ok(Err(e)) => {
             exit.write(usage(&e));
+            return;
+        }
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => {
+            exit.write(AppExit::Success);
             return;
         }
     };
@@ -707,7 +701,7 @@ fn next_request(
             // Resolve mutable URNs again, including those previously reported missing.
             *wearables = default();
             jobs.jobs = next;
-            session.id = request.id;
+            session.id = Some(request.id);
             *state = default();
         }
         Err(e) => {
@@ -719,7 +713,7 @@ fn next_request(
 fn drive_capture(
     mut commands: Commands,
     mut state: ResMut<RenderState>,
-    jobs: Res<Jobs>,
+    mut jobs: ResMut<Jobs>,
     booths: Res<Booths>,
     frame: Res<FrameCount>,
     builds: Query<
@@ -727,7 +721,6 @@ fn drive_capture(
         With<AvatarDefinition>,
     >,
     failures: Query<&AvatarLoadFailures>,
-    session: Option<Res<Session>>,
     mut exit: EventWriter<AppExit>,
 ) {
     let elapsed = frame.0.wrapping_sub(booths.started);
@@ -777,10 +770,11 @@ fn drive_capture(
         drop(written);
         if failed {
             exit.write(AppExit::from_code(EXIT_FAILED));
-        } else if session.is_some() {
-            state.finished = true;
-        } else {
+        } else if jobs.one_shot {
             exit.write(AppExit::Success);
+        } else {
+            jobs.jobs.clear();
+            commands.remove_resource::<Booths>();
         }
         return;
     }
@@ -918,22 +912,16 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_run_releases_its_booth_and_shot_cameras_only() {
+    fn shot_cameras_leave_with_their_owner() {
         let mut app = App::new();
-        let camera = app.world_mut().spawn_empty().id();
+        app.add_plugins(common::util::UtilsPlugin);
+        let owner = app.world_mut().spawn_empty().id();
+        let camera = app.world_mut().spawn((ShotCamera, DespawnWith(owner))).id();
         let other = app.world_mut().spawn_empty().id();
-        app.insert_resource(Booths {
-            live: vec![],
-            cameras: vec![camera],
-            started: 0,
-        });
-        app.init_resource::<RenderState>();
-        app.add_systems(Last, release_finished);
         app.update();
         assert!(app.world().get_entity(camera).is_ok());
-        app.world_mut().resource_mut::<RenderState>().finished = true;
+        app.world_mut().despawn(owner);
         app.update();
-        assert!(!app.world().contains_resource::<Booths>());
         assert!(app.world().get_entity(camera).is_err());
         assert!(app.world().get_entity(other).is_ok());
     }

@@ -207,11 +207,10 @@ def main():
 
         wait_until(lambda: status('/about')[0] == 200, 'serve HTTP readiness', timeout=180)
 
-        # The worker as a pod with a CPU limit runs it: the image's entrypoint and settings, lavapipe
-        # told how many processors it has, the renderer's wearables from the content server.
+        # Opt into reuse to check that draining the queue releases the renderer and sidecar.
         docker('run', '-d', '--name', worker, *hardened, '--tmpfs', '/tmp:rw,exec,size=2g',
                '--cpus', args.cpus, '-e', f'LP_NUM_THREADS={args.cpus}', '-e', f'CONTENT_URL={content}/',
-               args.worker)
+               '-e', 'PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8', args.worker)
         wait_until(lambda: sql("SELECT count(*) FROM social.profile_image_worker") == '1', 'the worker seen')
         deploy(deployed, deployed_pointer, deployed_metadata)
         queued = sql("SELECT priority FROM social.profile_image_jobs WHERE entity_id = :'v1'", deployed)

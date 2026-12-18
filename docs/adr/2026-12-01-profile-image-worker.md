@@ -64,11 +64,12 @@ event bus and no separate service for social events.
   readers, so a reader waits for the run in progress at most.
 - **Reuse Bevy only while one worker has consecutive single-avatar jobs.** Starting the
   device and compiling the same pipelines for each job costs time. The worker image sets
-  `PROFILE_IMAGES_RENDER_BATCH=1` and `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8`. The latter
-  bounds the number of jobs that can retain engine state in one process. It does not bound
+  `PROFILE_IMAGES_RENDER_BATCH=1`. Reuse is opt-in through `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS`
+  (default one, capped at eight). This limits how many jobs can retain engine state. It does not bound
   the memory a single avatar can use. Each job still gets a separate claim, directory,
   deadline, render-duration observation and retry decision. Bevy resolves wearable pointers
-  again and drops the previous avatar and cameras. The worker discards the process on a
+  again and drops the previous avatar and cameras. The IPFS client remembers failed remote
+  fetches within the process. A retry starts fresh. The worker discards the process on a
   failed run, a missing or mismatched reply, timeout, shutdown or an empty queue. The first
   request after idle still pays the startup cost. Existing binaries and larger batches use
   the one-shot interface with the default setting of one job per process.

@@ -519,7 +519,6 @@ impl Worker {
             Ok(seen) => seen,
             Err(e) => {
                 // The database, not an avatar: nothing is counted.
-                self.renderer.idle();
                 let error = format!("reading the deployments failed: {e}");
                 self.give_back(&ids, claim, false, FAULT_DELAY, &error)
                     .await;
@@ -611,8 +610,11 @@ impl Worker {
             }
         }
         if entries.is_empty() {
-            self.renderer.idle();
             return None;
+        }
+        // A retry must not inherit a process that may have run out of resources.
+        if claimed.iter().any(|job| job.alone || job.attempts > 1) {
+            self.renderer.idle();
         }
 
         let shared = entries.len() > 1;

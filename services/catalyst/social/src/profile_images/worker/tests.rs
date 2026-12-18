@@ -340,9 +340,9 @@ async fn the_worker_releases_the_renderer_only_after_the_backlog_drains() {
     let Some(f) = fixture(Stub::held(), 1).await else {
         return;
     };
-    for at in 0..2 {
-        deploy(&f.pool, &entity("p"), Some(&avatar()), at).await;
-    }
+    deploy(&f.pool, &entity("p"), Some(&avatar()), 0).await;
+    deploy(&f.pool, &entity("bare"), None, 1).await;
+    deploy(&f.pool, &entity("p"), Some(&avatar()), 2).await;
     let cancel = CancellationToken::new();
     let running = tokio::spawn(f.worker.clone().run(cancel.clone()));
     for n in 1..=2 {
@@ -557,6 +557,7 @@ async fn a_retry_is_claimed_before_new_work() {
     let mut runs = JoinSet::new();
     f.worker.fill(&mut runs).await.unwrap();
     started(&f.stub, 1).await;
+    assert!(f.stub.idled.load(Ordering::Relaxed));
     assert_eq!(
         *f.stub.runs.lock(),
         vec![vec![retry]],

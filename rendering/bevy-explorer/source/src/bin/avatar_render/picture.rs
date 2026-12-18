@@ -20,8 +20,34 @@ use bevy::{
         view::RenderLayers,
     },
 };
-use common::structs::SceneDrivenAnimationFeedback;
+use common::structs::{AppConfig, SceneDrivenAnimationFeedback};
 use image::{imageops::FilterType, Rgba32FImage};
+
+/// The frame rate of a `--serve` process waiting for a job: enough to pick one up promptly.
+pub const IDLE_FPS: usize = 20;
+
+pub fn valid_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id != "."
+        && id != ".."
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Runs frames uncapped only while a job is active; the scene loop's limiter sleeps the rest.
+pub fn pace<T: Resource>(active: Option<Res<T>>, mut config: ResMut<AppConfig>) {
+    let fps = if active.is_some() {
+        common::structs::UNCAPPED_FPS
+    } else {
+        IDLE_FPS
+    };
+    // the scene loop reads the target every frame; systems that react to a changed config
+    // (settings, caches) must not see a pacing change
+    if config.graphics.fps_target != fps {
+        config.bypass_change_detection().graphics.fps_target = fps;
+    }
+}
 
 /// The pictures' flat ambient light, as a camera layer's ambient brightness override. Turned
 /// into a brightness as `texture_camera` does for a scene's layer, it is far above one light
