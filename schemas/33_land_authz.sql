@@ -682,16 +682,6 @@ CREATE FUNCTION land_authz.scene_collaborators_current(
     ) et ON true), false)
 $$;
 
--- Only listed assets need an ownership decision. Replacing the revision
--- prevents an older snapshot from acknowledging a concurrent change.
-CREATE TABLE signatures.rental_recheck (
-    listing_id uuid PRIMARY KEY,
-    chain_id integer NOT NULL,
-    revision uuid NOT NULL DEFAULT gen_random_uuid(),
-    queued_at timestamp with time zone NOT NULL DEFAULT clock_timestamp()
-);
-CREATE INDEX rental_recheck_due ON signatures.rental_recheck(chain_id, queued_at, listing_id);
-
 CREATE FUNCTION signatures.request_rental_check() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO signatures.rental_recheck(listing_id,chain_id)

@@ -121,3 +121,13 @@ RETURNS timestamp LANGUAGE sql STABLE PARALLEL SAFE AS $$
     SELECT CASE WHEN signatures.offer_status(stored, deadline) <> stored
                 THEN greatest(changed, deadline) ELSE changed END
 $$;
+
+-- Only listed assets need an ownership decision. Replacing the revision
+-- prevents an older snapshot from acknowledging a concurrent change.
+CREATE TABLE signatures.rental_recheck (
+    listing_id uuid PRIMARY KEY,
+    chain_id integer NOT NULL,
+    revision uuid NOT NULL DEFAULT gen_random_uuid(),
+    queued_at timestamp with time zone NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX rental_recheck_due ON signatures.rental_recheck(chain_id, queued_at, listing_id);

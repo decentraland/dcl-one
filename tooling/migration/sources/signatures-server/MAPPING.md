@@ -30,6 +30,9 @@ LAND/Estate rentals listings.
   including its listing tenant/lessor, with the one exception below. Periods
   load only when the parent signature and update timestamp match the
   extracted parent version.
+- Before checking duplicate offers, close expired open node listings for the
+  imported assets with reason `expired`. Treat expired staged offers as
+  cancelled while preserving their version for period matching.
 - `cancel_reason` is not upstream's: upstream records no cause, so an imported
   cancellation lands with NULL (an unknown cause, which a rebuild of the
   `rentals` index never reopens). An update over a node row keeps the node's

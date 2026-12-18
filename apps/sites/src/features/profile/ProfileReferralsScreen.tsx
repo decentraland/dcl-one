@@ -12,7 +12,6 @@ import {
 import { signsFor } from "@/data/lib/profile/queries";
 
 import { useReferralProgress, useReferralTiersSeen } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
 export const REFERRAL_TERMS_HREF = "/referral-terms";
 
@@ -26,8 +25,6 @@ export function shareOnXHref(inviteUrl: string): string {
 export type ProfileReferralsScreenProps = {
   profile: ProfileVM;
   own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
 };
 
 /**
@@ -35,7 +32,7 @@ export type ProfileReferralsScreenProps = {
  * `own` with no identity yet is the server's render of the owner's page (the wallet cookie names
  * them): it shows loading until the browser has the identity that signs the read.
  */
-export function ProfileReferralsScreen({ profile, own, tabs, onTab }: ProfileReferralsScreenProps) {
+export function ProfileReferralsScreen({ profile, own }: ProfileReferralsScreenProps) {
   const { identity } = useAuth();
   const signed = signsFor(identity, profile.address);
   const query = useReferralProgress(profile.address, identity);
@@ -57,19 +54,17 @@ export function ProfileReferralsScreen({ profile, own, tabs, onTab }: ProfileRef
     : undefined;
 
   return (
-    <ProfileShell profile={profile} own={own} tabs={tabs} active="referral-rewards" onTab={onTab}>
-      <ProfileReferrals
-        journey={journey}
-        profileAddress={profile.address}
-        inviteUrl={inviteUrl}
-        shareHref={shareOnXHref(inviteUrl)}
-        termsHref={REFERRAL_TERMS_HREF}
-        onShown={tiersSeen}
-        requireSignIn={!signed && !own}
-        failed={query.isError}
-        retrying={query.isFetching}
-        onRetry={() => void query.refetch()}
-      />
-    </ProfileShell>
+    <ProfileReferrals
+      journey={journey}
+      profileAddress={profile.address}
+      inviteUrl={inviteUrl}
+      shareHref={shareOnXHref(inviteUrl)}
+      termsHref={REFERRAL_TERMS_HREF}
+      onShown={tiersSeen}
+      requireSignIn={!signed && !own}
+      failed={query.isError}
+      retrying={query.isFetching}
+      onRetry={() => void query.refetch()}
+    />
   );
 }

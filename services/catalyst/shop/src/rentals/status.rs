@@ -183,12 +183,25 @@ WHERE r.status = 'open' AND r.contract_address IN ($1, $2) AND r.chain_id=$7
 /// Closes the open listings whose asset changed owner or whose estate was
 /// dissolved, from the land-authz index of `land`; `None` while that index
 /// is not published.
-pub async fn cancel_moved(
+#[cfg(test)]
+async fn cancel_moved(
     pool: &PgPool,
     land: LandNetwork,
     indexed_custody: bool,
     now: DateTime<Utc>,
 ) -> Result<Option<u64>, sqlx::Error> {
+    Ok(cancel_batch(pool, land, indexed_custody, now, None)
+        .await?
+        .map(|(count, _)| count))
+}
+
+async fn cancel_batch(
+    pool: &PgPool,
+    land: LandNetwork,
+    indexed_custody: bool,
+    now: DateTime<Utc>,
+    cutoff: Option<DateTime<Utc>>,
+) -> Result<Option<(u64, bool)>, sqlx::Error> {
     let Some(mut snapshot) = crate::market::nft_reads::land_snapshot(pool, land).await else {
         return Ok(None);
     };
@@ -202,14 +215,17 @@ pub async fn cancel_moved(
     // publication can safely replace a revision while this batch runs.
     let keys: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT listing_id,revision FROM signatures.rental_recheck WHERE chain_id=$1
+         AND queued_at <= COALESCE($2, 'infinity'::timestamptz)
          ORDER BY queued_at,listing_id LIMIT 256",
     )
     .bind(chain.id())
+    .bind(cutoff)
     .fetch_all(&mut *snapshot.tx)
     .await?;
     if keys.is_empty() {
-        return Ok(Some(0));
+        return Ok(Some((0, false)));
     }
+    let full = keys.len() == 256;
     let (ids, revisions): (Vec<_>, Vec<_>) = keys.into_iter().unzip();
     let head_time: Option<i64> = sqlx::query_scalar(
         "SELECT block_time FROM land_authz.authz_event WHERE block_number <= $1 \
@@ -244,7 +260,7 @@ pub async fn cancel_moved(
         .bind(chain.event_network())
         .bind(chain.id())
         .bind(&ids)
-        .bind(now.naive_utc())
+        .bind(cutoff.unwrap_or(now).naive_utc())
         .fetch_all(&mut *snapshot.tx)
         .await?;
     let mut land_cancels = Vec::new();
@@ -303,7 +319,8 @@ pub async fn cancel_moved(
         }) {
             land_cancels.append(&mut custody_cancels);
         } else {
-            return Ok(None);
+            // Only custody verdicts depend on the Rentals publication.
+            deferred.extend(custody_cancels.iter().map(|(id, _)| *id));
         }
     }
     let membership = head_time.map(|time| (folded, time));
@@ -323,7 +340,7 @@ pub async fn cancel_moved(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(Some(written))
+    Ok(Some((written, full)))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -511,18 +528,45 @@ async fn lock_land_publication(
         .map(|observation| observation.cursor))
 }
 
+// Drop dead keys without spending the ownership-join budget. Revision
+// matching preserves a concurrent relist, even when it reuses the ID.
+async fn purge_obsolete(pool: &PgPool, chain: i64, cutoff: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query(
+        "WITH candidates AS MATERIALIZED (
+            SELECT listing_id,revision FROM signatures.rental_recheck
+            WHERE chain_id=$1 AND queued_at <= $2 ORDER BY queued_at,listing_id LIMIT 1024
+        )
+        DELETE FROM signatures.rental_recheck q USING candidates c
+        WHERE q.listing_id=c.listing_id AND q.revision=c.revision AND NOT EXISTS (
+            SELECT 1 FROM signatures.rentals r WHERE r.id=c.listing_id AND r.status='open'
+            AND r.chain_id=$1 AND r.expiration >= timezone('UTC',$2::timestamptz)
+        )",
+    )
+    .bind(chain)
+    .bind(cutoff)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Seed {
+    after: Option<Uuid>,
+    complete: bool,
+}
+
 /// One consumer per LAND index owner. The queue survives handoff. Seed
 /// pre-upgrade offers on first use, including when an older writer rolls back.
 pub struct OwnershipChecks {
     state: Arc<MarketplaceState>,
-    seeded: tokio::sync::OnceCell<()>,
+    seed: tokio::sync::Mutex<Seed>,
 }
 
 impl OwnershipChecks {
     pub fn new(state: Arc<MarketplaceState>) -> Self {
         Self {
             state,
-            seeded: tokio::sync::OnceCell::new(),
+            seed: tokio::sync::Mutex::new(Seed::default()),
         }
     }
 
@@ -542,25 +586,49 @@ impl OwnershipChecks {
             return Ok(());
         };
         let pool = &self.state.pool;
-        self.seeded
-            .get_or_try_init(|| async {
-                sqlx::query(
-                    "INSERT INTO signatures.rental_recheck(listing_id,chain_id)
-                SELECT id,chain_id FROM signatures.rentals WHERE status='open' AND chain_id=$1
-                AND expiration >= timezone('UTC',now()) ORDER BY id ON CONFLICT DO NOTHING",
-                )
-                .bind(chain.id())
-                .execute(pool)
-                .await?;
-                Ok::<_, sqlx::Error>(())
-            })
-            .await?;
         let indexed = land.network == crate::land_authz::LAND_MAINNET.network
             || crate::market::owned_items::walks_here(&self.state);
-        if let Some(count) = cancel_moved(pool, land, indexed, Utc::now()).await?
-            && count > 0
-        {
-            tracing::info!(count, "rental offers cancelled after LAND publication");
+        // Use the database clock so undecidable revisions rotated to the tail
+        // cannot consume another batch in this pass, even under clock skew.
+        let cutoff: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(pool)
+            .await?;
+        purge_obsolete(pool, chain.id(), cutoff).await?;
+        let mut seed = self.seed.lock().await;
+        for _ in 0..40 {
+            // Interleave one bounded seed page with the oldest pending work.
+            // Triggered requests already in the queue retain their priority.
+            if !seed.complete {
+                let page: Vec<Uuid> = sqlx::query_scalar(
+                    "WITH page AS MATERIALIZED (
+                        SELECT id,chain_id FROM signatures.rentals
+                        WHERE status='open' AND chain_id=$1 AND expiration >= timezone('UTC',now())
+                        AND ($2::uuid IS NULL OR id > $2)
+                        ORDER BY id LIMIT 256
+                     ), seeded AS (
+                        INSERT INTO signatures.rental_recheck(listing_id,chain_id,queued_at)
+                        SELECT id,chain_id,$3 FROM page ORDER BY id ON CONFLICT DO NOTHING
+                     ) SELECT id FROM page ORDER BY id",
+                )
+                .bind(chain.id())
+                .bind(seed.after)
+                .bind(cutoff)
+                .fetch_all(pool)
+                .await?;
+                seed.after = page.last().copied();
+                seed.complete = page.len() < 256;
+            }
+            let Some((count, full)) =
+                cancel_batch(pool, land, indexed, Utc::now(), Some(cutoff)).await?
+            else {
+                break;
+            };
+            if count > 0 {
+                tracing::info!(count, "rental offers cancelled after LAND publication");
+            }
+            if !full && seed.complete {
+                break;
+            }
         }
         Ok(())
     }
@@ -708,6 +776,38 @@ mod tests {
             );
             assert_eq!(state_of(pool, id).await, open());
         }
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn obsolete_backlog_and_removed_evidence_do_not_hide_live_offers() {
+        let Some(db) = OwnedDatabase::new("rental_backlog", Schema::Full, 2).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let id = listing(pool, ESTATE_REGISTRY_MAINNET, "23", 1).await;
+        sqlx::query("INSERT INTO signatures.rental_recheck(listing_id,chain_id) SELECT gen_random_uuid(),1 FROM generate_series(1,600)")
+            .execute(pool).await.unwrap();
+        let count = || {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM signatures.rental_recheck")
+                .fetch_one(pool)
+        };
+        purge_obsolete(pool, 1, Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap(), 1);
+        sqlx::raw_sql("DELETE FROM signatures.rental_recheck;
+           INSERT INTO land_authz.estate_land(land_token_id,estate_token_id,updated_block,updated_log) VALUES (1,23,1,0);
+           DELETE FROM land_authz.estate_land").execute(pool).await.unwrap();
+        assert_eq!(count().await.unwrap(), 1);
+        sqlx::query("INSERT INTO shop.rental_event(network,block_number,log_index,block_time,rentals_address,kind,contract_address,token_id,signer,tenant,rental_days,price_per_day,signature,tx_hash)
+            SELECT 'ethereum',40,1,1800000000,rental_contract_address,'rented',contract_address,token_id,$2,$3,1,1,signature,'0xtx' FROM signatures.rentals WHERE id=$1")
+            .bind(id).bind(LESSOR).bind(OTHER).execute(pool).await.unwrap();
+        sqlx::raw_sql("DELETE FROM signatures.rental_recheck; DELETE FROM shop.rental_event")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(count().await.unwrap(), 1);
         db.drop().await;
     }
 

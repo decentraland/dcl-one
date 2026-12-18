@@ -625,7 +625,7 @@ impl LandAuthzState {
                 let state = state.clone();
                 let after = after.clone();
                 async move {
-                    indexer::run_pass(&state, &ctx).await?;
+                    indexer::run_job_pass(&state, &ctx).await?;
                     after().await;
                     Ok(())
                 }

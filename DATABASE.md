@@ -283,6 +283,7 @@ area's schema is an edge in `[edges]` like any other.
 | `explore.event` | `social.note_ranking_rebuild` | a truncate |
 | `shop.land_data` | `land_authz.lock_name_rank_writer`, `land_authz.order_long_names` | each statement |
 | `shop.land_data` | `land_authz.rank_land_name` | each row, and a truncate |
+| `land_authz.token_right`, `land_authz.authz_event`, `land_authz.estate_land`, `shop.rental_event` | `signatures.check_rental_asset` | ownership insert or update, transfer time repair, estate membership removal or reassignment, rental event insert or delete |
 | `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
 | `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
 | `content.denylist`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
@@ -5788,6 +5789,19 @@ must pass the same saved room and identity revision checks as positive observati
 A room finish changes its observation revision even when its SID differs from
 the currently retained room, invalidating an earlier candidate-room observation.
 Ordinary other-participant observations do not change these admission guards.
+The partial `livekit_webhook_events_room_sid_idx` indexes explicit SID lookups
+among sessionless room starts and finishes. Admission checks the exact room
+name after the SID lookup. The index is built concurrently on existing tables.
+Under the room lock, a finish adds an empty `room_finished` checkpoint to
+each matching unfinished start. A delayed start records the same checkpoint
+if the matching finish survives in the lifecycle row or a retained receipt.
+The checkpoint fits the start's 64-byte reservation and cascades away with
+that receipt. The room lifecycle row still tracks one incarnation.
+
+During a rolling upgrade, an older writer can admit a finish without adding
+checkpoints. Recovery can use that receipt until compaction. If both the
+receipt and matching lifecycle evidence are already gone, recovery keeps
+the start pending until it can initialize the room or verify a matching close.
 The `retry_at,event_id` partial index selects up to eight unfinished receipts per recovery
 pass. Each worker locks and claims one due receipt immediately before processing it. One serving replica per job lease namespace compacts receipts, including in reader-only fleets. When job leases are disabled, every serve compacts locally. The compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
@@ -8596,14 +8610,22 @@ The additive schema pass installs the functions, triggers and
 `signatures.rental_recheck` table. Each listing ID has one pending revision.
 Opening an offer, changing ownership, repairing a transfer time, removing
 estate membership or changing rental evidence requests a check. A new
-index owner seeds existing open offers once. Each pass reads up to 256 keys
+index owner seeds existing open offers in pages of 256 interleaved with
+ownership checks. A pass drains up to 40 batches of 256 keys
 by chain and queue time through `rental_recheck_due`. An empty batch skips
 the ownership joins. A pending key probes published LAND ownership, the
 latest transfer, estate membership and any indexed custody evidence. The
-consumer rotates incomplete evidence behind other work. It acknowledges
+consumer rotates incomplete evidence beyond the current pass cutoff. It acknowledges
 only consumed revisions in the same transaction as its guarded updates.
 A two-second budget bounds the additional work on the LAND pass. Subsequent
-passes retry after timeouts or publication changes.
+passes retry after timeouts or publication changes. A pass first drops up to
+1,024 obsolete queue entries. A change to the Rentals cursor defers custody
+verdicts while allowing LAND-only decisions to commit.
+
+A local PostgreSQL 18 probe used 100,000 open offers. On a synthetic
+ownership insert, the row trigger took 397 ms for 157,000 unlisted assets
+and 7.1 ms for 1,000 matching offers. This measures trigger execution in
+isolation, excluding the other LAND indexes and concurrent writers.
 
 Invariants:
 
@@ -11936,7 +11958,12 @@ include Polygon and have no item, contract, URN, price or listing-type
 filter, the reader shares the off-chain orders between ranking and page
 details. A store mint, an eligible off-chain mint or an off-chain resale
 already puts the item on sale. Other Polygon items need one verified
-legacy order. The rank uses the later of the first off-chain mint listing
+legacy order. For each such item the reader seeks its contract and token
+interval in `legacy_order_token_idx`, checks open status and expiry, and
+stops at the first seller who owns the token at the published NFT fold.
+The expiry predicate stays outside the token range scan so a bitmap
+intersection cannot read the whole live expiry range once per item.
+The rank uses the later of the first off-chain mint listing
 and the item's first listing for `newest`, and the item's sale time for
 `recently_sold`. The reader counts all qualifying items before pagination
 and fetches complete legacy listing values for the page keys.
@@ -15215,6 +15242,14 @@ for the whole page. The rental-status filter, page, count, estate members,
 rental listings and open order enrichment all use the same snapshot. An empty
 rental filter result is returned only after the publication checks.
 
+For a LAND-only `isOnRent` read in default mint order with only category,
+rental status and estate size filters, the page and count start with the
+rental lookup's distinct registry and token pairs (at most 1,000 listings).
+Each pair looks up its right by primary key. The same token number in
+another registry is a different asset. Membership probes stop at the
+requested size bounds. Only the selected page loads full token metadata
+and exact estate sizes. Other combinations use the general NFT reader.
+
 An owner filter that includes LAND also reads the Rentals publication for its
 Ethereum chain. On Sepolia the raw history uses the `rentals_sepolia` cursor
 and `sepolia` rental events. Signed listing enrichment also requires the
@@ -16808,9 +16843,11 @@ metadata array cannot initialize a successor.
 A verified no-session `room_started` hint reads this projection under the common
 room lock. A different explicit SID makes only that metadata effect inapplicable.
 If there is no projection yet, the same statement checks the lifecycle row by
-room primary key in `social.livekit_webhook_rooms`. A signed finish recorded for
-the exact room and explicit SID ends that initial metadata work. Both cases
-complete without provider I/O, authority writes or a local success cache entry.
+room primary key in `social.livekit_webhook_rooms`, the start's own finish
+checkpoint by event ID and effect, and retained finishes by SID and room.
+A signed finish for the exact room and explicit SID ends that initial metadata
+work even if the lifecycle row tracks a different SID. Both cases complete
+without provider I/O, authority writes or a local success cache entry.
 Neither establishes SID age or provider deletion. SQL uncertainty and provider
 failures for a matching projection remain pending, as do participant effects
 without their required proof.
@@ -17224,3 +17261,11 @@ ops approved for a studio's scene to pay players and every reward paid
   snapshot in `ops.admin_audit` in the same transaction. Audit failure rolls
   back the configuration write.
 - Not imported: the TS import does not read or write these tables.
+
+## Last verified chain head
+
+`meta.index_head` holds one observation per RPC endpoint and chain ID. Shop and LAND walks share the chain index writer. The root index exporter reads `endpoint` (SHA-256 of the configured URL), `chain_id`, `height` and `observed_at` (UTC immediately before the height request). Raw provider URLs stay out of the table. Endpoint rotation leaves an unused row until an operator removes it. The exporter selects only configured digests.
+
+Each observed walk attempts a best-effort upsert with a 250 ms deadline. The composite primary key serializes overlapping writers. A row normally changes at most once per 15 seconds. Later observations may lower the height after a reorg. A future timestamp more than one minute ahead can be replaced to recover from clock skew. Keep host clocks synchronized. Walks never consult this table to advance cursors or decide readiness.
+
+Run the additive schema migration before deploying the new index binary. Older processes ignore the table. During rollback it can stay in place.

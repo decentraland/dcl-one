@@ -221,8 +221,8 @@ impl Database {
             .bind(&rental.contract_address).bind(&rental.token_id).execute(&mut *conn).await?;
         sqlx::query("UPDATE signatures.rentals SET status='cancelled', cancel_reason='expired',
                      updated_at=greatest(updated_at,expiration)
-                     WHERE contract_address=lower($1) AND token_id=$2::numeric AND status='open' AND expiration < $3")
-            .bind(&rental.contract_address).bind(&rental.token_id).bind(now).execute(&mut *conn).await?;
+                     WHERE contract_address=lower($1) AND token_id=$2::numeric AND status='open' AND expiration < timezone('UTC',statement_timestamp())")
+            .bind(&rental.contract_address).bind(&rental.token_id).execute(&mut *conn).await?;
         let row = sqlx::query(INSERT_LISTING_SQL)
             .bind(rental.contract_address.to_lowercase())
             .bind(&rental.token_id)
