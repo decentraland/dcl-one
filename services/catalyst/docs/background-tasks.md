@@ -87,6 +87,9 @@ for review. The tables cover the reviewed interval constructors and selected
 other sites. They are not a runtime trace or a replacement for job registration
 and lease reports.
 
+In `comms/src/archipelago/ws/legacy_fence.rs#new`, only legacy sockets
+with a control audience allocate a fence timer.
+
 ## Recurring work and internal clocks
 
 A row can cover multiple clocks in one function. The owner is the unit that
@@ -109,8 +112,8 @@ by one fleet leader when it holds local users, queues or sockets.
 | `comms/src/gatekeeper/bus/broker.rs#run` | link | A request deadline runs alongside a periodic readiness probe. | Keep the probe independent of caller activity. |
 | `comms/src/archipelago/feed.rs#run_legacy_producer` | registered | The archipelago feed publishes legacy positions every 500 ms. | Retire only after the last consumer migrates. This is inside the feed job. |
 | `comms/src/archipelago/feed.rs#run` | registered | Readiness polling and reconciliation share the feed with outbox delivery. | Use link changes for fast recovery while retaining reconciliation after missed signals. |
-| `comms/src/archipelago/ws/legacy_fence.rs#new` | connection | Only legacy sockets with a control audience allocate a fence timer. | Compare eligible sockets and read rates before batching ownership checks. |
-| `social/src/rpc/mod.rs#spawn_jobs` | registered | A 30-second subscriber metrics timer runs inside the social RPC server until stop. | Move counts to scrape after validating locking and idle behavior. |
+| `comms/src/archipelago/ws.rs#handle_socket` | connection | Legacy ownership checks close stale connections. | Compare eligible sockets and read rates before batching checks. Keep a safety deadline even with push revocation. |
+| `social/src/rpc/mod.rs#spawn_jobs` | process | Each RPC server maintains local socket state while serving connections. | Measure the cost per active socket and keep lifecycle work independent of metrics scrapes. |
 | `worlds/src/scene_state/mod.rs#spawn_jobs` | registered | The scene authority job combines wakes with a one-second recheck. | Retain recovery on lost signals and stop with the local scene host. |
 | `multiplayer/src/main.rs#main` | process | The controller reconciles rooms periodically alongside a reconnecting event consumer. Shutdown aborts the consumer and drains lifecycle work. | Keep reconciliation for missed events and idempotent overlap. |
 | `src/abgen.rs#work` | registered | The conversion worker ticks while listening for work. | Keep recovery for pending conversions. Do not count its ticker as a second worker. |
