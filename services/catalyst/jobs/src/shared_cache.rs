@@ -229,9 +229,41 @@ pub(super) struct Caches {
 }
 
 // Also cover observers dropped before their first poll or when job-wakes exits.
-struct ReaderLifetime {
+pub(super) struct ReaderLifetime {
+    name: &'static str,
+    metrics: PeriodicJob,
     report: Arc<Mutex<JobReport>>,
     cancel: tokio_util::sync::CancellationToken,
+}
+
+impl ReaderLifetime {
+    pub(super) async fn run(&self, refresh: impl Future<Output = anyhow::Result<Option<String>>>) {
+        self.report.lock().progress = Some("running".to_owned());
+        let start = Instant::now();
+        let pass = self.metrics.begin();
+        let result = catch_panic(refresh).await;
+        let (outcome, error, detail) = match result {
+            Ok(Ok(detail)) => ("success", None, detail),
+            Ok(Err(error)) => ("error", Some(format!("{error:#}")), None),
+            Err(error) => ("panic", Some(error), None),
+        };
+        pass.finish(outcome, start.elapsed());
+        let mut state = self.report.lock();
+        if let Some(message) = &error
+            && state.last_error.as_ref() != Some(message)
+        {
+            tracing::warn!(name = self.name, %message, "observer pass failed");
+        }
+        state.passes += 1;
+        state.last_error = error;
+        let status = if outcome == "success" { "ok" } else { outcome };
+        let suffix = detail.map(|s| format!(": {s}")).unwrap_or_default();
+        state.progress = Some(format!(
+            "pass {} {status} in {} ms{suffix}",
+            state.passes,
+            start.elapsed().as_millis()
+        ));
+    }
 }
 
 impl Drop for ReaderLifetime {
@@ -401,17 +433,8 @@ impl Jobs {
     {
         let signal = self.cache_signal(name);
         let cancel = self.root_token();
-        let report = Arc::new(Mutex::new(JobReport {
-            name: name.to_owned(),
-            state: JobState::Running,
-            started_at: std::time::Instant::now(),
-            progress: None,
-            last_error: None,
-            passes: 0,
-            fleet_wide: false,
-        }));
+        let lifetime = self.reader_report(name);
         let mut caches = self.caches.lock();
-        caches.reports.push(report.clone());
         // Clones of the same pool share their options by reference. Separate
         // pools can have different databases, permissions or search paths.
         let (index, mut latest) = if let Some(batch) = caches
@@ -435,14 +458,8 @@ impl Jobs {
             (0, latest)
         };
         drop(caches);
-        let lifetime = ReaderLifetime {
-            report: report.clone(),
-            cancel: cancel.clone(),
-        };
         self.observe(name, async move {
-            let _lifetime = lifetime;
             let mut warned_decode = false;
-            let metrics = PeriodicJob::new(name);
             let mut next_signal = Instant::now();
             loop {
                 // Bound bursts without pushing back the recovery deadline.
@@ -461,9 +478,7 @@ impl Jobs {
                         None
                     }
                 };
-                let start = Instant::now();
-                let pass = metrics.begin();
-                let result = catch_panic(async {
+                lifetime.run(async {
                     let marker = hint.as_ref().and_then(|row| match row.try_get::<T, _>(index) {
                         Ok(marker) => Some(marker),
                         Err(error) => {
@@ -475,32 +490,29 @@ impl Jobs {
                         }
                     });
                     refresh(marker).await
-                })
-                .await;
+                }).await;
                 next_signal = Instant::now() + SIGNAL_GAP;
-                let (outcome, error, detail) = match result {
-                    Ok(Ok(detail)) => ("success", None, detail),
-                    Ok(Err(error)) => ("error", Some(format!("{error:#}")), None),
-                    Err(error) => ("panic", Some(error), None),
-                };
-                pass.finish(outcome, start.elapsed());
-                let mut state = report.lock();
-                if let Some(message) = &error
-                    && state.last_error.as_ref() != Some(message)
-                {
-                    tracing::warn!(name, %message, "cache refresh failed");
-                }
-                state.passes += 1;
-                state.last_error = error;
-                let status = if outcome == "success" { "ok" } else { outcome };
-                let suffix = detail.map(|s| format!(": {s}")).unwrap_or_default();
-                state.progress = Some(format!(
-                    "pass {} {status} in {} ms{suffix}",
-                    state.passes,
-                    start.elapsed().as_millis()
-                ));
             }
         });
+    }
+
+    pub(super) fn reader_report(&self, name: &'static str) -> ReaderLifetime {
+        let report = Arc::new(Mutex::new(JobReport {
+            name: name.to_owned(),
+            state: JobState::Running,
+            started_at: std::time::Instant::now(),
+            progress: None,
+            last_error: None,
+            passes: 0,
+            fleet_wide: false,
+        }));
+        self.caches.lock().reports.push(report.clone());
+        ReaderLifetime {
+            name,
+            metrics: PeriodicJob::new(name),
+            report,
+            cancel: self.root_token(),
+        }
     }
 
     /// Keep each cache visible to operators separately from the listener task.

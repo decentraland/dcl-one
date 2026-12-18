@@ -328,6 +328,7 @@ export type PageToScene =
   | WorldPasswordResolveRequest
   | ItemPurchaseStateRequest
   | ShopRequestRefusedRequest
+  | GetItemCreatorRequest
   | EditorSceneRequest
   | EngineViewportRequest
   | InteractableAreaMessage
@@ -842,6 +843,21 @@ export interface GetUserProfileRequest {
   requestId?: number
 }
 
+/** Ask who created an on-chain wearable or emote, for the Backpack's info card. Answered with `itemCreator`. */
+export interface GetItemCreatorRequest {
+  kind: 'getItemCreator'
+  /** The item's urn, without a token id. */
+  urn: string
+}
+
+/** An item's creator's address, or null when the shop's catalogue has none (base and off-chain items) or the
+ *  lookup failed. */
+export interface ItemCreatorMessage {
+  kind: 'itemCreator'
+  urn: string
+  creator: string | null
+}
+
 /** A fetched user's passport (kept separate from the local `profile` message so it
  *  never clobbers the local player's profile state). */
 export interface UserProfileMessage {
@@ -954,6 +970,11 @@ export interface Emote {
    *  emotes have neither. */
   firstAcquiredAt?: number
   lastAcquiredAt?: number
+  /** How many copies the player owns, from the owned catalog. Base items have none. */
+  amount?: number
+  /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
+   *  rarity's maximum supply. Base, off-chain and Ethereum items have none. */
+  minted?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string
@@ -2474,6 +2495,11 @@ export interface Wearable {
   isSmart?: boolean
   /** Categories it hides when worn on the current body shape. */
   hides?: string[]
+  /** How many copies the player owns, from the owned catalog. Base items have none. */
+  amount?: number
+  /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
+   *  rarity's maximum supply. Base, off-chain and Ethereum items have none. */
+  minted?: number
 }
 
 /** Currently-equipped wearables, resolved by urn independently of the (paginated) grid so every
@@ -3213,6 +3239,7 @@ export type SceneToPage =
   | WorldPasswordWithdrawnMessage
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
+  | ItemCreatorMessage
   | PlatformBanMessage
   | AutoGraphicsMessage
   | PlatformBanCheckedMessage

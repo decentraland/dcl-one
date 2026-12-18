@@ -87,6 +87,10 @@ export type OwnedToken = {
   orderPriceWei?: string;
   tradeId?: string;
   legacyOrder?: LegacyOrderRef;
+  /** A LAND parcel's coordinates. */
+  parcel?: { x: string; y: string };
+  /** How many parcels an Estate holds. */
+  estateSize?: number;
 };
 
 export type LegacyOrderRef = { id: string; marketplaceAddress: string; price: string; chainId: number };
@@ -94,6 +98,13 @@ export type LegacyOrderRef = { id: string; marketplaceAddress: string; price: st
 function nftRarity(data: NftResult["nft"]["data"]): string | undefined {
   const d = data as { wearable?: { rarity?: string }; emote?: { rarity?: string } } | undefined;
   return d?.wearable?.rarity ?? d?.emote?.rarity;
+}
+
+function landOf(data: NftResult["nft"]["data"]): Pick<OwnedToken, "parcel" | "estateSize"> {
+  const d = data as { parcel?: { x?: string; y?: string }; estate?: { size?: number } } | undefined;
+  if (d?.parcel && typeof d.parcel.x === "string" && typeof d.parcel.y === "string") return { parcel: { x: d.parcel.x, y: d.parcel.y } };
+  if (d?.estate && typeof d.estate.size === "number") return { estateSize: d.estate.size };
+  return {};
 }
 
 function toOwnedToken(r: NftResult): OwnedToken {
@@ -114,6 +125,7 @@ function toOwnedToken(r: NftResult): OwnedToken {
     isOnSale: r.order != null,
     orderPriceWei: r.order?.price ?? undefined,
     tradeId: r.order?.tradeId ?? undefined,
+    ...landOf(r.nft.data),
     ...(r.order && !r.order.tradeId
       ? { legacyOrder: { id: r.order.id, marketplaceAddress: r.order.marketplaceAddress, price: r.order.price, chainId: r.order.chainId } }
       : {}),

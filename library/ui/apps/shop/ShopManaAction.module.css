@@ -1,7 +1,14 @@
 /* The MANA mark level with the words on either side. */
-.root {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-4);
-  white-space: nowrap;
+@layer dcl.components {
+  .root {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    white-space: nowrap;
+  }
+
+  /* "MANA" in the button's own colour, as the words before it. */
+  .root .unit {
+    color: inherit;
+  }
 }

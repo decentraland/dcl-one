@@ -1,8 +1,8 @@
 //! Authenticated `/ws` adapter beside Gatekeeper in the primary `serve` process.
 //! Socket admission, assignment delivery, moderation room bookkeeping and bounded
-//! ownership-controlled positions stay local. Every decoded authenticated position
-//! and disconnect separately enters the statistics observation queue. Pulse alone
-//! owns statistics; read-only HTTP views use its complete snapshots on the same bus.
+//! ownership-controlled positions stay local. Heartbeats only place the socket's wallet on
+//! an island: Pulse alone owns statistics, counting native sessions only, and read-only
+//! HTTP views use its complete snapshots on the same bus.
 //! Social reads online status from the population view. Gatekeeper alone holds
 //! LiveKit credentials and validates room authority at every credential boundary.
 
@@ -15,7 +15,6 @@ pub mod feed;
 pub mod handlers;
 pub mod logins;
 pub mod metrics;
-pub mod observations;
 mod reconciliation;
 pub mod registry;
 pub mod session;
@@ -124,13 +123,11 @@ pub async fn build_state_for_role(
     let statistics = Arc::new(crate::stats::Reader::default());
     let population = statistics.population();
     let statistics_subscription = statistics.subscribe(gatekeeper.bus.as_ref());
-    let observations = observations::Observations::new(gatekeeper.bus.clone(), jobs);
     let state = Arc::new(AppStateInner {
         #[cfg(feature = "test-support")]
         ws_ping_gate: Default::default(),
         statistics,
         _statistics_subscription: statistics_subscription,
-        observations,
         started_at: std::time::Instant::now(),
         started: std::sync::atomic::AtomicBool::new(false),
         sockets: Arc::new(tokio::sync::Semaphore::new(
@@ -171,7 +168,7 @@ pub async fn build_state_for_role(
     Ok(state)
 }
 
-/// Record feed metrics everywhere and sweep connected wallets on the primary.
+/// Record feed metrics everywhere and watch connected-wallet bans on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
     if state.primary {
         state.enforcement.spawn_jobs(jobs);
@@ -395,7 +392,13 @@ mod tests {
             let registered = |name: &str| report.iter().any(|job| job.name == name);
             assert!(registered("archipelago-feed"));
             assert!(registered("archipelago-metrics"));
-            assert_eq!(registered("archipelago-ban-sweep"), primary);
+            assert!(!registered("archipelago-ban-sweep"));
+            assert_eq!(
+                jobs.cache_reports()
+                    .iter()
+                    .any(|r| r.name == crate::interfaces::CONNECTED_BANS),
+                primary
+            );
             assert!(!registered("archipelago-login-credits"));
 
             state.logins.credit("wallet", "challenge");
@@ -422,7 +425,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn primary_sweeps_connected_wallets_across_terms_with_social_writes_off() {
+    async fn primary_checks_connected_wallets_across_terms_with_social_writes_off() {
         use super::test_support::{comms_state, lazy_pool};
         use crate::gatekeeper::admission::cluster::ConnectorTerm;
         use crate::gatekeeper::moderation::test_support::StubBanStatus;
@@ -447,7 +450,7 @@ mod tests {
             assert!(!link.was_kicked());
             tokio::time::timeout(Duration::from_secs(2), link.cancelled())
                 .await
-                .expect("sweep left the banned socket open");
+                .expect("ban check left the banned socket open");
             assert!(link.was_kicked());
             state
                 .registry
@@ -611,38 +614,26 @@ mod tests {
         assert!(state.restart.is_cancelled(), "no term opens after shutdown");
     }
 
+    /// Shutdown cancels the term at once, then waits for every running handler and then every
+    /// socket writer before it returns.
     #[tokio::test]
-    async fn shutdown_waits_for_handler_observations_after_writers_are_gone() {
-        use crate::protocol::bus::statistics::{Event, OBSERVATIONS_SUBJECT, Observation};
+    async fn shutdown_waits_for_a_running_handler() {
         let bus = Arc::new(InProcessBus::new());
         let jobs = crate::jobs::Jobs::new();
         let state = super::test_support::state_on(Settings::for_tests(), bus.clone(), &jobs).await;
         let handler = state.handlers.clone().acquire_owned().await.unwrap();
-        let shutting_down = state.clone();
-        let done = tokio::spawn(async move {
-            super::shutdown(&shutting_down).await;
-        });
-        state.restart.cancelled().await;
-        assert!(!done.is_finished());
-        let beat = Event::Heartbeat {
-            address: "wallet".into(),
-            position: [0.; 3],
-        };
-        let remove = Event::Disconnect {
-            address: "wallet".into(),
-        };
-        assert!(state.observations.publish(beat.clone()));
-        assert!(state.observations.publish(remove.clone()));
+        let writer = state.sockets.clone().acquire_owned().await.unwrap();
+        let shutdown = super::shutdown(&state);
+        tokio::pin!(shutdown);
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        assert!(state.restart.is_cancelled());
         drop(handler);
-        done.await.unwrap();
-        let events: Vec<_> = bus
-            .published()
-            .into_iter()
-            .filter(|(subject, _)| subject == OBSERVATIONS_SUBJECT)
-            .map(|(_, bytes)| Observation::decode(&bytes).unwrap().event)
-            .collect();
-        assert_eq!(events, [beat, remove]);
-        assert_eq!(state.observations.dropped(), 0);
+        assert!(
+            futures::poll!(&mut shutdown).is_pending(),
+            "a socket writer is still running"
+        );
+        drop(writer);
+        assert!(futures::poll!(&mut shutdown).is_ready());
         assert!(
             jobs.shutdown(std::time::Duration::from_secs(1))
                 .await
@@ -1051,7 +1042,7 @@ pub async fn begin_term(state: &AppState) {
 }
 
 /// Ends the connector term: refuses upgrades, closes every socket with 1012 and waits for them,
-/// up to the shutdown budget. Observations keep running: the process may hold the role again.
+/// up to the shutdown budget.
 pub async fn end_term(state: &AppState) {
     state.restart.close_term();
     if tokio::time::timeout(SOCKET_DRAIN, sockets_gone(state))
@@ -1078,27 +1069,17 @@ impl crate::gatekeeper::admission::cluster::ConnectorTerm for AppStateInner {
     }
 }
 
-/// Stop admission and drain handlers, writers and observations concurrently.
+/// Stop admission and drain handlers, then writers.
 /// Jobs and the shared broker must stay alive until this completes.
 pub async fn shutdown(state: &AppState) {
     state.restart.cancel();
     let cap = state.settings.server.max_sockets;
-    let handlers_done = tokio_util::sync::CancellationToken::new();
     let drain = tokio::time::timeout(SOCKET_DRAIN, async {
         let _handlers = state.handlers.clone().acquire_many_owned(cap).await;
-        handlers_done.cancel();
         let _writers = state.sockets.clone().acquire_many_owned(cap).await;
     });
-    let (drained, _) = tokio::join!(
-        drain,
-        state.observations.shutdown_after(handlers_done.cancelled())
-    );
-    let drained = drained.is_ok();
-    if !drained {
+    if drain.await.is_err() {
         let remaining = cap as usize - state.handlers.available_permits();
-        tracing::warn!(
-            remaining,
-            "socket teardown exceeded shutdown budget; disconnects may be lost"
-        );
+        tracing::warn!(remaining, "socket teardown exceeded shutdown budget");
     }
 }

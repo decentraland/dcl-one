@@ -30,7 +30,7 @@ use crate::market::chain_walk::{self, ChainNet};
 use crate::market::notice_cursor::{self, advance, lock, seed};
 use crate::market::transfer_notices::Pass;
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, queue_notifications};
+use crate::shared::notifications::{NewNotification, queue_shop_notifications};
 
 pub const KIND_STARTED: &str = notice_cursor::RENTAL_STARTED;
 pub const KIND_ENDED: &str = notice_cursor::RENTAL_ENDED;
@@ -248,7 +248,7 @@ pub async fn run_started(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
                 notification(id, KIND_STARTED, r, base, r.started_at)
             })
             .collect();
-        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
         emitted += added;
         advance(&mut txn, KIND_STARTED, None, last_block, last_log).await?;
         txn.commit().await?;
@@ -315,7 +315,7 @@ pub async fn run_ended(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
                 notification(id, KIND_ENDED, r, base, r.ends_at)
             })
             .collect();
-        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
         emitted += added;
         advance(&mut txn, KIND_ENDED, Some(last_end), last_block, last_log).await?;
         txn.commit().await?;

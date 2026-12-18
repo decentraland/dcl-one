@@ -102,8 +102,13 @@ consumers the notifier fed over SNS read it next.
   audited under `pg:credits.wallet_flags`. A flag blocks the credits claim
   only (the spend and the reservation read the operator's block alone); the
   operator's `GET`, `POST` and `DELETE /credits/admin/flags` behind
-  `CATALYRST_CREDITS_ADMIN_TOKEN` list, raise and release one by hand, and
-  the unblock (`user.unblock`) deletes it too. A notification reaches the
+  `CATALYRST_CREDITS_ADMIN_TOKEN` list, raise and release flags. For automated
+  decisions an authorized admin service can persist one `Idempotency-Key`
+  per command. The writer commits the receipt together with the audit and
+  the wallet changes. An operator unblock (`user.unblock`) deletes the flag
+  and retains the receipt so a delayed HTTP retry cannot restore the flag.
+  [Switch every producer to HTTP](../../infra/containers/README.md#switching-wallet-flags-to-the-admin-api)
+  before retiring the listener. A notification reaches the
   listeners connected when it commits and nobody else: Postgres grants no
   privilege on `NOTIFY` or `LISTEN`, so every role that can connect to the
   database can raise or release a flag on `credits.wallet_flags` while a

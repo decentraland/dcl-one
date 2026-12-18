@@ -51,11 +51,6 @@ const READINESS_POLL: Duration = Duration::from_millis(100);
 
 pub const SUBSCRIPTIONS: [&str; 2] = [ISLANDS_SUBJECT, DISCOVERY_SUBJECT];
 
-/// How long a service discovery heartbeat stands before the core reads as unhealthy. Absolute
-/// delta on purpose: the timestamp is stamped on the publisher's host, so forward clock skew must
-/// not read as fresh.
-pub const DISCOVERY_FRESHNESS_MS: i64 = 90_000;
-
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct IslandReport {
     pub id: String,
@@ -656,9 +651,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl NatsBus for Recorded {
-        async fn statistics_control(&self, payload: Vec<u8>) -> Result<Vec<u8>, RequestError> {
-            self.bus.statistics_control(payload).await
-        }
         fn is_enabled(&self) -> bool {
             self.bus.is_enabled()
         }
@@ -694,7 +686,7 @@ mod tests {
         }
     }
 
-    /// On the gatekeeper's link readers and lazy registration observe statistics separately;
+    /// On the gatekeeper's link the statistics reader and the island feed subscribe once each;
     /// the island feed remains unqueued and carries no session announcements.
     #[tokio::test]
     async fn the_connector_uses_one_bus_for_statistics_and_the_island_feed() {
@@ -703,10 +695,6 @@ mod tests {
         assert_eq!(
             *bus.subscribed.lock(),
             vec![
-                (
-                    crate::protocol::bus::statistics::SNAPSHOTS_SUBJECT.to_owned(),
-                    None
-                ),
                 (
                     crate::protocol::bus::statistics::SNAPSHOTS_SUBJECT.to_owned(),
                     None
@@ -975,9 +963,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl NatsBus for Unconfirmed {
-        async fn statistics_control(&self, _: Vec<u8>) -> Result<Vec<u8>, RequestError> {
-            Err(RequestError::NoConnection)
-        }
         fn is_enabled(&self) -> bool {
             true
         }

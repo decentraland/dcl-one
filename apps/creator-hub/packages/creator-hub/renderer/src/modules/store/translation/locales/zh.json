@@ -959,6 +959,12 @@
       "updating_sdk_skills": "正在安裝最新的 AI 技能...",
       "sdk_skills_updated": "AI 技能已是最新版本",
       "sdk_skills_update_failed": "無法安裝 AI 技能",
+      "updating_smart_items": "正在更新智能物件...",
+      "smart_items_updated": "已更新 {count} 个智能物件",
+      "smart_items_partly_updated": "已更新 {count} 个智能物件，另有 {failed} 个无法下载，仍为旧版本。",
+      "smart_items_up_to_date": "此场景中的智能物件已是最新版本。",
+      "smart_items_update_failed": "无法更新智能物件。场景未发生任何更改。",
+      "smart_items_half_updated": "智能物件更新中途失败，部分文件可能已更改。请使用“撤销”，或删除这些物件后重新添加。",
       "installing_dependencies": "安装依赖项",
       "installing_dependencies_failed": "安装依赖项失败",
       "invalid_scenes_folder": "无效的场景文件夹。请在创建场景之前在设置中配置有效的场景文件夹。",
@@ -1006,6 +1012,12 @@
     },
     "new_dependency_version": {
       "title": "偵測到新的依賴項版本",
+      "actions": {
+        "update": "更新"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "此场景中有 {count} 个智能物件已过时。",
       "actions": {
         "update": "更新"
       }

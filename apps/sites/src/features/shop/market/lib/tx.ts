@@ -26,7 +26,8 @@ export class TxRevertedError extends Error {
 
 /**
  * No receipt yet: the transaction may still mine. Show it as pending, never retry it. `clears`: it is the clearing of an
- * earlier allowance, so the new one is still to be approved.
+ * earlier allowance, so the new one is still to be approved. `allows`: what an approval would allow, which is another amount
+ * than the one asked for now when it was sent for an earlier purchase.
  */
 export class TxPendingError extends Error {
   override name = "TxPendingError";
@@ -34,6 +35,7 @@ export class TxPendingError extends Error {
     readonly txHash: string,
     what: string,
     readonly clears = false,
+    readonly allows: bigint | null = null,
   ) {
     super(`${what} is still pending. It may still complete; check again in a moment.`);
   }
@@ -109,9 +111,9 @@ export function declined(e: unknown): boolean {
  * How a MANA buy (approve, then the sale) that threw ended, for its dialog. `sent` is the sale's hash once its
  * `onSubmitted` had it: only that says the sale went out. A wait that ran out or a revert before it was the MANA
  * approval's. An approval still confirming carries its hash, and a second Buy then would send a second approval,
- * so that answer offers none. `clears`: what is still confirming is the clearing before that approval.
+ * so that answer offers none. `clears`: what is still confirming is the clearing before that approval. `allows`: what that approval would allow.
  */
-export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean } | { kind: "error"; message: string };
+export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean; allows: bigint | null } | { kind: "error"; message: string };
 
 /** What the dialog says while one of those two keeps confirming. */
 export const stillPending = (failure: { kind: "pending" | "approval-pending"; txHash: string }): string =>
@@ -122,7 +124,7 @@ export const endedText = (kind: "pending" | "approval-pending", end: "reverted" 
   end === "dropped" ? (kind === "pending" ? SALE_DROPPED : APPROVAL_DROPPED) : kind === "pending" ? SALE_REVERTED : APPROVAL_REVERTED;
 
 export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailure {
-  if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash, clears: e.clears };
+  if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash, clears: e.clears, allows: e.allows };
   if (declined(e)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was bought." };
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };

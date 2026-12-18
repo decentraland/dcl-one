@@ -83,10 +83,10 @@
     --button-hover: var(--dcl-neutrals-black);
     --button-pressed: var(--dcl-neutrals-black);
   }
-  /* Figma's secondary-dark: 40% black, black on hover and press. Disabled and loading it also draws a 2px charcoal
+  /* Figma's secondary-dark: 60% black, black on hover and press. Disabled and loading it also draws a 2px charcoal
      rim inside its edge. */
   .root[data-variant='secondaryDark'] {
-    --button-background: var(--dcl-transparencies-black-40);
+    --button-background: var(--dcl-transparencies-black-60);
     --button-color: var(--dcl-text-primary);
     --button-hover: var(--dcl-neutrals-black);
     --button-pressed: var(--dcl-neutrals-black);
@@ -305,8 +305,9 @@
     outline-color: var(--dcl-text-primary);
     outline-offset: 2px;
   }
-  /* Figma's button-icon, Squared Dark (`square`): a square icon-only button, 40% black and 10% white on hover and
-     press. The 4px corners of xxs have no token. */
+  /* Figma's button-icon, squared (`square`): a square icon-only button. Squared Dark (`translucent`) is 60% black,
+     80% on hover and press; Squared Transparent Light (`transparentLight`) has no fill, 10% white on hover and press.
+     The 4px corners of xxs and the 80% black have no token. */
   .root[data-icon-only='true'][data-square] {
     --button-height: var(--button-square);
     width: var(--button-square);
@@ -346,7 +347,13 @@
     border-radius: 4px;
   }
   .root[data-icon-only='true'][data-square][data-variant='translucent'] {
-    --button-background: var(--dcl-transparencies-black-40);
+    --button-background: var(--dcl-transparencies-black-60);
+    --button-color: var(--dcl-icon-default);
+    --button-hover: color-mix(in srgb, var(--dcl-neutrals-black) 80%, transparent);
+    --button-pressed: color-mix(in srgb, var(--dcl-neutrals-black) 80%, transparent);
+  }
+  .root[data-icon-only='true'][data-square][data-variant='transparentLight'] {
+    --button-background: transparent;
     --button-color: var(--dcl-icon-default);
     --button-hover: var(--dcl-transparencies-white-10);
     --button-pressed: var(--dcl-transparencies-white-10);
