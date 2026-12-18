@@ -3046,8 +3046,9 @@ pub enum ReturnedToWorld {
 #[derive(Resource)]
 pub struct WorldHold;
 
-/// The parcels the player is kept on (`--bounds` / `?bounds=`). Invisible walls stand outside the
-/// set's outline, each one's inner face the avatar's radius out of its edge (visuals::bounds), so a
+/// The parcels the player is kept on (`--bounds` / `?bounds=`). Walls stand outside the set's
+/// outline, each one's inner face the avatar's radius out of its edge (restricted_actions::bounds,
+/// which shows them as a curtain along `outline`), so a
 /// body whose centre is on a parcel of the set never touches one, and every check is a parcel
 /// lookup (restricted_actions): a landing outside the set moves to its first parcel, a scene's
 /// spawn point off the set is not used, and a teleport, a scene's move or a scene's walk to a
@@ -3110,6 +3111,15 @@ impl PlayerBounds {
         &self.walls
     }
 
+    /// The set's outline along the walls' inner faces, `WALL_OFFSET` out of its edges: one run per
+    /// wall, as the centre and half extents of a box with no thickness and no height on the ground,
+    /// each run meeting the next at a corner, so a curtain raised along them shows where the walls
+    /// stop the player.
+    pub fn outline(&self) -> Vec<(Vec3, Vec3)> {
+        let reach = Self::WALL_OFFSET;
+        Self::runs_of(&self.parcels, &self.set, reach, reach, 0.0, 0.0, 0.0)
+    }
+
     /// Each wall runs along its edge, out by `WALL_OFFSET` plus its half thickness. At an outer
     /// corner (the edge's next parcel along it is off the set) it runs on by `WALL_OFFSET` plus its
     /// thickness, so it meets the pushed-out wall of the other edge there. Along a straight run (the
@@ -3119,13 +3129,28 @@ impl PlayerBounds {
     /// parcel beyond, and still crosses that parcel's wall, which stops as short: a centre may reach
     /// a few centimetres past the corner, never further.
     fn walls_of(parcels: &[IVec2], set: &HashSet<IVec2>) -> Vec<(Vec3, Vec3)> {
-        let has = |p: IVec2| set.contains(&p);
-        let mid_y = (Self::WALL_BOTTOM + Self::WALL_TOP) / 2.0;
-        let half_y = (Self::WALL_TOP - Self::WALL_BOTTOM) / 2.0;
-        let size = crate::partition::PARCEL_SIZE;
         let thick = Self::WALL_HALF_THICKNESS;
         let out_by = Self::WALL_OFFSET + thick;
         let run_on = Self::WALL_OFFSET + 2.0 * thick;
+        let mid_y = (Self::WALL_BOTTOM + Self::WALL_TOP) / 2.0;
+        let half_y = (Self::WALL_TOP - Self::WALL_BOTTOM) / 2.0;
+        Self::runs_of(parcels, set, out_by, run_on, thick, mid_y, half_y)
+    }
+
+    /// One box per outline edge, as [`Self::walls_of`] lays them out: its middle `out_by` out of
+    /// the edge, running on by `run_on` at an outer corner, `thick` and `half_y` its half thickness
+    /// and half height around `mid_y`.
+    fn runs_of(
+        parcels: &[IVec2],
+        set: &HashSet<IVec2>,
+        out_by: f32,
+        run_on: f32,
+        thick: f32,
+        mid_y: f32,
+        half_y: f32,
+    ) -> Vec<(Vec3, Vec3)> {
+        let has = |p: IVec2| set.contains(&p);
+        let size = crate::partition::PARCEL_SIZE;
         // a wall along x from `from` to `to` at z, or along z from `from` to `to` at x
         let along_x = |from: f32, to: f32, z: f32| {
             (
