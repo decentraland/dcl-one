@@ -144,7 +144,7 @@ The server queues the broadcast immediately and calls listeners at the start of 
 after the renderer has had a chance to send the notice. Clients call listeners on receipt.
 Once listeners have been notified, new listeners receive the current notice synchronously until the deadline.
 The SDK does not wait for promises returned by listeners.
-Repeated copies of the same notice are ignored. Disconnecting or changing rooms or realms clears the client copy.
+Clients ignore retries of the last 32 accepted notices in the room, including after expiry. Disconnecting or changing rooms or realms clears the client copy.
 If a replacement server uses the same room and identity without a visible disconnect,
 the client can replay the previous notice until its deadline or a new notice arrives.
 To recover from dropped packets the server retries before regular sync traffic on ticks
