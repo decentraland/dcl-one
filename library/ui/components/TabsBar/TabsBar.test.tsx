@@ -333,3 +333,29 @@ describe('TabsBar', () => {
     })
   })
 })
+
+describe('TabsBar sliding indicator', () => {
+  const bar = (indicator?: 'slide', variant?: 'compact' | 'pill') =>
+    render(
+      <TabsBar label="Sections" variant={variant} indicator={indicator}>
+        <Tabs label="One" selected variant={variant === 'pill' ? 'pill' : undefined} />
+        <Tabs label="Two" variant={variant === 'pill' ? 'pill' : undefined} />
+      </TabsBar>
+    ).container.querySelector('[role="tablist"]') as HTMLElement
+
+  it('draws one bar for the selected tab and keeps the tablist to its tabs', () => {
+    const list = bar('slide')
+    const slider = list.querySelector('[role="presentation"]') as HTMLElement
+    expect(slider).not.toBeNull()
+    expect(slider.style.transform).toBe('translateX(0px)')
+    expect(list.querySelectorAll('[role="tab"]')).toHaveLength(2)
+  })
+
+  it('draws none unless asked', () => {
+    expect(bar().querySelector('[role="presentation"]')).toBeNull()
+  })
+
+  it('leaves a variant without an underline as it is', () => {
+    expect(bar('slide', 'pill').querySelector('[role="presentation"]')).toBeNull()
+  })
+})

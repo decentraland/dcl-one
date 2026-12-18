@@ -95,7 +95,12 @@ export function ProfileFrame({
           {mobile.lead}
           {header}
         </div>
-        <TabsBar label="Profile sections" variant="compact" className={styles.tabs}>
+        <TabsBar
+          label="Profile sections"
+          variant="compact"
+          indicator="slide"
+          className={styles.tabs}
+        >
           {tabs.map((tab) => (
             <Tabs
               key={tab.id}

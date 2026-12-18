@@ -2,9 +2,11 @@ import type { CSSProperties, HTMLAttributes, KeyboardEvent, ReactNode } from 're
 import {
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
   type AnchorHTMLAttributes,
-  type ComponentType
+  type ComponentType,
+  type RefObject
 } from 'react'
 import { Tabs } from '../Tabs/Tabs'
 import styles from './TabsBar.module.css'
@@ -44,6 +46,12 @@ type PanelTabsBarProps = {
    * `variant="pill"` of the default appearance only; other variants and `appearance="hud"` ignore it.
    */
   orientation?: 'horizontal' | 'vertical'
+  /**
+   * Not in Figma: `slide` draws one bar under the selected tab and moves it to the next one chosen, in place of
+   * each tab's own bar growing and shrinking. For the `underline` and `compact` variants of the default appearance;
+   * the others ignore it. Until the bar is measured in the browser the tabs keep their own.
+   */
+  indicator?: 'slide'
 } & Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'role' | 'aria-label'>
 
 const KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End'])
@@ -82,6 +90,34 @@ const HUD_VARIANT = {
 } as const
 
 /** A tab list: arrows, Home and End move focus between its tabs; a button tab is also activated. */
+type Slider = { left: number; width: number }
+
+/** Where the selected tab sits in its bar, read again when the selection, the bar's size or a tab's size changes. */
+function useSlider(enabled: boolean): [RefObject<HTMLDivElement | null>, Slider | null] {
+  const bar = useRef<HTMLDivElement>(null)
+  const [slider, setSlider] = useState<Slider | null>(null)
+  useLayoutEffect(() => {
+    const element = bar.current
+    if (!enabled || !element) return
+    const measure = () => {
+      const tab = element.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      const next = tab ? { left: tab.offsetLeft, width: tab.offsetWidth } : null
+      setSlider((last) => (last?.left === next?.left && last?.width === next?.width ? last : next))
+    }
+    measure()
+    const mutations = new MutationObserver(measure)
+    mutations.observe(element, { attributes: true, attributeFilter: ['aria-selected'], childList: true, subtree: true })
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    sizes?.observe(element)
+    for (const tab of element.querySelectorAll('[role="tab"]')) sizes?.observe(tab)
+    return () => {
+      mutations.disconnect()
+      sizes?.disconnect()
+    }
+  }, [enabled])
+  return [bar, enabled ? slider : null]
+}
+
 function PanelTabsBar({
   label,
   children,
@@ -91,10 +127,14 @@ function PanelTabsBar({
   inset,
   scrollable = false,
   orientation = 'horizontal',
+  indicator,
   className,
   onKeyDown,
   ...rest
 }: PanelTabsBarProps) {
+  const slides =
+    indicator === 'slide' && appearance !== 'hud' && (!variant || variant === 'underline' || variant === 'compact')
+  const [bar, slider] = useSlider(slides)
   const vertical = orientation === 'vertical' && appearance !== 'hud' && variant === 'pill'
   const column = useColumnLayout(vertical)
   const keys = column ? VERTICAL_KEYS : KEYS
@@ -135,6 +175,7 @@ function PanelTabsBar({
   return (
     <div
       {...rest}
+      ref={bar}
       role="tablist"
       aria-label={label || undefined}
       aria-orientation={vertical ? (column ? 'vertical' : undefined) : rest['aria-orientation']}
@@ -144,6 +185,7 @@ function PanelTabsBar({
         vertical && styles.vertical,
         inset === 'content' && styles.insetContent,
         scrollable && styles.scrollable,
+        slider && styles.slide,
         className
       ]
         .filter(Boolean)
@@ -151,6 +193,13 @@ function PanelTabsBar({
       onKeyDown={handleKeyDown}
     >
       {children}
+      {slider ? (
+        <span
+          role="presentation"
+          className={styles.slider}
+          style={{ transform: `translateX(${slider.left}px)`, width: slider.width }}
+        />
+      ) : null}
     </div>
   )
 }
