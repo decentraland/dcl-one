@@ -44,7 +44,11 @@ function Phone({ name, children }: { name: string; children?: ReactNode }) {
         items: menuItems,
         title: tabs.find((tab) => tab.id === active)!.label,
         menuHref: '#',
-        onMenu: () => setView('menu')
+        // `?page`: as the page does, where the menu's URL is Overview's.
+        onMenu: () => {
+          setView('menu')
+          if (new URLSearchParams(location.search).has('page')) setActive(tabs[0]!.id)
+        }
       }}
     >
       <p data-section={name}>Section of {name}</p>

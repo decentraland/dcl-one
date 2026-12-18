@@ -93,7 +93,10 @@ export function ProfileFrame({
   // It goes to the row that leads back, or, back on the menu, to the row of the section just left.
   const frame = useRef<HTMLDivElement>(null)
   const lastView = useRef(mobile.view)
+  // On the page the menu shares Overview's URL, so `active` is Overview again by the time the menu is back.
+  const lastSection = useRef(active)
   useEffect(() => {
+    if (mobile.view === 'section') lastSection.current = active
     if (lastView.current === mobile.view) return
     lastView.current = mobile.view
     const focused = document.activeElement
@@ -107,7 +110,7 @@ export function ProfileFrame({
       ?.querySelector<HTMLElement>(
         mobile.view === 'section'
           ? ':scope > div > [data-section-row]'
-          : `:scope > div > nav [data-menu-row="${active}"]`
+          : `:scope > div > nav [data-menu-row="${lastSection.current}"]`
       )
       ?.focus()
   }, [mobile.view, active])

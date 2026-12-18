@@ -103,3 +103,29 @@ describe("when a member profile is open inside the owner's phone menu", () => {
     })
   })
 })
+
+describe('when a phone returns from a section to the menu on the page', () => {
+  it('should focus the row of the section just left, though Overview is the active tab again', async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: true
+    })
+    await browser.session.navigate(browser.origin + '?page')
+
+    const focused = await browser.evaluate<string | null>(`(async () => {
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (let i = 0; i < 120 && !document.querySelector('[data-menu-row="my-photos"]'); i++) await settle();
+      const row = document.querySelector('[data-menu-row="my-photos"]');
+      row.focus();
+      row.click();
+      await settle();
+      document.querySelector('[data-section-row]').click();
+      await settle();
+      return document.activeElement?.getAttribute('data-menu-row');
+    })()`)
+
+    expect(focused).toBe('my-photos')
+  })
+})
