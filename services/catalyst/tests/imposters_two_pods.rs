@@ -296,7 +296,6 @@ impl Cluster {
                 wrapper: "/bin/sh".to_string(),
                 confined: None,
                 bin: bin.display().to_string(),
-                content_server: String::new(),
                 imposter_source: String::new(),
                 timeout: Duration::from_secs(30),
                 queue_depth: 1,
