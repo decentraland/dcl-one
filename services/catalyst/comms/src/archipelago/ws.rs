@@ -475,12 +475,6 @@ async fn handle_socket(
                                     continue;
                                 };
                                 let Some(current) = registration.as_ref() else { continue };
-                                if let Some(position) = hb.position.as_ref() {
-                                    state.observations.publish(crate::protocol::bus::statistics::Event::Heartbeat {
-                                        address: current.address.clone(),
-                                        position: [position.x as f64, position.y as f64, position.z as f64],
-                                    });
-                                }
                                 let Some(position) = heartbeat_position(&hb) else { continue };
                                 let realm = hb.desired_room.unwrap_or_else(|| "catalyrst".into());
                                 if !crate::protocol::bus::control_position::valid_realm(&realm) { continue; }
@@ -543,9 +537,6 @@ async fn handle_socket(
         state.registry.while_wallet_absent(&current.address, || {
             state.enforcement.remove_peer(&current.address)
         });
-        // Statistics backpressure retains handler admission credit without
-        // delaying signaling revocation, registry cleanup or durable release.
-        state.observations.disconnect(current.address.clone()).await;
         tracing::info!(addr = %current.address, session = %current.session, "archipelago ws closed");
     }
 }

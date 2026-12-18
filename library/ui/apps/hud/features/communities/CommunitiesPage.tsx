@@ -156,7 +156,7 @@ function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcc
   if (inviteId != null) {
     return (
       <span className={styles.cardBtns}>
-        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Delete invite" onClick={() => void confirmRejectInvite(c, 'browse').then((yes) => yes && onRejectInvite(c.id, inviteId))}>
+        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Delete invite" onClick={() => void confirmRejectInvite(c).then((yes) => yes && onRejectInvite(c.id, inviteId))}>
           Delete
         </Button>
         <Button size="md" variant="primary" className={styles.cardBtn} aria-label="Accept invite" onClick={() => onAcceptInvite(c.id, inviteId)}>Accept</Button>

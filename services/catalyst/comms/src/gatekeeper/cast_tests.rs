@@ -1439,7 +1439,7 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     let claims = claims(&body["token"]);
     assert_eq!(claims["sub"], identity);
     assert_eq!(claims["name"], "Viewer #1");
-    // The viewer's wallet rides in a signed attribute, for the ban sweeps.
+    // The viewer's wallet rides in a signed attribute, for ban checks.
     assert_eq!(claims["attributes"]["dcl.castWatcher"], address_of(&key));
     assert_eq!(
         claims["metadata"],

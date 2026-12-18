@@ -19,7 +19,17 @@ import { setViewportElement } from '../../lib/logic/viewport-rect';
 import { snapPositionValue } from '../../lib/babylon/decentraland/snap-manager';
 import { ROOT } from '../../lib/sdk/tree';
 import type { CustomAsset } from '../../lib/logic/catalog';
-import { getAssetById, isFileOnly, isGround, isSmart, type Asset } from '../../lib/logic/catalog';
+import {
+  COMPOSITE_PATH,
+  getVersionedCompositePath,
+  getAssetById,
+  isFileOnly,
+  isGround,
+  isSmart,
+  type Asset,
+} from '../../lib/logic/catalog';
+import { hasOutdatedCopies } from '../../lib/sdk/smart-item-updates';
+import { getDataLayerInterface } from '../../redux/data-layer';
 import { useImportAssetToFilesystem } from '../../hooks/useImportAssetToFilesystem';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { useUnpublishedAssetNotice } from '../../hooks/useUnpublishedAssetNotice';
@@ -305,6 +315,15 @@ const Renderer: React.FC = () => {
     canvasRef.current?.focus();
   };
 
+  // See `hasOutdatedCopies`: the composite in the folder belongs to the older copies.
+  const getCompositeRename = async (asset: Asset) => {
+    const dataLayer = getDataLayerInterface();
+    if (!sdk || !dataLayer || asset.version === undefined) return undefined;
+    if (!(await hasOutdatedCopies(sdk.engine, dataLayer, asset))) return undefined;
+    const compositePath = getVersionedCompositePath(asset.version);
+    return (path: string) => (path === COMPOSITE_PATH ? compositePath : path);
+  };
+
   const importCustomAsset = async (asset: CustomAsset) => {
     const position = await getDropPosition();
     const result = await importCustomAssetToFilesystem(asset);
@@ -347,7 +366,9 @@ const Renderer: React.FC = () => {
     const position = await getDropPosition();
 
     setIsLoading(true);
-    const result = await importCatalogAssetToFilesystem(asset);
+    const result = await importCatalogAssetToFilesystem(asset, {
+      renameContent: await getCompositeRename(asset),
+    });
     if (!isMounted()) return;
     setIsLoading(false);
 
@@ -389,8 +410,10 @@ const Renderer: React.FC = () => {
     if (kind === 'image') position.y += 0.5;
 
     setIsLoading(true);
+    const renameContent = await getCompositeRename(template);
     const result = await importCatalogAssetToFilesystem(template, {
       skipContent: path => isTemplateMedia(kind, path),
+      renameContent,
     });
     if (!isMounted()) return;
     setIsLoading(false);

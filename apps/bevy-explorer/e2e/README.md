@@ -401,7 +401,7 @@ fails saying so otherwise.
 
 `specs/backpack-emotes.test.ts` also covers the emote the Backpack plays on its own avatar: a
 click on a slot that holds an emote plays it on the avatar `/avatar_state all` reports as
-`preview`, and the Wearables tab stops it.
+`preview`, and switching to the Wearables section stops it.
 
 ### The QA Automation Suite
 
@@ -426,7 +426,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Wearables | Avatar Updates for Other Users | `backpack-catalog` | Gap |
 | Wearables | Filters | `backpack-catalog` | Partial |
 | Wearables | Category Selection | `backpack-catalog` | Port |
-| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Marketplace link) | Port |
+| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Explore the Shop button) | Port |
 | Wearables | Pagination | `backpack-wearables` | Port |
 | Wearables | Wearable Details Panel | `backpack-catalog` (the `Item details` panel shows the selected card's name, rarity and description) | Port |
 | Outfits | Outfits Panel, Equip outfit, Save outfit | `backpack-outfits` | Port, Partial |

@@ -267,9 +267,7 @@ pub struct Settings {
     /// peers when read. Without a sync its scenes are never all here, so no
     /// world manifest is computed from them.
     pub content_read_through: bool,
-    /// `EVENTS_POSTER_UPSTREAM_URL`, read through only while the events
-    /// catalogue is mirrored (`EVENTS_MIRROR_UPSTREAM`, the old
-    /// `upstream.mirrorEvents` gate); `None`: the poster index alone answers.
+    /// Optional poster fallback for historical event images.
     pub poster_upstream: Option<String>,
     pub opensea: opensea::Settings,
     pub(crate) magic_deletion: Option<auth_api::MagicDeletion>,
@@ -369,11 +367,11 @@ impl Settings {
             world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
             content_sync_enabled: config.node.sync_enabled,
             content_read_through: config.content.read_through_enabled,
-            poster_upstream: config
-                .explore
-                .events_mirror_upstream
-                .then(|| value_or(&config.explore.events_poster_upstream_url, String::new()))
-                .filter(|u| !u.is_empty()),
+            poster_upstream: Some(value_or(
+                &config.explore.events_poster_upstream_url,
+                String::new(),
+            ))
+            .filter(|u| !u.is_empty()),
             opensea: {
                 let rpc_ethereum = opensea::Settings::pick_rpc(
                     config

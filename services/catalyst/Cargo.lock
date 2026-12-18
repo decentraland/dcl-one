@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
 name = "ab_glyph_rasterizer"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1852,6 +1862,7 @@ dependencies = [
 name = "catalyst-comms"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "alloy",
  "alloy-primitives",
  "anyhow",
@@ -1879,6 +1890,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "icu_properties",
+ "image 0.25.10",
  "ipnet",
  "multer",
  "parking_lot",
@@ -1892,6 +1904,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest 0.13.5",
+ "roxmltree",
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",
@@ -1916,6 +1929,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "web-transport-quinn",
+ "zip",
 ]
 
 [[package]]
@@ -7984,6 +7998,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
+name = "owned_ttf_parser"
+version = "0.25.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "oxc"
 version = "0.158.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10338,6 +10361,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
 name = "rrule"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12425,6 +12454,12 @@ dependencies = [
  "syn 2.0.119",
  "termcolor",
 ]
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "tungstenite"

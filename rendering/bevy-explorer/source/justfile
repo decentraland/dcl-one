@@ -61,6 +61,7 @@ scene-runtime:
     cp ../scene-runtime/built/js_guest.wasm assets/scene-runtime/js_guest.wasm
     cargo run --release --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml -- pack ../scene-runtime/scene_rewrite/tables assets/scene-runtime/tables.txt
     node ../scene-runtime/rewrite-library/build.js
+    cargo run --release --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml -- supported ../scene-runtime/rewrite-library/out/components.js
     cp ../scene-runtime/rewrite-library/out/library.js assets/scene-runtime/library.js
     cd ../scene-runtime/scene_rewrite && cargo build --release --lib --target wasm32-unknown-unknown
     cp ../scene-runtime/scene_rewrite/target/wasm32-unknown-unknown/release/scene_rewrite.wasm assets/scene-runtime/scene_rewrite.wasm

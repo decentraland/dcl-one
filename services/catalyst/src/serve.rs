@@ -146,7 +146,18 @@ mod metrics_tests {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let bind = reserved.local_addr().unwrap();
         drop(reserved);
-        super::install_metrics(&bind.to_string()).unwrap();
+        let replica = std::sync::Arc::new(crate::content::SyncStatus::default());
+        let published = crate::db::scratch::isolated_pool(1).await;
+        if let Some(pool) = &published {
+            let leader = crate::content::SyncStatus::default();
+            leader.set_state(crate::content::SyncState::Syncing);
+            crate::content::sync::status_mirror::publish(pool, &leader, "leader")
+                .await
+                .unwrap();
+            replica.attach_fleet(pool.clone());
+        }
+        super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
+        assert!(!replica.is_ready());
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(2))
             .build()
@@ -158,6 +169,10 @@ mod metrics_tests {
             .unwrap();
         assert!(response.status().is_success());
         let rendered = response.text().await.unwrap();
+        if published.is_some() {
+            assert!(replica.is_ready());
+            assert!(rendered.contains("dcl_content_server_sync_state 1"));
+        }
         for sample in ["comms_nats_connected 0", "comms_cluster_work_running 0"] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
         }
@@ -181,7 +196,7 @@ mod metrics_tests {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let failed_bind = reserved.local_addr().unwrap();
         drop(reserved);
-        assert!(super::install_metrics(&failed_bind.to_string()).is_err());
+        assert!(super::install_metrics(&failed_bind.to_string(), Default::default()).is_err());
         // Duplicate rejection releases its unspawned HTTP listener. Dependency
         // upkeep lasts until this isolated child's runtime exits; no retry is supported.
         let _reused = std::net::TcpListener::bind(failed_bind).unwrap();
@@ -287,7 +302,8 @@ mod wallet_flags_tests {
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
-    install_metrics(&config.node.serve_metrics_bind)?;
+    let sync_status = Arc::new(content::SyncStatus::default());
+    install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
@@ -351,8 +367,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
-    let sync_status = Arc::new(content::SyncStatus::default());
+    sync_status.attach_fleet(pool.clone());
     let content = Arc::new(content::ContentState::with_sync(
         pool.clone(),
         content::Settings::from_config(&config),
@@ -404,10 +419,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let jobs = serve_jobs(&config, &pool)?;
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
-    // Every process mirrors the sync leader's state from the database into its
-    // own SyncStatus; the leader (the process holding the `sync` lease) writes it.
-    content::sync::status_mirror::spawn_mirror(&jobs, pool.clone(), sync_status.clone());
-
     // The snapshot generator: the time-windowed files /snapshots lists, so
     // another catalyst can name this node in its SYNC_SOURCE. With the sync
     // worker attached it waits for Syncing; SNAPSHOT_GENERATION_INTERVAL_HOURS=0
@@ -441,7 +452,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .into_iter()
     .flatten()
     .collect();
-    let local: Vec<&str> = local_urls.iter().map(String::as_str).collect();
 
     // ONE EIP-1654 validator (contract-wallet signatures): explore, the
     // social routes and the social socket share it. Each check that reaches
@@ -517,14 +527,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if let Some(read_through) = &read_through {
         content.attach_read_through(read_through.clone());
     }
-    let source =
-        |enabled: bool, url: &str, var: &str| -> anyhow::Result<Option<explore::MirrorSource>> {
-            Ok(if enabled {
-                Some(explore::MirrorSource::checked(url, &local).context(var.to_string())?)
-            } else {
-                None
-            })
-        };
+    if config.explore.places_mirror_upstream
+        || config.explore.worlds_mirror_upstream
+        || config.explore.events_mirror_upstream
+        || config.social.communities_mirror_upstream
+        || config.worlds_content.worlds_content_mirror_enabled
+    {
+        tracing::warn!(
+            "Scheduled imports of places, worlds, events, communities and world content have been retired. Legacy switches are ignored."
+        );
+    }
     if config.explore.events_mirror_adopt && config.explore.events_mirror_upstream {
         anyhow::bail!(
             "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: set EVENTS_MIRROR_UPSTREAM=false first"
@@ -563,28 +575,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         events_admin_token: config.explore.catalyrst_events_admin_token.clone(),
         events_slack_webhook: config.explore.events_slack_webhook.clone(),
         events_upcoming_summaries_enabled: config.explore.events_upcoming_summaries_enabled,
-        places_upstream: source(
-            config.explore.places_mirror_upstream,
-            &config.explore.places_upstream_url,
-            "PLACES_UPSTREAM_URL",
-        )?,
+        places_upstream: None,
         places_interval: Duration::from_secs(config.explore.places_mirror_interval_secs.max(1)),
-        worlds_upstream: source(
-            config.explore.worlds_mirror_upstream,
-            &config.explore.worlds_upstream_url,
-            "WORLDS_UPSTREAM_URL",
-        )?,
+        worlds_upstream: None,
         worlds_interval: Duration::from_secs(config.explore.worlds_mirror_interval_secs.max(1)),
-        events_upstream: source(
-            config.explore.events_mirror_upstream,
-            &config.explore.events_upstream_url,
-            "EVENTS_UPSTREAM_URL",
-        )?,
+        events_upstream: None,
         events_interval: Duration::from_secs(config.explore.events_mirror_interval_secs.max(1)),
         events_adopt: config.explore.events_mirror_adopt,
         places_derive: Some(explore::places::derive::DeriveScope::resolve(
             config.explore.places_derive_from_content,
-            config.explore.places_mirror_upstream,
+            false,
         )),
         places_derive_interval: Duration::from_secs(
             config.explore.places_derive_interval_secs.max(5),
@@ -784,19 +784,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // and store with the validator above, the LAND index (the unpublish
     // route's parcel check), the shared EIP-1654 validator and the durable
     // operator denylist (content.denylist, loaded now and reloaded every
-    // 60 s), behind CONTENT_WRITES_ENABLED. With CONTENT_FORWARD_UPSTREAM_URL
-    // every local deploy is also queued for that catalyst and sent on by the
-    // `content-forward` job (src/content/forward.rs).
-    let content_forwarder = forwarder(
-        "CONTENT_FORWARD_UPSTREAM_URL",
-        config.writes.content_forward_upstream_url.as_deref(),
-        content::forward::CONTENT_LANE,
-        &config,
-        &pool,
-        &storage,
-        &self_hosts,
-        &jobs,
-    )?;
+    // 60 s), behind CONTENT_WRITES_ENABLED.
     let deployer = content::write_deployer::WriteDeployer::new(
         pool.clone(),
         storage.clone(),
@@ -804,8 +792,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         content_validator.clone(),
     )
     .with_land_authz(Some(land.clone()))
-    .with_denylist(content.denylist.clone())
-    .with_forwarder(content_forwarder);
+    .with_denylist(content.denylist.clone());
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
     // Locally published entities are handed to the asset-bundle function
     // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
@@ -942,7 +929,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 )
             })
             .transpose()?,
-        trial_relay_all_wallets: config.shop.credits_trial_relay_all_wallets,
+        trial_relay_all_wallets: {
+            shop::credits::trial::refuse_all_buyers_without_relay(
+                config.shop.credits_trial_mode,
+                config.shop.credits_trial_all_buyers,
+                config.shop.credits_trial_relay_all_wallets,
+            )?;
+            config.shop.credits_trial_relay_all_wallets
+        },
         oz_relayer_url: Config::non_empty(&config.economy.oz_relayer_url),
         oz_relayer_id: Config::non_empty(&config.economy.oz_relayer_id),
         oz_relayer_api_key: Config::non_empty(&config.economy.oz_relayer_api_key),
@@ -1645,28 +1639,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
     communities::fed::spawn_job(&social.communities, &jobs);
-    // Copies of the upstream public communities; not local authority, so
-    // not behind SOCIAL_WRITES_ENABLED (the explore mirrors' rule). A join or
-    // leave is a local membership; every other write on them answers 409
-    // naming the upstream (communities::mirror::refuse_mirrored_writes).
-    if let Some(upstream) = source(
-        config.social.communities_mirror_upstream,
-        &config.social.communities_upstream_url,
-        "COMMUNITIES_UPSTREAM_URL",
-    )? {
-        social.communities.set_mirror_source(upstream.base());
-        communities::mirror::spawn_job(
-            social.communities.clone(),
-            http_client.clone(),
-            communities::mirror::MirrorConfig {
-                source: upstream,
-                interval: Duration::from_secs(
-                    config.social.communities_mirror_interval_secs.max(1),
-                ),
-            },
-            &jobs,
-        );
-    }
     if config.writes.social_writes_enabled {
         tracing::warn!("SOCIAL_WRITES_ENABLED=true: this node is the authority for social writes");
     } else {

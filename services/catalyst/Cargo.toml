@@ -165,6 +165,8 @@ flate2 = "1.1.10"
 url = "2.5.8"
 feruca = "0.12.0"
 regex = "1.13.1"
+ab_glyph = "0.2.33"
+roxmltree = "0.20.0"
 tiny-skia = "0.12.0"
 # The Cast presenter's PDF renderer (comms/src/cast_presenter/render.rs), pure Rust.
 hayro = "0.9.0"

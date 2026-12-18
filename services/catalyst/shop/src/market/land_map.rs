@@ -4,8 +4,8 @@
 //! token (`shop.nft_order`, whatever its status, so the grid can tell a live
 //! order and date the last order event), the open off-chain listings that
 //! sell one ([`super::catalog::unified_trades_cte_of`]: Shop's own open-trade
-//! rule, so the map prices what the Shop lists), the LAND data names
-//! (`shop.land_data`, with the time of the log that wrote each) and this
+//! rule, so the map prices what the Shop lists), parcel names and Estate documents
+//! (`shop.land_data`, with the position and time of the log that wrote each) and this
 //! node's open rental listings (`signatures.*`, an empty set being the truth),
 //! and, for the parcel metadata documents, one LAND's data name and
 //! description ([`parcel_data`]).
@@ -92,6 +92,9 @@ pub struct LandData {
     pub contract_address: String,
     pub token_id: String,
     pub name: Option<String>,
+    /// Only Estate descriptions are loaded into the grid.
+    pub estate_description: Option<String>,
+    pub updated_block: i64,
     /// Unix seconds of the Update log that wrote it.
     pub updated_at: Option<i64>,
 }
@@ -179,13 +182,14 @@ fn orders_since_sql() -> String {
     )
 }
 
-/// The columns the build reads of a name (as `d`), and its time. The time
-/// stored with the row is taken while it is its position's
+/// $2 identifies the Estate registry independently of the order of $1. Keep parcel descriptions out
+/// of the grid. The time stored with the row is taken while it is its position's
 /// (`updated_time_block = updated_block`) and positive. Otherwise the log that
 /// wrote the name is read by primary key (`shop.nft_event`): a row not filled
 /// yet, one an older binary folded, and one whose log had no time when it was
 /// written. Either way the value is the log's time.
-const DATA_COLUMNS: &str = "d.token_address, d.token_id::text AS token_id, d.name, \
+const DATA_COLUMNS: &str = "d.token_address, d.token_id::text AS token_id, d.name, d.updated_block, \
+    CASE WHEN d.token_address = $2 THEN d.description END AS estate_description, \
     CASE WHEN d.updated_time_block = d.updated_block AND d.updated_time > 0 THEN d.updated_time \
          ELSE (SELECT e.block_time FROM shop.nft_event e \
                WHERE e.network = 'ethereum' AND e.block_number = d.updated_block AND e.log_index = d.updated_log) \
@@ -199,15 +203,15 @@ fn data_sql() -> String {
     )
 }
 
-/// The names of the registries `$1` written past the position (`$2`
-/// block, `$3` log), up to block `$4`, the newest name's in the same
+/// The names of the registries `$1` written past the position (`$3`
+/// block, `$4` log), up to block `$5`, the newest name's in the same
 /// snapshot: one range of `land_data_position_idx` per registry. The range
 /// is closed as in [`orders_since_sql`].
 fn data_since_sql() -> String {
     format!(
         "SELECT {DATA_COLUMNS} FROM unnest($1::text[]) a(addr) \
-         JOIN shop.land_data d ON {} AND d.updated_block BETWEEN $2::bigint AND $4::bigint \
-           AND (d.updated_block, d.updated_log) > ($2::bigint, $3::int)",
+         JOIN shop.land_data d ON {} AND d.updated_block BETWEEN $3::bigint AND $5::bigint \
+           AND (d.updated_block, d.updated_log) > ($3::bigint, $4::int)",
         data_filter("d", "= a.addr")
     )
 }
@@ -596,7 +600,7 @@ pub async fn land_market_since(
         None => Vec::new(),
     };
     let data = match since(held.data, generation.data) {
-        Some(since) => read_data(conn, &contracts, Some(since)).await?,
+        Some(since) => read_data(conn, &contracts, estate, Some(since)).await?,
         None => Vec::new(),
     };
     let rows = LandMarket {
@@ -726,7 +730,7 @@ async fn read(
     let contracts = vec![land.to_ascii_lowercase(), estate.to_ascii_lowercase()];
     Ok(LandMarket {
         orders: read_orders(conn, &contracts, None).await?,
-        data: read_data(conn, &contracts, None).await?,
+        data: read_data(conn, &contracts, estate, None).await?,
         trades: read_trades(state, conn, chain_id, &contracts, now).await?,
         rentals: read_rentals(conn, chain_id, &contracts, now).await?,
     })
@@ -788,12 +792,14 @@ async fn read_orders(
 async fn read_data(
     conn: &mut PgConnection,
     contracts: &[String],
+    estate: &str,
     since: Option<Since>,
 ) -> Result<Vec<LandData>, LandMarketError> {
     let rows = match since {
         None => {
             sqlx::query(sqlx::AssertSqlSafe(data_sql()))
                 .bind(contracts)
+                .bind(estate.to_ascii_lowercase())
                 .fetch_all(&mut *conn)
                 .await?
         }
@@ -803,6 +809,7 @@ async fn read_data(
         }) => {
             sqlx::query(sqlx::AssertSqlSafe(data_since_sql()))
                 .bind(contracts)
+                .bind(estate.to_ascii_lowercase())
                 .bind(block)
                 .bind(log)
                 .bind(newest)
@@ -816,6 +823,8 @@ async fn read_data(
             contract_address: r.get("token_address"),
             token_id: r.get("token_id"),
             name: r.get("name"),
+            estate_description: r.get("estate_description"),
+            updated_block: r.get("updated_block"),
             updated_at: r.get::<Option<i64>, _>("block_time").filter(|t| *t > 0),
         })
         .collect())
@@ -1389,7 +1398,7 @@ mod tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) VALUES \
-             ($1, 5, 'Corner', NULL, 60, 3), ($2, 7, 'Seven', NULL, 61, 0)",
+             ($1, 5, 'Corner', 'Parcel', 60, 3), ($2, 7, 'Seven', 'Estate', 61, 0)",
         )
         .bind(LAND)
         .bind(ESTATE)
@@ -1491,12 +1500,16 @@ mod tests {
                     contract_address: LAND.into(),
                     token_id: "5".into(),
                     name: Some("Corner".into()),
+                    estate_description: None,
+                    updated_block: 60,
                     updated_at: Some(1_700_000_900),
                 },
                 LandData {
                     contract_address: ESTATE.into(),
                     token_id: "7".into(),
                     name: Some("Seven".into()),
+                    estate_description: Some("Estate".into()),
+                    updated_block: 61,
                     updated_at: None,
                 },
             ]
@@ -2194,8 +2207,8 @@ mod tests {
                         .unwrap();
                         sqlx::query(
                             "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) \
-                             VALUES ($1, $2, 'name ' || $3, NULL, $3, $4) \
-                             ON CONFLICT (token_address, token_id) DO UPDATE SET name = EXCLUDED.name, updated_block = EXCLUDED.updated_block, updated_log = EXCLUDED.updated_log",
+                             VALUES ($1, $2, 'name ' || $3, 'description ' || $3, $3, $4) \
+                             ON CONFLICT (token_address, token_id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, updated_block = EXCLUDED.updated_block, updated_log = EXCLUDED.updated_log",
                         )
                         .bind(contract)
                         .bind(token)
@@ -2254,6 +2267,16 @@ mod tests {
         }
         assert_eq!((continued, whole), (77, 3));
         let (rows, _) = held.unwrap();
+        assert!(
+            rows.data
+                .iter()
+                .any(|d| d.contract_address == ESTATE && d.estate_description.is_some())
+        );
+        assert!(
+            rows.data
+                .iter()
+                .all(|d| d.contract_address == ESTATE || d.estate_description.is_none())
+        );
         assert!(
             rows.orders.len() > 4 && rows.data.len() > 4,
             "the history reached both tables"
@@ -2314,12 +2337,13 @@ mod tests {
             }),
         ] {
             let continued = since.is_some();
-            let mut times: Vec<(String, Option<i64>)> = read_data(&mut conn, &contracts, since)
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|d| (d.token_id, d.updated_at))
-                .collect();
+            let mut times: Vec<(String, Option<i64>)> =
+                read_data(&mut conn, &contracts, ESTATE, since)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|d| (d.token_id, d.updated_at))
+                    .collect();
             times.sort();
             assert_eq!(times, expected, "continued read: {continued}");
         }

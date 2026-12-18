@@ -48,7 +48,7 @@ pub fn gatekeeper_with_livekit(bus: Option<Arc<dyn NatsBus>>, livekit: LiveKit) 
     let state = comms_state(livekit);
     Arc::new(match bus {
         Some(bus) => state.with_bus(bus),
-        None => state.with_bus(statistics_bus()),
+        None => state.with_bus(in_process_bus()),
     })
 }
 
@@ -156,76 +156,9 @@ pub async fn serve(state: AppState) -> u16 {
     port
 }
 
-/// In-process broker fixture running the actual Pulse statistics store on observations.
-#[derive(Default)]
-struct StatisticsBus {
-    bus: catalyst::comms::gatekeeper::bus::InProcessBus,
-    statistics: std::sync::Mutex<catalyst::comms::pulse::statistics::Statistics>,
-}
 fn statistics_sequence() -> u64 {
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-#[async_trait::async_trait]
-impl NatsBus for StatisticsBus {
-    async fn statistics_control(
-        &self,
-        payload: Vec<u8>,
-    ) -> Result<Vec<u8>, catalyst::comms::gatekeeper::bus::RequestError> {
-        use catalyst::comms::protocol::bus::statistics::ProducerRequest;
-        let request = ProducerRequest::decode(&payload)
-            .ok_or(catalyst::comms::gatekeeper::bus::RequestError::Invalid)?;
-        self.statistics
-            .lock()
-            .unwrap()
-            .control(request)
-            .encode()
-            .ok_or(catalyst::comms::gatekeeper::bus::RequestError::Invalid)
-    }
-    fn is_enabled(&self) -> bool {
-        true
-    }
-    fn is_connected(&self) -> bool {
-        true
-    }
-    fn is_ready(&self) -> bool {
-        true
-    }
-    fn connect(&self) {}
-    fn subscribe(
-        &self,
-        subject: &str,
-        queue: Option<&str>,
-        handler: catalyst::comms::gatekeeper::bus::NatsHandler,
-    ) -> catalyst::comms::gatekeeper::bus::NatsSubscription {
-        self.bus.subscribe(subject, queue, handler)
-    }
-    async fn publish(
-        &self,
-        subject: &str,
-        payload: Vec<u8>,
-    ) -> catalyst::comms::gatekeeper::bus::PublishOutcome {
-        use catalyst::comms::protocol::bus::statistics::*;
-        if subject == OBSERVATIONS_SUBJECT {
-            let mut store = self.statistics.lock().unwrap();
-            if let Some(event) = Observation::decode(&payload) {
-                store.observe(event, chrono::Utc::now().timestamp_millis());
-                let sequence = statistics_sequence();
-                for frame in frames(&store.snapshot(), uuid::Uuid::nil(), sequence, 65536).unwrap()
-                {
-                    self.bus.inject(SNAPSHOTS_SUBJECT, &frame);
-                }
-            }
-        }
-        self.bus.publish(subject, payload).await
-    }
-    async fn request(
-        &self,
-        subject: &str,
-        payload: Vec<u8>,
-    ) -> Result<Vec<u8>, catalyst::comms::gatekeeper::bus::RequestError> {
-        self.bus.request(subject, payload).await
-    }
 }
 /// Fixture writes still cross the typed complete-snapshot transport, never the reader's state.
 pub async fn snapshot(
@@ -241,29 +174,6 @@ pub async fn snapshot(
             catalyst::comms::gatekeeper::bus::PublishOutcome::Submitted
         );
     }
-}
-/// A heartbeat peer of the statistics snapshot, which the connector's `/stats/health`
-/// diagnostics still count; no statistics route lists it.
-pub async fn heartbeat(
-    state: &AppState,
-    address: String,
-    position: [f32; 3],
-    _parcel: [i32; 2],
-    _realm: String,
-) {
-    snapshot(state, |snapshot| {
-        let peer = catalyst::comms::protocol::bus::statistics::Peer {
-            address: address.clone(),
-            position: position.map(f64::from),
-            time: chrono::Utc::now().timestamp_millis(),
-        };
-        if let Some(held) = snapshot.peers.iter_mut().find(|p| p.address == address) {
-            *held = peer;
-        } else {
-            snapshot.peers.push(peer);
-        }
-    })
-    .await;
 }
 /// One native Pulse member, as Pulse's statistics stream carries it: what the statistics routes
 /// list. `wallet` is a lower-case wallet; the parcel follows from `position`.
@@ -288,18 +198,6 @@ pub async fn member(state: &AppState, wallet: &str, realm: &str, position: [f32;
     })
     .await;
 }
-pub fn peer(
-    state: &AppState,
-    address: &str,
-) -> Option<catalyst::comms::protocol::bus::statistics::Peer> {
-    state
-        .statistics
-        .snapshot()
-        .peers
-        .iter()
-        .find(|peer| peer.address == address)
-        .cloned()
-}
 /// The member's session ended: Pulse drops it from the next snapshot.
 pub async fn member_leaves(state: &AppState, wallet: &str) {
     snapshot(state, |snapshot| {
@@ -314,6 +212,7 @@ pub async fn discovery(state: &AppState, bytes: Vec<u8>) {
     snapshot(state, |snapshot| snapshot.discovery = bytes).await;
 }
 
-pub fn statistics_bus() -> Arc<dyn NatsBus> {
-    Arc::new(StatisticsBus::default())
+/// The in-process NATS link the fixtures default to.
+pub fn in_process_bus() -> Arc<dyn NatsBus> {
+    Arc::new(catalyst::comms::gatekeeper::bus::InProcessBus::new())
 }

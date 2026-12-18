@@ -1524,9 +1524,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     mips is the intended format; its encoder was not available when they were added. Until then
     they sit uncompressed on the GPU (RGBA8 with mips, about 28 MB for the five), where Unity's
     import compresses them.
-  - Until a texture has loaded, and for good if it fails to decode, its one-texel stand-in is
-    drawn: the ground flat green, the rock grey. Unity has no such state; its textures ship in
-    the build.
+  - They are bound as the layers of two array textures, the splat and the ground and sand
+    colours in one and the cliff's colour and normal in the other, where Unity binds each on its
+    own: some devices let a pipeline's fragment stage bind 16 sampled textures, and the mesh view
+    and `StandardMaterial` take 15 of them. An array has one format, sRGB for the colours, so the
+    splat and the normal are stored through the inverse of the sRGB curve and a sample returns
+    the file's value to within 1.03 of its 255 steps.
+  - Until every file of an array has loaded or failed, the array's one-texel stand-ins are
+    drawn: the ground flat green, the rock grey. A file that fails to decode, or is not 1024
+    texels of 8-bit RGBA, stays a flat layer of its stand-in for good, and the other layers of
+    its array keep their files. Unity has no such state; its textures ship in the build.
 - **Grass, flowers and reeds** are placed by unity-explorer's scatter rules (its hash, its 16 by
   16 jittered grid of 256 grass instances a parcel, 16 flowers of each of two kinds where the
   ground is not sandy, 16 reeds shared out over the sandy 4 m cells), its 256-parcel limit and
@@ -2189,7 +2196,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     scenes built for it behave as they do there. Impulses, and the horizontal part of forces,
     build a push velocity of their own that fades at 1.5/s (5.5/s on the ground), capped at 50 m/s
     as a whole vector, with its vertical part dropped on the ground. An upward impulse stops the
-    fall, leaves the ground and, within 1 m of it, gives the jumps back. A vertical force takes
+    fall, leaves the ground and, within 1 m of it, gives the jumps back as a landing does: the
+    jump count restarts and an air jump is cancelled, even mid-hover. A vertical force takes
     the vertical speed over from the physical model until the rise it gave ends: stepped on a
     fixed 50 Hz tick, the speed gains F − g per second while it does not rise and F − 4g while it
     rises, with no fade; gliding, the force is 1.5 times as strong and the speed falls no faster

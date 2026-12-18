@@ -4,7 +4,7 @@
 // action: `View` for a member, `Join community: <name>` for a public community, `Request to join
 // community: <name>` for a private one (`Cancel request to join community: <name>` once sent), and
 // `Delete invite` then `Accept invite` for an invitation. Its detail is a popup with the community's name
-// as a heading, Join (`Joined, Leave` once a member: it asks, then YES leaves and the detail stays),
+// as a heading, Join (`Joined, Leave` once a member: it asks, then LEAVE leaves and the detail stays),
 // `Request to Join` (`Cancel join request` once sent) for a private one, `Open chat` for a member,
 // the `More` menu (the Notifications switch for a member, Copy Link, Leave Community for a
 // moderator, Delete Community for the owner) and the
@@ -83,8 +83,8 @@ const MEMBERS_TAB: Selector = { name: 'MEMBERS', role: 'tab' }
 const OPEN_CHAT: Selector = { name: 'Open chat', role: 'button' }
 /** The member's Joined button, which leaves once its question is answered (CommunityModal.tsx). */
 const JOINED: Selector = { name: 'Joined, Leave', role: 'button' }
-/** The leave question's confirm (`Are you sure you want to leave '<name>'?`: NO, YES). */
-const LEAVE_YES: Selector = { name: 'YES', role: 'button' }
+/** The leave question's confirm (`Are you sure you want to leave <name>?`: CANCEL, LEAVE). */
+const LEAVE_CONFIRM: Selector = { name: 'LEAVE', role: 'button' }
 const PASSPORT: Selector = { name: 'Passport sections', role: 'tablist' }
 const CONVERSATIONS: Selector = { name: 'Conversations', role: 'navigation' }
 const RAIL_CHAT: Selector = { name: 'Chat', role: 'button' }
@@ -155,7 +155,7 @@ async function leave(explorer: Explorer, key: string): Promise<void> {
   }
   await openCard(explorer, card.name)
   await explorer.hud.click(JOINED)
-  await explorer.hud.click(LEAVE_YES)
+  await explorer.hud.click(LEAVE_CONFIRM)
   await until(() => buttons(explorer), (names) => !cardsOf(names).some((c) => is(c, 'member') && c.name === key), {
     timeoutMs: CONTROL_TIMEOUT_MS,
     what: `"${key}" to stop being a member's card`

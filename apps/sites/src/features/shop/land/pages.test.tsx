@@ -30,7 +30,6 @@ import { estateResult, nameResult, NET, OWNER, parcelResult, rentalListing, samp
 import LandsPage from "./LandsPage";
 import ManageAsset from "./ManageAsset";
 import RentalTxModal from "./RentalTxModal";
-import { primeRemoteFlags, REMOTE_FLAG } from "@dcl/one-ui/apps/shop/remote-flags";
 import RentPage from "./RentPage";
 import { lookAtReceipt, type TxEnd } from "../market/components/useTxWatch";
 import { lookAt, lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
@@ -702,32 +701,16 @@ describe("/shop/lands", () => {
     await screen.findByRole("region", { name: "LAND results" });
   });
 
-  it("tells a session without a web3 wallet what LAND needs, without mentioning credits", async () => {
-    renderLands("web2", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
-    await waitFor(() => expect(walletNote()).not.toBeNull());
-    expect(walletNote()).toHaveTextContent("LAND, estates and rentals are sold in MANA. Buying or renting LAND needs a web3 wallet holding MANA on Ethereum, and some ETH there to pay the network fee.");
-    noCredits();
-  });
-
   it.each([
-    ["an email account that may pay on Ethereum", "web2", true, false],
-    ["an email account that may not", "web2", false, true],
-    ["a visitor, who may sign in as one", "signedOut", false, false],
-  ] as const)("with Ethereum by email switched on, %s is told to bring a wallet: %s (%s) -> %s", async (_who, session, pays, told) => {
-    primeRemoteFlags({ [`dapps-${REMOTE_FLAG.ethereumByEmail}`]: true });
-    capability.on = pays;
-    onTestFinished(() => {
-      capability.on = false;
-      primeRemoteFlags(null);
-    });
-    renderLands(session, "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
-    await screen.findByRole("region", { name: "LAND results" });
-    expect(walletNote() !== null).toBe(told);
-    cleanup();
-    // Renting still takes a wallet, so whoever looks at rentals is told, and only that.
-    renderLands(session, "/shop/lands?isMap=false&onlyOnRent=true", { "GET /shop-api/v1/nfts": nfts([]) });
-    await screen.findByRole("region", { name: "LAND results" });
-    expect(walletNote()).toHaveTextContent(`${told ? "Buying or renting" : "Renting"} LAND needs a web3 wallet`);
+    ["an email account", "web2", "/shop/lands?isMap=false"],
+    ["an email account looking at rentals", "web2", "/shop/lands?isMap=false&onlyOnRent=true"],
+    ["an email account on the map", "web2", "/shop/lands?isMap=true"],
+    ["a visitor", "signedOut", "/shop/lands?isMap=false"],
+  ] as const)("shows %s no notice asking for a web3 wallet", async (_who, session, path) => {
+    renderLands(session, path, { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+    await screen.findByText("LAND purchases require MANA.");
+    expect(walletNote()).toBeNull();
+    noCredits();
   });
 
   it.each([

@@ -23,11 +23,13 @@
 //! with a matching stamp writes only changed rows. A stamp change, replay
 //! or rebuild writes all folded rows. A rewind clears `projected_through`,
 //! and the next publication rebuilds the network from the full log in one
-//! transaction. Readers see either the previous rows or the rebuilt rows.
+//! transaction. So does one that finds a testnet's rows named as another
+//! chain's ([`misnamed`]). Readers see either the previous rows or the rebuilt rows.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alloy_primitives::U256;
+use anyhow::Context;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 
@@ -37,10 +39,10 @@ use super::collections_fold::{
     WEARABLE_V2,
 };
 use super::collections_index::{
-    CollectionEvent, KIND_ADD_ITEM, KIND_COMPLETE, KIND_CREATORSHIP_TRANSFERRED, KIND_ISSUE,
-    KIND_OWNERSHIP_TRANSFERRED, KIND_PROXY_CREATED, KIND_RESCUE_ITEM, KIND_SET_APPROVED,
-    KIND_SET_EDITABLE, KIND_SET_GLOBAL_MANAGER, KIND_SET_GLOBAL_MINTER, KIND_SET_ITEM_MANAGER,
-    KIND_SET_ITEM_MINTER, KIND_UPDATE_ITEM_DATA, Seed,
+    CollectionEvent, Factories, KIND_ADD_ITEM, KIND_COMPLETE, KIND_CREATORSHIP_TRANSFERRED,
+    KIND_ISSUE, KIND_OWNERSHIP_TRANSFERRED, KIND_PROXY_CREATED, KIND_RESCUE_ITEM,
+    KIND_SET_APPROVED, KIND_SET_EDITABLE, KIND_SET_GLOBAL_MANAGER, KIND_SET_GLOBAL_MINTER,
+    KIND_SET_ITEM_MANAGER, KIND_SET_ITEM_MINTER, KIND_UPDATE_ITEM_DATA, Seed,
 };
 use super::sales_index::STORE_MATIC;
 use crate::shared::now_utc;
@@ -199,13 +201,21 @@ pub async fn project_in(
         (ChainNet::Ethereum, through) => {
             super::collections_v1::project_in(&mut *conn, through, upto).await?
         }
-        (_, Some(through)) if through <= upto => {
-            // The walk rolls back a waiting publication. A direct projection
-            // can persist pending work that needs a seed even on an empty window.
-            let reconcile = pending != 0 || generation % RECONCILE_EVERY == 0;
-            advance(&mut *conn, net, chain, through, upto, reconcile).await?
+        (ChainNet::Matic, through) => {
+            let factories = Factories::for_chain(chain)
+                .with_context(|| format!("collections matic: no factories on chain {chain}"))?;
+            match through {
+                Some(through)
+                    if through <= upto && !misnamed(&mut *conn, net, factories).await? =>
+                {
+                    // The walk rolls back a waiting publication. A direct projection
+                    // can persist pending work that needs a seed even on an empty window.
+                    let reconcile = pending != 0 || generation % RECONCILE_EVERY == 0;
+                    advance(&mut *conn, net, factories, through, upto, reconcile).await?
+                }
+                _ => rebuild(&mut *conn, net, factories, upto).await?,
+            }
         }
-        _ => rebuild(&mut *conn, net, chain, upto).await?,
     };
     sqlx::query(
         "UPDATE shop.collection_projection SET owned_at = COALESCE(owned_at, timezone('UTC', now())), \
@@ -305,19 +315,41 @@ pub async fn invalidate(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<
     Ok(())
 }
 
+/// Whether a stored collection of a testnet carries another chain's URN. A
+/// resume writes only the collections its events touch, so such rows need a
+/// rebuild. Checked on every publication rather than by clearing
+/// `projected_through` once: readers refuse a catalogue without it, and an
+/// older binary still indexing could write the rows again.
+async fn misnamed(
+    conn: &mut PgConnection,
+    net: ChainNet,
+    factories: Factories,
+) -> sqlx::Result<bool> {
+    if factories.chain == net.chain_id() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.collections WHERE network = $1 AND NOT starts_with(urn, $2))",
+    )
+    .bind(net.db_name())
+    .bind(factories.urn_prefix())
+    .fetch_one(conn)
+    .await
+}
+
 /// Every walked collection from its creation; the network's rows replaced.
 async fn rebuild(
     conn: &mut PgConnection,
     net: ChainNet,
-    chain: i64,
+    factories: Factories,
     upto: i64,
 ) -> anyhow::Result<Projected> {
-    let folded = replay(conn, net, None, upto).await?;
+    let folded = replay(conn, net, factories, None, upto).await?;
     sqlx::query("DELETE FROM shop.collections WHERE network = $1")
         .bind(net.db_name())
         .execute(&mut *conn)
         .await?;
-    write(conn, net, chain, &folded.rows, None).await?;
+    write(conn, net, factories.chain, &folded.rows, None).await?;
     Ok(Projected {
         rebuilt: true,
         collections: folded.rows.len(),
@@ -339,6 +371,7 @@ struct Folded {
 async fn replay(
     conn: &mut PgConnection,
     net: ChainNet,
+    factories: Factories,
     contracts: Option<&[String]>,
     upto: i64,
 ) -> anyhow::Result<Folded> {
@@ -473,7 +506,7 @@ async fn replay(
     };
     for (contract, es) in &events {
         let minted = mints.get(contract).unwrap_or(&none);
-        match collections_fold::fold(contract, es, seeds.get(contract), minted, upto) {
+        match collections_fold::fold(factories, contract, es, seeds.get(contract), minted, upto) {
             Ok(rows) => out.rows.push(rows),
             Err(Pending::Seed) => out.waiting += 1,
             // Events of a collection whose creation is past `upto` or was
@@ -489,7 +522,7 @@ async fn replay(
 async fn advance(
     conn: &mut PgConnection,
     net: ChainNet,
-    chain: i64,
+    factories: Factories,
     through: i64,
     upto: i64,
     reconcile: bool,
@@ -536,7 +569,7 @@ async fn advance(
         .filter(|c| !unprojected.contains(*c))
         .cloned()
         .collect();
-    let stamp = Stamp::of(net, chain)?;
+    let stamp = Stamp::of(net, factories.chain)?;
     let mut stored = load(conn, net, &touched, stamp).await?;
     let mut written = Vec::new();
     // Only resumed rows with a matching stamp may skip writes. Replays
@@ -558,7 +591,7 @@ async fn advance(
         // A different stamp requires every row. Retain a comparison copy
         // only when this collection can skip writes.
         let before = stamped.then(|| (collection.clone(), items.clone()));
-        match collections_fold::resume(collection, items, &fresh[&contract]) {
+        match collections_fold::resume(factories, collection, items, &fresh[&contract]) {
             Ok(rows) => {
                 if let Some(before) = before {
                     changes.insert(contract, changed(&before, &rows));
@@ -573,7 +606,7 @@ async fn advance(
         ..Default::default()
     };
     if !again.is_empty() {
-        let folded = replay(conn, net, Some(&again), upto).await?;
+        let folded = replay(conn, net, factories, Some(&again), upto).await?;
         out.replayed = folded.rows.len();
         out.collections += folded.rows.len();
         out.waiting = folded.waiting;
@@ -596,7 +629,15 @@ async fn advance(
             }
         }
     }
-    write_upserting(conn, net, chain, &written, &upserts, Some(&contracts)).await?;
+    write_upserting(
+        conn,
+        net,
+        factories.chain,
+        &written,
+        &upserts,
+        Some(&contracts),
+    )
+    .await?;
     Ok(out)
 }
 
@@ -1281,6 +1322,70 @@ mod tests {
         assert_eq!(rows("items", amoy).await, 2);
         assert_eq!(rows("collections", NET.chain_id()).await, 0);
         assert_eq!(rows("items", NET.chain_id()).await, 0);
+    }
+
+    async fn urns(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT urn FROM shop.collections WHERE network = 'matic' \
+             UNION ALL SELECT urn FROM shop.items WHERE network = 'matic' ORDER BY 1",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    fn named(protocol: &str) -> Vec<String> {
+        let collection = format!("urn:decentraland:{protocol}:collections-v2:{CREATED}");
+        vec![
+            collection.clone(),
+            format!("{collection}:0"),
+            format!("{collection}:1"),
+        ]
+    }
+
+    /// Amoy rows named as mainnet's are rebuilt under their own URNs by the
+    /// next publication, with no event to touch them, and the one after
+    /// resumes.
+    #[tokio::test]
+    async fn an_amoy_projection_renames_rows_written_as_mainnets() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        let amoy = NET.testnet_chain_id();
+        project(&pool, &owner, NET, amoy, 97_895_000).await.unwrap();
+        assert_eq!(urns(&pool).await, named("amoy"));
+        let expected = catalogue(&pool).await;
+        for rename in [
+            "UPDATE shop.collections SET urn = replace(urn, ':amoy:', ':matic:') WHERE network = 'matic'",
+            "UPDATE shop.items SET urn = replace(urn, ':amoy:', ':matic:'), \
+                 image = replace(replace(image, ':amoy:', ':matic:'), '.zone', '.org') WHERE network = 'matic'",
+        ] {
+            sqlx::query(rename).execute(&pool).await.unwrap();
+        }
+        assert_eq!(urns(&pool).await, named("matic"));
+        let renamed = project(&pool, &owner, NET, amoy, 97_895_001).await.unwrap();
+        assert!(renamed.rebuilt);
+        assert_eq!(catalogue(&pool).await, expected);
+        assert_eq!(marker(&pool).await, (true, Some(97_895_001)));
+        let next = project(&pool, &owner, NET, amoy, 97_895_002).await.unwrap();
+        assert!(!next.rebuilt);
+        assert_eq!(catalogue(&pool).await, expected);
+    }
+
+    /// Mainnet's rows keep their URNs, and its projection never rebuilds
+    /// over one.
+    #[tokio::test]
+    async fn a_mainnet_projection_names_rows_as_mainnets_and_resumes() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        for (upto, rebuilt) in [(97_895_000, true), (97_895_001, false)] {
+            let out = project(&pool, &owner, NET, NET.chain_id(), upto)
+                .await
+                .unwrap();
+            assert_eq!(out.rebuilt, rebuilt);
+            assert_eq!(urns(&pool).await, named("matic"));
+        }
     }
 
     /// Once the index owns the network, a mirror page for it is not
