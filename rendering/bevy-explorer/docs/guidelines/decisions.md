@@ -651,10 +651,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   card shows no spinner while its join or request runs. My Communities is every membership, read
   apart from the grid; when that read fails the list stays as it was and the page asks again the
   next time it opens, without unity-explorer's "error loading My Communities" toast.
+  The main area scrolls whole, its title included, under the design system's scrollbar handle,
+  and once scrolled its content fades out at its top edge. Its head carries a back button in search
+  results, My Communities and Invites & Requests: from results it clears the search and shows
+  the view the search was started from, elsewhere it returns to every community. While the first
+  page loads the title stays, without a count, over fifteen loading cards. A search nothing
+  matches and a member of no community show the design system's empty state.
 - **Community invites and join requests.** As unity-explorer: the browser's Invites & Requests
-  opens Invites, Requests Received (only for a user who owns or moderates a community; one group
-  per community, each request with ACCEPT, REJECT and the member menu without owner actions) and
-  Requests Sent, each titled with its count, and "No pending invites or requests." when all are
+  opens Invites to Join, Requests Received (only for a user who owns or moderates a community; one
+  group per community, each request with ACCEPT, REJECT and the member menu without owner actions)
+  and Requests Sent, each titled with its count and saying "No Invites" or "No Requests" under its
+  title when it has none, and the design system's empty state, "No Requests", when all are
   empty. Its counter is the invites plus the requests received, and Requests Received's title
   counts the same totals. Unlike unity-explorer, opening the page reads only the counter (each
   read's total, one row asked for); the section is read in full when it opens, and again after

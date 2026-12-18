@@ -78,7 +78,7 @@ describe('the browser’s Invites & Requests', () => {
       })
     })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
-    expect(screen.getByRole('heading', { name: 'Invites (1)' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Invites to Join (1)' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Requests Received (140)' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Requests Sent (1)' })).toBeInTheDocument()
     expect(screen.getByText('140 Requests Received')).toBeInTheDocument()
@@ -133,7 +133,7 @@ describe('the browser’s Invites & Requests', () => {
     const c = renderPage({ invites: invites({ failed: ['invites', 'requestsReceived', 'requestsSent'] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
     expect(screen.getByText('There was an error loading this list. Please try again.')).toBeInTheDocument()
-    expect(screen.queryByText('No pending invites or requests.')).toBeNull()
+    expect(screen.queryByText('No Requests')).toBeNull()
     vi.mocked(c.loadInvites).mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalled()
@@ -149,7 +149,18 @@ describe('the browser’s Invites & Requests', () => {
   it('says when nothing is pending', async () => {
     renderPage({ invites: invites() })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
-    expect(screen.getByText('No pending invites or requests.')).toBeInTheDocument()
+    const title = screen.getByText('No Requests')
+    expect(title.closest('[data-size="lg"]')).not.toBeNull()
+    expect(screen.queryByRole('heading', { name: /Invites to Join/ })).toBeNull()
+  })
+
+  it('an empty list says so in one line under its title', async () => {
+    renderPage({ list: [community({ id: 'c8', name: 'Mine', role: 'owner' })], invites: invites({ requestsSent: [community({ id: 'c2', name: 'Asked', privacy: 'private', pendingRequestId: 'r2' })] }) })
+    await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
+    expect(screen.getByRole('heading', { name: 'Invites to Join (0)' })).toBeInTheDocument()
+    expect(screen.getByText('No Invites').tagName).toBe('P')
+    expect(screen.getByRole('heading', { name: 'Requests Received (0)' })).toBeInTheDocument()
+    expect(screen.getByText('No Requests').tagName).toBe('P')
   })
 
   it('an invited card in the browse grid offers Accept and Reject instead of Join', () => {
