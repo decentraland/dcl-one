@@ -119,6 +119,7 @@
   padding: var(--dcl-space-16);
   border-radius: var(--dcl-radius-md);
   background: var(--dcl-transparencies-black-20);
+  container: summary / inline-size;
 }
 
 .summaryRow {
@@ -167,6 +168,24 @@
 
 .feeValue b {
   font-weight: 600;
+}
+
+.contractAddress {
+  white-space: nowrap;
+}
+
+/* Too narrow for "Contract" and "Decentraland Marketplace · 0x12…abcd" on one line: the address goes under the name. */
+@container summary (width < 400px) {
+  .contract {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--dcl-space-4);
+  }
+
+  .contractDot {
+    display: none;
+  }
 }
 
 .addressLines {

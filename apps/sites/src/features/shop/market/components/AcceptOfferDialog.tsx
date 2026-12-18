@@ -18,7 +18,6 @@ import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import type { Bid } from "@shop/market/lib/api";
 import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
-import { shortAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import { formatMana, parseTypedMana, typedManaProblem } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
@@ -31,7 +30,7 @@ import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { listingLabel } from "./AssetTile";
 import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { AddressLines, BlockedBody, DialogHint, DialogLead, SummaryRows, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
+import { AddressLines, BlockedBody, ContractLine, DialogHint, DialogLead, SummaryRows, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 
 type Phase =
   | { kind: "review" }
@@ -248,7 +247,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
               { label: "You receive", value: <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />, testId: "shop-accept-price" },
               // Anyone can pick a name, so who gets the token is also said by their whole address, which no name can change.
               { label: "To", value: <AddressLines address={bid.bidder} testId="shop-accept-bidder" /> },
-              ...(contract ? [{ label: "Contract", value: `${contract.name} · ${shortAddress(contract.address)}`, testId: "shop-accept-contract" }] : []),
+              ...(contract ? [{ label: "Contract", value: <ContractLine name={contract.name} address={contract.address} />, testId: "shop-accept-contract" }] : []),
             ]}
           />
           {token.isOnSale ? <DialogHint>Your open listing for this item stops working once it is sold.</DialogHint> : null}

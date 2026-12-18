@@ -220,6 +220,19 @@ export function FeeRow({ label, value, worth, testId }: { label: string; value: 
   );
 }
 
+/** A contract by its name and short address: on one line where both fit, else the address under the name, with no dot. */
+export function ContractLine({ name, address }: { name: string; address: string }) {
+  return (
+    <span className={styles.contract}>
+      <span>{name}</span>
+      <span className={styles.contractDot}> · </span>
+      <span className={styles.contractAddress} dir="ltr">
+        {shortAddress(address)}
+      </span>
+    </span>
+  );
+}
+
 /**
  * Who an address is, for a row that names where something goes: its profile's name over the whole address, which no name
  * can change.
