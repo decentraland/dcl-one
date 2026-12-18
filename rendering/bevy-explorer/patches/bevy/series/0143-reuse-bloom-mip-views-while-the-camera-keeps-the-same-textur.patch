@@ -4,7 +4,7 @@ Date: 2026-12-18T11:19:03+00:00
 
 ---
 diff --git a/crates/bevy_core_pipeline/src/bloom/mod.rs b/crates/bevy_core_pipeline/src/bloom/mod.rs
-index 8717b9096e1887fb2f39c8f755c9a4656e52a868..d70ca638b37857cfb960ca9cab6e0b00f7f8f39f 100644
+index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77aecf5678 100644
 --- a/crates/bevy_core_pipeline/src/bloom/mod.rs
 +++ b/crates/bevy_core_pipeline/src/bloom/mod.rs
 @@ -22,7 +22,7 @@ use bevy_render::{
@@ -115,7 +115,7 @@ index 8717b9096e1887fb2f39c8f755c9a4656e52a868..d70ca638b37857cfb960ca9cab6e0b00
 +                let texture_id = texture.id();
 +                if previous
 +                    .get(entity)
-+                    .is_ok_and(|old| old.texture_id == texture_id && old.mip_count == mip_count)
++                    .is_ok_and(|old| old.texture_id == texture_id)
 +                {
 +                    continue;
 +                }
