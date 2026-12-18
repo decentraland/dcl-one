@@ -841,6 +841,27 @@ async fn private_voice_sweep_rearms_on_cancellation_and_keeps_earlier_starts() {
 }
 
 #[tokio::test]
+async fn private_voice_sweep_retries_delete_failure_on_the_dispatcher_interval() {
+    let pool = closed_pool();
+    pool.close().await;
+    let db = Db::new(pool.clone());
+    let ctx = test_ctx(db.clone(), Arc::new(FakeVoiceRooms::new(pool)));
+    assert!(
+        ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
+            .await
+            .is_err()
+    );
+    assert!(db.private_voice_sweep_due(chrono::Utc::now().timestamp_millis()));
+    let tick = std::time::Duration::from_secs(1);
+    assert_eq!(super::private_voice_delay(0, 20, true, tick), tick);
+    assert_eq!(
+        super::private_voice_delay(1, 20, true, tick),
+        std::time::Duration::from_millis(10)
+    );
+    assert_eq!(super::private_voice_delay(1, 20, false, tick), tick);
+}
+
+#[tokio::test]
 async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     let Some(pool) = scratch_pool().await else {
         return;
@@ -852,7 +873,8 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
 
     // A fresh process sweeps on its first tick; then the idle cadence arms.
     ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-        .await;
+        .await
+        .unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     assert!(
         !db.private_voice_sweep_due(now + 1_000),
@@ -879,7 +901,8 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     backdate(&db, id, EXPIRATION_MS + 5_000).await;
     assert_eq!(
         ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-            .await,
+            .await
+            .unwrap(),
         0,
         "a tick before the noted due instant issues no DELETE"
     );
@@ -888,6 +911,7 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     assert!(
         ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
             .await
+            .unwrap()
             >= 1
     );
     assert!(!call_exists(&db, id).await);

@@ -40,7 +40,18 @@ seconds with exponential backoff capped at one minute. These limits keep large
 backlogs moving without requiring the entire backlog to fit one deadline.
 Single slow batches can still time out. The CLI retains its own batch cap.
 
-Private voice expiry also runs one batch at a time. A full batch resumes
+Auth expiry handles up to 1,000 rows per ordinary category and follows
+100 stale relay claims per page. A fixed cutoff and an ordered cursor let
+later claims progress even when earlier claims fail. A full selection
+resumes after 10 ms. Failed claims are eligible again on the next scan.
+After a scan with failures the relay handler waits 30 seconds before retrying,
+even if another category continues sooner. Admission can still reclaim up to
+the full request cap.
+
+Private voice expiry also runs one batch at a time. A delete failure returns
+to the dispatcher for normal retry. An empty batch waits one tick even
+when a locked call remains overdue. A full batch or a productive partial
+batch with overdue work resumes
 within 10 ms or the configured tick, whichever is shorter. If lease loss,
 shutdown or a timeout interrupts a sweep, dropping its claim makes the next
 tick eligible. A successful sweep preserves any earlier deadline registered

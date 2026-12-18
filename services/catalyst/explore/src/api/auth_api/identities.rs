@@ -408,8 +408,9 @@ pub async fn sweep_expired_identities(
     conn: &mut PgConnection,
     now: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
-    sqlx::query("DELETE FROM explore_api.auth_identities WHERE identity_id IN (SELECT identity_id FROM explore_api.auth_identities WHERE expiration < $1 ORDER BY expiration LIMIT 1000 FOR UPDATE SKIP LOCKED)")
+    sqlx::query("DELETE FROM explore_api.auth_identities WHERE identity_id IN (SELECT identity_id FROM explore_api.auth_identities WHERE expiration < $1 ORDER BY expiration LIMIT $2 FOR UPDATE SKIP LOCKED)")
         .bind(naive(now))
+        .bind(super::SWEEP_BATCH)
         .execute(conn)
         .await
         .map(|done| done.rows_affected())
@@ -421,8 +422,9 @@ pub async fn sweep_identity_tombstones(
     now: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
     let horizon = now - Duration::seconds(IDENTITY_STATUS_TTL_SECONDS);
-    sqlx::query("DELETE FROM explore_api.auth_identity_tombstones WHERE identity_id IN (SELECT identity_id FROM explore_api.auth_identity_tombstones WHERE created_at < $1 ORDER BY created_at LIMIT 1000 FOR UPDATE SKIP LOCKED)")
+    sqlx::query("DELETE FROM explore_api.auth_identity_tombstones WHERE identity_id IN (SELECT identity_id FROM explore_api.auth_identity_tombstones WHERE created_at < $1 ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED)")
         .bind(naive(horizon))
+        .bind(super::SWEEP_BATCH)
         .execute(conn)
         .await
         .map(|done| done.rows_affected())

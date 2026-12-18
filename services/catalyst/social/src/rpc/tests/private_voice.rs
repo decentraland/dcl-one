@@ -410,7 +410,8 @@ async fn the_expiry_sweep_pages_through_and_tells_both_parties() {
         let batch = rig
             .ctx
             .sweep_private_voice_chats_if_due(EXPIRATION_MS, 1)
-            .await;
+            .await
+            .unwrap();
         if batch == 0 {
             break;
         }
