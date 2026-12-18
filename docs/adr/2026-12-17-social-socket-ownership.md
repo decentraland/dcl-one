@@ -23,12 +23,15 @@ and cannot extend that local deadline. The two-minute database deadline
 allows ten seconds for timer delay and clock-rate drift. A lost or expired row
 cannot be renewed. Recovery requires a new random generation. Admission and
 release use shared transaction advisory locks to serialize against renewal
-and cleanup. A waiting renewal takes precedence over later admissions.
+and expiry verification. Cleanup releases its exclusive locks before
+scanning and deleting tokens. A waiting renewal takes precedence over later
+admissions.
 Releases for locally fenced tokens skip the database entirely.
 
 The release transaction uses the database clock. A release has two seconds
 to acquire a connection and prepare the changes. Once commit starts, the
-server awaits its acknowledgement even if the preparation deadline passes.
+server allows five more seconds for acknowledgement. On timeout it
+discards the connection to free the pool slot and queues token cleanup.
 A confirmed commit still triggers ENDED. A lost acknowledgement or a process
 crash before publication can still prevent delivery.
 

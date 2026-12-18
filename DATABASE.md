@@ -13160,12 +13160,14 @@ expired owner nor an abandoned upgrade can cancel a pending call.
 
 At 10,000 connected sockets a local PostgreSQL 18 probe measured 72 bytes of
 statement WAL per heartbeat update across five warm repetitions. The previous
-per-token batch measured 797,468 bytes. With the owner lock and commit, the
+per-token batch measured 797,468 bytes. With the advisory lock and commit, the
 new transaction generated 112 bytes by WAL insert position, about 0.32 MB
 per active replica per day. This projection excludes connection churn, cleanup,
 checkpoints and replication. Admission and disconnect still write per socket.
-The existing call expiry pass removes up to 1,024 expired tokens and up to 1,024
-empty, expired generations per pass. Physical removal may lag expiry.
+The call expiry pass checks up to 32 expired generations, retires empty
+ones and releases their advisory locks before scanning and deleting up to
+1,024 expired tokens. Expired generations cannot admit new sockets or
+renew. Physical removal may lag expiry.
 
 ### Rolling upgrade from independent socket deadlines
 
@@ -13180,8 +13182,8 @@ lock and a live-generation check protect the mapping without a foreign key
 to the generation, which would take a tuple lock on each admission.
 
 New installations use the default token table fillfactor because generation
-tokens are immutable. Existing installations can keep the 45 percent setting
-during the transition. Once all per-token writers have drained, operators
+tokens are immutable. The 45 percent setting remains compatible with
+per-token writers. On databases without per-token writers, operators
 can run `ALTER TABLE social.voice_socket RESET (fillfactor)` in a maintenance
 window. This changes future page allocation and does not rewrite the table.
 
