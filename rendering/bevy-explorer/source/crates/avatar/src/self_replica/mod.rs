@@ -168,8 +168,8 @@ const INPUTS: &[DebugInput<'static>] = &[
         field: "view.trailWidth",
         command: "/self_replica trail-width {value}",
         kind: DebugInputKind::Number {
-            min: 1.0,
-            max: 32.0,
+            min: *trails::WIDTH_PX.start(),
+            max: *trails::WIDTH_PX.end(),
             step: 1.0,
         },
     },
@@ -177,11 +177,11 @@ const INPUTS: &[DebugInput<'static>] = &[
         label: "Trail length (s)",
         field: "view.trailSecs",
         command: "/self_replica trail-secs {value}",
-        // on whole and half seconds, the default among them
+        // on tenths of a second, as the command takes them
         kind: DebugInputKind::Number {
-            min: 0.5,
-            max: 30.0,
-            step: 0.5,
+            min: *trails::SECS.start(),
+            max: *trails::SECS.end(),
+            step: 0.1,
         },
     },
     DebugInput {
@@ -349,7 +349,7 @@ impl Plugin for SelfReplicaPlugin {
                     (trails::style_trails, trails::draw_trails)
                         .chain()
                         .after(trails::sample_trails)
-                        .run_if(trails::drawn),
+                        .run_if(trails::trails_on),
                 )
                     .run_if(running),
             );
@@ -651,6 +651,13 @@ struct SentFrame {
 impl Run {
     fn now_ms(&self, real: &Time<Real>) -> f64 {
         (real.elapsed_secs_f64() - self.start_real) * 1000.0
+    }
+
+    /// Forget where the ghost was drawn, its trajectory's trace and its trail: it is drawn
+    /// elsewhere from now on.
+    fn forget_ghost_path(&mut self) {
+        self.trace.clear();
+        self.trails.ghost.clear();
     }
 
     /// The conditions the loopback runs under now: [`Self::net`], without its losses while they
@@ -1459,8 +1466,7 @@ fn deliver_to_ghost(
                 if teleport {
                     if let Some(offset_east) = run.awaiting_offset.take() {
                         run.offset_east = offset_east;
-                        run.trace.clear();
-                        run.trails.ghost.clear();
+                        run.forget_ghost_path();
                     }
                 }
                 let movement = offset_movement(&movement, run.offset_east);
@@ -1609,8 +1615,7 @@ fn send_to_loopback(
         } else {
             // off the Pulse grid nothing goes: from the next state on
             run.offset_east = offset_east;
-            run.trace.clear();
-            run.trails.ghost.clear();
+            run.forget_ghost_path();
         }
     }
     if let Some(position) = teleport {
@@ -3178,7 +3183,7 @@ mod tests {
         let sampled = |app: &App| {
             let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
             (
-                run.trails.own.points().collect::<Vec<Vec3>>(),
+                run.trails.player.points().collect::<Vec<Vec3>>(),
                 run.trails.ghost.points().collect::<Vec<Vec3>>(),
             )
         };
@@ -3188,7 +3193,9 @@ mod tests {
         assert_eq!(reply["gizmos"], false);
         assert!(view(&mut app, "trail-width", "40")
             .unwrap_err()
-            .contains("not within"));
+            .contains("not between"));
+        // a refused value changes nothing
+        assert_eq!(status_now(&mut app)["view"]["trailWidth"], 4.0);
         assert!(view(&mut app, "trail-secs", "0").is_err());
         assert_eq!(view(&mut app, "trail-secs", "1").unwrap()["trailSecs"], 1.0);
         walk_from(&mut app, player, 2.0, 0.0);
@@ -3217,6 +3224,35 @@ mod tests {
         assert_eq!(view(&mut app, "trails", "off").unwrap()["trails"], false);
         walk_from(&mut app, player, 0.5, 0.0);
         assert_eq!(sampled(&app), (vec![], vec![]));
+    }
+
+    /// a teleport cuts the player's trail where the player was teleported, and the ghost's where
+    /// its pose snapped to the teleport: neither draws a line across it
+    #[test]
+    fn a_teleport_cuts_both_trails() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        view(&mut app, "trails", "on").unwrap();
+        walk(&mut app, player, 1.0);
+        let strips = |app: &App| {
+            let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+            (
+                run.trails.player.strips().count(),
+                run.trails.ghost.strips().count(),
+            )
+        };
+        assert_eq!(strips(&app), (1, 1));
+
+        let to = Vec3::new(20.0, 0.0, 0.0);
+        app.world_mut()
+            .entity_mut(player)
+            .get_mut::<Transform>()
+            .unwrap()
+            .translation = to;
+        app.world_mut()
+            .send_event(PlayerTeleported { position: to });
+        stand(&mut app, 1.0);
+        assert_eq!(strips(&app), (2, 2));
     }
 
     /// Let the frames of `secs` pass, the player as it is.

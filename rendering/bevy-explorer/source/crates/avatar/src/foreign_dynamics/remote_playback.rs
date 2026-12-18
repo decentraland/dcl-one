@@ -222,7 +222,7 @@ fn switch(key: &str, value: &str) -> Result<bool, String> {
 }
 
 /// A number within `range`, as a setting's value.
-fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, String> {
+pub(crate) fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, String> {
     let number: f64 = value
         .parse()
         .map_err(|_| format!("{key} `{value}`: give a number"))?;
