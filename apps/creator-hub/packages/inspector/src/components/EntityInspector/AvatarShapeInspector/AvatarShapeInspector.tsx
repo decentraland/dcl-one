@@ -7,7 +7,6 @@ import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentValue } from '../../../hooks/sdk/useComponentValue';
 import { useRiggedWearableModels } from '../../../hooks/catalog/useRiggedWearableModels';
 import { analytics, Event } from '../../../lib/logic/analytics';
-import { withAssetDir } from '../../../lib/data-layer/host/fs-utils';
 import { DropTypesEnum, type LocalAssetDrop } from '../../../lib/sdk/drag-drop';
 import { CoreComponents } from '../../../lib/sdk/components';
 import { PLAYER } from '../../../lib/sdk/tree';
@@ -295,11 +294,11 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         if (!isLocalAsset(node)) return;
         const { asset } = node;
         if (isEmoteAsset(asset)) {
-          playAnimation(asset.builtInEmote ? asset.builtInEmote.name : withAssetDir(asset.src));
+          playAnimation(asset.builtInEmote ? asset.builtInEmote.name : asset.src);
           return;
         }
         if (!isWearableAsset(asset)) return;
-        const file = withAssetDir(asset.src);
+        const file = asset.src;
         const named = getSceneWearableCategory(file);
         const suggested = asset.riggedWearable?.suggestedCategory;
         if (named) {

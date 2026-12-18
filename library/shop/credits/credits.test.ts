@@ -23,6 +23,14 @@ function client() {
 }
 
 describe("authorizing a credit", () => {
+  it("keeps the website source for mobile web views and carries the detail for a NAME and a cart", async () => {
+    const { stub, sent } = client();
+    await authorizeUsdCredit(115, { registeredName: "Example", source: "mobile" }, stub, reviewAttempt());
+    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM }], "mobile", stub, reviewAttempt());
+    expect(sent[0]!.body).toEqual({ usdPriceCents: 115, name: "Example", source: "website", shopSurface: "mobile" });
+    expect(sent[1]!.body).toEqual({ items: [{ usdPriceCents: 115, ...ITEM }], source: "website", shopSurface: "mobile" });
+  });
+
   it("the single route sends the whole price, and the Credits part only when asked", async () => {
     const { stub, sent } = client();
     await authorizeUsdCredit(115, { item: ITEM, creditsCents: 50 }, stub, reviewAttempt());

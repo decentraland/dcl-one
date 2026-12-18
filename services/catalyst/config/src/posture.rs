@@ -237,9 +237,7 @@ fn collections_owned(lookup: &Lookup, network: CollectionsNetwork) -> bool {
 /// collections index owns both networks: the lambdas catalogue falls back
 /// to whichever of them is set while the index's snapshot refuses a read
 /// (`shop/src/market/lambdas_catalog.rs`, over
-/// `chain_index::graph::any_collections_reader`). The Builder's own routes
-/// read the index, not these; its rarities read is the last one left on the
-/// Polygon one (#3301).
+/// `chain_index::graph::any_collections_reader`).
 pub const CATALOGUE_FALLBACK_READS: &str =
     "the lambdas catalogue falls back to it while the collections index refuses a read";
 
@@ -286,13 +284,6 @@ fn marketplace_subgraph(lookup: &Lookup) -> Option<String> {
     (!mainnet(lookup)).then(|| "https://subgraph.decentraland.org/marketplace".into())
 }
 
-/// Decentraland's registry subgraph for the node's own Polygon chain, on a
-/// Sepolia/Amoy node: a mainnet node reads its own registry index, and no
-/// node ever reads another chain's registry.
-fn third_party_registry_subgraph(lookup: &Lookup) -> Option<String> {
-    sepolia(lookup).then(|| "https://subgraph.decentraland.org/tpr-matic-amoy".into())
-}
-
 fn credits_manager(lookup: &Lookup) -> Option<String> {
     mainnet(lookup).then(|| CREDITS_MANAGER_MAINNET.to_string())
 }
@@ -328,32 +319,20 @@ const ROWS: &[Row] = &[
     // Independent of CONTENT_WRITES_ENABLED: local deploys are never pruned.
     mirrored("sync", "CONTENT_HISTORY_PRUNE_ENABLED"),
     mirrored("mirrors", "EXPLORER_MIRRORS_ENABLED"),
-    mirrored("mirrors", "PLACES_MIRROR_UPSTREAM"),
-    mirrored("mirrors", "EVENTS_MIRROR_UPSTREAM"),
-    mirrored("mirrors", "WORLDS_MIRROR_UPSTREAM"),
-    mirrored("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED"),
+    same("mirrors", "PLACES_MIRROR_UPSTREAM", "false"),
+    same("mirrors", "EVENTS_MIRROR_UPSTREAM", "false"),
+    same("mirrors", "WORLDS_MIRROR_UPSTREAM", "false"),
+    same("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED", "false"),
     mirrored("mirrors", "WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS"),
-    mirrored("mirrors", "COMMUNITIES_MIRROR_UPSTREAM"),
-    upstream(
-        "mirrors",
-        "PLACES_UPSTREAM_URL",
-        "https://places.decentraland.org",
-    ),
-    upstream(
-        "mirrors",
-        "WORLDS_UPSTREAM_URL",
-        "https://places.decentraland.org",
-    ),
+    same("mirrors", "COMMUNITIES_MIRROR_UPSTREAM", "false"),
+    same("mirrors", "PLACES_UPSTREAM_URL", ""),
+    same("mirrors", "WORLDS_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "EVENTS_UPSTREAM_URL",
         "https://events.decentraland.org",
     ),
-    upstream(
-        "mirrors",
-        "EVENTS_POSTER_UPSTREAM_URL",
-        "https://events-assets-099ac00.decentraland.org",
-    ),
+    same("mirrors", "EVENTS_POSTER_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "WORLDS_CONTENT_MIRROR_SOURCE",
@@ -363,11 +342,6 @@ const ROWS: &[Row] = &[
         "mirrors",
         "COMMUNITIES_UPSTREAM_URL",
         "https://social-api.decentraland.org",
-    ),
-    upstream(
-        "mirrors",
-        "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-        "https://assets-cdn.decentraland.org",
     ),
     upstream(
         "mirrors",
@@ -439,11 +413,7 @@ const ROWS: &[Row] = &[
         "DISPOSABLE_EMAIL_DOMAINS_URL",
         "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/main/disposable_email_blocklist.conf",
     ),
-    upstream(
-        "mirrors",
-        "WORLD_MANIFEST_UPSTREAM_URL",
-        "https://places-dcf8abb.s3.amazonaws.com/WorldManifest.json",
-    ),
+    same("mirrors", "WORLD_MANIFEST_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "TRADES_SYNC_UPSTREAM_URL",
@@ -493,7 +463,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MATIC_COLLECTIONS_SUBGRAPH_URL",
         From(
-            "collections subgraph of the served matic chain, for its mirror, the lambdas catalogue's fallback and the Builder's rarities read",
+            "collections subgraph of the served matic chain, for its mirror, the lambdas catalogue's fallback and historical curation repair",
             matic_collections_source,
         ),
         Is(""),
@@ -525,13 +495,11 @@ const ROWS: &[Row] = &[
         "NFT_WORKER_BASE_URL",
         "https://nfts.decentraland.org",
     ),
+    // Retain the legacy input for existing configurations. Registry reads use the index.
     row(
         "mirrors",
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
-        From(
-            "Amoy registry subgraph when ETH_NETWORK selects Sepolia",
-            third_party_registry_subgraph,
-        ),
+        Default("no registry subgraph"),
         Is(""),
         Is(""),
     ),
@@ -648,11 +616,11 @@ const ROWS: &[Row] = &[
         "ABGEN_UPSTREAM_AB_CDN",
         "https://ab-cdn.decentraland.org",
     ),
-    // The satellite map's KTX2 tiles, which /satellite-maps serves as JPEG.
+    // The dcl-dev satellite map's KTX2 tiles, which /satellite-maps serves as JPEG.
     upstream(
         "upstreams",
         "SATELLITE_MAPS_UPSTREAM_URL",
-        "https://abgen-cdn.decentraland.org/SatelliteMaps",
+        "https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps",
     ),
     // Temporary: imposter tiles the /bvimposters store lacks, read through
     // from the community CDN the explorer's tiles were baked into, until this
@@ -712,9 +680,6 @@ const ROWS: &[Row] = &[
         Is("false"),
         Is("true"),
     ),
-    // Forwarding local deploys upstream is the operator's call under every posture.
-    same("upstreams", "CONTENT_FORWARD_UPSTREAM_URL", ""),
-    same("upstreams", "WORLDS_FORWARD_UPSTREAM_URL", ""),
     // The asset-bundle function is the operator's call under every posture.
     same("upstreams", "ABGEN_LAMBDA_FUNCTION", ""),
     same("upstreams", "ABGEN_RESULT_CDN", ""),
@@ -737,6 +702,20 @@ const ROWS: &[Row] = &[
         "<PUBLIC_URL>/api/v1/estatemap.png",
     ),
     own("map", "LAND_IMAGE_BASE_URL", "<PUBLIC_URL>/api"),
+    row(
+        "links",
+        "EVENTS_SITE_URL",
+        Default("legacy Events site"),
+        Own("<PUBLIC_URL> when configured, else the legacy Events site"),
+        Own("<PUBLIC_URL> when configured, else the legacy Events site"),
+    ),
+    row(
+        "links",
+        "JUMP_IN_SITE_URL",
+        Default("legacy jump-in site"),
+        Own("<PUBLIC_URL>/jump when configured, else the legacy jump-in site"),
+        Own("<PUBLIC_URL>/jump when configured, else the legacy jump-in site"),
+    ),
     same(
         "caches",
         "PROFILE_IMAGES_CACHE_MAX_BYTES",
@@ -895,12 +874,10 @@ pub fn startup_line(config: &Config) -> String {
 /// The mirror posture keeps both mainnet collections subgraphs, for the
 /// mirror of a network the collections index leaves to it and for the
 /// lambdas catalogue's fallback ([`CATALOGUE_FALLBACK_READS`]); it sets no
-/// marketplace or registry subgraph and
-/// no mirror over owned networks. Anything else on was set explicitly, in the
-/// environment or the arguments. A node that does not project the mainnet
-/// catalogue (another posture, or the index off) says so rather than that the
-/// marketplace reads its own indexes. `None` off mainnet, where the subgraphs
-/// are the sources.
+/// marketplace subgraph and no mirror over owned networks. Anything else on
+/// was set explicitly, in the environment or the arguments. A node with the
+/// mainnet catalogue projection off reports that state. `None` off mainnet,
+/// where the subgraphs are the sources.
 pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     if ChainPair::from_eth_network(&config.node.eth_network) != Some(ChainPair::Mainnet) {
         return None;
@@ -956,19 +933,10 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
         };
         kept.push(format!("{key} ({why})"));
     }
-    for (key, url) in [
-        (
-            "MARKETPLACE_SUBGRAPH_URL",
-            &upstreams.marketplace_subgraph_url,
-        ),
-        (
-            "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
-            &config.validator.third_party_registry_l2_subgraph_url,
-        ),
-    ] {
-        if Config::non_empty(url).is_some() {
-            kept.push(format!("{key} (set explicitly (environment or arguments))"));
-        }
+    if Config::non_empty(&upstreams.marketplace_subgraph_url).is_some() {
+        kept.push(
+            "MARKETPLACE_SUBGRAPH_URL (set explicitly (environment or arguments))".to_string(),
+        );
     }
     if market.marketplace_mirrors_enabled
         && [ETH_COLLECTIONS, MATIC_COLLECTIONS].into_iter().all(owned)
@@ -1019,26 +987,6 @@ pub fn check(config: &Config, env: &Lookup) -> anyhow::Result<()> {
     };
     if posture == Posture::Mirror {
         refuse_unfiltered_profiles(config, env)?;
-    }
-    if posture != Posture::Mirror {
-        let name = posture.name();
-        for (key, value) in [
-            (
-                "CONTENT_FORWARD_UPSTREAM_URL",
-                &config.writes.content_forward_upstream_url,
-            ),
-            (
-                "WORLDS_FORWARD_UPSTREAM_URL",
-                &config.worlds.worlds_forward_upstream_url,
-            ),
-        ] {
-            if Config::non_empty(value).is_some() {
-                anyhow::bail!(
-                    "{ENV}={name} is its own authority and forwards nothing upstream, but {key} is \
-                     set: use {ENV}=mirror to forward local deploys"
-                );
-            }
-        }
     }
     if posture != Posture::Mirror {
         refuse_followers(posture, env)?;
@@ -1285,19 +1233,26 @@ fn refuse_unwalkable_polygon(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The follower switches, in table order: the keys island and journey
-/// refuse switched on.
+/// The follower switches that island and journey refuse switched on.
 pub fn followers() -> impl Iterator<Item = &'static str> {
     ROWS.iter()
         .filter(|row| follows(row))
         .map(|row| row.key)
         .chain(COMPUTED_FOLLOWERS.iter().copied())
+        .chain(OPT_IN_FOLLOWERS.iter().copied())
 }
 
 /// Follower switches whose mirror value is computed (on unless something
 /// else fills their data) rather than a plain `true`: island and journey
 /// refuse them switched on all the same.
 const COMPUTED_FOLLOWERS: &[&str] = &["MARKETPLACE_MIRRORS_ENABLED"];
+
+/// External followers whose mirror default is off.
+const OPT_IN_FOLLOWERS: &[&str] = &[
+    "PLACES_MIRROR_UPSTREAM",
+    "WORLDS_MIRROR_UPSTREAM",
+    "MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED",
+];
 
 /// A follower switch: on under mirror, off under island and journey.
 fn follows(row: &Row) -> bool {
@@ -1316,16 +1271,9 @@ pub fn switched_on(value: &str) -> bool {
 }
 
 /// Island and journey read from no Decentraland or third-party host: every
-/// follower switch of the table stays off (`deploy/check-topology.sh` refuses
-/// the same on an island), and the MANA transfer walk and the worlds
-/// federation's peer polling with them.
+/// follower switch stays off, as does the worlds federation's peer polling.
 fn refuse_followers(posture: Posture, env: &Lookup) -> anyhow::Result<()> {
-    let on: Vec<&str> = ROWS
-        .iter()
-        .filter(|row| follows(row))
-        .map(|row| row.key)
-        .chain(COMPUTED_FOLLOWERS.iter().copied())
-        .chain(["MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED"])
+    let on: Vec<&str> = followers()
         .filter(|key| env(key).is_some_and(|v| switched_on(&v)))
         .collect();
     if !on.is_empty() {
@@ -1604,6 +1552,11 @@ const THIRD_PARTY_SECRETS: &[(&str, Option<&str>, &str)] = &[
         "SENDGRID_API_KEY",
         Some("SENDGRID_API_URL"),
         "SendGrid's mail API",
+    ),
+    (
+        "SENDGRID_ACCOUNT_API_KEY",
+        Some("SENDGRID_API_URL"),
+        "SendGrid's Account confirmation API",
     ),
     ("SLACK_BOT_TOKEN", None, "Slack Web API"),
     ("SHOP_SLACK_BOT_TOKEN", None, "Shop Slack Web API"),

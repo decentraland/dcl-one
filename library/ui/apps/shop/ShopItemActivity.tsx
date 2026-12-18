@@ -13,11 +13,12 @@ import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { Tabs } from '../../components/Tabs/Tabs'
 import { TabsBar } from '../../components/TabsBar/TabsBar'
 import { GeneralRightArrow } from '../../foundations/icons/general'
+import { GeneralUser } from '../../foundations/icon-additions'
 import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { pdpText } from '../../../shop/detail/lib/copy'
 import { t } from '../../../shop/discovery/intl'
-import { shortAddress } from '../../../shop/model/address'
+import { accountName, shortAddress } from '../../../shop/model/address'
 import type { ManaWei } from '../../../shop/model/money'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
 import { ShopManaMark } from './ShopManaMark'
@@ -56,12 +57,14 @@ export type ShopSaleRow = {
   buyer: string
   type: string
   when: string
-  mana: ManaWei
+  /** Null for a price that can't be read, drawn as a dash. */
+  mana: ManaWei | null
   network: ShopActivityNetwork
 }
 
 /** An account's name and picture, as the caller read them; an account without one shows its short address. */
-export type ShopActivityProfile = { name?: string | null; picture?: string | null }
+/** `claimed`: the name is a NAME the account owns. Any other is followed by the end of its address. */
+export type ShopActivityProfile = { name?: string | null; picture?: string | null; claimed?: boolean | null }
 
 /** The caller's router (its link, the page of an account) and the profiles it read, by lowercase address. */
 type Routing = {
@@ -113,15 +116,53 @@ export function ShopActivityFooter({
   )
 }
 
-/** Figma user-cell: the 24px profile picture and the name as a link to the account. */
-function UserCell({ address, profiles, Link, accountHref }: Routing & { address: string }) {
-  const profile = profiles[address.toLowerCase()]
-  const name = profile?.name || shortAddress(address)
+/**
+ * Figma user-cell, how a table shows an account: the 24px profile picture and what it is called (`accountName`) as a link
+ * to it. Without a picture it draws the name's initial, or the blockie of an account with no name. `label` stands in the
+ * name's place ("You").
+ */
+export function ShopUserCell({
+  address,
+  profile,
+  label,
+  href,
+  Link,
+  testId
+}: {
+  address: string
+  profile: ShopActivityProfile | null | undefined
+  label?: string
+  href: string
+  Link: ComponentType<ShopCardLinkProps>
+  testId?: string
+}) {
+  const { name, tag } = accountName(address, profile)
   return (
-    <Link className={styles.user} href={accountHref(address)} title={address}>
-      <ProfilePic size={24} name={name} src={profile?.picture || undefined} alt="" />
-      <span className={styles.userName}>{name}</span>
+    <Link className={styles.user} href={href} title={address} data-testid={testId}>
+      <ProfilePic
+        size={24}
+        name={name}
+        src={profile?.picture || undefined}
+        alt=""
+        fallback={name === shortAddress(address) ? 'blockie' : 'initial'}
+        seed={address}
+      />
+      <span className={styles.userText}>
+        <span className={styles.userName}>{label ?? name}</span>
+        {tag && !label ? <span className={styles.userTag}>{tag}</span> : null}
+      </span>
     </Link>
+  )
+}
+
+function UserCell({ address, profiles, Link, accountHref }: Routing & { address: string }) {
+  return (
+    <ShopUserCell
+      address={address}
+      profile={profiles[address.toLowerCase()]}
+      href={accountHref(address)}
+      Link={Link}
+    />
   )
 }
 
@@ -330,7 +371,15 @@ export function ShopActivityListings({
         failed && rows.length === 0 ? (
           <ActivityFailed onRetry={failed.onRetry} />
         ) : loaded && total === 0 ? (
-          <EmptyState appearance="shop" variant="inline" title={pdpText('activity.noListings')} />
+          <EmptyState
+            variant="inline"
+            size="lg"
+            className={styles.empty}
+            icon={<ShopSale size={48} aria-hidden="true" />}
+            iconWash
+            title={pdpText('activity.noListings')}
+            subtitle={pdpText('activity.noListingsLine')}
+          />
         ) : null
       }
       // One read failed and another answered: its rows show, and the notice says some may be missing (the failed one
@@ -435,7 +484,15 @@ export function ShopActivityOwners({
         failed && rows.length === 0 ? (
           <ActivityFailed onRetry={failed.onRetry} />
         ) : loaded && total === 0 ? (
-          <EmptyState appearance="shop" variant="inline" title={pdpText('activity.noOwners')} />
+          <EmptyState
+            variant="inline"
+            size="lg"
+            className={styles.empty}
+            icon={<GeneralUser size={48} aria-hidden="true" />}
+            iconWash
+            title={pdpText('activity.noOwners')}
+            subtitle={pdpText('activity.noOwnersLine')}
+          />
         ) : null
       }
       // A page that failed over the rows kept from the last one: they show, and the notice says this page didn't load.
@@ -621,10 +678,101 @@ export function ShopItemActivity({
   )
 }
 
+/** A row of a history: the two accounts, two facts and the MANA, as the caller's columns name them. */
+type HistoryRow = {
+  key: string
+  from: string | null
+  to: string | null
+  facts: readonly [string, string]
+  mana: ManaWei | null
+  /** What the MANA is for, after it: "/day". */
+  per?: string
+  network: ShopActivityNetwork
+}
+
+/**
+ * Figma's sales-row table: both accounts, two facts and the price in five equal columns; on a phone, "from → to" and the
+ * price over the two facts. A table to assistive technology (each value read with its column), laid out as the grid: the
+ * wrapper draws no box of its own.
+ */
+function HistoryTable({
+  name,
+  columns,
+  rows,
+  rowTestId,
+  Link,
+  accountHref,
+  profiles
+}: Routing & {
+  name: { 'aria-label': string } | { 'aria-labelledby': string }
+  columns: readonly string[]
+  rows: readonly HistoryRow[]
+  rowTestId: string
+}) {
+  const price = (r: HistoryRow, phone: boolean) =>
+    r.mana === null ? (
+      '—'
+    ) : (
+      <span className={styles.priceFor}>
+        <ShopCatalogueManaAmount
+          wei={r.mana}
+          network={r.network}
+          size={phone ? 'md' : 'sm'}
+          markSize={phone ? undefined : 'lg'}
+          namesNetwork
+        />
+        {r.per ? <span className={styles.per}>{r.per}</span> : null}
+      </span>
+    )
+  const user = (address: string | null) =>
+    address ? <UserCell address={address} profiles={profiles} Link={Link} accountHref={accountHref} /> : '—'
+  return (
+    <div className={styles.table} role="table" {...name}>
+      <div className={styles.header} data-sales role="row">
+        {columns.map((column) => (
+          <span key={column} role="columnheader">
+            {column}
+          </span>
+        ))}
+      </div>
+      <ul className={styles.rows} role="rowgroup">
+        {rows.map((r) => (
+          <li key={r.key} className={styles.row} data-kind="sale" data-testid={rowTestId} role="row">
+            <span className={`${styles.cell} ${styles.parties}`} role="cell">
+              {user(r.from)}
+              <GeneralRightArrow size={24} aria-hidden="true" className={styles.mobileOnly} />
+              <span className={styles.mobileOnly}>{user(r.to)}</span>
+            </span>
+            <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
+              {user(r.to)}
+            </span>
+            <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
+              {r.facts[0]}
+            </span>
+            <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
+              {r.facts[1]}
+            </span>
+            <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
+              {price(r, false)}
+            </span>
+            <span className={`${styles.action} ${styles.mobileOnly}`} role="cell">
+              {price(r, true)}
+            </span>
+            <span className={`${styles.meta} ${styles.mobileOnly}`} role="cell">
+              {r.facts[0]} · {r.facts[1]}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /**
  * Figma pdp-sales-table: the title, the From · To · Type · When · Price table (on a phone, "seller → buyer" and the
  * price over "Type · When") and the table footer, in the activity block's look. `failed` says a later page failed,
- * with a retry, instead of an empty table that reads as "no more".
+ * with a retry, instead of an empty table that reads as "no more". `empty` stands in the table's place while there is
+ * nothing to list.
  */
 export function ShopLatestSales({
   rows,
@@ -632,14 +780,12 @@ export function ShopLatestSales({
   total,
   onPage,
   failed,
-  Link,
-  accountHref,
-  profiles
-}: Routing & Paging & { rows: ShopSaleRow[]; failed: { onRetry(): void } | null }) {
+  empty,
+  pageSize,
+  ...routing
+}: Routing &
+  Paging & { rows: ShopSaleRow[]; failed: { onRetry(): void } | null; empty?: ReactNode; pageSize?: number }) {
   const titleId = useId()
-  const user = (address: string) => (
-    <UserCell address={address} profiles={profiles} Link={Link} accountHref={accountHref} />
-  )
   return (
     <section
       className={`${styles.activity} ${styles.sales}`}
@@ -649,55 +795,89 @@ export function ShopLatestSales({
       <h2 id={titleId} className={styles.salesTitle}>
         {t('history.latestSales')}
       </h2>
-      {/* A table to assistive technology (each value read with its column), laid out as the grid: the wrapper draws no
-          box of its own. */}
-      <div className={styles.table} role="table" aria-labelledby={titleId}>
-        <div className={styles.header} data-sales role="row">
-          <span role="columnheader">{t('history.from')}</span>
-          <span role="columnheader">{t('history.to')}</span>
-          <span role="columnheader">{t('history.type')}</span>
-          <span role="columnheader">{t('history.when')}</span>
-          <span role="columnheader">{t('history.price')}</span>
-        </div>
-        <ul className={styles.rows} role="rowgroup">
-          {rows.map((s) => (
-            <li key={s.key} className={styles.row} data-kind="sale" data-testid="sale-row" role="row">
-              <span className={`${styles.cell} ${styles.parties}`} role="cell">
-                {user(s.seller)}
-                <GeneralRightArrow size={24} aria-hidden="true" className={styles.mobileOnly} />
-                <span className={styles.mobileOnly}>{user(s.buyer)}</span>
-              </span>
-              <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
-                {user(s.buyer)}
-              </span>
-              <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
-                {s.type}
-              </span>
-              <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
-                {s.when}
-              </span>
-              <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
-                <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="sm" markSize="lg" />
-              </span>
-              <span className={`${styles.action} ${styles.mobileOnly}`} role="cell">
-                <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="md" />
-              </span>
-              <span className={`${styles.meta} ${styles.mobileOnly}`} role="cell">
-                {s.type} · {s.when}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-      {failed && rows.length === 0 ? <ActivityFailed onRetry={failed.onRetry} testId="history-error" /> : null}
+      {empty ?? (
+        <>
+          <HistoryTable
+            name={{ 'aria-labelledby': titleId }}
+            columns={[t('history.from'), t('history.to'), t('history.type'), t('history.when'), t('history.price')]}
+            rows={rows.map((s) => ({
+              key: s.key,
+              from: s.seller,
+              to: s.buyer,
+              facts: [s.type, s.when],
+              mana: s.mana,
+              network: s.network
+            }))}
+            rowTestId="sale-row"
+            {...routing}
+          />
+          {failed && rows.length === 0 ? <ActivityFailed onRetry={failed.onRetry} testId="history-error" /> : null}
+          <ShopActivityFooter
+            page={page}
+            total={total}
+            onPage={onPage}
+            pageSize={pageSize}
+            label={t('history.latestSales')}
+            previousLabel={t('overview.previous')}
+            nextLabel={t('overview.next')}
+          />
+        </>
+      )}
+    </section>
+  )
+}
+
+/** A LAND's past rental: who let it and who rented it, when it started, for how long and the MANA a day. */
+export type ShopRentalRow = {
+  key: string
+  lessor: string | null
+  tenant: string | null
+  started: string
+  days: string
+  mana: ManaWei | null
+  network: ShopActivityNetwork
+}
+
+/** A LAND's rentals as the latest sales' table, for a panel that has its own title: Lessor · Tenant · Started at · Days · Price. */
+export function ShopActivityRentals({
+  rows,
+  page,
+  total,
+  onPage,
+  pageSize,
+  testId,
+  ...routing
+}: Routing & Paging & { rows: ShopRentalRow[]; pageSize?: number; testId?: string }) {
+  return (
+    <div className={styles.rentals} data-testid={testId}>
+      <HistoryTable
+        name={{ 'aria-label': t('history.latestRentals') }}
+        columns={[
+          t('history.lessor'),
+          t('history.tenant'),
+          t('history.startedAt'),
+          t('history.days'),
+          t('history.price')
+        ]}
+        rows={rows.map((r) => ({
+          key: r.key,
+          from: r.lessor,
+          to: r.tenant,
+          facts: [r.started, r.days],
+          mana: r.mana,
+          per: t('history.perDay'),
+          network: r.network
+        }))}
+        rowTestId="rental-row"
+        {...routing}
+      />
       <ShopActivityFooter
         page={page}
         total={total}
         onPage={onPage}
-        label={t('history.latestSales')}
-        previousLabel={t('overview.previous')}
-        nextLabel={t('overview.next')}
+        pageSize={pageSize}
+        label={t('history.latestRentals')}
       />
-    </section>
+    </div>
   )
 }

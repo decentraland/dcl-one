@@ -1,7 +1,7 @@
 //! The state every procedure shares: the queries, the fan-out, the voice
 //! runtime, profile enrichment, the connection identities and the presence
 //! counters. Socket counters track transports. Online state comes from the shared
-//! topology of Pulse islands and World presence.
+//! topology, which reads the population view (Pulse's native sessions).
 
 use crate::comms::gatekeeper::voice::rooms::VoiceRooms;
 use crate::rpc::db::{Db, VoiceNotification};
@@ -54,6 +54,9 @@ pub struct ContextInner {
     identities: DashMap<u32, String>,
     subscriptions: DashMap<(u32, &'static str), Arc<CancellationToken>>,
     presence: DashMap<String, u32>,
+    wallets: AtomicUsize,
+    pub(super) voice_started: tokio::sync::Notify,
+    pub(super) voice_sockets: DashMap<uuid::Uuid, super::socket_presence::LocalSocket>,
     topology: std::sync::OnceLock<Arc<crate::comms::topology::Topology>>,
     /// The communities state, attached in `serve`: a community voice start
     /// reads its places and thumbnail through it.
@@ -83,7 +86,7 @@ pub(crate) struct ConnectivityCursor {
 }
 
 #[derive(Clone)]
-pub struct Context(Arc<ContextInner>);
+pub struct Context(pub(super) Arc<ContextInner>);
 
 /// Releases only the subscription it acquired, including after transport-id reuse.
 pub(crate) struct SubscriptionGuard {
@@ -166,6 +169,9 @@ impl Context {
             identities: DashMap::new(),
             subscriptions: DashMap::new(),
             presence: DashMap::new(),
+            wallets: AtomicUsize::new(0),
+            voice_started: Default::default(),
+            voice_sockets: DashMap::new(),
             topology: std::sync::OnceLock::new(),
             communities: std::sync::OnceLock::new(),
             connectivity_operations: tokio::sync::Semaphore::new(4),
@@ -320,9 +326,22 @@ impl Context {
             .collect()
     }
 
+    pub fn subscriber_sampler(&self) -> impl Fn() + Send + Sync + use<> {
+        let weak = Arc::downgrade(&self.0);
+        move || {
+            if let Some(inner) = weak.upgrade() {
+                Context(inner).report_subscriber_metrics();
+            } else {
+                dcl_metrics::gauge!("subscribers_local_count").set(0.0);
+                dcl_metrics::gauge!("subscribers_generators_count").set(0.0);
+            }
+        }
+    }
+
     pub(crate) fn report_subscriber_metrics(&self) {
-        dcl_metrics::gauge!("subscribers_local_count")
-            .set(crate::casts::approx_len_f64(self.0.presence.len()));
+        dcl_metrics::gauge!("subscribers_local_count").set(crate::casts::approx_len_f64(
+            self.0.wallets.load(Ordering::Relaxed),
+        ));
         dcl_metrics::gauge!("subscribers_generators_count").set(crate::casts::approx_len_f64(
             self.0.pubsub.active_generators(),
         ));
@@ -356,23 +375,25 @@ impl Context {
     pub fn mark_online(&self, address: &str) -> bool {
         let mut entry = self.0.presence.entry(address.to_lowercase()).or_insert(0);
         *entry += 1;
+        if *entry == 1 {
+            self.0.wallets.fetch_add(1, Ordering::Relaxed);
+        }
         *entry == 1
     }
 
     /// True when this socket was the address's last.
     pub fn mark_offline(&self, address: &str) -> bool {
-        let addr = address.to_lowercase();
-        let mut became_offline = false;
-        if let Some(mut entry) = self.0.presence.get_mut(&addr) {
-            if *entry > 0 {
-                *entry -= 1;
-            }
-            became_offline = *entry == 0;
+        use dashmap::mapref::entry::Entry;
+        let Entry::Occupied(mut entry) = self.0.presence.entry(address.to_lowercase()) else {
+            return false;
+        };
+        if *entry.get() > 1 {
+            *entry.get_mut() -= 1;
+            return false;
         }
-        if became_offline {
-            self.0.presence.remove(&addr);
-        }
-        became_offline
+        self.0.wallets.fetch_sub(1, Ordering::Relaxed);
+        entry.remove();
+        true
     }
 
     pub fn topology(&self) -> &Arc<crate::comms::topology::Topology> {
@@ -597,7 +618,7 @@ impl Context {
     /// Administrative broadcasts also cannot publish a status contrary to current topology.
     pub async fn fan_connectivity(&self, address: &str, status: ConnectivityStatus) {
         let generation = self.topology().snapshot().generation;
-        let _ = tokio::time::timeout(crate::comms::topology::TOPOLOGY_RECEIPT_TTL, async {
+        let _ = tokio::time::timeout(crate::comms::topology::STATUS_DELIVERY_DEADLINE, async {
             let mut cursor = ConnectivityCursor::default();
             loop {
                 if !self.topology().deliver_if_current(
@@ -737,18 +758,20 @@ impl Context {
 
     /// A Social disconnect ends only its pending call. Accepted media rooms
     /// have their own lifecycle and survive the Social socket disconnect.
+    #[cfg(test)]
     pub async fn end_private_voice_chat_on_disconnect(&self, address: &str) {
-        let pending =
-            crate::comms::gatekeeper::voice::db::PendingPrivateCall::Address(address.to_string());
-        let chat = match self.0.voice.finish_pending_private_call(pending).await {
-            Ok(Some(c)) => c,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(error = %e, %address, "disconnect voice-cleanup failed");
-                return;
-            }
-        };
-        self.publish_private_voice_ended_by(&chat, address).await;
+        let close = Arc::new(SocketClose::default());
+        let membership = self.enter_voice_presence(address, &close).await.unwrap();
+        assert!(membership.is_some());
+        self.leave_voice_presence(membership).await;
+    }
+
+    pub(super) async fn notify_disconnected(
+        &self,
+        chat: &crate::comms::gatekeeper::voice::db::PrivateVoiceChatRow,
+        address: &str,
+    ) {
+        self.publish_private_voice_ended_by(chat, address).await;
         if let Some(state) = self.communities() {
             state.fire_analytics("END_CALL", serde_json::json!({"call_id":chat.id,"user_id":chat.caller_address,"receiver_id":chat.callee_address}));
         }
@@ -808,6 +831,19 @@ impl Context {
             .await;
     }
 
+    pub(super) async fn clean_expired_sockets(&self) {
+        if let Err(error) = sqlx::query(
+            "DELETE FROM social.voice_socket WHERE token IN
+            (SELECT token FROM social.voice_socket WHERE valid_until < timezone('UTC',now())
+             ORDER BY valid_until LIMIT 1024 FOR UPDATE SKIP LOCKED)",
+        )
+        .execute(self.db().pool())
+        .await
+        {
+            tracing::warn!(%error,"expired socket cleanup failed");
+        }
+    }
+
     /// The periodic tick. The DELETE runs only once a call can have expired
     /// (the earliest due instant is noted on local starts and re-read from the
     /// table after each sweep) or every [`PRIVATE_VOICE_SWEEP_FALLBACK_MS`]
@@ -817,54 +853,58 @@ impl Context {
         &self,
         expiration_ms: i64,
         batch_size: i64,
-    ) -> usize {
+    ) -> anyhow::Result<usize> {
         let now = chrono::Utc::now().timestamp_millis();
-        if !self.0.db.private_voice_sweep_due(now) {
-            return 0;
+        if self.0.db.private_voice_sweep_due(now) {
+            self.clean_expired_sockets().await;
         }
-        self.0.db.claim_private_voice_sweep();
+        if !self.0.db.private_voice_sweep_due(now) {
+            return Ok(0);
+        }
+        let claim = self.0.db.claim_private_voice_sweep();
         let total = self
             .expire_private_voice_chats(expiration_ms, batch_size)
-            .await;
+            .await?;
         let next = match self.0.db.private_voice_next_expiry_ms(expiration_ms).await {
-            Ok(Some(remaining)) => now + remaining.max(0),
+            Ok(Some(remaining)) => now.saturating_add(remaining.max(0)),
             Ok(None) => now + PRIVATE_VOICE_SWEEP_FALLBACK_MS,
-            Err(_) => now,
+            Err(_) => now + PRIVATE_VOICE_SWEEP_FALLBACK_MS,
         };
-        self.0
-            .db
-            .note_private_voice_due(next.min(now + PRIVATE_VOICE_SWEEP_FALLBACK_MS));
-        total
+        claim.finish(next.min(now + PRIVATE_VOICE_SWEEP_FALLBACK_MS));
+        Ok(total)
     }
 
-    pub async fn expire_private_voice_chats(&self, expiration_ms: i64, batch_size: i64) -> usize {
-        let mut total = 0usize;
-        loop {
-            let expired = match self
-                .0
-                .voice
-                .expire_pending_private_calls(expiration_ms, batch_size)
-                .await
-            {
-                Ok(rows) => rows,
-                Err(e) => {
-                    tracing::warn!(error = %e, "private voice chat expiry sweep failed");
-                    break;
-                }
-            };
-            if expired.is_empty() {
-                break;
-            }
+    pub async fn expire_private_voice_chats(
+        &self,
+        expiration_ms: i64,
+        batch_size: i64,
+    ) -> anyhow::Result<usize> {
+        let expired = self
+            .0
+            .voice
+            .expire_pending_private_calls(expiration_ms, batch_size)
+            .await?;
+        let count = expired.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        // Once deletion commits, finish the notices even if the dispatcher
+        // drops this pass at its deadline.
+        let ctx = self.clone();
+        if let Err(error) = crate::shared::task::spawn(async move {
             for chat in &expired {
-                self.publish_private_voice(chat, PrivateVoiceChatStatus::VoiceChatExpired)
+                ctx.publish_private_voice(chat, PrivateVoiceChatStatus::VoiceChatExpired)
                     .await;
-                if let Some(state) = self.communities() {
+                if let Some(state) = ctx.communities() {
                     state.fire_analytics("EXPIRE_CALL", serde_json::json!({"call_id":chat.id}));
                 }
             }
-            total += expired.len();
+        })
+        .await
+        {
+            tracing::warn!(%error,"private expiry publication failed");
         }
-        total
+        Ok(count)
     }
 }
 
@@ -991,7 +1031,8 @@ mod tests {
             !handle.render().contains("subscribers_generators_count"),
             "reporting waits for its callback"
         );
-        ctx.report_subscriber_metrics();
+        let sample = ctx.subscriber_sampler();
+        sample();
         let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"), "/services/catalyst/tests/fixtures/conformance/social/application-metrics-source-cases.json"))).unwrap();
         for observation in &fixture["subscriberObservations"].as_array().unwrap()[..2] {
             assert!(handle.render().contains(&format!(
@@ -1004,7 +1045,7 @@ mod tests {
         ctx.mark_offline("fixture");
         ctx.mark_offline("fixture");
         ctx.mark_offline("other");
-        ctx.report_subscriber_metrics();
+        sample();
         for observation in &fixture["subscriberObservations"].as_array().unwrap()[2..] {
             assert!(handle.render().contains(&format!(
                 "{} {}",

@@ -81,18 +81,65 @@ code Chrome on Windows (Direct3D's HLSL compiler) is slow to compile on a cold s
 `?flags=` takes camera pipeline switches for diagnosis: `nobloom`, `nomsaa`, `sdr` (no HDR),
 `clearsurface` (an explicit transparent surface clear).
 
-Release profile: `opt-level = "z"`, fat LTO, `panic = "abort"`, `wasm-opt -Oz`. Measured
-(2026-11-10, `gzip -9`): the WebGPU module 24.8 MB raw, 8.4 MB gzip; the WebGL2 module 25.7 MB raw,
-8.7 MB gzip. An avatar on screen 3.2 s after the page opens, served locally (2026-11-06).
+Release builds use `opt-level = "z"`, fat LTO, `panic = "abort"` and `wasm-opt -Oz`. The
+`image` crate uses `opt-level = 3` for the texture filters that run on the browser's main thread.
+On 2026-12-15, `tools/package.py` measured 25.78 MB raw and 8.72 MB compressed for WebGPU,
+and 26.60 MB raw and 9.04 MB compressed for WebGL2 with gzip level 9.
+
+### Measuring a product change
+
+Open the preview with `?flags=timings`. For a same-origin Shop embed, run
+`sessionStorage.setItem('avatar-preview-timings', '1')` in the Shop console and reload the tab.
+Record a product change in the browser's Performance panel. The preview writes local User Timing
+marks named `avatar-preview:…`. It sends no timing messages to the parent or server.
+
+On first open, `boot` to `module` covers module preparation and `started` marks the first engine
+frame. Metadata can load in parallel. On a reused frame, measure from the click to `update`,
+then to `metadata` (profile and item descriptions), `dispatch` (outfit command sent) and `outfit`
+(command processed). Compare the avatar stages with resource requests and main thread samples.
+`avatar-resolving`, `avatar-building` and `avatar-built` track a new outfit. `avatar-reused`
+means the requested outfit matches the last build. `avatar-unchanged` means the renderer
+resolved the same visible outfit. Watch for `avatar-retry`, `avatar-cancelled` and
+`avatar-failed` when a load does not complete.
+`sampling` to `sampled` covers pose sampling for framing. The marketplace can start sampling
+once the completed build is visible and the requested clip is playing at full weight.
+The isolated wearable is framed in parallel (`item-fit`). `load` precedes the Shop hiding its loader.
+
+To inspect one completed update at a time, run this in the Shop console before clicking a product
+link. It aligns the two document clocks and ends when the Shop marks the preview ready.
+
+```js
+document.addEventListener('click', () => {
+  const click = performance.timeOrigin + performance.now()
+  const observer = new MutationObserver(() => {
+    const frame = document.querySelector('.shop-preview[data-status="ready"] iframe')
+    if (!frame) return
+    const clock = frame.contentWindow.performance
+    const marks = clock.getEntriesByType('mark')
+      .filter(m => m.name.startsWith('avatar-preview:') && clock.timeOrigin + m.startTime >= click)
+    if (!marks.some(m => m.name === 'avatar-preview:load')) return
+    observer.disconnect()
+    console.table([
+      ...marks.map(m => ({ stage: m.name, ms: Math.round(clock.timeOrigin + m.startTime - click) })),
+      { stage: 'shop-ready', ms: Math.round(performance.timeOrigin + performance.now() - click) }
+    ])
+  })
+  observer.observe(document, { subtree: true, attributeFilter: ['data-status'] })
+  setTimeout(() => observer.disconnect(), 30000)
+}, { capture: true, once: true })
+```
+
+Only the most recent mark of each kind is retained. To turn tracing off, run
+`sessionStorage.removeItem('avatar-preview-timings')` and reload.
 
 ## The host surface (`src/host.rs`)
 
-The module exports `start(canvas, baseDomain, onEvent)` and `preview_command(json)`.
+The module exports `start(canvas, baseDomain, onEvent, flags)` and `preview_command(json)`.
 Commands, as JSON objects with an `op`:
 
 | `op` | fields | effect |
 | --- | --- | --- |
-| `outfit` | `bodyShape`, `wearables[]`, `skin`, `hair`, `eyes` (`#rrggbb`), `forceRender[]` (categories no other wearable hides), `hideFace` (no eyes, eyebrows or mouth) | the avatar; the first one spawns it |
+| `outfit` | `bodyShape`, `wearables[]`, `skin`, `hair`, `eyes` (`#rrggbb`), `forceRender[]` (categories no other wearable hides), `hideFace` (no eyes, eyebrows or mouth), `marketplace` (sample a finished, visible outfit as soon as the clip is ready) | The first outfit spawns the avatar. |
 | `item` | `urn` (or null), `bodyShape`, `skin`, `hair`, `eyes`, `keepHead` | the wearable shown on its own: a second avatar wearing only it, its body hidden (but the head, for a facial feature), framed once before `load` |
 | `boundaries` | `shown` | the scene boundaries: a cylinder 1 m round and 3 m tall on a grid floor, framed with the avatar |
 | `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over. `instant` switches at once, keeping the turn, zoom and pan it leaves, and an instant switch back to that view puts them back |
@@ -172,8 +219,10 @@ black, bare, faceless mannequin.
 A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
 address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
 `load`, so a host that shows a person's avatar always has one to show. The stock profile is picked
-from the lower-cased id, so the same id always draws the same avatar (`profile=default` stays
-random). This holds for any id the catalyst answers with a 404 or no avatar, except
+from the lower-cased id, so the same id always draws the same avatar. In `mode=marketplace`,
+`profile=default` picks a random stock id once per iframe and reuses it across item changes.
+An explicit profile is read on each update, including changes to the same shopper's outfit.
+This fallback holds for any id the catalyst answers with a 404 or no avatar, except
 `default1`..`default159`, the stock profiles themselves: one of those missing posts `error`. Any
 other failed lookup (network error, a 5xx answer) posts `error` too. Builder mode, which takes only
 a body shape from a profile, never posts `error` for it: when the lookup gives no body shape (a

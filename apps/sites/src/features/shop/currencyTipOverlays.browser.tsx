@@ -57,7 +57,7 @@ function CheckoutCard({ busy, onClose, paid, onPay }: { busy: boolean; onClose()
       <p data-testid="checkout-price" style={{ margin: "16px 0" }}>
         <ShopCatalogueManaAmount wei={MANA} network="polygon" size="md" />
       </p>
-      <DialogButton variant="gradient" onClick={onPay} data-testid="checkout-pay" data-paid={paid}>
+      <DialogButton variant="primary" onClick={onPay} data-testid="checkout-pay" data-paid={paid}>
         Pay
       </DialogButton>
     </DialogShell>

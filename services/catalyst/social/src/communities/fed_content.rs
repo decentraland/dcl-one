@@ -385,14 +385,15 @@ pub(super) async fn collect_within(
     )
 }
 
-/// `community-nonce-sweep`: drops the nonces whose replay window closed;
-/// `community-content-gc`: drops bodies no post names (see [`collect`]).
+/// Register content collection before file maintenance starts and nonce
+/// cleanup before the expiry dispatcher starts. Collection drops bodies no
+/// post names (see [`collect`]). Nonce cleanup drops expired replay records.
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     let content = state.clone();
     let cfg = PeriodicCfg::every(Duration::from_secs(900))
         .with_jitter(Duration::from_secs(60))
         .with_error_backoff(Duration::from_secs(1800));
-    jobs.spawn_periodic_leased("community-content-gc", cfg, move |_ctx| {
+    jobs.register_file_sweep("community-content-gc", cfg, move |_ctx| {
         let state = content.clone();
         async move {
             collect(&state).await?;
@@ -403,10 +404,12 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     let cfg = PeriodicCfg::every(Duration::from_secs(300))
         .with_jitter(Duration::from_secs(30))
         .with_error_backoff(Duration::from_secs(900));
-    jobs.spawn_periodic_leased("community-nonce-sweep", cfg, move |_ctx| {
+    jobs.register_expiry("community-nonce-sweep", cfg, move |ctx| {
         let pool = pool.clone();
         async move {
-            crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
+            let deleted =
+                crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
+            ctx.progress(format!("{deleted} expired nonces deleted"));
             Ok(())
         }
     });

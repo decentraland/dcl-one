@@ -1,7 +1,7 @@
 // from: credits-server@3a7c8ce38:src/logic/usd-purchase-alerts.ts (the cap share, the batch, the lease, the max age), src/migrations/1787000000000_usd-purchase-alerts.ts (one row per kind and credit, sent only once Slack accepted it), src/adapters/db/db.ts (enqueueUsdPurchaseAlerts, getRepeatedlyExpiringBuyers), src/logic/usd-reconciler.ts (the stuck buyers, the recovered intents)
 //! Credits alerts: the conditions an operator must hear about, each written
 //! as a `credits.alerts` row in the transaction that detects it, and posted
-//! to `CREDITS_ALERTS_SLACK_WEBHOOK` by the `credits-alerts` job.
+//! to `CREDITS_ALERTS_SLACK_WEBHOOK` by the `credits-alerts` handler.
 //!
 //! - **Settlement** (`settlement.rs`): a credit used on chain after its hold
 //!   was released or expired (the double-spend backstop: the debit is
@@ -53,6 +53,7 @@ use crate::http::Outbound;
 use crate::jobs::{JobContext, Jobs, PeriodicCfg};
 use crate::shared::writes::{PassGate, WRITES_DISABLED_MESSAGE};
 
+pub(crate) const WAKE: &str = crate::shared::notifications::wake::ALERTS;
 pub const JOB_NAME: &str = "credits-alerts";
 
 /// A credit used on chain after its hold was released or expired.
@@ -73,6 +74,12 @@ pub const PACK_REVERSED: &str = "pack_reversed";
 pub const REVERSAL_UNMATCHED: &str = "reversal_unmatched";
 /// Feed: an item purchase settled on chain.
 pub const PURCHASE_SETTLED: &str = "purchase_settled";
+/// A credit spent through a NAME route that was not issued for it
+/// (`settlement::NAME_ROUTE_OTHER_CREDIT`).
+pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
+/// A credit spent on something other than what it was authorized for
+/// (`settlement::SPENT_ELSEWHERE`).
+pub const SPENT_ELSEWHERE: &str = "spent_elsewhere";
 
 /// Stripe's published card rate (2.9% plus 30 cents), the estimate of what a
 /// pack payment cost: the real fee is on Stripe's balance transaction, which
@@ -216,7 +223,7 @@ pub(crate) async fn record_pack_credited(
     conn: &mut PgConnection,
     purchase: &super::packs::SettledPurchase,
     event_id: &str,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let key = purchase
         .order_id
         .as_deref()
@@ -233,7 +240,7 @@ pub(crate) async fn record_pack_credited(
     .fetch_optional(&mut *conn)
     .await?
     .flatten();
-    record(
+    queue(
         conn,
         PACK_CREDITED,
         &format!("pack:{key}"),
@@ -255,7 +262,7 @@ pub(crate) async fn record_reversal(
     event_id: &str,
     payment_intent: &str,
     reason: &str,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     use super::packs::ReversalOutcome;
     let key = format!("stripe:{event_id}:{payment_intent}");
     match outcome {
@@ -284,7 +291,7 @@ pub(crate) async fn record_reversal(
             } else {
                 format!("{id}:dispute:{}", dispute.as_deref().unwrap_or(event_id))
             };
-            record(
+            queue(
                 conn,
                 PACK_REVERSED,
                 &key,
@@ -297,7 +304,7 @@ pub(crate) async fn record_reversal(
             .await
         }
         ReversalOutcome::NoPaidPurchase => {
-            record(
+            queue(
                 conn,
                 REVERSAL_UNMATCHED,
                 &key,
@@ -305,7 +312,7 @@ pub(crate) async fn record_reversal(
             )
             .await
         }
-        ReversalOutcome::NothingToReverse => Ok(()),
+        ReversalOutcome::NothingToReverse => Ok(false),
     }
 }
 
@@ -326,21 +333,28 @@ pub(crate) async fn record_reversal(
 /// only after its TTL and the index's lag, so the window is anchored on the
 /// attempts, not on the sweep), and is keyed by that newest attempt: each
 /// sweep that adds one past the threshold alerts once.
+///
+/// A credit whose signature was never handed out (`signature_withheld`, a
+/// NAME credit before its route) could never be spent, so it is released at
+/// its expiry by the clock, with no wait for the index, and it raises
+/// neither alert: it was never submitted, and no attempt to spend it existed.
 pub(crate) fn expiry_ctes(now: &str, chain: &str) -> String {
     let bound = super::usage::expiry_bound_sql(now, chain);
     let window = format!("interval '{REPEATED_EXPIRY_WINDOW_SECS} seconds'");
     format!(
         "expired AS ( \
-             UPDATE credits.authorizations SET status = CASE status WHEN 'retired' THEN 'released' ELSE 'expired' END \
-             WHERE status IN ('authorized', 'retired') AND expires_at <= {bound} \
-             RETURNING id, status, address, usd_cents, amount_wei, submitted_tx_hash, contract_address, item_id, created_at \
+             UPDATE credits.authorizations \
+             SET status = CASE WHEN status = 'retired' OR signature_withheld THEN 'released' ELSE 'expired' END \
+             WHERE status IN ('authorized', 'retired') \
+               AND expires_at <= CASE WHEN signature_withheld THEN {now} ELSE {bound} END \
+             RETURNING id, status, address, usd_cents, amount_wei, submitted_tx_hash, contract_address, item_id, created_at, signature_withheld \
          ), submitted_unconsumed AS ( \
              INSERT INTO credits.alerts (kind, dedupe_key, payload, created_at, next_attempt_at) \
              SELECT '{SUBMITTED_UNCONSUMED}', e.id, \
                     jsonb_build_object('salt', e.id, 'address', e.address, 'usdCents', e.usd_cents, \
                                        'capWei', e.amount_wei::text, 'txHash', e.submitted_tx_hash), {now}, {now} \
              FROM expired e \
-             WHERE {chain}::bigint IS NOT NULL AND e.submitted_tx_hash IS NOT NULL \
+             WHERE {chain}::bigint IS NOT NULL AND e.submitted_tx_hash IS NOT NULL AND NOT e.signature_withheld \
                AND NOT EXISTS (SELECT 1 FROM credits.usages u WHERE u.salt = e.id) \
                AND NOT EXISTS (SELECT 1 FROM credits.authorizations s \
                                WHERE s.submitted_tx_hash = e.submitted_tx_hash AND s.address = e.address AND s.id <> e.id \
@@ -349,10 +363,10 @@ pub(crate) fn expiry_ctes(now: &str, chain: &str) -> String {
          ), expired_attempts AS ( \
              SELECT a.id, a.address, a.contract_address, a.item_id, a.created_at, false AS fresh \
              FROM credits.authorizations a \
-             WHERE a.status IN ('expired', 'released') AND a.address IN (SELECT address FROM expired) \
+             WHERE a.status IN ('expired', 'released') AND NOT a.signature_withheld AND a.address IN (SELECT address FROM expired) \
                AND a.created_at > (SELECT min(e.created_at) FROM expired e WHERE e.address = a.address) - {window} \
              UNION ALL \
-             SELECT e.id, e.address, e.contract_address, e.item_id, e.created_at, true FROM expired e \
+             SELECT e.id, e.address, e.contract_address, e.item_id, e.created_at, true FROM expired e WHERE NOT e.signature_withheld \
          ), expired_items AS ( \
              SELECT DISTINCT t.id, t.address, t.created_at, t.fresh, \
                     COALESCE(l.asset_contract || ':' || COALESCE(l.asset_item_id::text, l.asset_token_id::text, lower(l.registered_name)), \
@@ -1063,6 +1077,26 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
             text("reason"),
             text("paymentIntent").replace('`', "'"),
         ),
+        NAME_ROUTE_OTHER_CREDIT => format!(
+            ":warning: Credits: credit {salt} paid a NAME route {} that was not issued for it. Wallet {address} was debited {} credits, and no item is reported bought; tx {tx}, call data hash {}.",
+            payload["name"]
+                .as_str()
+                .map_or("this node did not issue".to_string(), |name| format!(
+                    "for {name}"
+                )),
+            text("debitedCredits"),
+            text("dataHash"),
+        ),
+        SPENT_ELSEWHERE => format!(
+            ":warning: Credits: credit {salt} was authorized for the NAME {} and spent on something else. Wallet {address} was debited {} credits, and this use was not reported as a NAME purchase{}; tx {tx}.",
+            payload["name"].as_str().unwrap_or("(unknown)"),
+            text("debitedCredits"),
+            if payload["nameBought"] == true {
+                ". Its NAME was bought before"
+            } else {
+                ""
+            },
+        ),
         PURCHASE_SETTLED => settled_message(&[payload], shop),
         super::daily_summary::DAILY_SUMMARY => super::daily_summary::message(payload),
         other => format!("Credits alert {other}: {payload}"),
@@ -1241,7 +1275,11 @@ fn items_list(items: &[(&str, &str)], shop: &str) -> String {
 fn via(payload: &Value) -> String {
     payload["source"]
         .as_str()
-        .map(slack_label)
+        .map(|source| match source {
+            "in_world" => "In-world Shop".into(),
+            "mobile" => "Mobile".into(),
+            other => slack_label(other),
+        })
         .filter(|source| !source.is_empty())
         .map(|source| format!(" · via {source}"))
         .unwrap_or_default()
@@ -1405,7 +1443,7 @@ fn slack_label(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The `credits-alerts` job: a pass every [`INTERVAL`]. Delivery ends rows,
+/// The `credits-alerts` handler: a pass every [`INTERVAL`]. Delivery ends rows,
 /// which only the node that writes the ledger does, so it stands down while
 /// `OPS_WRITES_ENABLED` is off.
 pub fn spawn(jobs: &Jobs, credits: Credits, delivery: Delivery, writes_enabled: bool) {
@@ -1427,9 +1465,10 @@ pub fn spawn(jobs: &Jobs, credits: Credits, delivery: Delivery, writes_enabled: 
         );
     }
     let gate = Arc::new(PassGate::new(JOB_NAME));
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         delivery.job_name(),
         PeriodicCfg::every(INTERVAL)
+            .with_wake(WAKE)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx: JobContext| {
@@ -1518,6 +1557,11 @@ mod unit_tests {
 
     #[test]
     fn settled_purchases_share_a_message_and_name_only_what_settled() {
+        for (source, label) in [("in_world", "In-world Shop"), ("mobile", "Mobile")] {
+            let name = json!({"registeredName":"cool_name","lines":1,"source":source});
+            let text = settled_message(&[&name], SHOP);
+            assert!(text.contains("NAME @cool_name") && text.contains(&format!("via {label}")));
+        }
         let hash = format!("0x{}", "ab".repeat(32));
         let cart = json!({ "address": "0x02", "usdCents": 1230, "manaWei": "12345678900000000000", "txHash": hash, "chainId": 137,
             "recovered": false, "source": null, "lines": 2, "registeredName": null,

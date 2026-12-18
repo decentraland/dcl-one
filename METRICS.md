@@ -1,5 +1,9 @@
 # Measured query workloads
 
+## Presence archive passes skipped while the population view is unavailable (2026-12-11)
+
+`presence_passes_skipped_total{reason="view_unavailable"}` counts collector passes that recorded nothing because the population view was `Unavailable` (nothing received yet, or silent for over 30 s). Such a pass writes no snapshot, still runs the roll-up and the retention sweep, and the job reports success, so the counter is the only signal. At the 60 s default a healthy node adds none; alert when it rises for several minutes while `DATA_WRITES_ENABLED` (or `PRESENCE_COLLECTOR_ENABLED`) is on, since Places then keeps serving the last archived snapshot. Pinned by `a_pass_while_the_view_is_unavailable_records_nothing` and `the_scheduled_job_keeps_the_upkeep_going_while_the_view_is_unavailable`.
+
 ## Explore mirror starts and derived-row reads (2026-12-08)
 
 A start no longer repeats a catalogue mirror's pass that completed within its interval, and the reads of the rows derived from this node's scenes have indexes (DATABASE.md, "Place catalogue mirror starts and derived-row reads").
@@ -18,11 +22,21 @@ A start no longer repeats a catalogue mirror's pass that completed within its in
 
 **Series.** A deferred run counts as a successful pass. `dcl_job_runs_total{worker, outcome="success"}` gains one for it, and `dcl_job_duration_seconds{worker}` gets a near-zero sample (one statement). The mirrors' duration histogram therefore mixes passes with deferred runs: read pass durations from the `place catalogue mirrored from upstream` line (and its worlds and events counterparts), and count deferrals from the `mirror pass deferred` info line, which carries `mirror` and `wait_s`. A deferred run also sets `dcl_job_last_success_timestamp_seconds{worker}` to its time: for a mirror that gauge says the job ran, not that the copy is fresh. The copy's freshness is `/api/status`'s `mirrors[].lag`, from `last_complete_pass_at`.
 
-**To measure after the deploy:**
+**After the deploy,** on the development deployment, 2026-12-09 (up at 11:42Z):
 
-- the places mirror's upsert in `pg_stat_statements`: about 263 calls per hour of wall time, from the hourly pass alone, with no step at a deploy. Read it per hour, not per deploy, or the hourly pass looks like a regression;
-- `PRUNE` and `RECLAIM_LOCAL`: under 50 buffers a call;
-- one `mirror pass deferred` line per mirror after each deploy that lands within the interval.
+- Both indexes were valid and ready by 11:42Z. They were built concurrently after the migrate transaction.
+- The deploy ran no pass. Each mirror logged one `mirror pass deferred` line: places with `wait_s` 2,230, events 2,166 and worlds 2,172. `explore.place` took 3 updates instead of a 26k-row rewrite. Each mirror's next pass started within a second of the time its line named, between 12:18:30 and 12:19:33.
+- In `pg_stat_statements` from 11:43Z to 12:30Z, a window with one places pass:
+  - the upsert ran 263 calls, at 6,840 buffers and 50 ms a call;
+  - `PRUNE` ran 9 calls at 6.3 buffers a call;
+  - `RECLAIM_LOCAL` ran 5 calls at 1 buffer a call.
+
+  Before the deploy, those two averaged 12,956 and 13,490 buffers a call.
+- The read-only forms, measured as counts:
+  - `PRUNE` read 3 buffers at 11:42Z, by bitmap scan of `place_source_fetched_idx`. At 11:28Z it read 16,757 by sequential scan.
+  - `RECLAIM_LOCAL` read 1 buffer at 11:42Z, by index-only scan of `place_local_upstream_idx`. At 11:28Z it read 16,732.
+
+Read the upsert per hour, not per deploy, or the hourly pass looks like a regression.
 
 ## Shared failures of cached reads (2026-12-07)
 
@@ -122,7 +136,7 @@ The partial receipt index occupied 872 KiB for 10,000 receipts. A separate singl
 The index and serve processes expose two counters for `catalyst-chain-index` RPC reads.
 
 - `catalyst_chain_rpc_sends_total{method}` counts each HTTP attempt when handed to the guarded client, including local refusals, retries, errors and cancellations. Methods are `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getLogs`, `eth_getTransactionReceipt`, `eth_call`, `batch` (one attempt for the whole batch) and `other`. The same request can appear in the portal attribution metrics. Use this counter alone for the total. Provider billing units and individual operations inside a batch are outside its scope.
-- `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
+- `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). The `land_log_coverage` reason counts rejected LAND windows or logs outside the accepted block range. Repeated increases warrant checking the provider before the cursor falls behind. Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
 
 For `eth_getLogs`, transport errors and unclassified HTTP 504 or 524 gateway timeouts count as `log_transport` without holding the URL. The reader checks JSON error bodies for endpoint failures and filter hints before treating a gateway timeout as opaque. Credential and throttling codes retain priority. An explicit range hint can mention plan rate limits without causing a hold.
 
@@ -142,6 +156,70 @@ Shop's chain-walk supervisor defers new attempts using a failed URL, including s
 | Address count refused, before splitting | 1 | 1 |
 
 After three opaque refusals the reader probes a single block. If that succeeds, the reader can resume narrowing to avoid processing the entire history one block at a time. Explicit range hints retain priority. The caller's hard send budget always applies.
+
+### Shop index RPC cost dashboard
+
+`catalyst_index_rpc_sends_total{indexer,network,phase}` and
+`catalyst_index_rpc_refusals_total{indexer,network,phase}` attribute a subset
+of the chain counters above. Never add them to the chain totals. A batch
+costs one attempt, and a dropped or failed request still counts. Refusals
+follow the same classification as the chain counter. For example, a
+successful range retry can contribute two sends and one refusal.
+
+| Phase | Attribution |
+| --- | --- |
+| `group` | One count per shared walk request under `indexer="shared"`, independent of member budgets or group size |
+| `solo` | A projection's independent pass, including fallback after a failed group |
+| `close` | The projection sending a request during its close after a grouped walk |
+| `gate` | Sales and collections prerequisites |
+| `seeds` | Collections creation reads during fold |
+| `accounting` | Periodic sales accounting |
+
+Shop uses `network="ethereum"` or `network="matic"`. LAND reports
+`indexer="land_authz"` with phases `walk` and `repair` and registry labels
+`network="ethereum-mainnet"` or `network="ethereum-sepolia"` (`other` for an
+unknown registry). The same Ethereum endpoint can appear under two labels.
+To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
+
+Portal HTTP requests and database work are
+outside these counters. Only the sender counts an attempt when projections
+share a response. Each Shop follower increments
+`catalyst_index_shared_heads_total{indexer,network}` once per reused head
+observation. On Polygon this observation includes the finalized height.
+
+Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
+in Grafana. Select a source scoped to one deployment using the dashboard's
+Prometheus selector. The commit panel uses `catalyst_index_commit_seconds` from
+pool acquisition through a successful forward commit, including application
+work within the transaction. RPC counts are physical attempts. Monetary cost
+requires the provider's per-method tariff and billing data.
+
+**Hourly spend in HTTP attempts** shows which phases dominate during quiet
+hours. Filter all panels to the same deployment. Wait for two scrapes after
+a series first appears before interpreting its rate.
+
+```promql
+sum by (network, indexer, phase) (increase(catalyst_index_rpc_sends_total[1h]))
+```
+
+**Classified refusals per 100 attempts** helps locate retry pressure.
+Check the chain refusal reasons alongside this panel.
+
+```promql
+100 * sum by (network, indexer, phase) (rate(catalyst_index_rpc_refusals_total[15m]))
+/ (sum by (network, indexer, phase) (rate(catalyst_index_rpc_sends_total[15m])) > 0)
+```
+
+**Walk attempts per 1,000 committed projection blocks** compares catch-up
+runs with the same enabled projections, source and replay mix. A shared
+window contributes blocks once per projection and requests once per send.
+This ratio includes failed and idle walks. Intervals with no progress drop
+out, so check hourly attempts and publication freshness as well.
+
+```promql
+1000 * sum by (network) (rate(catalyst_index_rpc_sends_total{phase=~"solo|group|close"}[15m]))
+/ (sum by (network) (rate(catalyst_index_committed_blocks_total[15m])) > 0)
+```
 
 ## Marketplace sales indexing
 
@@ -1703,6 +1781,8 @@ timings, with no schema or writer changes.
 
 `catalyst_shop_activity_partial_sales_total{reason}` counts each activity response that omitted sales once. The reasons are `busy` for an exhausted seller permit, `snapshot` for a failed publication read, `read` for a failed role query, and `disabled` when the process does not serve the sales index. Both roles share one publication.
 
+`catalyst_shop_sales_admission_refusals_total{network,reason}` counts each time a read refused a network's sales publication (`sale_fold::published`, the sales snapshot and the latest-sale networks). The reasons are `no_publication`; `inputs` when an accounting cursor is not ready; `publication_moved` when the marker changed between the read's statements; `backfill_state` for a network without its state row; `changed`, `owed` and `undiscovered` for a late collection's intake at or below the marker's block (a collection provably above it is not counted); `store_issue`, `factory` and `store_lines` for Polygon store coverage; `unpublished`; `history` when an input changed since the publication; `late_count` when the covered late collections differ from the marker's count; and `stale` past the freshness deadline.
+
 A PostgreSQL 17 fixture held one million synthetic sales across Ethereum and Polygon, plus 32,000 sales for a single seller. The account plan used 40,004 published account totals and the creator plan included 9,900 mints. Timings are SQL execution times from local `EXPLAIN (ANALYZE, BUFFERS)`, measured with the publication present. The request statement budget is 10 seconds.
 
 | Read | Execution time |
@@ -2851,13 +2931,21 @@ each lookup.
 
 ## Durable webhook receipts
 
-Every serve samples the shared PostgreSQL budget after its independent webhook
-cleanup pass, scheduled every five seconds after the preceding pass.
+Scraping `/metrics` requests a sample of the shared PostgreSQL budget at most
+once every five seconds per serve replica. Only the first scrape waits for
+the initial sample. Later scrapes can return the previous values while a
+refresh runs. The query has a 500 ms deadline. A timeout counts as a failed
+sample. Cleanup continues independently of scrapes.
 `comms_webhook_receipts` counts retained receipts and
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
-Both describe one database and are duplicated by replicas: do not sum replica
-samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
-or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+These values exclude PostgreSQL table, index and WAL overhead and process memory.
+`comms_webhook_pending_receipts` counts all unfinished receipts, including active
+claims and delayed retries. `comms_webhook_oldest_pending_age_seconds` measures
+elapsed time since the oldest unfinished receipt was created. It reads zero
+when none are pending. Retries do not reset the age.
+
+Each replica reports the same database. Do not sum these gauges across replicas.
+`comms_webhook_budget_sample_ok` is one after a successful
 sample and zero after a failed sample; failure retains the previous gauge values,
 which must not be treated as a fresh observation.
 
@@ -3407,15 +3495,19 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
 - `content_deleter_checked_total{source}`: queue rows (`queue`) and older
   rows (`older_rows`) whose chains a chunk read;
 - `content_deleter_superseded_total{source}`: rows a chunk gave a deleter.
-  Under `queue` that means a writer skipped the pointer locks (DATABASE.md,
-  "The deleter queue"); under `older_rows`, a row the old whole-table pass
-  left active;
+  For `queue`, check for skipped pointer locks and old unpublish callers.
+  For `older_rows`, check the rows the previous repair left active.
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
   process draining it before and after every pass, and once per tick during
   a pass that runs longer (the repair of older rows runs for about 45 minutes
   on dev, and before this the gauges kept their value from before the pass
   for all of it). They are `NaN` in a process that does not drain.
+
+After explicit retirement (DATABASE.md, "Retiring and resuming the queue"),
+the job is absent and the gauges stay `NaN`. The stuck-queue alert cannot
+detect re-enabled producers on a running retired fleet. Check the database
+directly after a restore or a mode change.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
@@ -3618,3 +3710,9 @@ The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and
 **What to read after the deploy.**
 - Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
 - Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
+
+## Connector and index observations
+
+The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.
+
+The index exporter reads durable progress on scrape. `catalyst_index_head_age_seconds{source,network}` measures time since a verified height request. A successful database sample updates `catalyst_index_sample_timestamp_seconds` even if a height is unavailable. Lag becomes unknown when its observation expires. See the [alert and rollout guide](infra/monitoring/README.md#index-alerts).

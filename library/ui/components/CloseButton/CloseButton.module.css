@@ -61,6 +61,13 @@
     }
   }
 
+  /* Figma `Close Button` style=filled-sm: 30px, radius/sm, black at 40% with the 16px general/close-thick. */
+  .root[data-variant='filled'][data-size='sm'] {
+    width: 30px;
+    height: 30px;
+    border-radius: var(--dcl-radius-sm);
+  }
+
   .root[data-variant='plain'] {
     width: 32px;
     height: 32px;

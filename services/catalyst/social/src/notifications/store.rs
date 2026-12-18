@@ -22,8 +22,18 @@ use crate::identity::Address;
 use crate::shared::notifications::UPSERT_TAIL;
 pub(crate) use crate::shared::notifications::details_flag;
 pub(super) use crate::shared::notifications::{DELIVERY_ROWS_SQL, insert_event_notifications};
+/// A pool write commits before the best-effort wake. Transactions must
+/// signal after their outer commit, never from a savepoint.
+pub async fn insert_and_notify(pool: &PgPool, batch: &[NewNotification]) -> sqlx::Result<u64> {
+    let (count, pending) = crate::shared::notifications::queue_notifications(pool, batch).await?;
+    if pending {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
+    Ok(count)
+}
+
 pub use crate::shared::notifications::{
-    NewNotification, insert_keyed_notification, insert_notifications,
+    NewNotification, insert_keyed_notification, insert_notifications_without_wake,
 };
 
 pub fn ms_to_naive(ms: i64) -> Option<NaiveDateTime> {
@@ -337,13 +347,16 @@ impl NotificationsStore {
                 "#,
                 tail = *UPSERT_TAIL
             );
-            let inserted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            let (inserted, pending): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(kind)
                 .bind(metadata)
                 .bind(broadcast_key)
                 .bind(now)
                 .fetch_one(&self.pool)
                 .await?;
+            if pending {
+                crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+            }
             return Ok(crate::casts::nonneg_u64(inserted));
         };
         if list.is_empty() {
@@ -369,7 +382,7 @@ impl NotificationsStore {
             "#,
             tail = *UPSERT_TAIL
         );
-        let inserted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        let (inserted, pending): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(&ids)
             .bind(&targets)
             .bind(kind)
@@ -378,6 +391,9 @@ impl NotificationsStore {
             .bind(now)
             .fetch_one(&self.pool)
             .await?;
+        if pending {
+            crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
+        }
         Ok(crate::casts::nonneg_u64(inserted))
     }
 
@@ -836,6 +852,58 @@ mod pg_tests {
     use super::*;
 
     #[tokio::test]
+    async fn delivery_hint_follows_only_committed_new_pending_rows() {
+        let Some(pool) = private_pool("delivery_hint").await else {
+            return;
+        };
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+        let a = fresh_address();
+        sqlx::query(
+            "INSERT INTO social.subscriptions (address,email) VALUES ($1,'test@example.org')",
+        )
+        .bind(&a)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let batch = [
+            NewNotification::now(a.clone(), "bid_received", serde_json::json!({})),
+            NewNotification::now(a.clone(), "item_sold", serde_json::json!({})),
+        ];
+        let mut tx = pool.begin().await.unwrap();
+        insert_notifications_without_wake(&mut *tx, &batch)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        insert_and_notify(
+            &pool,
+            &[NewNotification::now(
+                a,
+                "land_transfer_received",
+                serde_json::json!({}),
+            )],
+        )
+        .await
+        .unwrap();
+        insert_and_notify(&pool, &batch).await.unwrap();
+        insert_and_notify(&pool, &batch).await.unwrap();
+        // A final, separate notification gives a deterministic end marker.
+        sqlx::query("SELECT pg_notify('catalyst_jobs', 'done')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for expected in [crate::shared::notifications::wake::DELIVERY, "done"] {
+            let message = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(message.payload(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn list_and_touch_records_the_fetch_once_per_window() {
         let Some(c) = store().await else { return };
         let pool = c.pool().clone();
@@ -1262,7 +1330,7 @@ mod pg_tests {
         sqlx::query("UPDATE social.subscriptions SET details='{\"ignore_all_in_app\":true}' WHERE address=$1").bind(&address).execute(c.pool()).await.unwrap();
         let legacy =
             NewNotification::now(address.clone(), "friend_first_wear", serde_json::json!({}));
-        insert_notifications(c.pool(), std::slice::from_ref(&legacy))
+        insert_notifications_without_wake(c.pool(), std::slice::from_ref(&legacy))
             .await
             .unwrap();
         let legacy_flags: (bool, bool) =
@@ -1309,9 +1377,16 @@ mod pg_tests {
             .into_iter()
             .map(|a| NewNotification::now(a.clone(), "bid_received", serde_json::json!({})))
             .collect();
-        assert_eq!(insert_notifications(&pool, &batch).await.unwrap(), 4);
         assert_eq!(
-            insert_notifications(&pool, &batch).await.unwrap(),
+            insert_notifications_without_wake(&pool, &batch)
+                .await
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            insert_notifications_without_wake(&pool, &batch)
+                .await
+                .unwrap(),
             0,
             "the id is the idempotency key"
         );
@@ -1347,7 +1422,7 @@ mod pg_tests {
             NewNotification::now(a.clone(), "bid_received", serde_json::json!({ "v": 1 }));
         first.occurred_at = ms_to_naive(1_700_000_000_000).unwrap();
         assert_eq!(
-            insert_notifications(&pool, std::slice::from_ref(&first))
+            insert_notifications_without_wake(&pool, std::slice::from_ref(&first))
                 .await
                 .unwrap(),
             1
@@ -1374,7 +1449,9 @@ mod pg_tests {
         stale.metadata = serde_json::json!({ "v": 0 });
         // A repeated id inside one batch keeps the last.
         assert_eq!(
-            insert_notifications(&pool, &[stale, again]).await.unwrap(),
+            insert_notifications_without_wake(&pool, &[stale, again])
+                .await
+                .unwrap(),
             0
         );
         let row: (serde_json::Value, i64, bool) = sqlx::query_as(
@@ -1393,7 +1470,9 @@ mod pg_tests {
         let mut other_type = first.clone();
         other_type.kind = "bid_accepted".into();
         other_type.metadata = serde_json::json!({ "v": 3 });
-        insert_notifications(&pool, &[other_type]).await.unwrap();
+        insert_notifications_without_wake(&pool, &[other_type])
+            .await
+            .unwrap();
         let kept: serde_json::Value =
             sqlx::query_scalar("SELECT metadata FROM social.notifications WHERE id = $1")
                 .bind(first.id)

@@ -11,7 +11,7 @@
 //!
 //! - **Unset**: the node computes the manifest from its own active scenes
 //!   and road list ([`native`]) and serves it for revalidation on every use.
-//! - **Set** (the mirror posture): the `world-manifest` pass (a periodic
+//! - **Set** (an explicit copy source): the `world-manifest` pass (a periodic
 //!   job, daily by default, with the explorer mirrors) copies the document
 //!   verbatim from decentraland's places pipeline, sending the held copy's
 //!   validators, and it is served for a day (the old `expires 1d`). A body
@@ -272,6 +272,7 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
             .fetch_one(&state.pool)
             .await
             .context("recording explore.world_manifest")?;
+            crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
             tracing::info!(
                 occupied = counts.occupied,
                 roads = counts.roads,

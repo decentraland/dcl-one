@@ -86,7 +86,7 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
                  AND (kind<>'sale' OR data?'funding' OR data->>'method' IN ('Credits','Credits + MANA')))
                  OR EXISTS(SELECT FROM credits.alerts a
                  LEFT JOIN credits.shop_activity_input i ON i.live AND i.alert_id=a.id
-                 WHERE a.kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary')
+                 WHERE a.kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary','iap_credited','iap_refunded','iap_restored')
                    AND ((a.kind IN ('purchase_settled','dispute_won') AND a.status='pending')
                      OR (i.epoch=$1 AND i.activity_owned AND NOT i.delivered AND NOT i.processed)))")
                 .bind(epoch).fetch_one(&mut *tx).await? {
@@ -537,6 +537,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
               WHERE i.live AND i.epoch=$1 AND i.activity_owned AND NOT i.processed
               AND i.transition<=$2 AND a.id=i.alert_id
               RETURNING i.alert_id,CASE WHEN a.kind='daily_summary' THEN 'daily_financial:'||a.dedupe_key
+                  WHEN a.kind IN ('iap_credited','iap_refunded','iap_restored') THEN a.kind||':'||a.id::text
                   WHEN i.logical_key LIKE 'alert:%' THEN a.kind||':'||a.dedupe_key ELSE i.logical_key END AS card)
              UPDATE credits.alerts SET status='failed',finished_at=timezone('UTC',now()),last_error=$3
              WHERE id IN (SELECT alert_id FROM overdue WHERE NOT EXISTS (
@@ -572,6 +573,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
         let mut data = fact.payload;
         let mut id = format!("{}:{}", fact.kind, fact.dedupe_key);
         let occurred = match fact.kind.as_str() {
+            "iap_credited" | "iap_refunded" | "iap_restored" => fact.created,
             super::super::daily_summary::DAILY_SUMMARY => {
                 // Retain the original operator report and its accounting basis
                 // separately from the activity channel's purchase counts.

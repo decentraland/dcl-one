@@ -71,10 +71,8 @@ pub const DEFAULT_CACHE_DIR: &str = "/var/lib/catalyst/profile-images";
 pub const DEFAULT_CACHE_TTL_SECONDS: u64 = 86_400;
 pub const DEFAULT_RENDER_TIMEOUT_SECONDS: u64 = 120;
 pub const DEFAULT_RENDER_BATCH: usize = 8;
-/// Rows one retention statement drops, and the most statements of a kind one
-/// hourly pass runs (five million rows of each kind an hour).
+/// Maximum rows per retention category in one dispatcher pass.
 const RETAIN_ROWS: i64 = 5000;
-const RETAIN_PASSES: usize = 1000;
 
 /// The environment as `Config` hands it over: `PROFILE_IMAGES_*` (the old names).
 #[derive(Debug, Clone, Default)]
@@ -316,32 +314,24 @@ impl ProfileImagesState {
         self
     }
 
-    /// Keeps the jobs table bounded, on a node no worker serves too: once an
-    /// hour, fleet-wide, it drops closed jobs and deployment jobs nobody drew
-    /// ([`jobs::retain`]), a statement of [`RETAIN_ROWS`] at a time until one
-    /// finds fewer, so a backlog of any size is gone within the hour or the
-    /// next.
+    /// Check retention hourly even without a renderer. Continue promptly
+    /// when any category filled its batch.
     pub fn spawn_jobs(&self, jobs: &crate::jobs::Jobs) {
+        self.producer.attach_shutdown(jobs.root_token());
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "profile-image-jobs-retention",
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(3600))
-                .with_jitter(std::time::Duration::from_secs(60)),
-            move |_ctx| {
+            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5))
+                .with_jitter(std::time::Duration::from_secs(60))
+                .with_error_backoff(std::time::Duration::from_secs(60)),
+            move |ctx| {
                 let pool = pool.clone();
                 async move {
-                    let mut dropped = 0;
-                    for _ in 0..RETAIN_PASSES {
-                        let most = jobs::retain(&pool, jobs::now(), RETAIN_ROWS).await?;
-                        dropped += most;
-                        if most < RETAIN_ROWS.unsigned_abs() {
-                            break;
-                        }
+                    let (most, delay) = jobs::retention_pass(&pool, RETAIN_ROWS).await?;
+                    if most > 0 {
+                        ctx.progress(format!("at least {most} profile image jobs dropped"));
                     }
-                    if dropped > 0 {
-                        tracing::info!(at_least = dropped, "profile image jobs dropped");
-                    }
-                    Ok(())
+                    Ok(delay)
                 }
             },
         );

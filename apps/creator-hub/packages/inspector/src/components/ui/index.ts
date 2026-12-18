@@ -10,7 +10,7 @@ export { ColorPicker } from './ColorPicker';
 export { ColorField } from './ColorField';
 export { RgbaColorField } from './RgbaColorField';
 export { TextArea } from './TextArea';
-export { InfoTooltip } from './InfoTooltip';
+export { InfoTooltip, INFO_TOOLTIP_GAP } from './InfoTooltip';
 export { Label } from './Label';
 export { Pill } from './Pill';
 export { Vector3Field } from './Vector3Field';

@@ -16,6 +16,7 @@ of the scene, written raw as `x,y` (never percent-encoded: the signature covers 
 | `GET .../executions` | `executions-read` | `{sceneKey, executions, truncated, retentionStart}`; `from`, `to` |
 | `GET .../metrics` | `metrics-read` | `{sceneKey, from, to, metrics, truncated}`; `from`, `to` |
 | `GET .../metrics/{metric}/series` | `metrics-read` | `{sceneKey, metric, type, unit, rateUnit?, stepSeconds, from, to, points}`; `from`, `to`, `step` (10-86400), `execution` |
+| `GET /metrics` | none | Prometheus exposition on `SCENE_INSIGHTS_HEALTH_BIND` only |
 | `GET /health/live`, `GET /health/ready` | none | On `SCENE_INSIGHTS_HEALTH_BIND` only: 200; ready answers 503 while the store does not answer the reader or the node's content `/status` does not answer |
 
 Every `/v1` request is a signed fetch with the `insights` scoped login; a full login answers 401.
@@ -30,7 +31,7 @@ Errors, unknown routes and methods included, are `{"error": "<reason>"}`: 400, 4
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SCENE_INSIGHTS_BIND` | `0.0.0.0:5000` | The API listener; open it to the gateway alone |
-| `SCENE_INSIGHTS_HEALTH_BIND` | `0.0.0.0:5001` | The `/health/*` listener, for the probes |
+| `SCENE_INSIGHTS_HEALTH_BIND` | `0.0.0.0:5001` | The internal listener for probes and Prometheus |
 | `SCENE_INSIGHTS_CLICKHOUSE_URL` | required | The store's HTTP interface, e.g. `http://clickhouse.example:8123` |
 | `SCENE_INSIGHTS_CLICKHOUSE_USER` | required | The store's read-only user |
 | `SCENE_INSIGHTS_CLICKHOUSE_PASSWORD` or `_FILE` | required | Its password |
@@ -69,6 +70,29 @@ address, per client source) are each counted by one process: with several replic
 budget is that many times each figure. The limit every replica shares is the reader's
 concurrency in the store, which `SCENE_INSIGHTS_CLICKHOUSE_MAX_CONCURRENT_QUERIES` times the
 replica count must stay under.
+
+## Service metrics
+
+Scrape `GET /metrics` on the internal probe listener. Keep this port reachable only by probes and
+monitoring. The gateway serves the signed scene metric routes on the API listener. Process labels
+use fixed operation names, outcomes and route templates. They exclude scene keys, addresses,
+URLs, SQL and message contents. The router initializes 503 and 504 counters for GET and HEAD on
+each route so Prometheus can observe the first error after a baseline scrape. Store, upstream and
+signature RPC timers record `cancelled` when their futures are dropped.
+
+| Families | Interpretation |
+| --- | --- |
+| `dcl_http_requests_total`, `dcl_http_request_duration_seconds`, `dcl_http_requests_in_flight`, `dcl_http_request_declared_size_bytes` | API traffic through response headers, including errors by `status_code` and cancellations. The component is `scene-insights`. |
+| `wkc_logger_logs_total` | Events emitted after log filtering by `level`, with logger `scene-insights`. |
+| `insights_clickhouse_query_duration_seconds`, `insights_clickhouse_result_rows_total` | Admitted queries by operation, excluding probes. Time includes response decoding. Outcomes are `ok`, `error`, `capacity`, `timeout` `too_large` and `cancelled`. |
+| `insights_clickhouse_read_rows_total`, `insights_clickhouse_read_bytes_total` | Rows and uncompressed bytes read when ClickHouse supplies them in `X-ClickHouse-Summary`. Missing statistics contribute no sample. |
+| `insights_clickhouse_queries_rejected_total`, `insights_requests_rejected_total` | Local query slot timeouts by pool (`global` or `tail`) and request refusals by limit (`signer`, `source_rate`, `signer_rate` or `signature_validation`). |
+| `insights_signature_rpc_duration_seconds` | Individual contract verification calls by RPC method and outcome. Cache hits make no call. |
+| `insights_upstream_request_duration_seconds` | Content, Worlds and lambdas reads by endpoint and outcome. Use the histogram’s `_count` by outcome for failures. Valid negative answers count as `not_found` and oversized bodies as `response_too_large`. |
+| `insights_scene_access_total`, `insights_scene_access_cache_total` | Authorization decisions including rechecks, and lookups in the `scene`, `owners` and `decision` caches. Concurrent readers reusing a fill count as hits. |
+| `insights_tail_active_streams`, `insights_tail_streams_rejected_total`, `insights_tail_closed_total` | Active followers, refusals by `global`, `address` or `source` cap and closure reasons including `store_failed` and `reauth_failed`. |
+| `insights_tail_events_total`, `insights_tail_bytes_total`, `insights_tail_freshness_seconds` | Log frames and bytes handed to the HTTP stream, including replay. Freshness measures delay since insertion for live rows only. |
+| `insights_tail_backpressure_pauses_total` | Pauses for a full client buffer or busy store. |
 
 ## Tests
 

@@ -1,23 +1,19 @@
 // from: shop-server@dc1a8be96:src/logic/notify/consumer.ts (notifyItemAvailable, buildItemUrl, buildUnsubscribeUrl, the page size), src/ports/email/component.ts (escapeHtml, renderItemAvailableEmail, sendItemAvailable), src/logic/notify/on-sale.ts (the on-sale signal)
-//! The waitlist's trigger and sender, both local (SHOP.md 6: the SNS/SQS
-//! hop replaced by a transactional outbox and `jobs`):
+//! The notification dispatcher runs the waitlist's trigger and sender.
+//! The transactional outbox keeps the two handlers independent.
 //!
-//! - [`watch_pass`] (the `shop-notify-availability` job): for every item
-//!   somebody still waits for, read `shop.items` and record the on-sale
-//!   state in `shop.item_availability_watch`; a false -> true transition
-//!   enqueues one outbox row per pending subscriber in the same transaction
-//!   ([`item_on_sale`], also the in-process twin of upstream's
-//!   `POST /notify/item-on-sale`). The first observation is the baseline:
-//!   upstream keyed on the ITEM_PUBLISHED event, so an item already on sale
-//!   when a buyer subscribes does not notify until it goes off and on again.
-//! - [`run_pass`] (the `shop-notify-deliveries` job): claim the due rows
-//!   under a lease (`FOR UPDATE SKIP LOCKED`, `attempts + 1`,
-//!   `next_attempt_at = now + LEASE`), send each outside any transaction,
-//!   then [`record`]: a sent row marks its request notified in the same
-//!   statement (`WHERE status = 'pending'`, so a redelivery never
-//!   re-notifies); a transient failure backs off (30 s doubling to an
-//!   hour, five attempts then failed). An explicit fleet skip policy ends the row
-//!   `skipped`; otherwise a replica needs a configured mailer to take this work.
+//! - [`watch_pass`] reads each pending item's availability from `shop.items`
+//!   and records the result in `shop.item_availability_watch`. The first
+//!   observation establishes a baseline. A later transition to available
+//!   enqueues one outbox row per subscriber in the same transaction. An
+//!   indexer can also call [`item_on_sale`] to enqueue a known transition.
+//! - `shop-notify-deliveries` claims due rows under a lease
+//!   (`FOR UPDATE SKIP LOCKED`, `attempts + 1`, `next_attempt_at = now + LEASE`).
+//!   It sends outside any transaction. [`record`] marks both the outbox row
+//!   sent and the pending request notified in one statement. Transient
+//!   failures back off from 30 seconds to an hour, ending after five attempts.
+//!   The fleet skip policy ends a row as `skipped`. Otherwise, only replicas
+//!   with a configured mailer compete for this handler's lease.
 
 use crate::shared::now_utc;
 use std::time::Duration;
@@ -228,12 +224,12 @@ where
     Ok(res.rows_affected())
 }
 
-/// The upstream `POST /notify/item-on-sale` as an in-process call: an
-/// indexer that sees an item come on sale enqueues its waitlist here; the
-/// deliveries job sends. Idempotent while the rows are pending.
+/// Queue an item's waitlist for the dispatcher. Repeated calls for a pending
+/// item are idempotent.
 pub async fn item_on_sale(pool: &PgPool, item: &OnSaleItem, trigger: &str) -> sqlx::Result<u64> {
     let enqueued = enqueue_on(pool, item, trigger).await?;
     if enqueued > 0 {
+        crate::jobs::notify(pool, WAKE).await;
         tracing::info!(contract = %item.contract_address, item_id = %item.item_id, enqueued, trigger, "item on sale: waitlist deliveries enqueued");
     }
     Ok(enqueued)
@@ -324,8 +320,13 @@ pub async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
         }
         tx.commit().await?;
     }
+    if summary.enqueued > 0 {
+        crate::jobs::notify(pool, WAKE).await;
+    }
     Ok(summary)
 }
+
+pub(super) const WAKE: &str = crate::shared::notifications::wake::AVAILABILITY;
 
 /// A claimed outbox row with what the send needs (the email read from the
 /// request at claim time, never copied into the outbox).

@@ -134,6 +134,25 @@ async fn joins_deduplicate_utc_dates_and_only_the_weekly_world_completes_locatio
         2
     );
     assert_eq!(rooms::process_batch(&state, || now, None).await.unwrap(), 0);
+    sqlx::query("UPDATE credits.goal_room_events SET occurred_at=timezone('UTC',now()) - interval '31 days' WHERE event_id='first'").execute(&db.pool).await.unwrap();
+    rooms::prune(&state).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM credits.goal_room_events WHERE event_id='first'"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    let jobs = crate::jobs::Jobs::new();
+    rooms::spawn(&state, &jobs, None, |_, _, _| None);
+    assert!(
+        jobs.expiry_names()
+            .iter()
+            .any(|n| n == "credits-room-goal-retention")
+    );
+    jobs.shutdown(std::time::Duration::from_secs(2)).await;
 }
 
 async fn seed_scene(pool: &sqlx::PgPool, start: NaiveDateTime) {

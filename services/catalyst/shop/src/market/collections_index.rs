@@ -42,6 +42,7 @@ use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
+use super::collections_fold::IMAGE_BASE;
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, Rpc, RpcLog};
 
@@ -58,17 +59,24 @@ pub const FACTORIES: [(&str, u64); 2] = [
 pub const START_BLOCK: u64 = FACTORIES[0].1;
 
 /// One Polygon chain's collection factories, in deployment order, each with
-/// the block a full history of it starts at.
+/// the block a full history of it starts at, and how the collections subgraph
+/// of that chain names what they create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Factories {
-    chain: i64,
+    pub(super) chain: i64,
     contracts: &'static [(&'static str, u64)],
+    /// The network segment of its collection and item URNs.
+    urn_protocol: &'static str,
+    /// The base of its items' thumbnails.
+    image_base: &'static str,
 }
 
 /// Polygon mainnet's [`FACTORIES`].
 pub const POLYGON: Factories = Factories {
     chain: 137,
     contracts: &FACTORIES,
+    urn_protocol: "matic",
+    image_base: IMAGE_BASE,
 };
 
 /// Amoy's single `CollectionFactoryV3` (`amoy` in `evm/addresses.json`),
@@ -77,6 +85,8 @@ pub const POLYGON: Factories = Factories {
 pub const AMOY: Factories = Factories {
     chain: 80_002,
     contracts: &[("0x802de0c509add2ee29de24de7225daaff4741c43", 5_763_249)],
+    urn_protocol: "amoy",
+    image_base: "https://peer.decentraland.zone/lambdas/collections/contents",
 };
 
 impl Factories {
@@ -89,6 +99,19 @@ impl Factories {
     /// The first factory's start: a full history begins here.
     pub fn start_block(self) -> u64 {
         self.contracts[0].1
+    }
+
+    /// What every collection URN of the chain starts with.
+    pub fn urn_prefix(self) -> String {
+        format!("urn:decentraland:{}:collections-v2:", self.urn_protocol)
+    }
+
+    pub fn collection_urn(self, contract: &str) -> String {
+        format!("{}{contract}", self.urn_prefix())
+    }
+
+    pub fn item_image(self, item_urn: &str) -> String {
+        format!("{}/{item_urn}/thumbnail", self.image_base)
     }
 
     fn deployed(self, emitter: &str) -> bool {
@@ -801,7 +824,12 @@ impl ChainIndex for CollectionsIndex {
         let Some(reads) = self.reads.as_ref().filter(|_| self.project) else {
             return Ok(true);
         };
-        let rpc = Rpc::at(&reads.http, &reads.url);
+        let cost = crate::chain_index::rpc::RpcCost::new(
+            INDEXER_COLLECTIONS,
+            self.net().db_name(),
+            "seeds",
+        );
+        let rpc = Rpc::at(&reads.http, &reads.url).with_cost(&cost);
         let read = read_seeds(pool, &rpc, Unread::SincePublication);
         match tokio::time::timeout(reads.timeout, read).await {
             Ok(Ok(0)) => {}
@@ -7657,7 +7685,7 @@ mod tests {
     ) -> (T, std::time::Duration) {
         let (release, guard) = std::sync::mpsc::channel::<()>();
         let mut watchdog = tokio::task::spawn_blocking(move || {
-            guard.recv_timeout(std::time::Duration::from_secs(60))
+            guard.recv_timeout(crate::shared::test_wait::HANG_GUARD)
         });
         tokio::time::pause();
         let start = tokio::time::Instant::now();
@@ -7696,7 +7724,11 @@ mod tests {
                 (at + std::time::Duration::from_millis(1))
                     .saturating_duration_since(tokio::time::Instant::now())
             },
-            work,
+            // Keep SQL on the same real-time hang guard as the clock driver.
+            super::super::curation_attestation::TEST_SQL_DEADLINE.scope(
+                std::time::Instant::now() + crate::shared::test_wait::HANG_GUARD,
+                work,
+            ),
         )
         .await;
         for due in dues {
@@ -8278,10 +8310,10 @@ mod tests {
             } else if query.contains("block: { hash: $h }") || query.contains("_meta {") {
                 json!({ "_meta": meta() })
             } else {
-                let delay = chain.numbered_delay.load(Ordering::SeqCst);
-                if delay > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                }
+                chain
+                    .due
+                    .wait(chain.numbered_delay.load(Ordering::SeqCst))
+                    .await;
                 let mut out = serde_json::Map::new();
                 for part in query.split("b").skip(1) {
                     let Some(n) = part
@@ -10244,7 +10276,14 @@ mod tests {
         graph.numbered_delay.store(230, Ordering::SeqCst);
         chain.delay_ms.store(155, Ordering::SeqCst);
         let budget = Duration::from_millis(600);
-        repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget).await;
+        let attempt = async || {
+            on_replies(
+                &[&chain.due, &graph.due],
+                repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget),
+            )
+            .await
+        };
+        attempt().await;
         let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.curation_attestation_height")
             .fetch_one(&pool)
             .await
@@ -10255,7 +10294,7 @@ mod tests {
                 .execute(&pool)
                 .await
                 .unwrap();
-            repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget).await;
+            attempt().await;
         }
         assert_eq!(counts(&pool).await.rowless, 0);
     }
@@ -14673,9 +14712,7 @@ mod tests {
     /// (unknown) while it stalls.
     #[tokio::test]
     async fn a_stalled_position_never_holds_the_healthy_legacy_rows() {
-        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
-            return;
-        };
+        let pool = crate::db::scratch::isolated_pool(4).await.unwrap();
         let fixture = curation_fixture();
         legacy_curations(&pool, &fixture).await;
         let (url, chain) =
@@ -14704,28 +14741,36 @@ mod tests {
             4,
             "the returned rows read in the same attempt"
         );
-        let healthy: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM shop.collection_event_tx WHERE block_number <> 97163148 \
-             AND resolved AND curator IS NULL AND NOT strict",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(healthy, 0);
+        let unchecked = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM shop.collection_event_tx WHERE block_number <> 97163148 \
+                 AND resolved AND curator IS NULL AND NOT strict",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(unchecked().await, 0);
         assert_eq!(
             settlement_of(&pool, 97_163_148, 413).await,
             (true, None, false, Some("rpc".to_string()), 1),
             "unchecked, backed off"
         );
         for _ in 0..2 {
-            let (rechecked, _) =
+            let (rechecked, resolved) =
                 curate_within(&pool, &rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget).await;
+            resolved.expect("resolver must finish while the stalled row backs off");
             assert_eq!(
                 rechecked.unwrap(),
                 Rechecked::default(),
                 "the stalled row waits its backoff"
             );
         }
+        assert_eq!(
+            unchecked().await,
+            0,
+            "healthy rows stay checked across retries"
+        );
     }
 
     /// The check skips a locked legacy row. The resolver starts reading new
@@ -14776,42 +14821,6 @@ mod tests {
             settlement_of(&pool, 97_163_148, 413).await,
             (true, None, false, None, 0),
             "the locked row is left unchecked"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_hanging_legacy_position_does_not_starve_healthy_legacy_rows() {
-        let pool = crate::db::scratch::isolated_pool(4).await.unwrap();
-        let fixture = curation_fixture();
-        legacy_curations(&pool, &fixture).await;
-        let (url, chain) =
-            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
-        chain.tx_stalled.lock().unwrap().insert(97_163_148);
-        let http = crate::http::Outbound::for_tests();
-        let rpc = Rpc::at(&http, &url);
-        for _ in 0..3 {
-            let (r, n) = curate_within(
-                &pool,
-                &rpc,
-                TXS_PER_GATE,
-                TXS_PER_CHUNK,
-                std::time::Duration::from_millis(1500),
-            )
-            .await;
-            r.unwrap();
-            n.unwrap();
-        }
-        let healthy: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.collection_event_tx WHERE block_number <> 97163148 AND resolved AND curator IS NULL AND NOT strict")
-            .fetch_one(&pool).await.unwrap();
-        let attempts: i32 = sqlx::query_scalar(
-            "SELECT attempts FROM shop.collection_event_tx WHERE block_number=97163148",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            healthy, 0,
-            "healthy rows still unchecked, stalled row attempts={attempts}"
         );
     }
 

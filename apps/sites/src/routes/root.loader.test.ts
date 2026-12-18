@@ -38,6 +38,16 @@ it("hands the page no Pulse host when the deployment sets none", async () => {
   expect((await load()).pulseServer).toBe("");
 });
 
+it("hands the page the asset-bundle generator base the deployment sets", async () => {
+  vi.stubEnv("PUBLIC_ABGEN_CDN", "https://abgen-cdn.example.test/node-a");
+  expect((await load()).abgenCdn).toBe("https://abgen-cdn.example.test/node-a");
+});
+
+it("hands the page no asset-bundle generator base when the deployment sets none", async () => {
+  vi.stubEnv("PUBLIC_ABGEN_CDN", "");
+  expect((await load()).abgenCdn).toBe("");
+});
+
 it("hands the page the Intercom workspace the deployment sets, for the Create pages' help chat", async () => {
   vi.stubEnv("INTERCOM_APP_ID", "app-example123");
   expect((await load()).intercomAppId).toBe("app-example123");

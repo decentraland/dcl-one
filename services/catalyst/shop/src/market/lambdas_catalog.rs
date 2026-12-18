@@ -1,19 +1,15 @@
 //! The lambdas catalogue: `/lambdas/collections` (and `/lambdas/nfts/collections`),
 //! the global `/lambdas/collections/{wearables,emotes}` catalogue and
-//! `/lambdas/outfits/{address}`. The old handlers read the squid's `item`
-//! and `collection` tables; here the on-chain legs read the `items` and
-//! `collections` mirrors (the collections subgraphs, `mirrors`), the base
-//! wearables and every definition come from the content entities peer sync
-//! ingested, and the outfits' extra-slot names from the marketplace
-//! subgraph reader. Before the items mirror has a complete pass the on-chain
-//! leg's URNs come from the collections subgraphs themselves, one `items`
-//! document per network with the same filters (`subgraph_item_urns`); a
-//! catalogue query with no collections subgraph configured answers the
-//! unavailable envelope.
+//! `/lambdas/outfits/{address}`. Base wearables and definitions come from
+//! synced content entities. On-chain URNs use the published collections
+//! projection or a complete mirror pass. While waiting for that pass,
+//! a node can query the configured subgraphs if no network in scope
+//! belongs to the index or is awaiting its first publication.
+//! Only Polygon supplies emotes. Wearables can come from either network.
 //!
-//! `collectionType` on the wearables catalogue is the old node's deliberate
-//! divergence from upstream (2026-08-26): with no `collectionType` in the
-//! query the answer is upstream's, byte for byte.
+//! The wearables catalogue ignores `collectionType`, `category`, `rarity`,
+//! `name`, `orderBy` and `direction` unless `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`
+//! is set to true. Sorting requires exactly one `collectionType`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -380,7 +376,11 @@ fn parse_catalog_query(
             "You must use one of the filters: 'textSearch', 'collectionId' or '{id_param_name}'"
         ))));
     }
-    if text_search.as_ref().is_some_and(|t| t.chars().count() < 3) {
+    // The JavaScript catalogue checks String.length after lowercasing.
+    if text_search
+        .as_ref()
+        .is_some_and(|t| t.encode_utf16().take(3).count() < 3)
+    {
         return Err(Box::new(bad_request(
             "The text search must be at least 3 characters long",
         )));
@@ -460,7 +460,7 @@ async fn fetch_item_urns(
     let item_type_clause = if wearable {
         "i.item_type IN ('wearable_v1', 'wearable_v2', 'smart_wearable_v1')"
     } else {
-        "i.item_type = 'emote_v1'"
+        "i.network = 'matic' AND i.item_type = 'emote_v1'"
     };
     let mut sql = format!("SELECT i.urn FROM shop.items i WHERE {item_type_clause}");
     let mut binds: Vec<Bind> = Vec::new();
@@ -574,14 +574,17 @@ impl UrnSource {
 }
 
 /// Where the URNs come from: the catalogue, read through its gate; the
-/// subgraphs only where the mirrors refused and no network belongs to the
+/// subgraphs only where the mirrors refused and no network in scope belongs to the
 /// collections index or is waiting for its first native publication.
-async fn urn_source(state: &MarketplaceState) -> Result<UrnSource, Response> {
+async fn urn_source(
+    state: &MarketplaceState,
+    scope: Option<Network>,
+) -> Result<UrnSource, Response> {
     match catalogue::begin_checked(
         state,
         Purpose::Describe,
         &[Mirror::Items],
-        None,
+        scope,
         Access::ReadOnly,
     )
     .await
@@ -591,7 +594,11 @@ async fn urn_source(state: &MarketplaceState) -> Result<UrnSource, Response> {
         // index owns, so no subgraph stands in; lamb2's own 500.
         Err(refusal) if refusal.refused.is_none() => Err(lambdas_internal_error()),
         Err(refusal)
-            if refusal.may_fall_back_to_graph && graph::any_collections_reader(&state.index) =>
+            if refusal.may_fall_back_to_graph
+                && match scope {
+                    Some(network) => network.url(&state.index).is_some(),
+                    None => graph::any_collections_reader(&state.index),
+                } =>
         {
             Ok(UrnSource::Subgraphs)
         }
@@ -660,6 +667,9 @@ fn subgraph_where(
     filters: &CatalogFilters,
     last_id: &Option<String>,
 ) -> Option<String> {
+    if !wearable && network != Network::Matic {
+        return None;
+    }
     let mut clauses = vec![if wearable {
         "{ itemType_in: [wearable_v1, wearable_v2, smart_wearable_v1] }".to_string()
     } else {
@@ -975,46 +985,37 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     } else {
         Vec::new()
     };
-    // The urn leg is fetched at limit+1 and cut to what the base leg leaves.
-    let mut source = if want_on_chain {
-        match urn_source(state).await {
-            Ok(s) => Some(s),
-            Err(envelope) => return envelope,
-        }
-    } else {
-        None
-    };
-    let urns = match source.as_mut() {
-        Some(source) => {
-            item_urns(
-                state,
-                source,
-                "wearable",
-                filters,
-                limit + 1,
-                &on_chain_cursor,
-            )
-            .await
-        }
-        None => Ok(Vec::new()),
-    };
-    let mut urns = match urns {
-        Ok(u) => u,
-        Err(resp) => return resp,
-    };
-    // The definitions are read through the pool: the catalogue read's
-    // connection goes back first.
-    drop(source);
+    // An extra base definition proves the next page exists even while the
+    // index is rebuilding. An exact fit still needs one on-chain result.
     let remaining = limit - crate::market::casts::len_i64(off_chain.len());
-    let mut on_chain_defs = Vec::new();
-    if want_on_chain && remaining >= 0 {
-        urns.truncate(crate::market::casts::page(remaining + 1));
-        let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
-        on_chain_defs = match definitions_for(state, pointers, extract_wearable_definition).await {
+    let on_chain_defs = if want_on_chain && remaining >= 0 {
+        let mut source = match urn_source(state, None).await {
+            Ok(source) => source,
+            Err(envelope) => return envelope,
+        };
+        let urns = match item_urns(
+            state,
+            &mut source,
+            "wearable",
+            filters,
+            remaining,
+            &on_chain_cursor,
+        )
+        .await
+        {
+            Ok(urns) => urns,
+            Err(resp) => return resp,
+        };
+        // Release the snapshot before the definition read needs the pool.
+        drop(source);
+        let pointers = urns.into_iter().map(|u| u.to_lowercase()).collect();
+        match definitions_for(state, pointers, extract_wearable_definition).await {
             Ok(definitions) => definitions,
             Err(()) => return lambdas_internal_error(),
-        };
-    }
+        }
+    } else {
+        Vec::new()
+    };
     let (items, next_last_id) = paginate_merged(off_chain, on_chain_defs, limit);
     catalog_response(
         "wearables",
@@ -1027,20 +1028,13 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     )
 }
 
-async fn catalog(
-    state: &MarketplaceState,
-    query: CatalogQuery,
-    item_type_prefix: &str,
-    id_param_name: &str,
-    items_key: &str,
-    extract: fn(&Value, &str) -> Option<Value>,
-) -> Response {
-    let mut source = match urn_source(state).await {
+async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Response {
+    let mut source = match urn_source(state, Some(Network::Matic)).await {
         Ok(s) => s,
         Err(envelope) => return envelope,
     };
     let key = format!(
-        "{item_type_prefix}|{}|{}|{}|{:?}",
+        "emote|{}|{}|{}|{:?}",
         source.key(),
         query.limit,
         query.last_id.as_deref().unwrap_or(""),
@@ -1059,7 +1053,7 @@ async fn catalog(
             let urns = match item_urns(
                 state,
                 &mut source,
-                item_type_prefix,
+                "emote",
                 &query.filters,
                 query.limit,
                 &query.last_id,
@@ -1073,7 +1067,7 @@ async fn catalog(
             let q = &query;
             super::readers::shared_response(&state.lambdas.catalog, key, || async move {
                 let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
-                let definitions = definitions_for(state, pointers, extract).await;
+                let definitions = definitions_for(state, pointers, extract_emote_definition).await;
                 let Ok(definitions) = definitions else {
                     return Err(lambdas_internal_error());
                 };
@@ -1090,13 +1084,13 @@ async fn catalog(
     let items = page["items"].as_array().cloned().unwrap_or_default();
     let next_last_id = page["next"].as_str().map(str::to_string);
     catalog_response(
-        items_key,
+        "emotes",
         items,
         &query.filters,
         query.limit,
         query.last_id.as_deref(),
         next_last_id,
-        id_param_name,
+        "emoteId",
     )
 }
 
@@ -1132,17 +1126,7 @@ pub async fn collections_emotes_catalog(
 ) -> Response {
     let p = catalog_params_from_query(request.uri().query().unwrap_or(""));
     match parse_catalog_query(&p, &p.emote_id, "emoteId", ExtendedFilters::default()) {
-        Ok(query) => {
-            catalog(
-                &state,
-                query,
-                "emote",
-                "emoteId",
-                "emotes",
-                extract_emote_definition,
-            )
-            .await
-        }
+        Ok(query) => catalog_emotes(&state, query).await,
         Err(resp) => *resp,
     }
 }
@@ -1924,6 +1908,18 @@ mod tests {
         assert!(
             filter_and_extract_base_wearables(&[base], &q.filters, &None, 10, "http://x")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn catalogue_text_search_counts_utf16_code_units() {
+        assert!(wearables_query("textSearch=%F0%9F%91%92", false).is_err());
+        let q =
+            wearables_query("textSearch=%F0%9F%91%92A", false).unwrap_or_else(|_| panic!("parse"));
+        assert_eq!(q.filters.text_search.as_deref(), Some("👒a"));
+        assert_eq!(
+            build_next_query(&q.filters, 1, "urn:x", "wearableId"),
+            "textSearch=%F0%9F%91%92a&limit=1&lastId=urn%3Ax"
         );
     }
 

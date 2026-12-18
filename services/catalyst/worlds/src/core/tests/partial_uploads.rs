@@ -665,6 +665,17 @@ async fn an_expired_upload_is_refused_and_reclaimed_by_the_cleanup() {
     assert!(!f.storage.exist(&u.files[1].0).await.unwrap());
 }
 
+#[test]
+fn check_outcome_accepts_deferred_cleanup() {
+    partial::ExpiredUploadsCleanup {
+        outcome: "deferred",
+        removed: 0,
+        failed: 0,
+    }
+    .check_outcome()
+    .unwrap();
+}
+
 #[tokio::test]
 async fn cleanup_records_failure_without_advancing_the_last_success() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -673,7 +684,6 @@ async fn cleanup_records_failure_without_advancing_the_last_success() {
     let f = fixture_on_pool(
         pool,
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         "",
@@ -696,8 +706,36 @@ async fn cleanup_records_failure_without_advancing_the_last_success() {
     .execute(&f.pool)
     .await
     .unwrap();
-    let failed = partial::delete_expired_uploads(&f.state).await;
-    assert_eq!(failed.outcome, "error");
+    // Observe the failure independently of the randomized first-pass delay.
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    f.state.spawn_jobs(&jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let report = jobs
+                .file_maintenance_reports()
+                .into_iter()
+                .find(|r| r.name == "worlds-partial-upload-cleanup")
+                .expect("Worlds cleanup belongs to file maintenance");
+            if report.passes > 0 {
+                break report;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    assert!(failed.fleet_wide);
+    assert_eq!(
+        failed.last_error.as_deref(),
+        Some("worlds partial upload cleanup failed (removed=0, failed=0)")
+    );
+    assert!(failed.progress.unwrap().contains("(error)"));
     let after: (i64, String, chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(
         "SELECT attempt, outcome, finished_at, last_success_at \
          FROM worlds.partial_upload_cleanup WHERE singleton",
@@ -1143,7 +1181,6 @@ async fn a_resumed_batch_the_names_index_cannot_answer_is_its_503() {
         pool,
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
         Some(names.clone()),
@@ -1289,7 +1326,7 @@ async fn a_personal_world_stages_only_once_published() {
         crate::policy::MAX_SCENE_SIZE_BYTES,
     )
     .unwrap();
-    let Some(f) = fixture_with(personal, None).await else {
+    let Some(f) = fixture_with(personal).await else {
         return;
     };
     let owner = Wallet::random();
@@ -1791,7 +1828,6 @@ async fn partial_batches_complete_and_replay_with_one_pool_connection() {
         pool,
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
     )
@@ -2009,7 +2045,6 @@ async fn partial_batches_read_indexed_names_on_the_upload_session() {
     let f = fixture_with_names(
         pool,
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         "",
@@ -2452,7 +2487,6 @@ async fn ordinary_validation_does_not_pin_the_pool_during_allowance_lookup() {
         pool,
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
     )
@@ -2495,15 +2529,7 @@ async fn shared_state_bounds_partial_session_owners_by_pool_and_upload_capacity(
         };
         let mut settings = test_settings();
         settings.upload_limits.max_concurrent_uploads = upload_limit;
-        let f = fixture_on_pool(
-            pool,
-            PersonalWorldsPolicy::disabled(),
-            None,
-            None,
-            settings,
-            "",
-        )
-        .await;
+        let f = fixture_on_pool(pool, PersonalWorldsPolicy::disabled(), None, settings, "").await;
         let mut held = Vec::new();
         for _ in 0..owners {
             held.push(

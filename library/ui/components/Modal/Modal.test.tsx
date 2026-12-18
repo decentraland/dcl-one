@@ -90,6 +90,42 @@ describe('Modal', () => {
       document.documentElement.style.overflow = ''
     })
 
+    it('restores the page when navigation unmounts both nested dialogs together', () => {
+      const { style } = document.documentElement
+      const original = style.cssText
+      try {
+        style.overflow = 'auto'
+        style.paddingRight = '7px'
+        const { rerender, unmount } = render(<Modal title="Profile" onClose={vi.fn()} />)
+        rerender(
+          <Modal title="Profile" onClose={vi.fn()}>
+            <Modal title="Place" onClose={vi.fn()} />
+          </Modal>
+        )
+        expect(screen.getAllByRole('dialog')).toHaveLength(2)
+        expect(style.overflow).toBe('hidden')
+        unmount()
+        expect(style.overflow).toBe('auto')
+        expect(style.paddingRight).toBe('7px')
+      } finally {
+        style.cssText = original
+      }
+    })
+
+    it('keeps scrolling locked when the first of two dialogs closes first', () => {
+      const dialogs = (first: boolean) => (
+        <>
+          {first && <Modal title="Profile" onClose={vi.fn()} />}
+          <Modal title="Place" onClose={vi.fn()} />
+        </>
+      )
+      const { rerender, unmount } = render(dialogs(true))
+      rerender(dialogs(false))
+      expect(document.documentElement.style.overflow).toBe('hidden')
+      unmount()
+      expect(document.documentElement.style.overflow).toBe('')
+    })
+
     it('closes the native dialog when it is removed', () => {
       const { unmount } = render(<Modal title="Saved" onClose={() => {}} />)
       unmount()
@@ -889,6 +925,420 @@ describe("when the modal is a page's own content", () => {
       expect(dialog).toHaveAttribute('data-layout', 'titled')
       expect(dialog).not.toHaveAttribute('data-variant')
     })
+  })
+})
+
+describe('when the layout is bare (the Play host shell dialog)', () => {
+  it('draws only its children, the title out of view still naming the dialog', () => {
+    render(
+      <Modal layout="bare" title="Buy Credits" onClose={() => {}}>
+        <div data-testid="panel">
+          <button type="button">Close</button>
+        </div>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Buy Credits' })
+    expect(dialog).toHaveAttribute('data-layout', 'bare')
+    expect(screen.getByRole('heading', { name: 'Buy Credits' })).toHaveAttribute('data-hidden')
+    // No close button, description or action row of its own: the panel is the only content.
+    expect(within(dialog).getAllByRole('button')).toHaveLength(1)
+    expect(dialog).not.toHaveAttribute('aria-describedby')
+    expect(screen.getByTestId('panel')).toBeInTheDocument()
+  })
+
+  it('keeps the dismissal rules: Escape closes only while dismissible, the backdrop only when allowed', () => {
+    const onClose = vi.fn()
+    const { rerender } = render(
+      <Modal
+        layout="bare"
+        title="Purchase"
+        onClose={onClose}
+        dismissible={false}
+        closeOnBackdrop={false}
+      >
+        <button type="button">Cancel</button>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Purchase' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    pressBackdrop(dialog)
+    expect(onClose).not.toHaveBeenCalled()
+    rerender(
+      <Modal layout="bare" title="Purchase" onClose={onClose} closeOnBackdrop={false}>
+        <button type="button">Cancel</button>
+      </Modal>
+    )
+    pressBackdrop(dialog)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('declares its fade-in only for readers who allow motion', () => {
+    const css = readFileSync(join(process.cwd(), 'components/Modal/Modal.module.css'), 'utf8')
+    const motion = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)'))
+    const block = motion.slice(0, motion.indexOf('\n  }\n') + 4)
+    expect(block).toMatch(
+      /\.root\[data-layout='bare'\]\[open\] \{\s*transition: opacity 150ms ease-out;/
+    )
+    expect(block).toMatch(
+      /@starting-style \{\s*\.root\[data-layout='bare'\]\[open\] \{\s*opacity: 0;/
+    )
+    // Outside that query nothing animates it, so reduced motion opens it at once.
+    const rest = css.replace(block, '')
+    expect(rest).not.toMatch(/data-layout='bare'\][^{]*\{[^}]*(transition|animation)/)
+  })
+})
+
+describe('when the first focus is quiet', () => {
+  let focus: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    focus = vi.spyOn(HTMLElement.prototype, 'focus')
+  })
+  afterEach(() => {
+    focus.mockRestore()
+  })
+
+  it('focuses the named control without a ring as the dialog opens', () => {
+    function Confirm() {
+      const cancel = useRef<HTMLButtonElement>(null)
+      return (
+        <Modal layout="bare" title="Donate" onClose={() => {}} initialFocusRef={cancel} quietFocus>
+          <button type="button">Amount</button>
+          <button type="button" ref={cancel}>
+            Cancel
+          </button>
+        </Modal>
+      )
+    }
+    render(<Confirm />)
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    expect(focus.mock.contexts.at(-1)).toBe(cancel)
+    expect(focus.mock.calls.at(-1)).toEqual([{ focusVisible: false }])
+  })
+
+  it('takes again, without a ring, the control the browser focused as it showed the dialog', () => {
+    // A real showModal focuses the first control; this stub does the same.
+    showModal.mockImplementationOnce(function (this: HTMLDialogElement) {
+      this.open = true
+      this.querySelector('button')?.focus()
+    })
+    render(
+      <Modal layout="bare" title="Send Gift" onClose={() => {}} quietFocus>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(close).toHaveFocus()
+    expect(focus.mock.calls.at(-1)).toEqual([{ focusVisible: false }])
+  })
+
+  it('does not reopen when quietFocus changes while it is open', () => {
+    const { rerender } = render(
+      <Modal layout="bare" title="Donate" onClose={() => {}} quietFocus>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    rerender(
+      <Modal layout="bare" title="Donate" onClose={() => {}}>
+        <button type="button">Close</button>
+      </Modal>
+    )
+    expect(showModal).toHaveBeenCalledOnce()
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it('leaves the focus as it is when nothing inside has it', () => {
+    render(
+      <Modal layout="bare" title="Empty" onClose={() => {}} quietFocus>
+        <p>Nothing to press</p>
+      </Modal>
+    )
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('rings the named control as usual without quietFocus', () => {
+    function Confirm() {
+      const cancel = useRef<HTMLButtonElement>(null)
+      return (
+        <Modal title="Delete?" onClose={() => {}} initialFocusRef={cancel}>
+          <button type="button" ref={cancel}>
+            Cancel
+          </button>
+        </Modal>
+      )
+    }
+    render(<Confirm />)
+    expect(focus.mock.calls.at(-1)).toEqual([])
+  })
+})
+
+describe('when a titled or purchase Modal stacks its actions on a phone', () => {
+  // A matchMedia whose phone query can change, telling its listeners as a resize does.
+  function viewport(initiallyPhone: boolean) {
+    let phone = initiallyPhone
+    const listeners = new Set<() => void>()
+    const native = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      get matches() {
+        return query === '(max-width: 767px)' ? phone : false
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener)
+    })) as unknown as typeof window.matchMedia
+    return {
+      resize(toPhone: boolean) {
+        phone = toPhone
+        act(() => listeners.forEach((listener) => listener()))
+      },
+      restore() {
+        window.matchMedia = native
+      }
+    }
+  }
+
+  const actionNames = () =>
+    within(screen.getByRole('dialog'))
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+      .filter((name) => name === 'My offers' || name === 'Continue shopping')
+
+  function Sent({ layout = 'titled' }: { layout?: 'titled' | 'purchase' }) {
+    return (
+      <Modal
+        layout={layout}
+        title="Offer sent!"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={[
+          <button key="offers" type="button">
+            My offers
+          </button>,
+          <button key="continue" type="button">
+            Continue shopping
+          </button>
+        ]}
+      />
+    )
+  }
+
+  it('should put the main action first in the document on a phone, and last side by side', () => {
+    const screenSize = viewport(true)
+    try {
+      const { unmount } = render(<Sent />)
+      expect(screen.getByRole('dialog')).toHaveAttribute('data-actions-layout', 'stack-on-phone')
+      expect(actionNames()).toEqual(['Continue shopping', 'My offers'])
+      unmount()
+      screenSize.resize(false)
+      render(<Sent layout="purchase" />)
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should order a pair that components draw, whatever they render', () => {
+    function Offers() {
+      return (
+        <>
+          <button type="button">My offers</button>
+        </>
+      )
+    }
+    function Continue() {
+      return <button type="button">Continue shopping</button>
+    }
+    const screenSize = viewport(true)
+    try {
+      render(
+        <Modal
+          layout="purchase"
+          title="Offer sent!"
+          onClose={vi.fn()}
+          actionsLayout="stack-on-phone"
+          actions={[<Offers key="offers" />, <Continue key="continue" />]}
+        />
+      )
+      expect(actionNames()).toEqual(['Continue shopping', 'My offers'])
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should reorder the actions through a resize, keeping the focused one', () => {
+    const screenSize = viewport(false)
+    try {
+      render(<Sent />)
+      const main = screen.getByRole('button', { name: 'Continue shopping' })
+      main.focus()
+      screenSize.resize(true)
+      expect(actionNames()).toEqual(['Continue shopping', 'My offers'])
+      expect(screen.getByRole('button', { name: 'Continue shopping' })).toBe(main)
+      expect(main).toHaveFocus()
+      screenSize.resize(false)
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+      expect(main).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should let Tab and Shift+Tab follow the order on screen at both widths', async () => {
+    const user = userEvent.setup()
+    const screenSize = viewport(true)
+    try {
+      render(<Sent />)
+      const main = screen.getByRole('button', { name: 'Continue shopping' })
+      const other = screen.getByRole('button', { name: 'My offers' })
+      main.focus()
+      await user.tab()
+      expect(other).toHaveFocus()
+      await user.tab({ shift: true })
+      expect(main).toHaveFocus()
+      screenSize.resize(false)
+      other.focus()
+      await user.tab()
+      expect(main).toHaveFocus()
+      await user.tab({ shift: true })
+      expect(other).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  // An action with state of its own: a key the caller changes must reset it, a resize must not.
+  function Counter() {
+    const [count, setCount] = useState(0)
+    return (
+      <button type="button" onClick={() => setCount(count + 1)}>
+        {`Clicked ${count}`}
+      </button>
+    )
+  }
+  function ForItem({ itemId, stack }: { itemId: string; stack: boolean }) {
+    const cancel = <button type="button">Cancel</button>
+    const counter = <Counter key={itemId} />
+    return stack ? (
+      <Modal
+        layout="purchase"
+        title="Buy"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={[cancel, counter]}
+      />
+    ) : (
+      <Modal
+        layout="purchase"
+        title="Buy"
+        onClose={vi.fn()}
+        actions={
+          <>
+            {cancel}
+            {counter}
+          </>
+        }
+      />
+    )
+  }
+
+  it('should reset an action when the caller changes its key, stacked or not', () => {
+    for (const stack of [false, true]) {
+      const screenSize = viewport(true)
+      try {
+        const { rerender, unmount } = render(<ForItem itemId="item1" stack={stack} />)
+        fireEvent.click(screen.getByRole('button', { name: 'Clicked 0' }))
+        expect(screen.getByRole('button', { name: 'Clicked 1' })).toBeInTheDocument()
+        rerender(<ForItem itemId="item2" stack={stack} />)
+        expect(screen.getByRole('button', { name: 'Clicked 0' })).toBeInTheDocument()
+        unmount()
+      } finally {
+        screenSize.restore()
+      }
+    }
+  })
+
+  it('should keep the actions, their state and focus, through a resize with the same key', () => {
+    const screenSize = viewport(false)
+    try {
+      render(<ForItem itemId="item1" stack />)
+      const counter = screen.getByRole('button', { name: 'Clicked 0' })
+      fireEvent.click(counter)
+      counter.focus()
+      screenSize.resize(true)
+      expect(screen.getByRole('button', { name: 'Clicked 1' })).toBe(counter)
+      expect(counter).toHaveFocus()
+      screenSize.resize(false)
+      expect(screen.getByRole('button', { name: 'Clicked 1' })).toBe(counter)
+      expect(counter).toHaveFocus()
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should leave the default row as it is', () => {
+    const screenSize = viewport(true)
+    try {
+      render(
+        <Modal
+          layout="titled"
+          title="Offer sent!"
+          onClose={vi.fn()}
+          actions={
+            <>
+              <button type="button">My offers</button>
+              <button type="button">Continue shopping</button>
+            </>
+          }
+        />
+      )
+      expect(screen.getByRole('dialog')).not.toHaveAttribute('data-actions-layout')
+      expect(actionNames()).toEqual(['My offers', 'Continue shopping'])
+    } finally {
+      screenSize.restore()
+    }
+  })
+
+  it('should take stacking only on titled and purchase, and only as a pair', () => {
+    const pair = [<button key="a" type="button" />, <button key="b" type="button" />] as const
+    function Pair() {
+      return (
+        <>
+          <button type="button" />
+          <button type="button" />
+        </>
+      )
+    }
+    const refused = [
+      // @ts-expect-error stack-on-phone is for the titled and purchase layouts only
+      <Modal
+        key="message"
+        layout="message"
+        title="x"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={pair}
+      />,
+      // @ts-expect-error the default layout is a message
+      <Modal
+        key="default"
+        title="x"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={pair}
+      />,
+      // @ts-expect-error a stacking dialog takes its two actions as a pair, not drawn by one component
+      <Modal
+        key="wrapped"
+        layout="purchase"
+        title="x"
+        onClose={vi.fn()}
+        actionsLayout="stack-on-phone"
+        actions={<Pair />}
+      />
+    ]
+    expect(refused).toHaveLength(3)
   })
 })
 

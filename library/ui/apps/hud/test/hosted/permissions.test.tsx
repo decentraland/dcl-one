@@ -9,6 +9,9 @@ import { fakeSession } from '../harness'
 import type { PermissionRequestMessage, PermissionUsedMessage } from '@explorer-core/engine/protocol'
 import type { PermissionSubject } from '../../features/session/useEngineSession'
 
+// the rail hides the list until its design lands; these tests keep it working for then
+vi.mock('../../features/permissions/config', () => ({ PERMISSIONS_LIST_SHOWN: true }))
+
 const REQ: PermissionRequestMessage = {
   kind: 'permissionRequest',
   id: 7,
@@ -16,6 +19,7 @@ const REQ: PermissionRequestMessage = {
   sceneName: 'Genesis Plaza',
   scene: 'bafkscenehash',
   realm: 'https://realm-provider.decentraland.org/main',
+  isPortable: false,
   additional: 'Jump to DCL Kickoff Challenge?'
 }
 
@@ -247,6 +251,11 @@ describe('PermissionDialog', () => {
     await userEvent.click(screen.getByRole('radio', { name: 'Always for Realm' }))
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
     expect(onResolve).toHaveBeenCalledWith(false, 'realm')
+  })
+
+  it("a portable's prompt leaves out the realm scope, which the engine reads no rule at", async () => {
+    await renderSettled(<PermissionDialog kind="request" request={{ ...REQ, isPortable: true }} onResolve={vi.fn()} />)
+    expect(screen.getAllByRole('radio').map((r) => r.parentElement?.textContent)).toEqual(['This visit', 'Always for Scene', 'Always for Global'])
   })
 })
 

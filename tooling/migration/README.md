@@ -25,9 +25,9 @@ tables it leaves to the node. `blobs` copies the blobs of the sources it knows
 that fills the same records.
 
 Known limitations after a cutover: MANA-denominated credits stay spendable
-on-chain until they expire but are in no node balance, and credits from Apple
-in-app purchases cannot be clawed back by a later Apple refund
-(`sources/credits-server/MAPPING.md`).
+on-chain until they expire but are in no node balance, and MANA credits from
+Apple in-app purchases cannot be clawed back by a later Apple refund (USD ones
+are charged back, `sources/credits-server/MAPPING.md`).
 
 ## Before a cutover run
 
@@ -107,20 +107,16 @@ in-app purchases cannot be clawed back by a later Apple refund
 - **Event posters.** After `run events`, `migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"`
   reads each poster the node's events name (`/poster[-vertical]/<file>`) from upstream's bucket
   (`https://events-assets-099ac00.decentraland.org/`, or `--from-url`, or `--from-dir` laid out
-  by path) into the store and indexes it in `explore.poster`. The node's poster read-through
-  stops with `EVENTS_MIRROR_UPSTREAM`, so run it before events API traffic switches to the node,
+  by path) into the store and indexes it in `explore.poster`. Set `EVENTS_POSTER_UPSTREAM_URL` to an empty
+  value to disable the fallback. Run the copy before switching API traffic,
   then `blobs events --verify` (`services/catalyst/docs/events.md`, "Cutover by import";
   `sources/events/MAPPING.md`).
 - **Badge schema.** The badges steps need the badge catalog schema
   (publication columns, `criteria_steps`, the progress document,
   `social.presence_badges`) and stop without it.
-- **Mirrors off.** Turn off the node's mirrors of a migrated service
-  (`PLACES_MIRROR_UPSTREAM`, `EVENTS_MIRROR_UPSTREAM`,
-  `COMMUNITIES_MIRROR_UPSTREAM`, `WORLDS_MIRROR_UPSTREAM`, ...) before its
-  import, or the next mirror pass turns imported rows back into mirrored ones.
-  The per-source `MAPPING.md` says which mirror applies. The events import is
-  the exception: the mirror never overwrites the imported (local) rows, so it
-  can stay on while the import repeats, and goes off at cutover
+- **Scheduled imports.** Stop older replicas that still mirror places, worlds,
+  events or communities before migrating. Current servers do not schedule
+  these imports. Keep manual imports separate from the migration
   (`services/catalyst/docs/events.md`, "Cutover by import").
 - **Freeze writers and scheduled jobs before the authoritative snapshot.**
   Re-runs do not see upstream deletes (except the `whole` reconcile steps a
@@ -188,6 +184,29 @@ in-app purchases cannot be clawed back by a later Apple refund
   `ADMIN_ADDRESSES` is the console's list, not this one.
 - **Same secrets.** Values the upstream encrypted (world env variables) are
   copied as ciphertext; the node must run with the upstream key.
+
+### Curated points of interest
+
+An upgraded node keeps the POIs from its last successful mirror pass as stored
+rows. For additional parcels, use a POI export or make a one-time `POST /pois`
+read from the source list. The response is a JSON object with a `data` array of
+parcel strings such as `"0,0"`. Select the parcels the destination should publish.
+
+Sign into the destination's operator console. With `OPS_WRITES_ENABLED` active,
+open **Explorer overlays** and use **Add POI** for each selected parcel. Use
+**Hide** to withdraw a stored POI. The corresponding authenticated writes are
+`POST /admin/api/places/poi-create` and `POST /admin/api/places/poi-delete`,
+each with a JSON `position` field.
+
+Verify the effective set with `POST /dcl-lists/pois` against the destination.
+An empty destination serves `{"data":[]}`. The next full Places derive pass or
+daily POI reconciliation removes stale `poi` tags from enabled, locally derived
+Genesis City places, including when the Lists mirror is disabled. The `lists`
+entry on `/mirrors` tracks banned-name refreshes. A refresh rejects an empty
+list or any name that is empty, has surrounding whitespace or contains Unicode
+control, format or default-ignorable characters. A rejected refresh leaves
+the previous list and local overrides in effect and records the failure in
+`lastError`. Scene deployments and files have their own migration steps.
 
 ## Usage
 

@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useStore } from 'react-redux';
 
-import type { PreviewOptions } from '/shared/types/settings';
+import type { PreviewOptions, PreviewStartOptions } from '/shared/types/settings';
 
 import { actions as editorActions, type PublishSceneOptions } from '/@/modules/store/editor';
 import { actions as workspaceActions } from '/@/modules/store/workspace';
@@ -39,7 +39,7 @@ export const useEditor = () => {
   );
 
   const openPreview = useCallback(
-    (opts: PreviewOptions) => {
+    (opts: PreviewStartOptions) => {
       if (project) {
         return dispatch(editorActions.runScene({ path: project.path, ...opts })).unwrap();
       }

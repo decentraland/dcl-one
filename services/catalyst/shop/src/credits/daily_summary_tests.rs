@@ -397,6 +397,7 @@ async fn the_figures_read_the_closed_day() {
                 "items": 5,
                 "checkouts": 3,
                 "credits": "16",
+                "itemCredits": "15",
                 "buyers": 3,
                 "newBuyers": 2,
                 "manaWei": "9600000000000000000",
@@ -532,6 +533,7 @@ fn fixture() -> Value {
             "items": 4,
             "checkouts": 2,
             "credits": "13",
+            "itemCredits": "13",
             "buyers": 2,
             "newBuyers": 1,
             "manaWei": "8100000000000000000",
@@ -564,6 +566,62 @@ fn the_message_spells_out_the_day() {
             "1 reservation expired unused · :warning: 1 refund ($5.00) · :warning: 1 chargeback",
         ]
         .join("\n")
+    );
+}
+
+/// The lines about the purchases, of a day with `purchases`.
+fn purchase_lines(purchases: Value) -> Vec<String> {
+    let mut day = fixture();
+    day["purchases"] = purchases;
+    message(&day)
+        .lines()
+        .filter(|l| l.contains("*Items bought*") || l.contains("*Buyers*"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A purchase of 100 credits, a credit of 100 spent on something else and a
+/// remainder of 5: the order is 100, and the MANA moved is all three's.
+#[test]
+fn the_items_line_counts_only_what_the_items_cost() {
+    let mixed = json!({
+        "items": 1, "checkouts": 1, "credits": "205", "itemCredits": "100",
+        "buyers": 1, "newBuyers": 0, "manaWei": "50000000000000000000",
+    });
+    assert_eq!(
+        purchase_lines(mixed),
+        [
+            ":shopping_bags: *Items bought*  1 item in 1 checkout · 100 credits ($10.00) · AOV $10.00",
+            ":busts_in_silhouette: *Buyers*  1 unique, 0 new · 50 MANA moved ($20.50)",
+        ]
+    );
+}
+
+#[test]
+fn a_day_of_credits_spent_elsewhere_bought_no_item() {
+    let elsewhere = json!({
+        "items": 0, "checkouts": 0, "credits": "100", "itemCredits": "0",
+        "buyers": 0, "newBuyers": 0, "manaWei": "20000000000000000000",
+    });
+    assert_eq!(
+        purchase_lines(elsewhere),
+        [
+            ":shopping_bags: *Items bought*  0 items",
+            ":busts_in_silhouette: *Buyers*  0 unique, 0 new · 20 MANA moved ($10.00)",
+        ]
+    );
+}
+
+/// Queued by a node that didn't tell the items' credits apart.
+#[test]
+fn a_summary_without_the_items_credits_shows_the_days() {
+    let before = json!({
+        "items": 4, "checkouts": 2, "credits": "13",
+        "buyers": 2, "newBuyers": 1, "manaWei": "8100000000000000000",
+    });
+    assert_eq!(
+        purchase_lines(before)[0],
+        ":shopping_bags: *Items bought*  4 items in 2 checkouts · 13 credits ($1.30) · AOV $0.65"
     );
 }
 

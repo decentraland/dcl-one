@@ -76,7 +76,7 @@ export type BuyScenario = {
    * that a Checkout press clears.
    */
   endsOnCart?: boolean;
-  /** The effects' negative controls only: the `press`th press of the button named `button` never reaches the page. */
+  /** The effects' negative controls only: the `press`th press of the control named `button` never reaches the page. */
   swallow?: { button: RegExp; press: number };
 };
 
@@ -91,14 +91,17 @@ function cartShown() {
 // The listener the last mounted scenario's `swallow` added, removed when the next one mounts.
 let swallowing: AbortController | null = null;
 
-/** Stops the `press`th press of the button named `button` before React's root sees it, as a button that does nothing. */
+/**
+ * Stops the `press`th press of the control named `button` (a button, or a row a label wraps around its checkbox, named by
+ * the text it starts with) before React's root sees it, as a control that does nothing.
+ */
 function swallowPress({ button, press }: NonNullable<BuyScenario["swallow"]>) {
   swallowing = new AbortController();
   let presses = 0;
   window.addEventListener(
     "click",
     (event) => {
-      const pressed = event.target instanceof Element ? event.target.closest("button") : null;
+      const pressed = event.target instanceof Element ? event.target.closest("button, label") : null;
       if (!pressed || !button.test((pressed.getAttribute("aria-label") ?? pressed.textContent ?? "").trim())) return;
       presses += 1;
       if (presses !== press) return;

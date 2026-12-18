@@ -2897,6 +2897,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "shop.trade_listing_legs_offer_item",
     "explore.place_source_fetched_idx",
     "explore.place_local_upstream_idx",
+    "social.livekit_webhook_events_room_sid_idx",
 ];
 
 /// The session advisory lock two migrations' concurrent builds share.
@@ -3955,6 +3956,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rental_ownership_objects_upgrade_and_replay() {
+        let Some(pool) = crate::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "DROP INDEX signatures.rentals_open_token_idx;
+             DROP TABLE signatures.rental_recheck;
+             DROP FUNCTION signatures.check_rental_asset() CASCADE;
+             DROP FUNCTION signatures.request_rental_check() CASCADE;
+             DROP FUNCTION signatures.offer_updated;
+             DROP FUNCTION signatures.offer_status;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        let installed: bool = sqlx::query_scalar(
+            "SELECT to_regclass('signatures.rental_recheck_due') IS NOT NULL
+             AND to_regclass('signatures.rentals_open_token_idx') IS NOT NULL
+             AND signatures.offer_status('open', timestamp '2001-01-01')='cancelled'
+             AND (SELECT count(*) FROM pg_trigger WHERE tgfoid IN
+             ('signatures.check_rental_asset()'::regprocedure,
+              'signatures.request_rental_check()'::regprocedure))=5",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(installed);
+        let replay = migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        assert!(replay.created.is_empty());
+    }
+
+    #[tokio::test]
     async fn schema_migrate_installs_the_pulse_world_avatar_admission_objects() {
         let Some(pool) = crate::scratch::isolated_pool(2).await else {
             return;
@@ -4960,8 +4998,13 @@ mod tests {
             "9101_nothing_to_add",
             "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text;\nALTER TABLE IF EXISTS ac.gone ADD COLUMN IF NOT EXISTS x int, ADD COLUMN IF NOT EXISTS y int;\nALTER TABLE ac.t ADD CONSTRAINT ac_t_id_check CHECK (id > 0);\nALTER TABLE ac.t DROP CONSTRAINT IF EXISTS ac_t_gone_check;",
         );
+        // The reader holds its lock throughout, so a lock this run needed would
+        // fail it, not slow it: the strict run panics on a lock the empty set
+        // misses, and a statement whose targets missed it would wait out its
+        // bounded lock timeout and fail. The timeout only stops a hang, so it
+        // has the same 30 s as the wait below, not a time this run must beat.
         let done = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(30),
             migrate(&pool, &layout(", a text"), &present),
         )
         .await

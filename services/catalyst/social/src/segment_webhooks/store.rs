@@ -6,6 +6,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
 
+/// PostgreSQL channel published by the client event trigger.
+pub const CLIENT_EVENTS_CHANNEL: &str = "social.client_events";
+
 #[derive(Debug, Clone)]
 pub struct ClientEventRow {
     pub key: String,
@@ -51,14 +54,10 @@ pub async fn insert_client_event(pool: &PgPool, row: &ClientEventRow) -> sqlx::R
 }
 
 pub const PURGE_BATCH: i64 = 5_000;
-pub const PURGE_MAX_BATCHES: usize = 200;
 
-/// Deletes rows created before `cutoff`, oldest first, in batches of
-/// [`PURGE_BATCH`] keys and at most [`PURGE_MAX_BATCHES`] a pass; the count deleted.
+/// Delete one batch, oldest first. A full batch asks the dispatcher to resume.
 pub async fn purge(pool: &PgPool, cutoff: DateTime<Utc>) -> sqlx::Result<u64> {
-    let mut deleted = 0;
-    for _ in 0..PURGE_MAX_BATCHES {
-        let batch = sqlx::query(
+    let batch = sqlx::query(
             "DELETE FROM social.client_events WHERE key IN \
              (SELECT key FROM social.client_events WHERE created_at < $1 ORDER BY created_at, key LIMIT $2)",
         )
@@ -67,12 +66,7 @@ pub async fn purge(pool: &PgPool, cutoff: DateTime<Utc>) -> sqlx::Result<u64> {
         .execute(pool)
         .await?
         .rows_affected();
-        deleted += batch;
-        if batch < PURGE_BATCH as u64 {
-            break;
-        }
-    }
-    Ok(deleted)
+    Ok(batch)
 }
 
 #[cfg(test)]
@@ -102,6 +96,35 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn purge_leaves_overflow_for_the_next_pass_and_keeps_current_rows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let cutoff = Utc::now() - chrono::Duration::days(1);
+        sqlx::query(
+            "INSERT INTO social.client_events
+             (key, source, sub_type, address, reported_at, received_at, created_at)
+             SELECT i::text, 'client', 'move-to-parcel', $1, $2, $2, $2
+             FROM generate_series(1::bigint, $3) i",
+        )
+        .bind(ADDRESS)
+        .bind((cutoff - chrono::Duration::days(1)).naive_utc())
+        .bind(PURGE_BATCH + 1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(insert_client_event(&pool, &row("current")).await.unwrap());
+        let first = purge(&pool, cutoff).await.unwrap();
+        assert_eq!(first, PURGE_BATCH.unsigned_abs());
+        assert_eq!(super::super::purge_delay(first), Duration::from_secs(18));
+        let last = purge(&pool, cutoff).await.unwrap();
+        assert_eq!(last, 1);
+        assert_eq!(super::super::purge_delay(last), Duration::from_secs(3600));
+        assert_eq!(purge(&pool, cutoff).await.unwrap(), 0);
+        assert!(!insert_client_event(&pool, &row("current")).await.unwrap());
+    }
+
     /// The trigger of `schemas/40_social.sql`: one `social.client_events`
     /// notification per stored row, the identity columns without the
     /// metadata, and none for a redelivered key.
@@ -111,7 +134,10 @@ mod tests {
             return;
         };
         let mut listener = PgListener::connect_with(&pool).await.unwrap();
-        listener.listen("social.client_events").await.unwrap();
+        listener
+            .listen(crate::segment_webhooks::store::CLIENT_EVENTS_CHANNEL)
+            .await
+            .unwrap();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -123,7 +149,10 @@ mod tests {
                 .await
                 .expect("announced within 5 s")
                 .unwrap();
-            assert_eq!(notification.channel(), "social.client_events");
+            assert_eq!(
+                notification.channel(),
+                crate::segment_webhooks::store::CLIENT_EVENTS_CHANNEL
+            );
             let payload: serde_json::Value = serde_json::from_str(notification.payload()).unwrap();
             if payload["key"] == key {
                 break payload;

@@ -89,6 +89,12 @@ roles from the shop's Polygon collections copy on the same node, reads the
 curation committee from the shop's committee index on that node, and lists
 the curation queue from that copy and the collections index's curations.
 
+- Which source serves the Polygon catalogue sets how soon the builder sees
+  a chain change: the collections index (`MARKETPLACE_COLLECTIONS_INDEX_OWNS`
+  names `matic`, the `mirror` posture's default) within seconds of the
+  block plus up to the posture's 30-second pause between passes, the collections mirror up to 15 minutes later plus the subgraph's
+  lag. A node that serves the builder hands `matic` to the index
+  ([ADR](../../../docs/adr/2026-12-13-builder-chain-state-from-the-collections-index.md)).
 - `MARKETPLACE_MIRRORS_ENABLED` with `MATIC_COLLECTIONS_SUBGRAPH_URL`: the
   collections mirror. Until its first complete pass, listings and bodies
   answer 503; once a pass is more than 30 minutes old, saves, deletes, a
@@ -138,7 +144,9 @@ the curation queue from that copy and the collections index's curations.
   JSON-RPC for its walk, caught up and publishing. While the index is off,
   catching up, quarantined, diverged, bound to another chain than the
   builder's, or its publication is older than 30 minutes, every request
-  about a third party answers 503.
+  about a third party answers 503, and a wallet's own listings answer their
+  standard rows alone, with `third_parties_unavailable: true` on its
+  collections and curations.
 
 ## Ingress
 
@@ -153,22 +161,42 @@ the curation queue from that copy and the collections index's curations.
   `CORS_ORIGIN` is the Decentraland front-ends and `http://localhost:<port>`.
   The gateway adds no `Access-Control-Allow-Origin` of its own under
   `/builder-api/`.
+  The preview access and granted file routes keep these origins: if `/play` is served from an
+  origin other than the builder's and `CORS_ORIGIN` is set, list it there.
 - The node's clock is synchronized: a signature is accepted at most 60
   seconds old or ahead.
 
 ## Writes, files and flags
 
 - `CREATE_WRITES_ENABLED=true` opens the writes; off, each answers 503, and
-  the builder's jobs (the terms forward to the warehouse and the
-  validation-request sweep) change no row and call no outside service.
-- `STORAGE_ROOT_FOLDER/item-files` (or `STORAGE_ITEM_FILES_DIR`, [storage](storage.md)) holds item files and videos, apart from
+  the warehouse retry handler and validation-request sweep stay disabled.
+  With writes and a warehouse enabled, the terms API commits the acceptance
+  before sending it. The [shared dispatcher](../../../docs/adr/2026-12-15-notification-wakes.md)
+  retries under the existing `builder-terms-forward` lease.
+- `STORAGE_ROOT_FOLDER/item-files` (or `STORAGE_ITEM_FILES_DIR`, [storage](storage.md)) holds item files and videos, and the validator's pictures of a review, apart from
   the content tree, so no content or worlds route serves them. The next
   section bounds what each wallet, source address and the whole node may
   store and send there.
-- The `builder` flags document, which Explore's flags mirror stores, turns
+- The `builder` document from `feature-flags-publish` turns
   the automated review on (`builder-auto-curation`) and the review flow
   (`builder-auto-curation-review-flow`); both also need
-  `WEARABLE_VALIDATOR_CALLBACK_SECRET`.
+  `WEARABLE_VALIDATOR_CALLBACK_SECRET`. The job that claims the requests is
+  `services/wearable-validator`, which holds the same secret
+  ([deployment](../../wearable-validator/docs/deployment.md)).
+- A preview grant lets a client read a collection's unpublished files
+  without signing each request
+  ([ADR](../../../docs/adr/2026-12-08-builder-preview-read-grants.md)). The
+  player's identity signs it: a token of at most 576 characters carrying the
+  login delegation and a grant of one collection signed by its ephemeral key,
+  for at most 10 minutes, which the node verifies with no secret or stored
+  state. `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}` serves that
+  collection's files by the signer's role on it, and a published item's
+  public ones to any signer. A
+  signed `GET /v1/collections/{id}/preview-access` answers
+  `{"ok":true,"data":{"collectionId"}}` when such a grant would open files;
+  it grants nothing. A grant issued more than 60 seconds ahead of the node's
+  clock is invalid. The grant sits in the URL, so a reverse proxy's access log
+  holds it until it expires.
 
 ## Uploads, drafts and request budgets
 
@@ -188,7 +216,9 @@ bound counts and what a request past it gets.
   reads or writes a minute, and a verified signer from its wallet's, before
   the body is read; past either, 429 with `Retry-After`.
 - **Unpublished uploads.** A wallet's unpublished uploads are its upload
-  records whose file no published item names. Before an upload's body is
+  records whose file is not public: no published item names it, or only as a
+  change not sent to review
+  ([ADR](../../../docs/adr/2026-12-16-builder-unsent-files-stay-private.md)). Before an upload's body is
   read, its declared length, else the route's largest body, counts as
   stored; a declared length past the route's body answers 413 at once,
   before the upload takes a place: past the wallet's bound the upload answers 413 with `maxBytes`
@@ -269,6 +299,7 @@ step, or a bound of the review, validator or outside-service areas).
 | The node's unpublished upload bytes, `BUILDER_UNPUBLISHED_MAX_BYTES` unset | 1,000,000,000,000 bytes | `limits::NODE_BYTES` |
 | The node's unpublished upload files, `BUILDER_UNPUBLISHED_MAX_FILES` unset | 10,000,000 | `limits::NODE_FILES` |
 | How long a count of the unpublished uploads is kept | 1 minute | `limits::UNPUBLISHED_KEPT` |
+| The longest life a preview grant may claim | 10 minutes | `preview_grant::GRANT_TTL` |
 | Bytes an upload source sends a day | 20 GiB | `limits::SOURCE_UPLOAD_MIB` |
 | Files an upload source sends a day | 100,000 | `limits::SOURCE_UPLOAD_FILES` |
 | Files a wallet uploads a day | 50,000 | `limits::WALLET_UPLOAD_FILES` |
@@ -321,6 +352,7 @@ step, or a bound of the review, validator or outside-service areas).
 | Rows the committee's collection listing or the public search answers | 1,000 | `collections::listing::COMMITTEE_CAP` |
 | Rows an address's collection listing answers | 5,000 | `collections::listing::ADDRESS_CAP` |
 | How long before a read-only decision a third-party registry or committee read may have started and still answer it (a write's decision takes only a read that started after it began) | 5 seconds | `kept::READ_WINDOW` |
+| How long a listing waits for the third-party registry before it answers without what the registry decides | 2 seconds | `third_parties::LISTING_WAIT` |
 | Committee members a read of the committee index accepts; past it, committee decisions answer 503 | 1,000 | `committee::MAX_MEMBERS` |
 | Characters of a collection search's `q` | 256 | `collections::listing::Q_MAX` |
 | Assignees a collection listing filters by | 20 | `collections::listing::MAX_ASSIGNEES` |
@@ -328,6 +360,8 @@ step, or a bound of the review, validator or outside-service areas).
 | Characters of one of those tags | 64 | `collections::listing::TAG_MAX` |
 | Rows a curation list answers | 20,000 | `curation::rows::MAX_ROWS` |
 | Items one third-party publication names | 20,000 | `collections::publish_third_party::MAX_ITEMS` |
+| Warehouse check interval with outstanding acceptances | 1 minute | `terms::ACTIVE_INTERVAL` |
+| Warehouse check interval with no outstanding acceptances | 5 minutes | `terms::IDLE_INTERVAL` |
 | Timeout for one warehouse terms delivery | 30 seconds | `terms::SEND_TIMEOUT` |
 | Reservation for one warehouse terms delivery | 1 minute | `terms::CLAIM_SECONDS` |
 | Hashes a terms acceptance names | 40,000 | `terms::MAX_HASHES` |
@@ -352,6 +386,12 @@ step, or a bound of the review, validator or outside-service areas).
 | Characters of a subscription's `source` | 100 | `handlers::newsletter::MAX_SOURCE` |
 | Body of a validator claim or lease | 4 KiB | `handlers::validator::SMALL_BODY` |
 | Body of a validator verdict | 5 MiB | `handlers::validator::VERDICT_BODY` |
+| Body of a validator picture upload | 3 MiB | `handlers::validator::PICTURE_BODY` |
+| Bytes of one validator picture | 2 MiB | `validator::pictures::MAX_BYTES` |
+| Pixels of a validator picture's longest side | 2,048 | `validator::pictures::MAX_SIDE` |
+| Pictures one claim keeps of one item | 8 | `validator::pictures::PER_ITEM` |
+| Pictures one claim keeps | 400 | `validator::pictures::PER_CLAIM` |
+| Bytes one claim's pictures hold together | 128 MiB | `validator::pictures::CLAIM_BYTES` |
 | Characters of a third-party id in a path | 512 | `handlers::third_parties::ID_MAX` |
 | Body of a video upload | 251,048,576 bytes | `items::video::BODY_LIMIT` |
 | Bytes a video upload's form may hold besides the video's | 64 KiB | `items::video::FRAMING_BYTES` |
@@ -366,8 +406,17 @@ refuses a service given some of its settings without the others
 `NEWSLETTER_SERVICE_URL` or `FORUM_URL` that is not a public `https://` URL,
 because each carries a token or key. It also refuses the forum without
 `BUILDER_SERVER_URL`, the origin of the thumbnails a topic shows, and a
-`NEWSLETTER_PUBLICATION_ID` other than letters, digits, `_` and `-`. `SLACK_BOT_TOKEN` is also the bot social's Slack notices
-use: set alone, it leaves the curators' notices off.
+`NEWSLETTER_PUBLICATION_ID` other than letters, digits, `_` and `-`.
+
+`BUILDER_SERVER_URL` is the public base of this node's own builder API,
+without `/v1` (`https://<node>/builder-api`): a thumbnail's URL is that base
+followed by `/v1/storage/contents/{hash}`. It does not name the
+builder-server this node replaces, and it is not the `BUILDER_SERVER_URL` of
+Decentraland's creators website, which is the API that site calls and ends in
+`/v1`.
+
+`SLACK_BOT_TOKEN` is also the bot social's Slack notices use: set alone, it
+leaves the curators' notices off.
 `SLACK_CURATION_CHANNEL` turns them on; set without the token, the node
 refuses to start.
 

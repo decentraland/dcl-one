@@ -379,6 +379,23 @@ describe("cancelling a listing", () => {
     }
   });
 
+  it.each<[string, object, number]>([
+    ["sent nothing", { not_sent: true, error: "relay_disabled" }, 1],
+    ["can't tell", { error: "relay_unknown" }, 0],
+  ])("goes on to the wallet only when the relay says that it sent nothing: one that %s", async (_what, body, sends) => {
+    const trade = await storedTrade();
+    const wallet = fakeWallet();
+    restore = fakeChain({ contracts: { [trade.contract]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, message: "no", ...body }), { status: 503 })) as typeof fetch;
+    try {
+      const cancelled = await cancelTrade({ review: reviewAttempt(), provider: wallet, trade, wait: noWait }).then(() => true, () => false);
+      expect([cancelled, wallet.sent.length]).toEqual([sends === 1, sends]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
   it("gasless-only reports a failed relay instead of paying gas; a stranger cannot cancel", async () => {
     const trade = await storedTrade();
     const wallet = fakeWallet();

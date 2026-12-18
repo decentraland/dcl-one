@@ -8,17 +8,9 @@
   margin: 0;
 }
 
-/* The designs show "3 Places", not the bar's default uppercasing. */
-.AnalyticsPage .FiltersBar .left {
-  text-transform: none;
-}
-
-.AnalyticsPage .FiltersBar .right {
-  gap: 16px;
-}
-
+/* "Data as of": the bar's secondary text, smaller than its labels. */
 .AnalyticsPage .FiltersBar .right .FilterText {
-  color: var(--secondary-text);
+  color: var(--dcl-silver);
   white-space: nowrap;
 }
 

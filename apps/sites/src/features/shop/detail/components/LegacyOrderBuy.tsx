@@ -10,11 +10,15 @@
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { CheckboxLabel, GeneralVerified, ShopEthereumNotice } from "@dcl/one-ui";
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
+import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
+import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
+import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
-import type { Hex } from "viem";
 
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
@@ -39,12 +43,11 @@ import {
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
-import { APPROVAL_STILL_PENDING, purchaseFailure, SALE_STILL_PENDING, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { landCategoryOf } from "@shop/land/contracts";
-import { readEstateFingerprint } from "@shop/land/estate";
-import { rpcReader, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { useEstateAsShown } from "../lib/useEstateAsShown";
 import type { LegacyOrderRef } from "@shop/detail/api";
 
 export type LegacyOrderBuyProps = {
@@ -61,21 +64,32 @@ export type LegacyOrderBuyProps = {
   /** The sale was sent and is still confirming: the dialog stays on its notice, and the page may read the token again. */
   onPending?(txHash: string): void;
   wait?: WaitOptions;
-  /** Reads the Estate registry (defaults to the node's read relay for the order's chain). */
+  /** An Estate's parcels as the page shows them: it is sold only with these. */
+  parcels?: readonly { x: number; y: number }[];
+  /** Reads the Estate registry (defaults to the node's read relay for its chain). */
   reader?: ChainReader;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
+  /** How often a purchase still confirming is looked at; tests shorten it. */
+  watchMs?: number;
 };
 
-type Phase = { kind: "review" } | { kind: "working"; step: OrderPhase } | { kind: "success"; txHash: string } | PurchaseFailure;
+/** `note`: what was still confirming before the purchase did, so Buy has one step less. */
+type Phase =
+  | { kind: "review"; note?: string }
+  | { kind: "working"; step: OrderPhase }
+  | { kind: "success"; txHash: string }
+  | Extract<PurchaseFailure, { kind: "error" }>
+  | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
 
 const STEP_TEXT: Record<OrderPhase, string> = {
+  clearing: CLEARING_FIRST,
   approving: "Allow the marketplace to use your MANA in your wallet…",
   confirming: "Confirm the purchase in your wallet…",
   pending: "Waiting for the transaction to confirm…",
 };
 
-export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, reader, changed = false }: LegacyOrderBuyProps) {
+export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed = false, watchMs }: LegacyOrderBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -84,25 +98,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the listing, and when the dialog goes. The approval and the sale each read it right before the wallet is asked.
   const attempts = useReviewAttempts(changed);
-  // An Estate is bought bound to the composition reviewed now: its registry fingerprint, read on open.
-  const estate = landCategoryOf(contractAddress)?.category === "estate";
-  const [fingerprint, setFingerprint] = useState<{ value: Hex | null; failed: boolean }>({ value: null, failed: false });
-  useEffect(() => {
-    if (!estate) return;
-    const ctrl = new AbortController();
-    let r: ChainReader;
-    try {
-      r = reader ?? rpcReader(order.chainId);
-    } catch {
-      setFingerprint({ value: null, failed: true });
-      return;
-    }
-    readEstateFingerprint(r, contractAddress, tokenId, ctrl.signal).then(
-      (value) => !ctrl.signal.aborted && setFingerprint({ value, failed: false }),
-      () => !ctrl.signal.aborted && setFingerprint({ value: null, failed: true }),
-    );
-    return () => ctrl.abort();
-  }, [estate, reader, order.chainId, contractAddress, tokenId]);
+  // An Estate is bought bound to the composition the page shows: its registry fingerprint, read with its parcels.
+  const estate = useEstateAsShown({ contractAddress, tokenId, parcels, reader });
   const chainId = order.chainId as ChainId;
   const network = chainLabel(chainId);
   const price = BigInt(order.price) as ManaWei;
@@ -113,12 +110,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     ? "Connect a web3 wallet with MANA to buy this."
     : wallet.accountMismatch
       ? "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."
-      : estate && fingerprint.failed
-        ? "We couldn't read this Estate's parcels to confirm what you are buying. Try again in a moment."
-        : estate && !fingerprint.value
-          ? "Reading this Estate's parcels…"
-          : null;
-  const ready = !changed && !blocked && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+      : estate.blocked;
+  const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaBalance(provider ? wallet.account : null, chainId);
@@ -128,29 +121,34 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   };
   useLeaveHold(busy);
 
+  function bought(hash: string) {
+    setPhase({ kind: "success", txHash: hash });
+    // The order spent MANA: the balances, the token and the buyer's lists are read again.
+    invalidateAfterPurchase(qc, { contractAddress, tokenId });
+    onDone?.(hash);
+  }
+
   async function buy() {
-    if (!ready || !provider || busy) return;
+    if (!ready || !provider || busy || !wallet.account) return;
     setPhase({ kind: "working", step: "approving" });
     let sent: string | null = null;
+    const asked: SentPurchase = { chainId, buyer: wallet.account, price, token: { contractAddress, tokenId }, spender: LEGACY_MARKETPLACE[chainId]?.address ?? null };
     try {
       const hash = await executeLegacyOrder({
         provider,
         review: attempts.begin(),
         order: { contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
-        ...(estate && fingerprint.value ? { fingerprint: fingerprint.value } : {}),
+        ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
         onPhase: (step) => setPhase({ kind: "working", step }),
         onSubmitted: (h) => {
           sent = h;
         },
         wait,
       });
-      setPhase({ kind: "success", txHash: hash });
-      // The order spent MANA: the balances, the token and the buyer's lists are read again.
-      invalidateAfterPurchase(qc, { contractAddress, tokenId });
-      onDone?.(hash);
+      bought(hash);
     } catch (e) {
       const failure = purchaseFailure(e, sent);
-      setPhase(failure);
+      setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, { contractAddress, tokenId });
@@ -163,24 +161,39 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const amount = `${formatMana(price, { group: true })} MANA`;
   const balance: DialogBalance = { mana: mana.data == null ? null : (mana.data as ManaWei), network: manaNetwork };
   const confirming = phase.kind === "pending" || phase.kind === "approval-pending" ? phase : null;
+  useTxWatch(
+    confirming && `${confirming.kind}:${confirming.txHash}`,
+    () => confirming!.look(),
+    (end) => {
+      if (!confirming) return;
+      if (end !== "confirmed") setPhase({ kind: "error", message: endedText(confirming.kind, end) });
+      else if (confirming.kind === "pending") bought(confirming.txHash);
+      // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed.
+      else setPhase({ kind: "review", note: confirming.clears ? ALLOWANCE_CLEARED : APPROVAL_CONFIRMED });
+    },
+    watchMs,
+  );
   // What is read out as the purchase moves: each wallet step, an approval or a sale still confirming, the purchase done.
   // Failures and a moved price are announced as alerts where they are drawn.
   const status =
     phase.kind === "working"
       ? STEP_TEXT[phase.step]
-      : phase.kind === "pending"
-        ? SALE_STILL_PENDING
-        : phase.kind === "approval-pending"
-          ? APPROVAL_STILL_PENDING
+      : confirming
+        ? stillPending(confirming)
           : phase.kind === "success"
             ? `Purchase complete. ${name} is on its way to your wallet.`
-            : "";
+            : phase.kind === "review" && phase.note
+              ? phase.note
+              : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
+  // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
+  if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(
     <DialogShell
-      title={phase.kind === "success" ? "Purchase complete!" : "Buy Item"}
+      title={phase.kind === "success" ? "Purchase complete!" : phase.kind === "error" ? "Oops! Something went wrong" : "Buy Item"}
+      titleIcon={phase.kind === "success" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       balance={balance}
       testId="legacy-order-buy"
@@ -195,34 +208,43 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         <DialogBody>
           {moved ? (
             <DialogWarning alert testId="order-price-moved">
-              <label>
-                <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />{" "}
-                The price changed from <b>{formatMana(quoted!, { group: true })} MANA</b> to <b>{amount}</b>. Buy at the new price.
-              </label>
+              <CheckboxLabel
+                checked={accepted}
+                onCheckedChange={setAccepted}
+                label={
+                  <>
+                    The price changed from <b>{formatMana(quoted!, { group: true })} MANA</b> to <b>{amount}</b>. Buy at the new price.
+                  </>
+                }
+              />
             </DialogWarning>
           ) : null}
+          {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
           <DialogNote>
             Paid with MANA from your wallet on <b>{network}</b>. Your wallet also pays the network fee.
           </DialogNote>
           {changed ? (
-            <DialogWarning status testId="purchase-changed">
+            <DialogWarning testId="purchase-changed">
               This listing changed. Close and review it again.
             </DialogWarning>
           ) : null}
-          {blocked ? <DialogWarning status>{blocked}</DialogWarning> : null}
+          {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
           {!blocked && wrongNetwork ? (
-            <DialogWarning status testId="order-network">
+            <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas>
+          <DialogCtas stack={!blocked && wrongNetwork}>
+            <DialogButton variant="secondary" onClick={close}>
+              Cancel
+            </DialogButton>
             {!blocked && wrongNetwork ? (
-              <DialogButton variant="gradient" full disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
+              <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="gradient" full onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -233,13 +255,13 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       {phase.kind === "working" ? <ProcessingBody text={STEP_TEXT[phase.step]} /> : null}
 
       {confirming ? (
-        <PendingBody text={confirming.kind === "pending" ? SALE_STILL_PENDING : APPROVAL_STILL_PENDING} testId="order-pending">
-          <DialogCtas>
-            <DialogButton variant="outline" full={!txUrl} onClick={close}>
+        <PendingBody text={stillPending(confirming)} testId="order-pending" checking>
+          <DialogCtas stack={!!txUrl}>
+            <DialogButton variant="secondary" onClick={close}>
               Close
             </DialogButton>
             {txUrl ? (
-              <DialogLinkButton variant="ruby" href={txUrl} target="_blank" rel="noreferrer">
+              <DialogLinkButton variant="primary" href={txUrl} target="_blank" rel="noreferrer">
                 View transaction
               </DialogLinkButton>
             ) : null}
@@ -253,18 +275,19 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       {phase.kind === "success" ? (
         <CompleteBody
           testId="order-complete"
+          lines={[{ key: "order", display: shown, quantity: 1 }]}
           ctas={
             <DialogCtas stack>
-              <DialogButton variant="outline" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
-                My items
-              </DialogButton>
-              <DialogButton variant="ruby" onClick={close}>
+              <DialogButton variant="secondary" onClick={close}>
                 Continue shopping
+              </DialogButton>
+              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([shown.category]))}>
+                Go to my items
               </DialogButton>
             </DialogCtas>
           }
         >
-          <b>Your purchase was successful!</b> {name} is on its way to your wallet.
+          Your purchase was successful! {name} is on its way to your wallet.
         </CompleteBody>
       ) : null}
     </DialogShell>,

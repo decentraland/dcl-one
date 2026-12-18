@@ -1,5 +1,5 @@
 // The item page's activity block (Figma pdp-activity) with a fixed answer for each tab: nine listings, seven owners, no
-// offers, one block a tab, and nine latest sales. Its browser test measures the blocks against Figma's sizes. Two more
+// offers, one block a tab, and nine latest sales. Item 9 has no listing and no owner, for the empty tabs. Its browser test measures the blocks against Figma's sizes. Two more
 // blocks, for another item, draw a listing with no figure ("MANA only") and an offer, for the price cells' marks.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
@@ -36,6 +36,8 @@ const sales = Array.from({ length: 9 }, (_, i) => ({ id: `s-${i}`, itemId: "7", 
 setShopClient(
   catalogClient("ok", {
     "/v1/owners": (url: URL) => {
+      // Item 9 has no listing and no owner: the empty tabs.
+      if (url.searchParams.get("itemId") === "9") return { data: [], total: 0 };
       const skip = Number(url.searchParams.get("skip") ?? 0);
       return { data: owners.slice(skip, skip + 5), total: owners.length };
     },
@@ -76,6 +78,8 @@ function Host() {
       <Block initial="offers" />
       <Block initial="listings" id="frame-unpriced" itemId="8" resales={[unpriced]} />
       <Block initial="offers" id="frame-offer" itemId="8" resales={[]} />
+      <Block initial="listings" id="frame-empty-listings" itemId="9" resales={[]} />
+      <Block initial="owners" id="frame-empty-owners" itemId="9" resales={[]} />
       <div id="frame-sales" style={{ background: "#43404a", fontFamily: "Inter, sans-serif" }}>
         <LatestSales contractAddress={COLLECTION} itemId="7" />
       </div>

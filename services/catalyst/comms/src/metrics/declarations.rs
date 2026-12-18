@@ -1,6 +1,12 @@
 //! Gatekeeper, recovery, presence, topology and population metric contracts.
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
+pub(crate) const AVATAR_ADMISSION_UNAVAILABLE: CounterFamily<1> = CounterFamily::new(
+    "comms_avatar_admission_unavailable_total",
+    "Pulse avatar admission requests returning HTTP 503, by failed check or overall timeout.",
+    Some(Unit::Count),
+    &["stage"],
+);
 pub(crate) const WORK_REJECTED: CounterFamily<1> = CounterFamily::new(
     "comms_cluster_work_rejected_total",
     "Cluster work refused on admission, by queue or ownership limit.",
@@ -157,6 +163,12 @@ pub(crate) const STATISTICS_MEMBER_RECORDS_DROPPED: CounterFamily<0> = CounterFa
     Some(Unit::Count),
     &[],
 );
+pub(crate) const STATISTICS_UPDATES_REFUSED: CounterFamily<0> = CounterFamily::new(
+    "comms_statistics_updates_refused_total",
+    "Complete statistics updates refused because they do not decode or are not valid, such as an old producer's heartbeat change in a retired form.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const WS_PENDING_EVICTED: CounterFamily<0> = CounterFamily::new(
     "comms_ws_pending_evictions_total",
     "Pending connector handshakes evicted to admit newer sockets.",
@@ -253,29 +265,17 @@ pub(crate) const PRESENCE_REHOMED_ROOMS: CounterFamily<1> = CounterFamily::new(
     Some(Unit::Count),
     &["result"],
 );
-pub(crate) const WORLD_PRESENCE_DROPPED: CounterFamily<1> = CounterFamily::new(
-    "comms_world_presence_dropped_total",
-    "World presence updates discarded at a capacity limit.",
-    Some(Unit::Count),
-    &["reason"],
-);
-pub(crate) const WORLD_PRESENCE_SESSIONS: GaugeFamily<0> = GaugeFamily::new(
-    "comms_world_presence_sessions",
-    "Live world presence sessions in the local topology.",
-    None,
-    &[],
-);
-pub(crate) const WORLD_PRESENCE_WALLETS: GaugeFamily<0> = GaugeFamily::new(
-    "comms_world_presence_wallets",
-    "Distinct wallets present in the world topology view.",
-    None,
-    &[],
-);
 pub(crate) const POPULATION_STATE: GaugeFamily<1> = GaugeFamily::new(
     "comms_population_state",
     "Currency of the population view: 1 for the state it is in (fresh, stale, unavailable), 0 for the others.",
     None,
     &["state"],
+);
+pub(crate) const POPULATION_KNOWN: GaugeFamily<0> = GaugeFamily::new(
+    "comms_population_known",
+    "1 when the population view says who is online (not unavailable, and at least one member pass was taken), 0 when the count is unknown: the public answers then use their unknown form. Unlike comms_population_state it is 0 before Pulse's first member pass.",
+    None,
+    &[],
 );
 pub(crate) const POPULATION_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
     "comms_population_age_seconds",
@@ -342,6 +342,18 @@ pub(crate) const WEBHOOK_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
     Some(Unit::Count),
     &[],
 );
+pub(crate) const WEBHOOK_PENDING_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_pending_receipts",
+    "Database-wide unfinished webhook receipts, including claimed receipts and delayed retries.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const WEBHOOK_OLDEST_PENDING_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_oldest_pending_age_seconds",
+    "Seconds since the oldest unfinished webhook receipt was created, zero when none are pending.",
+    Some(Unit::Seconds),
+    &[],
+);
 pub(crate) const WEBHOOK_BUDGET_SAMPLE_OK: GaugeFamily<0> = GaugeFamily::new(
     "comms_webhook_budget_sample_ok",
     "Whether this replica's latest webhook budget sample succeeded; failed samples retain prior values.",
@@ -367,9 +379,12 @@ pub const FAMILIES: &[Descriptor] = &[
     LOGIN_CREDITS_FAILED.descriptor,
     WEBHOOK_RESERVED_BYTES.descriptor,
     WEBHOOK_RECEIPTS.descriptor,
+    WEBHOOK_PENDING_RECEIPTS.descriptor,
+    WEBHOOK_OLDEST_PENDING_AGE_SECONDS.descriptor,
     WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
     WEBHOOK_COMPACTED_RECEIPTS.descriptor,
     WEBHOOK_COMPACTED_BYTES.descriptor,
+    AVATAR_ADMISSION_UNAVAILABLE.descriptor,
     WORK_REJECTED.descriptor,
     SELECTED_SLOTS.descriptor,
     SELECTED_REFUSED.descriptor,
@@ -396,6 +411,7 @@ pub const FAMILIES: &[Descriptor] = &[
     FEED_OVERSIZED.descriptor,
     FEED_INVALID_SUBJECT.descriptor,
     STATISTICS_MEMBER_RECORDS_DROPPED.descriptor,
+    STATISTICS_UPDATES_REFUSED.descriptor,
     WS_PENDING_EVICTED.descriptor,
     WS_PENDING_HELD.descriptor,
     WS_UNATTRIBUTED.descriptor,
@@ -412,11 +428,9 @@ pub const FAMILIES: &[Descriptor] = &[
     PRESENCE_REFUSED_ROOMS.descriptor,
     PRESENCE_RECOVERY_PASSES.descriptor,
     PRESENCE_REHOMED_ROOMS.descriptor,
-    WORLD_PRESENCE_DROPPED.descriptor,
-    WORLD_PRESENCE_SESSIONS.descriptor,
-    WORLD_PRESENCE_WALLETS.descriptor,
     ISLAND_CLEANUP_UNCERTAIN.descriptor,
     POPULATION_STATE.descriptor,
+    POPULATION_KNOWN.descriptor,
     POPULATION_AGE_SECONDS.descriptor,
     POPULATION_MEMBERS.descriptor,
     POPULATION_GAPS.descriptor,
