@@ -6,27 +6,6 @@
   gap: var(--dcl-space-24);
 }
 
-/* A price in the item's card, every digit of it, with what it is worth. */
-.worth {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--dcl-space-4) var(--dcl-space-8);
-  min-width: 0;
-}
-
-.worth span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
-.usd {
-  color: var(--dcl-text-secondary-on-brand);
-  font-size: var(--dcl-font-size-body-md);
-  font-weight: 400;
-}
-
 .account {
   display: flex;
   align-items: center;
@@ -131,6 +110,10 @@
   line-height: 1.5;
 }
 
+.summaryRowCentered {
+  align-items: center;
+}
+
 .summaryRow dt {
   flex: none;
   color: var(--dcl-text-secondary);
@@ -168,24 +151,6 @@
 
 .feeValue b {
   font-weight: 600;
-}
-
-.contractAddress {
-  white-space: nowrap;
-}
-
-/* Too narrow for "Contract" and "Decentraland Marketplace · 0x12…abcd" on one line: the address goes under the name. */
-@container summary (width < 400px) {
-  .contract {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: var(--dcl-space-4);
-  }
-
-  .contractDot {
-    display: none;
-  }
 }
 
 .addressLines {

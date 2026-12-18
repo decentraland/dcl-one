@@ -1,7 +1,7 @@
 // What the dialogs of one token share (the transfer, putting it up for sale, removing its listing): the purchase modal's row
 // for it, why this account can't act on it now, the profile an address has, how it ended well, and the token while it loads.
 
-import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
+import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useLayoutEffect, useState, type ReactNode } from "react";
@@ -9,11 +9,10 @@ import { createPortal } from "react-dom";
 
 import { accountLabel, accountName, shortAddress } from "@shop/model/address";
 import { chainLabel, type ChainId } from "@shop/model/chain";
-import type { ManaWei } from "@shop/model/money";
+import { SHOP_BASE } from "@shop/route-aliases";
+import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
-import { useManaRate } from "../../credits/hooks";
-import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
-import { manaInUsd } from "./OfferDialog";
+import { useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -77,19 +76,6 @@ export function TokenNameText({ token }: { token: Pick<DialogAsset, "category" |
     <b className={styles.strong}>
       <bdi dir="auto">{tokenName(token)}</bdi>
     </b>
-  );
-}
-
-/** A price and what it is worth, for the one who gets it. */
-export function WorthPrice({ wei, chainId, testId }: { wei: ManaWei; chainId: number; testId: string }) {
-  const usd = manaInUsd(wei, useManaRate().data);
-  return (
-    <span className={styles.worth}>
-      <span data-testid={testId}>
-        <ManaAmount wei={wei} network={manaNetworkOf(chainId)} />
-      </span>
-      {usd ? <span className={styles.usd}>{usd}</span> : null}
-    </span>
   );
 }
 
@@ -191,14 +177,15 @@ export function DialogHint({ testId, children }: { testId?: string; children: Re
   );
 }
 
-export type SummaryRow = { label: string; value: ReactNode; testId?: string };
+/** `centered`: the value is a picture with its name (a collection's badge), so the label faces its middle, not its foot. */
+export type SummaryRow = { label: string; value: ReactNode; testId?: string; centered?: boolean };
 
 /** What a write gives and gets, a row each: the label on the left, the value on the right. */
 export function SummaryRows({ rows, testId }: { rows: SummaryRow[]; testId?: string }) {
   return (
     <dl className={styles.summary} data-testid={testId}>
       {rows.map((row) => (
-        <div key={row.label} className={styles.summaryRow}>
+        <div key={row.label} className={row.centered ? `${styles.summaryRow} ${styles.summaryRowCentered}` : styles.summaryRow}>
           <dt>{row.label}</dt>
           <dd data-testid={row.testId}>{row.value}</dd>
         </div>
@@ -220,33 +207,19 @@ export function FeeRow({ label, value, worth, testId }: { label: string; value: 
   );
 }
 
-/** A contract by its name and short address: on one line where both fit, else the address under the name, with no dot. */
-/** A contract's whole address, for a row that names which one it is: a name can be anyone's. */
-export function WholeAddress({ address, testId }: { address: string; testId: string }) {
+/** A link out of a review that leaves it open, as the review's links to a profile or a collection go: in a new tab. */
+export function NewTabLink({ children, ...props }: ShopCardLinkProps) {
   return (
-    <span className={styles.addressLines}>
-      <span className={styles.addressWhole} dir="ltr" data-testid={testId}>
-        {address}
-      </span>
-    </span>
-  );
-}
-
-export function ContractLine({ name, address }: { name: string; address: string }) {
-  return (
-    <span className={styles.contract}>
-      <span>{name}</span>
-      <span className={styles.contractDot}> · </span>
-      <span className={styles.contractAddress} dir="ltr">
-        {shortAddress(address)}
-      </span>
-    </span>
+    <a {...props} target="_blank" rel="noopener noreferrer">
+      {children}
+      <span className="u-sr-only"> (opens in a new tab)</span>
+    </a>
   );
 }
 
 /**
- * Who an address is, for a row that names where something goes: its profile's name over the whole address, which no name
- * can change.
+ * Who an address is, for a row that names where something goes: its face and name as the item page shows a creator,
+ * linked to its account, over the whole address, which no name can change.
  */
 export function AddressLines({ address, testId }: { address: string; testId: string }) {
   const { profile } = useCreatorProfile(address);
@@ -256,7 +229,14 @@ export function AddressLines({ address, testId }: { address: string; testId: str
     <span className={styles.addressLines}>
       {named ? (
         <bdi className={styles.addressName} dir="auto" data-testid={`${testId}-name`}>
-          {name + tag}
+          <ShopCreatorBadge
+            size="md"
+            linkComponent={NewTabLink}
+            href={`${SHOP_BASE}/accounts/${address}`}
+            name={name + tag}
+            picture={profile?.picture}
+            fallback={{ initial: avatarInitial(name, address), color: addressAvatarColor(address) }}
+          />
         </bdi>
       ) : null}
       <span className={styles.addressWhole} dir="ltr" data-testid={testId}>

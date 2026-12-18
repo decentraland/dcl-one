@@ -111,9 +111,9 @@ describe("AcceptOfferDialog", () => {
   async function review(over: Partial<Trade> | null = {}, wallet = fakeWallet()) {
     const bid = await signedOffer(bidderWallet(), over);
     const row = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
-    const [onAccepted, onClose] = [vi.fn(), vi.fn()];
-    const page = mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onAccepted={onAccepted} onClose={onClose} wait={noWait} />);
-    return { wallet, onAccepted, onClose, ...page };
+    const [onSent, onClose] = [vi.fn(), vi.fn()];
+    const page = mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onSent={onSent} onClose={onClose} wait={noWait} />);
+    return { wallet, onSent, onClose, ...page };
   }
   /** Types the offer's amount again, and accepts it. */
   const accept = async () => {
@@ -122,19 +122,21 @@ describe("AcceptOfferDialog", () => {
   };
 
   it("should ask the wallet once the price and the address were seen, and say that it's done", async () => {
-    const { wallet, onAccepted } = await review();
+    const { wallet, onSent } = await review();
     expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("8 MANA");
     expect(screen.getByTestId("shop-accept-bidder")).toHaveTextContent(bidderWallet().address);
     // The amount is what the bidder pays; fees and royalties come out of it.
     const summary = screen.getByTestId("shop-accept-summary");
     for (const label of ["You send", "Offer amount", "To", "Collection", "Marketplace"]) expect(within(summary).getByText(label)).toBeInTheDocument();
     expect(screen.getByText("Fees and royalties, if any, are taken from the offer amount before it reaches your wallet.")).toBeInTheDocument();
-    // The collection the permission covers, apart from the marketplace that takes the token.
-    expect(screen.getByTestId("shop-accept-collection")).toHaveTextContent(BOOK.collection);
-    expect(screen.getByTestId("shop-accept-contract")).toHaveTextContent("Decentraland Marketplace · ");
-    // Only the exact amount accepts it.
+    // The collection the permission covers, as the item page links it, apart from the marketplace that takes the token:
+    // each opens in a new tab, so the review stays as it is.
+    expect(within(screen.getByTestId("shop-accept-collection")).getByRole("link")).toMatchObject({ target: "_blank", pathname: `/shop/collection/${BOOK.collection}` });
+    const contract = within(screen.getByTestId("shop-accept-contract")).getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" });
+    expect(contract).toMatchObject({ target: "_blank", href: expect.stringMatching(/^https:\/\/polygonscan\.com\/address\/0x[0-9a-f]{40}$/) });
+    // Only the exact amount accepts it, to the wei.
     const typed = screen.getByRole("textbox", { name: "Enter the offer amount to confirm" });
-    for (const wrong of ["", "7.9", "8,0", "80"]) {
+    for (const wrong of ["", "7.9", "8,0", "80", "7.999999999999999999", "8.000000000000000001"]) {
       fireEvent.change(typed, { target: { value: wrong } });
       expect(screen.getByRole("button", { name: "Accept offer" })).toBeDisabled();
     }
@@ -142,28 +144,28 @@ describe("AcceptOfferDialog", () => {
     await accept();
     expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("You sold Neon Jacket for 8 MANA. Any fees and royalties came out of that amount before it reached your wallet.");
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("accept");
-    expect([wallet.sent.length, onAccepted.mock.calls.length]).toEqual([1, 1]);
+    expect([wallet.sent.length, onSent.mock.calls.length]).toEqual([1, 1]);
   });
 
   it.each<[string, Error, string]>([
     ["the owner declines", Object.assign(new Error("User rejected the request."), { code: 4001 }), "The offer wasn't accepted. You cancelled the request in your wallet."],
     ["there is no POL for the fee", Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }), "The offer wasn't accepted. You don't have enough POL for the network fee."],
   ])("should offer another try when %s", async (_when, error, says) => {
-    const { wallet, onAccepted } = await review();
+    const { wallet, onSent } = await review();
     wallet.failNext("eth_sendTransaction", error);
     await accept();
     expect(await screen.findByRole("alert")).toHaveTextContent(says);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await accept();
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
-    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onSent).toHaveBeenCalledOnce();
   });
 
   it.each<[string, Error]>([
     ["is lost", new Error("The message port closed before a response was received.")],
     ["is that it disconnected", Object.assign(new Error("Disconnected"), { code: 4900 })],
   ])("should never offer to send it again when the wallet's answer %s, whoever signs in meanwhile", async (_what, error) => {
-    const { wallet, onAccepted, signInAs } = await review();
+    const { wallet, onSent, signInAs } = await review();
     wallet.failNext("eth_sendTransaction", error);
     await accept();
     expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the offer for Neon Jacket was accepted.");
@@ -171,22 +173,24 @@ describe("AcceptOfferDialog", () => {
     signInAs(wallet.address);
     expect(screen.getByTestId("shop-accept-unknown")).toBeInTheDocument();
     expect(buttons()).toEqual(["Close", "Close"]);
-    expect(onAccepted).not.toHaveBeenCalled();
+    // It may have gone out: the page offers no acceptance of this token again.
+    expect(onSent).toHaveBeenCalledOnce();
   });
 
   it("should say where to check when the network rejects it: the item may have moved from another tab", async () => {
     setChain({ reverted: all });
-    const { onAccepted } = await review();
+    const { onSent } = await review();
     await accept();
     expect(await screen.findByRole("alert")).toHaveTextContent("Check that Neon Jacket is still in your items before you try again.");
-    expect(onAccepted).not.toHaveBeenCalled();
+    expect(onSent).not.toHaveBeenCalled();
   });
 
   it("should show the transaction of one that is still confirming, and not send it again", async () => {
     setChain({ pending: all });
-    const { wallet } = await review();
+    const { wallet, onSent } = await review();
     await accept();
     const pending = await screen.findByTestId("shop-accept-pending");
+    expect(onSent).toHaveBeenCalledOnce();
     expect(pending).toHaveTextContent("You accepted the offer for Neon Jacket, and Polygon hasn't confirmed it yet.");
     expect(within(pending).getByRole("link", { name: /View transaction/ })).toBeInTheDocument();
     expect(buttons()).toEqual(["Close", "Close"]);
@@ -307,7 +311,7 @@ describe("AcceptOfferDialog", () => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
       const open = (tokenId: string) => {
         const row = nftRow({ tokenId, itemId: "7", name: "Neon Jacket", owner: wallet.address });
-        return mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={{ ...bid, tokenId }} onAccepted={vi.fn()} onClose={vi.fn()} wait={noWait} />, "web3", client);
+        return mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={{ ...bid, tokenId }} onSent={vi.fn()} onClose={vi.fn()} wait={noWait} />, "web3", client);
       };
       open("105312");
       await typeTheAmount();
@@ -325,7 +329,7 @@ describe("AcceptOfferDialog", () => {
       const wallet = fakeWallet();
       const bid = { ...LEGACY_BID_ROW, seller: wallet.address, expiresAt: Date.now() + 86_400_000 };
       const row = nftRow({ tokenId: bid.tokenId!, itemId: "7", name: "Neon Jacket", owner: wallet.address });
-      mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onAccepted={vi.fn()} onClose={vi.fn()} wait={noWait} />);
+      mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onSent={vi.fn()} onClose={vi.fn()} wait={noWait} />);
       expect(await screen.findByTestId("shop-accept-contract")).toHaveTextContent(LEGACY_BID[CHAIN.POLYGON]!.name);
       expect(screen.queryByTestId("shop-accept-approval")).toBeNull();
     });

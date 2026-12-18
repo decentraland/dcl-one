@@ -4,7 +4,7 @@
 // network, and how it ended. The wallet may be asked twice: to let the offer's marketplace move the collection's tokens, and
 // to accept. An acceptance that went out, or may have, is never sent again from here.
 
-import { Alert, InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
+import { Alert, cardRarity, InputWebCreatorTools, ShopCollectionBadge, ShopContractLink, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,6 +16,8 @@ import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer
 import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { SHOP_BASE } from "@shop/route-aliases";
+import { useCollectionName } from "../../discovery/components/filterNames";
 import type { Bid } from "@shop/market/lib/api";
 import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
@@ -30,7 +32,7 @@ import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { listingLabel } from "./AssetTile";
 import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { AddressLines, BlockedBody, ContractLine, DialogHint, DialogLead, SummaryRows, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, WholeAddress, type Block } from "./tokenDialog";
+import { AddressLines, BlockedBody, NewTabLink, DialogHint, DialogLead, SummaryRows, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 
 type Phase =
   | { kind: "review" }
@@ -88,15 +90,7 @@ function ApprovalNotice({ bid, contract, version, asks }: { bid: Bid; contract: 
   const explorer = explorerAddressUrl(bid.chainId, contract);
   return (
     <DialogHint testId="shop-accept-approval">
-      This offer uses{" "}
-      {explorer ? (
-        <a href={explorer} target="_blank" rel="noopener noreferrer" aria-label={`${name} (opens in a new tab)`}>
-          {name}
-        </a>
-      ) : (
-        name
-      )}{" "}
-      on {chainLabel(bid.chainId)}.{" "}
+      This offer uses <ShopContractLink name={name} href={explorer} /> on {chainLabel(bid.chainId)}.{" "}
       {asks ? (
         <>Your wallet will first ask you to let it transfer all your tokens in this collection until you revoke that permission.</>
       ) : (
@@ -123,8 +117,11 @@ function useAcceptBlock(token: TokenRecord, bid: Bid, moved: boolean): Block | n
   return signer;
 }
 
-/** The last look at `bid` and what follows. `onAccepted`: the network confirmed it. */
-export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { token: TokenRecord; bid: Bid; onAccepted: () => void; onClose: () => void; wait?: WaitOptions }) {
+/**
+ * The last look at `bid` and what follows. `onSent`: the acceptance went out, or may have (the network confirmed it, is
+ * still confirming it, or the answer was lost), so nothing on the page may send one again for this token.
+ */
+export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token: TokenRecord; bid: Bid; onSent: () => void; onClose: () => void; wait?: WaitOptions }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
@@ -182,9 +179,10 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
         },
         onSubmitted: () => setPhase({ kind: "working", step: "accept", sent: true }),
       });
-      patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
+      // The account that sold it, which the wallet may have left during a long wait for the network.
+      patchManageCaches(qc, { address: openedAs ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
       setPhase({ kind: "done", txHash });
-      onAccepted();
+      onSent();
       void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // The offer's MANA reaches the seller's wallet: the header's balances read it again.
@@ -205,12 +203,16 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
       // The list is read again, so going back shows the offer as it is now.
       if (error instanceof OfferMismatchError || error instanceof OfferClosedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-      setPhase(acceptFailure(error, step, bid, token));
+      const ended = acceptFailure(error, step, bid, token);
+      // An acceptance that went out, or may have, is never sent again from here, even once this dialog is closed.
+      if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") onSent();
+      setPhase(ended);
     }
   }
 
   const amount = formatMana(price, { group: true });
   const contract = offerContract(bid);
+  const collectionName = useCollectionName(bid.contractAddress);
   const txUrl = phase.kind === "done" || phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
   const viewTransaction = txUrl ? (
     <DialogLinkButton variant="secondary" href={txUrl} target="_blank" rel="noreferrer">
@@ -272,8 +274,13 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
               // Anyone can pick a name, so who gets the token is also said by their whole address, which no name can change.
               { label: "To", value: <AddressLines address={bid.bidder} testId="shop-accept-bidder" /> },
               // The collection the token is from, apart from the contract that takes it: two collections can share a name.
-              { label: "Collection", value: <WholeAddress address={bid.contractAddress} testId="shop-accept-collection" /> },
-              ...(contract ? [{ label: "Marketplace", value: <ContractLine name={contract.name} address={contract.address} />, testId: "shop-accept-contract" }] : []),
+              {
+                label: "Collection",
+                value: <ShopCollectionBadge linkComponent={NewTabLink} href={`${SHOP_BASE}/collection/${bid.contractAddress}`} name={collectionName ?? bid.contractAddress} image={token.image || null} rarity={cardRarity(token.rarity)} />,
+                testId: "shop-accept-collection",
+                centered: true,
+              },
+              ...(contract ? [{ label: "Marketplace", value: <ShopContractLink name={contract.name} href={explorerAddressUrl(bid.chainId, contract.address)} />, testId: "shop-accept-contract" }] : []),
             ]}
           />
           <DialogHint>Fees and royalties, if any, are taken from the offer amount before it reaches your wallet.</DialogHint>

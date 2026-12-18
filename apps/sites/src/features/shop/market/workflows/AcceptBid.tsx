@@ -85,7 +85,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const navigate = useNavigate();
   const [reviewing, setReviewing] = useState<Bid | null>(null);
   const [cancelling, setCancelling] = useState<Bid | null>(null);
-  /** Its token went to a bidder: the lists say so a little later, and no other offer can be accepted meanwhile. */
+  /** Its token went to a bidder, or may have: the lists say so a little later, and no other offer can be accepted meanwhile. */
   const [accepted, setAccepted] = useState(false);
   const [sortBy, setSortBy] = useState<SortBy>("most_expensive");
   const bids = useInfiniteQuery({
@@ -199,7 +199,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </>
           )}
         </section>
-        {reviewing ? <AcceptOfferDialog key={reviewing.id} token={token} bid={reviewing} onAccepted={() => setAccepted(true)} onClose={() => setReviewing(null)} /> : null}
+        {reviewing ? <AcceptOfferDialog key={reviewing.id} token={token} bid={reviewing} onSent={() => setAccepted(true)} onClose={() => setReviewing(null)} /> : null}
         {cancelling ? <CancelOfferDialog key={cancelling.id} asset={token} bid={cancelling} managed={false} onClose={() => setCancelling(null)} /> : null}
       </div>
     </TokenActionRoot>
