@@ -193,9 +193,9 @@ fn manage_audio_sources(
 
         let existing = match prev_instances.remove(&ent) {
             Some((id, instance)) => {
-                // a play is tracked here only once its buffer exists, so it is running
+                // a play is tracked here only once its buffer exists, so a seek always replaces it
                 if id == emitter.handle.id()
-                    && !replaces_play(&emitter, emitter.is_changed(), true)
+                    && !replaces_play(&emitter)
                     && (emitter.r#loop || instance.elapsed_time < instance.duration)
                 {
                     // reuse existing only if same source AND still playing

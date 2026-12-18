@@ -25,7 +25,9 @@ impl Plugin for AudioSourcePluginImpl {
                 play_system_audio,
             )
                 .chain()
-                .after(TransformSystem::TransformPropagate),
+                .after(TransformSystem::TransformPropagate)
+                // a play these queue starts this frame, so a replaced play leaves no gap
+                .before(bevy_kira_audio::AudioSystemSet::PlayTypedChannels),
         );
     }
 }
@@ -84,11 +86,11 @@ fn manage_audio_sources(
         let existing = match prev_instances.remove(&ent) {
             Some((id, h_instance)) => {
                 // a seek replaces the play rather than seeking it: a seek that reaches a play in its
-                // last audio block is dropped, as the play ends there
-                let running = instance_assets.contains(h_instance.id());
-                if id == emitter.handle.id()
-                    && !replaces_play(&emitter, emitter.is_changed(), running)
-                {
+                // last audio block is dropped, as the play ends there. A play still waiting for its
+                // clip to load has no instance yet and is kept, so it never plays twice; it starts
+                // from the time of the write that queued it.
+                let started = instance_assets.contains(h_instance.id());
+                if id == emitter.handle.id() && !(started && replaces_play(&emitter)) {
                     let Some(instance) = instance_assets.get_mut(h_instance.id()) else {
                         commands.entity(ent).try_insert(RetryEmitter);
                         instances.insert(ent, (id, h_instance));

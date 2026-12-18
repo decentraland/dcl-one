@@ -3105,7 +3105,7 @@ fn a_sound_fired_again_plays_from_the_top() {
 /// before may still be running, and asks for it from the top every time
 #[test]
 fn a_looping_emote_restarts_its_sound_every_loop() {
-    // clips advance, 0.3 s a frame, so the 1 s clip wraps
+    // clips advance, 0.3 s a frame, so in 12 frames the 1 s clip starts twice more
     let (mut app, player, body) = app_with_emote_player_and(|app| {
         app.add_plugins(bevy::animation::AnimationPlugin)
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
@@ -3148,22 +3148,16 @@ fn a_looping_emote_restarts_its_sound_every_loop() {
         body_plays(app.world(), body, &dance),
         "the emote still loops"
     );
-    assert!(
-        fired.len() >= 3,
-        "the sound fires on the first play and on each loop after: {fired:?}"
-    );
+    // once per loop and no more: each extra firing would be a restart a player hears
     assert_eq!(
-        fired[0],
-        (sound.clone(), None),
-        "the first play starts the sound"
-    );
-    for again in &fired[1..] {
-        assert_eq!(
-            *again,
+        fired,
+        vec![
+            (sound.clone(), None),
             (sound.clone(), Some(0.0)),
-            "each loop restarts the sound from the top"
-        );
-    }
+            (sound, Some(0.0)),
+        ],
+        "the first play starts the sound, and each of the two loops after restarts it from the top"
+    );
 }
 
 /// A switch, while a prop waits for its clip's sound, to `next`, itself waiting for its own sound
