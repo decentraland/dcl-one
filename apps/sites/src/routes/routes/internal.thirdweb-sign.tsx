@@ -59,8 +59,8 @@ export async function action({ request }: Route.ActionArgs) {
   }
 
   if (body.kind === "message") {
-    if (typeof body.message !== "string") {
-      return data({ error: "missing message" }, { status: 400 });
+    if (typeof body.message !== "string" || (body.chainId !== undefined && typeof body.chainId !== "number")) {
+      return data({ error: "missing message or invalid chainId" }, { status: 400 });
     }
   } else if (body.kind === "typedData") {
     if (!body.typedData || typeof body.chainId !== "number") {

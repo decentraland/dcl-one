@@ -10,7 +10,11 @@ vi.mock("@/data/lib/auth/thirdweb/api", async (original) => ({
   ...(await original<typeof import("@/data/lib/auth/thirdweb/api")>()),
   ...api,
 }));
-vi.mock("@/data/lib/auth/thirdweb/config", () => ({ LOGIN_CHAIN_ID: 1, thirdwebSecretKey: () => "sk-example123" }));
+const secret = vi.hoisted(() => ({ key: "sk-example123" }));
+vi.mock("@/data/lib/auth/thirdweb/config", async (original) => ({
+  ...(await original<typeof import("@/data/lib/auth/thirdweb/config")>()),
+  thirdwebSecretKey: () => secret.key,
+}));
 
 import { ThirdwebError } from "@/data/lib/auth/thirdweb/api";
 import { action } from "./internal.thirdweb-sign";
@@ -39,6 +43,7 @@ const typed = { kind: "typedData", token: "token-a", from: WALLET, typedData: { 
 describe("/internal/thirdweb-sign", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    secret.key = "sk-example123";
     api.requireWalletForToken.mockImplementation(async (token: string) => TOKENS[token] ?? null);
     api.signMessageEnclave.mockResolvedValue("0xsig");
     api.signTypedDataEnclave.mockResolvedValue("0xtyped");
@@ -91,9 +96,17 @@ describe("/internal/thirdweb-sign", () => {
       { kind: "message", token: "token-a", from: WALLET },
       { ...typed, typedData: undefined },
       { ...typed, chainId: undefined },
+      { ...message, chainId: "1" },
       { ...message, kind: "other" },
     ];
     for (const body of bodies) expect((await answer(await post(body))).status, JSON.stringify(body)).toBe(400);
+    expect(api.requireWalletForToken).not.toHaveBeenCalled();
+  });
+
+  it("answers 503 without a secret key, after the cross-site check and before reading the token", async () => {
+    secret.key = "";
+    expect((await answer(await post(message, { "sec-fetch-site": "cross-site" }))).status).toBe(403);
+    expect((await answer(await post(message))).status).toBe(503);
     expect(api.requireWalletForToken).not.toHaveBeenCalled();
   });
 });
