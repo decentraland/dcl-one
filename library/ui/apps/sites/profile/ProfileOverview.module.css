@@ -26,6 +26,18 @@
   align-self: end;
 }
 
+/* A phone draws the panels edge to edge with a 20px inset (Figma 3213, 3133:18815), so five badges fit one row. */
+@media (max-width: 767.98px) {
+  .root {
+    margin-inline: calc(-1 * var(--dcl-space-16));
+  }
+
+  .surface {
+    padding-inline: calc(var(--dcl-space-16) + var(--dcl-space-4));
+    border-radius: 0;
+  }
+}
+
 @media (min-width: 768px) {
   .edit {
     position: absolute;
