@@ -87,7 +87,9 @@ export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
   const [acknowledged, setAcknowledged] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
-  const available = magic === true && Boolean(auth.onSignOut);
+  // Only for the account the top bar is on: sign-out after the deletion must end this account's session, not another one.
+  const own = auth.account.toLowerCase() === identity.signer.toLowerCase();
+  const available = magic === true && own && Boolean(auth.onSignOut);
 
   return (
     <section className={styles.root} aria-labelledby={titleId}>
@@ -116,7 +118,17 @@ export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
         {COPY.backup}
       </Alert>
       <div className={styles.end}>
-        <Button variant="outline" size="md" onClick={() => void navigate("/account/security", { state })}>
+        {/* A real link (opens in a new tab, reads as one), routed in place so Close keeps where the reader came from. */}
+        <Button
+          variant="outline"
+          size="md"
+          href="/account/security"
+          onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            void navigate("/account/security", { state });
+          }}
+        >
           {COPY.goToSecurity}
         </Button>
       </div>
@@ -131,7 +143,7 @@ export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
       ) : magic === undefined ? null : (
         <p className={styles.unavailable}>{COPY.unavailable}</p>
       )}
-      {confirming && auth.onSignOut ? (
+      {confirming && available && auth.onSignOut ? (
         <ConfirmDeletion address={identity.signer} onSignOut={auth.onSignOut} returnFocusRef={deleteRef} onClose={() => setConfirming(false)} />
       ) : null}
     </section>

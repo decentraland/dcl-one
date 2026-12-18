@@ -5,12 +5,13 @@ import { magicSigningKeyFor } from "@/data/lib/auth/magic-session";
 /**
  * Whether `address` signed in here through Magic (Google, Apple, Discord or X). The browser's Magic marker can
  * outlive a login, so it counts only beside that account's own sign-in record. Read after mount, since the
- * server cannot tell: `undefined` until then, so a page neither offers nor refuses what depends on it too early.
+ * server cannot tell: `undefined` until then, and until the answer is for this `address`, so a page neither offers
+ * nor refuses what depends on it too early, or for another account.
  */
 export function useMagicAccount(address: string): boolean | undefined {
-  const [magic, setMagic] = useState<boolean>();
+  const [read, setRead] = useState<{ address: string; magic: boolean }>();
   useEffect(() => {
-    setMagic(Boolean(magicSigningKeyFor(address)));
+    setRead({ address, magic: Boolean(magicSigningKeyFor(address)) });
   }, [address]);
-  return magic;
+  return read?.address === address ? read.magic : undefined;
 }

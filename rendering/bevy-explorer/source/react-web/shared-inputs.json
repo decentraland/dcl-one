@@ -20643,11 +20643,11 @@
     },
     {
       "path": "library/ui/apps/sites/CopyAddress.module.css",
-      "sha256": "ac6b5958bc1c2eee28bdaecd142fc02358a8139a656332f3e19b460b36c3cb3d"
+      "sha256": "de1d04ae84e7108416e4f43fb1af5ab2b57847c0f746e8728618daa36a5d8c70"
     },
     {
       "path": "library/ui/apps/sites/CopyAddress.tsx",
-      "sha256": "174293d931ee0316d74304fc446e98dda07df09651f89d6f66ca14ac470b377f"
+      "sha256": "e90e7bab6a143bb67d432d347a15f31d03d8a7e9e75c3c09cc7975ffef30b258"
     },
     {
       "path": "library/ui/apps/sites/account/EmailConfirmation.module.css",
@@ -20667,11 +20667,11 @@
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.module.css",
-      "sha256": "dd0676dd014606befedb68a5aa5380a04a89226fa83a8f1e3b576f13bb7777d4"
+      "sha256": "fc70af29aed72c7e04c87f8d29cd2e8d6f7778cdcb4a6bd89dc2c747cb336062"
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.tsx",
-      "sha256": "96bbae15af8ece3f52852dfbd099d90bb388c3a73af5da175cf101394e1cbb0c"
+      "sha256": "618aed1b27b5f3489f1fa2933b5928a1710857561ecacd9b4b73e03f6691e783"
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.module.css",
@@ -23103,11 +23103,11 @@
     },
     {
       "path": "library/ui/components/Table/Table.module.css",
-      "sha256": "609aa3c3aa63fc11d810829497103ad4c0ac09aaefbe44db43ba7dd97b93f3e2"
+      "sha256": "aa328b23dd06b31ac181a1bf60bdcdcdcde82363630d4f4a4d133780eae3cf9a"
     },
     {
       "path": "library/ui/components/Table/Table.tsx",
-      "sha256": "785079032d2cb5fbe9d1eca479d477cf4b6a9d919b3dc0e86d0871183bf7476a"
+      "sha256": "04fbf98a7e983386fc740c204416b33348a2599a00b4cec15c0cbc0e11d3e3bf"
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css",
@@ -76404,6 +76404,21 @@
     {
       "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
       "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/Table/Table.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/Table/Table.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/Table/Table.tsx",
       "kind": "test:runtime"
     },
     {

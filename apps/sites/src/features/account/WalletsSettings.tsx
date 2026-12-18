@@ -79,7 +79,7 @@ function WalletBalanceCard({
         >
           <p className={styles.receiveAddress}>
             <span>{identity.signer}</span>
-            <CopyAddress address={identity.signer} />
+            <CopyAddress address={identity.signer} align="end" />
           </p>
         </Modal>
       ) : null}

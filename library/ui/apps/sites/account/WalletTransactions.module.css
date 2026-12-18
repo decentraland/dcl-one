@@ -68,46 +68,12 @@
   display: none;
 }
 
-/* The columns' names: desktop only, where the cards below line up under them. */
-.header {
-  composes: text6c6162656c2f78732d63617073 from '../../../foundations/typography/text-styles.module.css';
-  display: none;
-  color: var(--dcl-text-secondary);
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--dcl-space-8);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.row {
+/* The cards' text: body/sm-strong, as Figma's transaction-row. */
+.table {
   composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
-  display: grid;
-  grid-template-areas:
-    'time time time'
-    'kind amount status'
-    'hash hash hash';
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: var(--dcl-space-12);
-  padding: var(--dcl-space-12);
-  border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-40);
-  transition: background 150ms ease;
-}
-
-@media (hover: hover) {
-  .row:hover {
-    background: var(--dcl-transparencies-black-60);
-  }
 }
 
 .kind {
-  grid-area: kind;
   display: flex;
   align-items: center;
   gap: var(--dcl-space-4);
@@ -115,13 +81,12 @@
 }
 
 .time {
-  grid-area: time;
   min-width: 0;
   color: var(--dcl-text-secondary);
 }
 
 .hash {
-  grid-area: hash;
+  display: block;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -137,7 +102,6 @@ a.hash:focus-visible {
 }
 
 .status {
-  grid-area: status;
   justify-self: start;
 }
 
@@ -159,8 +123,7 @@ a.hash:focus-visible {
 }
 
 .amount {
-  grid-area: amount;
-  justify-self: end;
+  justify-content: flex-end;
   font-variant-numeric: tabular-nums;
 }
 
@@ -205,12 +168,6 @@ a.hash:focus-visible {
   border-radius: var(--dcl-radius-md);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .row {
-    transition: none;
-  }
-}
-
 /* From 1024px, Figma's accordion-item: the chevron first, body/md-strong, over a rule. */
 @media (min-width: 1024px) {
   .toggle {
@@ -225,28 +182,8 @@ a.hash:focus-visible {
   }
 }
 
-/* The five columns need 616px of the panel before the hash gets any room. */
+/* In columns (640px of the table and more): the date in the primary text, the hash on one line. */
 @container (min-width: 640px) {
-  .header,
-  .row {
-    display: grid;
-    grid-template-areas: 'kind time hash status amount';
-    grid-template-columns: minmax(100px, 160px) minmax(140px, 200px) minmax(80px, 1fr) 100px 100px;
-    column-gap: var(--dcl-space-16);
-  }
-
-  .row {
-    padding: var(--dcl-space-12) var(--dcl-space-16);
-  }
-
-  .header {
-    padding: 0 var(--dcl-space-16) var(--dcl-space-8);
-  }
-
-  .headerEnd {
-    text-align: end;
-  }
-
   .time {
     color: var(--dcl-text-primary);
   }

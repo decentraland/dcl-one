@@ -176,6 +176,16 @@ describe("WalletsSettings", () => {
       expect(within(dialog).getByText("Send only MANA on the Polygon network to this address.")).toBeTruthy();
       expect(within(dialog).getByRole("button", { name: "Copy address" })).toBeTruthy();
     });
+
+    it("should keep the copied note inside the dialog by anchoring it to the button's end", async () => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true });
+      const dialog = screen.getByRole("dialog", { name: "Receive Polygon MANA" });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Copy address" }));
+      // The visible note (the live region announces the same words apart).
+      const notes = await within(dialog).findAllByText("Address copied!");
+      const note = notes.map((text) => text.closest("[data-align]")).find(Boolean);
+      expect(note?.getAttribute("data-align")).toBe("end");
+    });
   });
 
   it("reads no history until the member opens a network's transactions", async () => {
@@ -192,7 +202,7 @@ describe("WalletsSettings", () => {
     await user.click(toggle);
 
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(await screen.findByRole("list", { name: "Transactions, Polygon MANA" })).toBeTruthy();
+    expect(await screen.findByRole("table", { name: "Transactions, Polygon MANA" })).toBeTruthy();
     expect(api.fetchManaTransfers).toHaveBeenCalledTimes(1);
     expect(api.fetchManaTransfers.mock.calls[0]!.slice(0, 2)).toEqual([SIGNER, "polygon"]);
   });
@@ -208,7 +218,7 @@ describe("WalletsSettings", () => {
 
     await user.click(screen.getByRole("button", { name: "Transactions, Ethereum MANA" }));
 
-    const rows = within(await screen.findByRole("list", { name: "Transactions, Ethereum MANA" })).getAllByRole("listitem");
+    const rows = within(await screen.findByRole("table", { name: "Transactions, Ethereum MANA" })).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(2);
     expect(rows[0]!.textContent).toContain("Sent");
     expect(rows[0]!.textContent).toContain("2.5 MANA");
@@ -277,7 +287,7 @@ describe("WalletsSettings", () => {
 
     await user.click(within(ethereum).getByRole("button", { name: "Try again, Ethereum MANA transactions" }));
 
-    expect(await screen.findByRole("list", { name: "Transactions, Ethereum MANA" })).toBeTruthy();
+    expect(await screen.findByRole("table", { name: "Transactions, Ethereum MANA" })).toBeTruthy();
   });
 
   describe("when retrying history after a temporary failure", () => {
@@ -298,7 +308,7 @@ describe("WalletsSettings", () => {
 
       expect(await screen.findByText("Loading transactions…")).toBeTruthy();
       finishHistory({ transfers: [transfer(1)], next: null });
-      expect(await screen.findByRole("list", { name: "Transactions, Ethereum MANA" })).toBeTruthy();
+      expect(await screen.findByRole("table", { name: "Transactions, Ethereum MANA" })).toBeTruthy();
     });
   });
 
@@ -313,14 +323,14 @@ describe("WalletsSettings", () => {
       const ethereum = card("Ethereum MANA");
       await within(ethereum).findByText("0");
       await userEvent.click(within(ethereum).getByRole("button", { name: "Transactions, Ethereum MANA" }));
-      const list = await within(ethereum).findByRole("list");
+      const list = await within(ethereum).findByRole("table");
 
       balances({ ethereum: new Error("offline") });
       api.fetchManaTransfers.mockRejectedValueOnce(new Error("offline"));
       await act(() => client.refetchQueries({ queryKey: accountKeys.all(SIGNER) }));
 
       expect(within(ethereum).getByText("0")).toBeTruthy();
-      expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+      expect(within(list).getAllByRole("row").slice(1)).toHaveLength(1);
       expect(await within(ethereum).findByText(/history shown may be out of date/)).toBeTruthy();
       expect(within(ethereum).getByRole("button", { name: "Try again, Ethereum MANA balance" })).toBeTruthy();
       expect(within(ethereum).getByRole("button", { name: "Try again, Ethereum MANA transactions" })).toBeTruthy();
@@ -338,15 +348,15 @@ describe("WalletsSettings", () => {
     show();
 
     await user.click(screen.getByRole("button", { name: "Transactions, Ethereum MANA" }));
-    const list = await screen.findByRole("list", { name: "Transactions, Ethereum MANA" });
+    const list = await screen.findByRole("table", { name: "Transactions, Ethereum MANA" });
     await user.click(screen.getByRole("button", { name: "Load more" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain("We couldn't load more transactions");
-    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(list).getAllByRole("row").slice(1)).toHaveLength(1);
 
     await user.click(screen.getByRole("button", { name: "Load more" }));
 
-    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(2));
+    await waitFor(() => expect(within(list).getAllByRole("row").slice(1)).toHaveLength(2));
     expect(api.fetchManaTransfers.mock.calls.at(-1)![2]).toMatchObject({ cursor });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
@@ -360,7 +370,7 @@ describe("WalletsSettings", () => {
     const toggle = screen.getByRole("button", { name: "Transactions, Ethereum MANA" });
 
     await user.click(toggle);
-    await screen.findByRole("list", { name: "Transactions, Ethereum MANA" });
+    await screen.findByRole("table", { name: "Transactions, Ethereum MANA" });
     await user.click(toggle);
 
     expect(toggle.getAttribute("aria-expanded")).toBe("false");

@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { ManaAmount } from '../../../components/ManaAmount/ManaAmount'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
+import { Table, type TableColumn } from '../../../components/Table/Table'
 import { Tag } from '../../../components/Tag/Tag'
 import { GeneralRightArrow, GeneralUpload, MenusDownload } from '../../../foundations/icons'
 import { linkHref, secureRel } from '../../../link.helpers'
@@ -40,69 +41,112 @@ const WHEN = new Intl.DateTimeFormat(undefined, {
   second: '2-digit'
 })
 
-function TransferRow({
-  transfer,
-  display: { network, accent }
-}: {
-  transfer: WalletTransferRow
-  display: WalletNetworkDisplay
-}) {
+/** The transfer table's columns: Figma's transaction-header over transaction-row cards, stacked under 640px. */
+function transferColumns(display: WalletNetworkDisplay): TableColumn<WalletTransferRow>[] {
+  return [
+    {
+      id: 'kind',
+      header: 'Type',
+      width: '160px',
+      area: 'kind',
+      cell: (transfer) => <TransferKind transfer={transfer} />
+    },
+    {
+      id: 'time',
+      header: 'Date',
+      width: '200px',
+      area: 'time',
+      cell: (transfer) => (
+        <time className={styles.time} dateTime={new Date(transfer.at).toISOString()}>
+          {WHEN.format(transfer.at)}
+        </time>
+      )
+    },
+    {
+      id: 'hash',
+      header: 'Transaction',
+      area: 'hash',
+      cell: (transfer) => <TransferHash transfer={transfer} />
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      width: '116px',
+      area: 'status',
+      cell: () => (
+        <Tag className={styles.status} variant="label" emphasis="secondary">
+          Confirmed
+        </Tag>
+      )
+    },
+    {
+      id: 'amount',
+      header: 'Amount',
+      width: '116px',
+      area: 'amount',
+      align: 'end',
+      cell: (transfer) => (
+        <ManaAmount
+          className={styles.amount}
+          amount={transfer.amount}
+          network={display.network}
+          iconClassName={display.accent ? styles.manaAccent : undefined}
+        />
+      )
+    }
+  ]
+}
+
+const STACKED = {
+  areas: "'time time time' 'kind amount status' 'hash hash hash'",
+  columns: 'minmax(0, 1fr) auto auto'
+}
+
+function TransferKind({ transfer }: { transfer: WalletTransferRow }) {
   const sent = transfer.direction === 'sent'
   const Direction = sent ? GeneralUpload : MenusDownload
-  const href = linkHref(transfer.href)
   const counterpartyHref = linkHref(transfer.counterpartyHref)
   const counterparty = `${sent ? 'To' : 'From'} ${transfer.counterparty}`
   const kind = sent ? 'Sent' : 'Received'
-
   return (
-    <li className={styles.row}>
-      <span className={styles.kind} title={counterparty}>
-        <Direction size={20} aria-hidden="true" />
-        {counterpartyHref ? (
-          <a
-            className={styles.counterparty}
-            href={counterpartyHref}
-            target="_blank"
-            rel={secureRel('_blank', undefined)}
-          >
-            {kind}
-            <span className={styles.srOnly}>, {counterparty}</span>
-          </a>
-        ) : (
-          <>
-            {kind}
-            <span className={styles.srOnly}>, {counterparty}</span>
-          </>
-        )}
-      </span>
-      <time className={styles.time} dateTime={new Date(transfer.at).toISOString()}>
-        {WHEN.format(transfer.at)}
-      </time>
-      {href ? (
+    <span className={styles.kind} title={counterparty}>
+      <Direction size={20} aria-hidden="true" />
+      {counterpartyHref ? (
         <a
-          className={styles.hash}
-          href={href}
+          className={styles.counterparty}
+          href={counterpartyHref}
           target="_blank"
           rel={secureRel('_blank', undefined)}
-          title={transfer.hash}
         >
-          {transfer.hash}
+          {kind}
+          <span className={styles.srOnly}>, {counterparty}</span>
         </a>
       ) : (
-        <span className={styles.hash} title={transfer.hash}>
-          {transfer.hash}
-        </span>
+        <>
+          {kind}
+          <span className={styles.srOnly}>, {counterparty}</span>
+        </>
       )}
-      <Tag className={styles.status} variant="label" emphasis="secondary">
-        Confirmed
-      </Tag>
-      <ManaAmount
-        className={styles.amount}
-        amount={transfer.amount}
-        network={network}
-        iconClassName={accent ? styles.manaAccent : undefined}
-      />
-    </li>
+    </span>
+  )
+}
+
+function TransferHash({ transfer }: { transfer: WalletTransferRow }) {
+  const href = linkHref(transfer.href)
+  return href ? (
+    <a
+      className={styles.hash}
+      href={href}
+      target="_blank"
+      rel={secureRel('_blank', undefined)}
+      title={transfer.hash}
+    >
+      {transfer.hash}
+    </a>
+  ) : (
+    <span className={styles.hash} title={transfer.hash}>
+      {transfer.hash}
+    </span>
   )
 }
 
@@ -155,18 +199,17 @@ export function WalletTransactions({
             <p className={styles.note}>No transactions yet.</p>
           ) : (
             <>
-              <div className={styles.header} aria-hidden="true">
-                <span>Type</span>
-                <span>Date</span>
-                <span>Transaction</span>
-                <span>Status</span>
-                <span className={styles.headerEnd}>Amount</span>
+              <div className={styles.table}>
+                <Table
+                  label={name}
+                  appearance="cards"
+                  stacked={STACKED}
+                  columns={transferColumns(display)}
+                  rows={rows}
+                  rowKey={(transfer) => transfer.id}
+                  empty={null}
+                />
               </div>
-              <ul className={styles.list} aria-label={name}>
-                {rows.map((transfer) => (
-                  <TransferRow key={transfer.id} transfer={transfer} display={display} />
-                ))}
-              </ul>
               {more?.failed ? (
                 <p className={styles.error} role="alert">
                   We couldn&apos;t load more transactions. Please try again.

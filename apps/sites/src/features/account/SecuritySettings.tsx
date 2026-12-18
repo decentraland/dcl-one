@@ -1,6 +1,8 @@
 import { useId } from "react";
 
-import { Alert, Button, useChromeAuth } from "@dcl/one-ui";
+import { Alert, Button } from "@dcl/one-ui";
+
+import type { AuthIdentity } from "@/data/lib/auth/types";
 
 import { SECURITY_COPY } from "./copy";
 import styles from "./SecuritySettings.module.css";
@@ -13,9 +15,9 @@ const COPY = SECURITY_COPY;
  * that reveals it. The key never passes through this site, and a wallet the member connected holds its
  * own key, so only a Magic account is offered the reveal.
  */
-export function SecuritySettings() {
+export function SecuritySettings({ identity }: { identity: AuthIdentity }) {
   const titleId = useId();
-  const magic = useMagicAccount(useChromeAuth().account);
+  const magic = useMagicAccount(identity.signer);
   return (
     <section className={styles.root} aria-labelledby={titleId}>
       <div className={styles.block}>

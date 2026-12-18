@@ -90,16 +90,16 @@ export function AccountSidebar({ address, active, creditsSettings, linkState, cl
           </div>
         </div>
 
-        <ul className={styles.items}>
-          <li>
-            <h1 id={titleId} className={styles.sectionLabel}>
-              {ACCOUNT_COPY.title}
-            </h1>
-          </li>
-          {[...SECTIONS, ...(creditsSettings ? [CREDITS] : []), ...(magic ? [SECURITY] : [])].map((item) => (
-            <li key={item.id}>{row(item)}</li>
-          ))}
-        </ul>
+        <div className={styles.menu}>
+          <h1 id={titleId} className={styles.sectionLabel}>
+            {ACCOUNT_COPY.title}
+          </h1>
+          <ul className={styles.items}>
+            {[...SECTIONS, ...(creditsSettings ? [CREDITS] : []), ...(magic ? [SECURITY] : [])].map((item) => (
+              <li key={item.id}>{row(item)}</li>
+            ))}
+          </ul>
+        </div>
       </div>
 
       {/* Only for the account shown: a chrome still on another account would sign that one out. */}

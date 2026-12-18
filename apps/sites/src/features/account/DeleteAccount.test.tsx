@@ -26,10 +26,10 @@ vi.mock("@/data/lib/auth/magic-session", () => ({
 }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: auth.getIdentity }));
 vi.mock("@/data/lib/auth/signer", () => ({ signRequest: auth.signRequest }));
-const chrome = vi.hoisted(() => ({ onSignOut: undefined as (() => void) | undefined }));
+const chrome = vi.hoisted(() => ({ onSignOut: undefined as (() => void) | undefined, account: "" }));
 vi.mock("@dcl/one-ui", async (original) => ({
   ...(await original<typeof import("@dcl/one-ui")>()),
-  useChromeAuth: () => ({ onSignOut: chrome.onSignOut }),
+  useChromeAuth: () => ({ onSignOut: chrome.onSignOut, account: chrome.account }),
 }));
 
 import { MemoryRouter } from "react-router";
@@ -59,6 +59,7 @@ describe("DeleteAccount", () => {
     user = userEvent.setup();
     onSignOut = vi.fn<() => void>();
     chrome.onSignOut = onSignOut;
+    chrome.account = ADDRESS;
     // jsdom has no modal dialogs: opening only toggles `open`, so the dialog's role shows.
     HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
       this.open = true;
@@ -97,6 +98,19 @@ describe("DeleteAccount", () => {
     it("should say what is lost and offer no deletion", () => {
       expect(screen.getByText(DELETE_COPY.lostTitle)).toBeTruthy();
       expect(screen.getByText(DELETE_COPY.unavailable)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: DELETE_COPY.action })).toBeNull();
+    });
+  });
+
+  describe("when the top bar is still on another account", () => {
+    beforeEach(() => {
+      auth.hasMagicSession.mockReturnValue(true);
+      chrome.account = "0x1111111111111111111111111111111111111111";
+      show();
+    });
+
+    it("should offer no deletion, so a sign-out cannot end the other account's session instead", async () => {
+      expect(await screen.findByText(DELETE_COPY.unavailable)).toBeTruthy();
       expect(screen.queryByRole("button", { name: DELETE_COPY.action })).toBeNull();
     });
   });

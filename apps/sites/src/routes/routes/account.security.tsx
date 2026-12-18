@@ -1,3 +1,6 @@
+import { useOutletContext } from "react-router";
+
+import type { AuthIdentity } from "@/data/lib/auth/types";
 import { SecuritySettings } from "@/features/account/SecuritySettings";
 
 export function meta() {
@@ -5,5 +8,5 @@ export function meta() {
 }
 
 export default function AccountSecurity() {
-  return <SecuritySettings />;
+  return <SecuritySettings identity={useOutletContext<AuthIdentity>()} />;
 }

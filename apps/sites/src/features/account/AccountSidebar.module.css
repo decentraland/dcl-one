@@ -73,6 +73,13 @@
   background: var(--dcl-border-subtle);
 }
 
+/* The title, then the sections, 4px apart as the list's own rows. */
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-4);
+}
+
 .items {
   display: flex;
   flex-direction: column;
@@ -157,11 +164,6 @@
 
   .items {
     gap: var(--dcl-space-16);
-  }
-
-  /* The hidden title's item takes no row, so no gap opens above the first section. */
-  .items > li:first-child {
-    position: absolute;
   }
 
   .item {

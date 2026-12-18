@@ -33,6 +33,7 @@ import {
 import type { AvatarStatus } from "../../wearable-preview/avatar";
 import WearablePreview from "../../wearable-preview/WearablePreview";
 import { chainLabel } from "@shop/model/chain";
+import { BELOW_HUNDREDTH, isBelowHundredth, manaToHundredths } from "@/data/lib/account/wallet";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
 import { shopChainEnvironment } from "@web-core/shop-chain-env";
@@ -86,8 +87,6 @@ function AccountPortrait({ address, snapshot }: { address: string; snapshot: Rea
 }
 
 /** decentraland.org's marks in the NavBar's slots. */
-const WEI_PER_HUNDREDTH = 10n ** 16n;
-
 const SITE_ICONS = {
   logo: <img src={logo} width={40} height={40} alt="" />,
   menu: (
@@ -251,8 +250,8 @@ export default function SitesTopBar({
         ["polygon", polygonMana, manaTips.polygon],
       ] as const).map(([network, wei, tip]) => {
         if (wei === undefined) return null;
-        // Cut to the hundredth, never rounded up, and "< 0.01" under one, as /account/wallets shows the same balance.
-        const shown = wei > 0n && wei < WEI_PER_HUNDREDTH ? "< 0.01" : manaFormat.format(Number(wei / WEI_PER_HUNDREDTH) / 100);
+        // The same cut as /account/wallets shows: to the hundredth, never rounded up, "< 0.01" under one.
+        const shown = isBelowHundredth(wei) ? BELOW_HUNDREDTH : manaFormat.format(manaToHundredths(wei));
         return (
           <NavManaBalance
             key={network}
