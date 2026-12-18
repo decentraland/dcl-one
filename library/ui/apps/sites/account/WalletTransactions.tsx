@@ -3,7 +3,7 @@ import { Button } from '../../../components/Button/Button'
 import { ManaAmount } from '../../../components/ManaAmount/ManaAmount'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import { Tag } from '../../../components/Tag/Tag'
-import { GeneralDownload, GeneralRightArrow, GeneralUpload } from '../../../foundations/icons'
+import { GeneralRightArrow, GeneralUpload, MenusDownload } from '../../../foundations/icons'
 import { linkHref, secureRel } from '../../../link.helpers'
 import type { WalletNetworkDisplay } from './WalletsPanel'
 import styles from './WalletTransactions.module.css'
@@ -30,7 +30,15 @@ type TransactionsProps = {
   more?: { pending: boolean; failed: boolean; onLoad: () => void }
 }
 
-const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
+// Figma writes the year in full (6/15/2026, 12:57:09 PM), which the `short` date style does not.
+const WHEN = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit'
+})
 
 function TransferRow({
   transfer,
@@ -40,7 +48,7 @@ function TransferRow({
   display: WalletNetworkDisplay
 }) {
   const sent = transfer.direction === 'sent'
-  const Direction = sent ? GeneralUpload : GeneralDownload
+  const Direction = sent ? GeneralUpload : MenusDownload
   const href = linkHref(transfer.href)
   const counterpartyHref = linkHref(transfer.counterpartyHref)
   const counterparty = `${sent ? 'To' : 'From'} ${transfer.counterparty}`

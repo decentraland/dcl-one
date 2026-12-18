@@ -30,7 +30,8 @@
   gap: var(--dcl-space-8);
   box-sizing: border-box;
   width: 100%;
-  padding: var(--dcl-space-16) var(--dcl-space-12);
+  /* Figma's filter-section is 53px closed: the root's 1px outline is taken off the header's 16px. */
+  padding: calc(var(--dcl-space-16) - 1px) var(--dcl-space-12);
   border: 0;
   background: transparent;
   color: var(--dcl-text-primary);
@@ -70,13 +71,21 @@
 .types {
   display: flex;
   flex-direction: column;
+  gap: var(--dcl-space-4);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* Figma's menu-item rows: 44px on a phone, 36px from 1024px. */
 .typeSwitch {
   width: 100%;
+}
+
+@media (min-width: 1024px) {
+  .typeSwitch {
+    min-height: 36px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

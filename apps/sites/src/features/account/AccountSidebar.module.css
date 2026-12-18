@@ -159,6 +159,11 @@
     gap: var(--dcl-space-16);
   }
 
+  /* The hidden title's item takes no row, so no gap opens above the first section. */
+  .items > li:first-child {
+    position: absolute;
+  }
+
   .item {
     height: 44px;
   }

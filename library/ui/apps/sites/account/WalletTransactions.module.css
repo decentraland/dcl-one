@@ -11,17 +11,20 @@
   container-type: inline-size;
 }
 
+/* On a phone, Figma's bold/menu-item: 44px, the label then its chevron at the end, no rule under it. */
 .toggle {
-  composes: text626f64792f6d642d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
+  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
   display: flex;
+  flex-direction: row-reverse;
   align-items: center;
-  gap: var(--dcl-space-16);
+  justify-content: space-between;
+  gap: var(--dcl-space-8);
   box-sizing: border-box;
   width: 100%;
-  min-height: 56px;
-  padding: 0 var(--dcl-space-16);
+  min-height: 44px;
+  padding: 0 var(--dcl-space-12);
   border: 0;
-  border-bottom: 1px solid var(--dcl-transparencies-white-10);
+  border-radius: var(--dcl-radius-sm);
   background: transparent;
   color: var(--dcl-text-primary);
   text-align: start;
@@ -85,14 +88,13 @@
   composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
   display: grid;
   grid-template-areas:
-    'time time'
-    'kind amount'
-    'status status'
-    'hash hash';
-  grid-template-columns: minmax(0, 1fr) auto;
+    'time time time'
+    'kind amount status'
+    'hash hash hash';
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: var(--dcl-space-8) var(--dcl-space-16);
-  padding: var(--dcl-space-12) var(--dcl-space-16);
+  gap: var(--dcl-space-12);
+  padding: var(--dcl-space-12);
   border-radius: var(--dcl-radius-md);
   background: var(--dcl-transparencies-black-40);
   transition: background 150ms ease;
@@ -209,11 +211,17 @@ a.hash:focus-visible {
   }
 }
 
+/* From 1024px, Figma's accordion-item: the chevron first, body/md-strong, over a rule. */
 @media (min-width: 1024px) {
   .toggle {
+    flex-direction: row;
+    justify-content: flex-start;
     gap: calc(var(--dcl-space-16) + var(--dcl-space-4));
     min-height: 50px;
     padding: 0 calc(var(--dcl-space-16) + var(--dcl-space-4));
+    border-bottom: 1px solid var(--dcl-transparencies-white-10);
+    border-radius: 0;
+    font-size: var(--dcl-font-size-body-md-strong);
   }
 }
 
@@ -225,6 +233,10 @@ a.hash:focus-visible {
     grid-template-areas: 'kind time hash status amount';
     grid-template-columns: minmax(100px, 160px) minmax(140px, 200px) minmax(80px, 1fr) 100px 100px;
     column-gap: var(--dcl-space-16);
+  }
+
+  .row {
+    padding: var(--dcl-space-12) var(--dcl-space-16);
   }
 
   .header {

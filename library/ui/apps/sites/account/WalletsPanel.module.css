@@ -12,7 +12,7 @@
 .card {
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-24);
+  gap: var(--dcl-space-16);
   min-width: 0;
   padding: var(--dcl-space-16);
   border-radius: var(--dcl-radius-lg);
@@ -37,6 +37,13 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--dcl-space-12);
+}
+
+/* On a phone the actions share the card's width, as Figma's row of buttons does. */
+@media (max-width: 1023.98px) {
+  .actions > * {
+    flex: 1;
+  }
 }
 
 .network {

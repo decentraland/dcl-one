@@ -51,13 +51,14 @@ function WalletBalanceCard({
       actions={
         <>
           {onBuy ? (
-            <Button ref={buyRef} size="lg" variant="dark" aria-label={`Buy ${display.label}`} onClick={onBuy}>
+            <Button ref={buyRef} size="lg" viewport="responsive" variant="dark" aria-label={`Buy ${display.label}`} onClick={onBuy}>
               Buy
             </Button>
           ) : null}
           <Button
             ref={receiveRef}
             size="lg"
+            viewport="responsive"
             variant="dark"
             startIcon={<MenusDownload aria-hidden="true" />}
             aria-label={`${receive.action} ${display.label}`}

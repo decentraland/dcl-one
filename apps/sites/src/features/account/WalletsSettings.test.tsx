@@ -218,6 +218,7 @@ describe("WalletsSettings", () => {
       `https://etherscan.io/tx/${transfer(1).hash}`,
     );
     expect(rows[0]!.querySelector("time")?.getAttribute("datetime")).toBe("2026-11-02T12:00:00.000Z");
+    expect(rows[0]!.querySelector("time")?.textContent).toContain("2026");
     expect(rows[1]!.textContent).toContain("Received");
     expect(rows[1]!.textContent).toContain("< 0.01 MANA");
     expect(within(rows[1]!).getByText("Confirmed")).toBeTruthy();

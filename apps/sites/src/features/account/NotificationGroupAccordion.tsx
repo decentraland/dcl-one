@@ -71,7 +71,7 @@ export function NotificationGroupAccordion({
           onClick={onToggle}
         >
           <span className={styles.label}>
-            <Icon className={styles.icon} size={20} aria-hidden="true" />
+            <Icon className={styles.icon} size={16} aria-hidden="true" />
             {GROUP_LABELS[group]}
           </span>
           <GeneralDownArrow className={styles.chevron} size={16} aria-hidden="true" />
@@ -84,6 +84,7 @@ export function NotificationGroupAccordion({
               <li key={type}>
                 <Switch
                   className={styles.typeSwitch}
+                  size="sm"
                   label={TYPE_LABELS[type] ?? type}
                   checked={isTypeEmailEnabled(details, type)}
                   disabled={disabled}

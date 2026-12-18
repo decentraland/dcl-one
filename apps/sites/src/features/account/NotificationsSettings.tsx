@@ -98,8 +98,10 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEma
         </h3>
         {details ? (
           <Switch
+            className={styles.masterSwitch}
             label={COPY.email.master}
             labelHidden
+            size="sm"
             checked={confirmed && isAllEmailEnabled(details)}
             disabled={!confirmed}
             onCheckedChange={onToggleAll}

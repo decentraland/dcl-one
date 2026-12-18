@@ -20667,15 +20667,15 @@
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.module.css",
-      "sha256": "5d6967324d3313e082922a49ef25c3846994d796ff0b2104cee08615e7eaa9e8"
+      "sha256": "dd0676dd014606befedb68a5aa5380a04a89226fa83a8f1e3b576f13bb7777d4"
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.tsx",
-      "sha256": "7beb573e9be1145f96848b4873b77ef1facb9a8e37f0cb23617130db02a61b51"
+      "sha256": "96bbae15af8ece3f52852dfbd099d90bb388c3a73af5da175cf101394e1cbb0c"
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.module.css",
-      "sha256": "adef830c5fb9cb2cf395f9877c94880e92ebdee5578ed606f4ba7814e00431f2"
+      "sha256": "fa047205da441d3e2393dd7d31cd6f59d29d8be8aad535425341d6a2285cfc0c"
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.tsx",
