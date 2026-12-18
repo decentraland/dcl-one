@@ -1,7 +1,7 @@
-//! Separate dispatchers for notifications, file maintenance, expiry and local groups.
-//! Modules register a bounded pass over durable work, never a task or a
-//! private scheduling loop.
+//! Separate dispatchers for notifications, file maintenance and expiry. Modules register a
+//! bounded pass over durable work, never a task or a private scheduling loop.
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
+//! Local groups share the scheduler and report names but never take leases.
 
 use std::sync::Arc;
 use std::time::Duration;
