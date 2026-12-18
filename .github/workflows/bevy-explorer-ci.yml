@@ -530,7 +530,10 @@ jobs:
           WGPU_BACKEND: vulkan
         run: |
           set -o pipefail
-          cargo test --locked --profile ci-test -p scene_material --features webgl2 --lib lod::gpu::lod_webgl2_coverage -- --ignored --exact --test-threads=1 \
+          cargo test --locked --profile ci-test -p scene_material --features webgl2 --lib \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/webgl2-lod.jsonl
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/webgl2-lod.jsonl scene_material \
+            lod::gpu::lod_webgl2_coverage -- --ignored --exact --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-webgl2-lod.log"
           grep -Fx 'test lod::gpu::lod_webgl2_coverage ... ok' "$RUNNER_TEMP/explorer-webgl2-lod.log"
       - name: Upload the LOD cross-fade on request
