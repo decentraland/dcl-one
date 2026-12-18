@@ -101,11 +101,19 @@ async fn startup_loads_the_development_scene_without_registering_a_job() {
     h.state.spawn_jobs(&jobs);
     let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
     assert_eq!(names, ["scene-host-authority"]);
+    let joining = h.state.wait_local_startup();
+    tokio::pin!(joining);
+    assert!(futures::poll!(&mut joining).is_pending());
     // A missing optional file leaves the host usable.
     h.state.preload_local().await;
+    tokio::time::timeout(Duration::from_secs(1), joining)
+        .await
+        .unwrap();
+    assert_eq!(*h.state.local_startup.borrow(), Some("failed"));
     assert!(h.state.hosted(&SceneKey::Local).await.is_none());
     tokio::fs::write(&path, "// local scene").await.unwrap();
     h.state.preload_local().await;
+    assert_eq!(*h.state.local_startup.borrow(), Some("loaded"));
     tokio::fs::remove_file(path).await.unwrap();
     assert!(h.state.hosted(&SceneKey::Local).await.is_some());
     h.state.unload(&SceneKey::Local);
