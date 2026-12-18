@@ -153,8 +153,9 @@ impl DeliveryMetrics {
 
     /// Sets the strides of the tick after `previous`: for each tier, one delta in
     /// ceil(steady deltas / [`STALENESS_SAMPLES_PER_TICK`]) of the last tick that sent the tier
-    /// any, so a tick like that one stays under the cap with samples spread across it. Tiers 1
-    /// and 2 are sent every second and fourth base tick, so the ticks between keep the stride.
+    /// any, so a tick like that one stays under the cap. A tick that sends more than the one before
+    /// it (a spike) hits the cap early: its samples then come from the first observers iterated,
+    /// not from across the tick. Tiers 1 and 2 are sent every second and fourth base tick, so the ticks between keep the stride.
     pub fn sample_after(&mut self, previous: &DeliveryMetrics) {
         for tier in 0..DELTA_TIERS {
             let steady = previous.steady[tier];

@@ -10,7 +10,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::pulse::transport::webtransport::quic::{
     Event as QuicEvent, Host as QuicHost, HostConfig as QuicConfig,
-    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, StreamCounters,
+    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, SendOutcome, StreamCounters,
 };
 
 use crate::pulse::hardening::DisconnectReason;
@@ -50,8 +50,6 @@ pub struct WtMetrics {
     /// Microseconds each pass that drained the command queue took, kept until the server takes
     /// them.
     pub drain_samples: Mutex<Vec<u32>>,
-    /// Samples dropped because the buffer was full.
-    pub drain_samples_dropped: AtomicU64,
 }
 
 impl Default for WtMetrics {
@@ -68,7 +66,6 @@ impl Default for WtMetrics {
             send_failures_host_stopped: AtomicU64::default(),
             stream_write_failures: Arc::default(),
             drain_samples: Mutex::new(Vec::with_capacity(Self::DRAIN_SAMPLES)),
-            drain_samples_dropped: AtomicU64::default(),
         }
     }
 }
@@ -89,8 +86,6 @@ impl WtMetrics {
         let mut samples = self.drain_samples.lock();
         if samples.len() < Self::DRAIN_SAMPLES {
             samples.push(micros);
-        } else {
-            self.drain_samples_dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -358,15 +353,18 @@ fn run_loop(
                             _permit: permit,
                         });
                         // Counted as sent by the stream writer once the write completes.
-                        if !quic.send_stream_bytes(connection, bytes) {
-                            quic.disconnect(connection, DisconnectReason::Graceful.code());
-                            metrics
-                                .send_failures_rejected
-                                .fetch_add(1, Ordering::Relaxed);
+                        match quic.send_stream_bytes(connection, bytes) {
+                            SendOutcome::Sent | SendOutcome::NoPeer => {}
+                            SendOutcome::Refused => {
+                                quic.disconnect(connection, DisconnectReason::Graceful.code());
+                                metrics
+                                    .send_failures_rejected
+                                    .fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                     } else {
-                        let sent = quic.send_datagram(connection, &packet.data);
-                        count_send(&metrics, sent, packet.data.len());
+                        let outcome = quic.send_datagram(connection, &packet.data);
+                        count_send(&metrics, outcome, packet.data.len());
                     }
                 }
                 Outbound::Disconnect { peer, reason } => {
@@ -397,7 +395,9 @@ fn run_loop(
                             );
                         } else {
                             // Counted as sent by the stream writer once the write completes.
-                            if !quic.send_stream(qid, &stream_frame(&packet.data)) {
+                            if quic.send_stream(qid, &stream_frame(&packet.data))
+                                == SendOutcome::Refused
+                            {
                                 metrics
                                     .send_failures_rejected
                                     .fetch_add(1, Ordering::Relaxed);
@@ -414,8 +414,8 @@ fn run_loop(
                             "webtransport: unreliable message exceeds datagram cap -- dropped"
                         );
                     } else {
-                        let sent = quic.send_datagram(qid, &packet.data);
-                        count_send(&metrics, sent, packet.data.len());
+                        let outcome = quic.send_datagram(qid, &packet.data);
+                        count_send(&metrics, outcome, packet.data.len());
                     }
                 }
             }
@@ -463,14 +463,17 @@ fn run_loop(
     }
 }
 
-/// Counts a packet handed to a session, or the refusal of one.
-fn count_send(metrics: &WtMetrics, sent: bool, payload_bytes: usize) {
-    if sent {
-        metrics.sent(payload_bytes);
-    } else {
-        metrics
-            .send_failures_rejected
-            .fetch_add(1, Ordering::Relaxed);
+/// Counts a packet handed to a session, or the refusal of one. A peer with no session (one that
+/// is leaving) is not counted, as ENet does not count a send to a peer that is not connected.
+fn count_send(metrics: &WtMetrics, outcome: SendOutcome, payload_bytes: usize) {
+    match outcome {
+        SendOutcome::Sent => metrics.sent(payload_bytes),
+        SendOutcome::NoPeer => {}
+        SendOutcome::Refused => {
+            metrics
+                .send_failures_rejected
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -658,4 +661,24 @@ fn parse_ip(remote_addr: &str) -> String {
         .parse::<SocketAddr>()
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| remote_addr.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_refusal_counts_as_a_rejected_send() {
+        let metrics = WtMetrics::default();
+
+        count_send(&metrics, SendOutcome::Sent, 10);
+        count_send(&metrics, SendOutcome::NoPeer, 10);
+        assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.sent_bytes.load(Ordering::Relaxed), 10);
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 0);
+
+        count_send(&metrics, SendOutcome::Refused, 10);
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 1);
+    }
 }
