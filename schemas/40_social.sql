@@ -197,13 +197,28 @@ CREATE TABLE social.private_voice_chats (
 -- The expiry sweep and the admin "active calls" read.
 CREATE INDEX private_voice_chats_created_idx ON social.private_voice_chats (created_at);
 
+-- A generation is never reactivated after its deadline.
+CREATE TABLE social.voice_generation (
+    id uuid PRIMARY KEY,
+    valid_until timestamp without time zone NOT NULL
+);
+
 -- One token per authenticated Social connection on a voice-capable server.
 CREATE TABLE social.voice_socket (
     token uuid PRIMARY KEY,
     address text NOT NULL,
     valid_until timestamp without time zone NOT NULL
-) WITH (fillfactor=45);
+);
 CREATE INDEX voice_socket_address ON social.voice_socket (address);
+
+-- Generation-backed tokens use this mapping. Unmapped tokens carry finite deadlines.
+CREATE TABLE social.voice_socket_owner (
+    token uuid PRIMARY KEY REFERENCES social.voice_socket (token) ON DELETE CASCADE,
+    -- Transactions protect the link under the generation advisory lock.
+    -- A foreign key here would take a tuple lock on every admission.
+    generation uuid NOT NULL
+);
+CREATE INDEX voice_socket_owner_generation ON social.voice_socket_owner (generation);
 
 
 -- Presence in the call room (the old comms voice_chat_users); follows the
