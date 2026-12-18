@@ -601,17 +601,22 @@ fn an_explicit_variable_or_its_file_wins_even_empty() {
 /// and DCL NAMEs from its own indexes, the subgraph a settable fallback.
 #[test]
 fn a_testnet_mirror_reads_sepolias_marketplace_subgraph() {
-    let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "sepolia")]);
-    assert_eq!(
-        testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
-        "https://subgraph.decentraland.org/marketplace-sepolia"
-    );
+    for network in ["sepolia", "ethereum-sepolia"] {
+        let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", network)]);
+        assert_eq!(
+            testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
+            "https://subgraph.decentraland.org/marketplace-sepolia",
+            "{network}"
+        );
+    }
     let unknown = expanded(Posture::Mirror, &[("ETH_NETWORK", "goerli")]);
     assert_eq!(
         unknown["MARKETPLACE_SUBGRAPH_URL"].as_str(),
         "https://subgraph.decentraland.org/marketplace"
     );
     assert!(!expanded(Posture::Mirror, &[]).contains_key("MARKETPLACE_SUBGRAPH_URL"));
+    let mainnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "mainnet")]);
+    assert!(!mainnet.contains_key("MARKETPLACE_SUBGRAPH_URL"));
     // LAND rights read the land-authz index alone: no posture names the
     // land-manager subgraph (a value left in an environment is no Config
     // variable, so the process never reads it).

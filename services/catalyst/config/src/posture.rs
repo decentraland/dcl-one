@@ -279,7 +279,8 @@ fn mirrors_default(lookup: &Lookup) -> Option<String> {
 }
 
 /// Decentraland's marketplace subgraph, off mainnet: a mainnet node reads
-/// LAND and DCL NAMEs from its own indexes. Only `sepolia` takes Sepolia's.
+/// LAND and DCL NAMEs from its own indexes. It follows `ETH_NETWORK`, the
+/// chain names and LAND are checked on; only `sepolia` takes Sepolia's.
 fn marketplace_subgraph(lookup: &Lookup) -> Option<String> {
     let graph = if sepolia(lookup) {
         "marketplace-sepolia"
@@ -489,7 +490,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MARKETPLACE_SUBGRAPH_URL",
         From(
-            "Decentraland's marketplace subgraph off mainnet",
+            "Decentraland's marketplace subgraph off mainnet, Sepolia's on sepolia",
             marketplace_subgraph,
         ),
         Is(""),
