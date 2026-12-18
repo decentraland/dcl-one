@@ -566,9 +566,17 @@ pub(super) struct PassInputs {
     market: Arc<LandMarketSnapshot>,
 }
 
+#[derive(Clone, Copy)]
+struct ReloadFailure {
+    stamp: i64,
+    retry_at: Instant,
+    delay: Duration,
+}
+
 pub struct MapState {
     grid: RwLock<Option<Arc<Grid>>>,
-    reload_failure: parking_lot::Mutex<Option<(i64, Instant, Duration)>>,
+    /// A failed body load delays only another attempt at that revision.
+    reload_failure: parking_lot::Mutex<Option<ReloadFailure>>,
     /// The source the last pass found unpublished, and why: what the map
     /// routes name while no grid is held.
     waiting: parking_lot::Mutex<Option<(Source, String)>>,
@@ -796,9 +804,16 @@ impl MapState {
 
 /// The stored grid, inflated and parsed; `None` before the first build.
 pub async fn fetch_stored(pool: &PgPool) -> anyhow::Result<Option<Grid>> {
+    fetch_revision(pool, None).await
+}
+
+// A publication between observation and download supersedes this attempt.
+// Let its own hint or the next probe fetch it with independent backoff.
+async fn fetch_revision(pool: &PgPool, expected: Option<i64>) -> anyhow::Result<Option<Grid>> {
     let row: Option<(i64, Option<String>, Vec<u8>, NaiveDateTime)> = sqlx::query_as(
-        "SELECT last_updated_at, etag, body_gzip, fetched_at FROM explore_api.map_grid WHERE id = 1",
+        "SELECT last_updated_at, etag, body_gzip, fetched_at FROM explore_api.map_grid WHERE id = 1 AND ($1::bigint IS NULL OR last_updated_at=$1)",
     )
+    .bind(expected)
     .fetch_optional(pool)
     .await
     .context("reading explore_api.map_grid")?;
@@ -977,7 +992,7 @@ async fn reload_past(state: &Shared, stored: Option<i64>) -> anyhow::Result<bool
     if stored.is_none_or(|stamp| stamp <= state.map.last_updated_at()) {
         return Ok(false);
     }
-    Ok(fetch_stored(&state.pool)
+    Ok(fetch_revision(&state.pool, stored)
         .await?
         .is_some_and(|grid| state.map.install_newer(grid)))
 }
@@ -1007,21 +1022,6 @@ fn grid_action(
             .map_or(GridAction::Keep, GridAction::Check),
         _ => GridAction::Keep,
     }
-}
-
-#[cfg(test)]
-#[test]
-fn only_the_installed_grid_can_receive_a_new_check_time() {
-    let time = Some(
-        chrono::DateTime::from_timestamp_millis(12)
-            .unwrap()
-            .naive_utc(),
-    );
-    assert_eq!(grid_action(5, 10, Some(4), time), GridAction::Keep);
-    assert_eq!(grid_action(5, 10, Some(5), time), GridAction::Check(12));
-    assert_eq!(grid_action(5, 12, Some(5), time), GridAction::Keep);
-    assert_eq!(grid_action(5, 12, Some(6), time), GridAction::Load(6));
-    assert_eq!(MIRROR, "map-grid");
 }
 
 /// Compare against the installed grid. A failed or interrupted load leaves
@@ -1055,34 +1055,13 @@ pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration)
 
 /// None suppresses an early hint for the same broken revision. Otherwise
 /// return the delay to record if the next attempt also fails.
-fn grid_retry_delay(
-    previous: Option<(i64, Instant, Duration)>,
-    stamp: i64,
-    now: Instant,
-) -> Option<Duration> {
+fn grid_retry_delay(previous: Option<ReloadFailure>, stamp: i64, now: Instant) -> Option<Duration> {
     match previous {
-        Some((failed, retry, _)) if failed == stamp && now < retry => None,
-        Some((failed, _, delay)) if failed == stamp => {
-            Some((delay * 2).min(Duration::from_secs(60)))
+        Some(failure) if failure.stamp == stamp && now < failure.retry_at => None,
+        Some(failure) if failure.stamp == stamp => {
+            Some((failure.delay * 2).min(Duration::from_secs(60)))
         }
         _ => Some(Duration::from_secs(2)),
-    }
-}
-
-#[test]
-fn map_grid_backoff_suppresses_repeated_hints_but_allows_new_revisions() {
-    let mut previous = None;
-    let mut now = Instant::now();
-    for seconds in [2, 4, 8, 16, 32, 60, 60] {
-        let delay = grid_retry_delay(previous, 42, now).unwrap();
-        assert_eq!(delay, Duration::from_secs(seconds));
-        previous = Some((42, now + delay, delay));
-        assert_eq!(grid_retry_delay(previous, 42, now), None);
-        assert_eq!(
-            grid_retry_delay(previous, 43, now),
-            Some(Duration::from_secs(2))
-        );
-        now += delay;
     }
 }
 
@@ -1095,9 +1074,11 @@ async fn reload_observed(state: &Shared, stamp: i64) -> anyhow::Result<()> {
     };
     tokio::time::sleep(Duration::from_millis(u64::from(rand::random::<u8>()))).await;
     let result = reload_past(state, Some(stamp)).await;
-    *state.map.reload_failure.lock() = result
-        .is_err()
-        .then(|| (stamp, Instant::now() + delay, delay));
+    *state.map.reload_failure.lock() = result.is_err().then(|| ReloadFailure {
+        stamp,
+        retry_at: Instant::now() + delay,
+        delay,
+    });
     result.map(|_| ())
 }
 
@@ -1862,6 +1843,63 @@ pub fn routes() -> Router<Shared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_installed_grid_can_receive_a_new_check_time() {
+        let time = Some(
+            chrono::DateTime::from_timestamp_millis(12)
+                .unwrap()
+                .naive_utc(),
+        );
+        assert_eq!(grid_action(5, 10, Some(4), time), GridAction::Keep);
+        assert_eq!(grid_action(5, 10, Some(5), time), GridAction::Check(12));
+        assert_eq!(grid_action(5, 12, Some(5), time), GridAction::Keep);
+        assert_eq!(grid_action(5, 12, Some(6), time), GridAction::Load(6));
+        assert_eq!(MIRROR, "map-grid");
+    }
+
+    #[test]
+    fn map_grid_backoff_suppresses_repeated_hints_but_allows_new_revisions() {
+        let mut previous = None;
+        let mut now = Instant::now();
+        for seconds in [2, 4, 8, 16, 32, 60, 60] {
+            let delay = grid_retry_delay(previous, 42, now).unwrap();
+            assert_eq!(delay, Duration::from_secs(seconds));
+            previous = Some(ReloadFailure {
+                stamp: 42,
+                retry_at: now + delay,
+                delay,
+            });
+            assert_eq!(grid_retry_delay(previous, 42, now), None);
+            assert_eq!(
+                grid_retry_delay(previous, 43, now),
+                Some(Duration::from_secs(2))
+            );
+            now += delay;
+        }
+    }
+
+    #[tokio::test]
+    async fn map_grid_backoff_only_decodes_the_observed_revision() {
+        let Some(db) = crate::api::tests::scratch_database().await else {
+            return;
+        };
+        let checked = chrono::Utc::now().naive_utc();
+        let stamp = checked.and_utc().timestamp_millis();
+        assert!(
+            store_guarded(&db.pool, None, stamp, "grid", 0, b"invalid", checked)
+                .await
+                .unwrap()
+        );
+        assert!(
+            fetch_revision(&db.pool, Some(stamp - 1))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(fetch_revision(&db.pool, Some(stamp)).await.is_err());
+        db.teardown().await;
+    }
 
     // What the tests of this crate ask a grid's tiles, kept out of the
     // serving code: the tiles as the map a grid is made from, and the tile
