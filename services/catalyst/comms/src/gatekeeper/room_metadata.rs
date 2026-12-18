@@ -727,34 +727,34 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
     }
     // Inventory RPCs can outlast several repair intervals. Both operations
     // run on every configured replica, including those without fleet leases.
-    let mut recovery = jobs.local_group();
-    let inventory = state.clone();
-    recovery.register(
-        "comms-room-inventory",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(60)),
-        move |_ctx| {
-            let state = inventory.clone();
-            async move {
-                super::moderation::maintenance::refresh(&state)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("{}", error.message))
-            }
-        },
-    );
-    let state = state.clone();
-    recovery.register(
-        "comms-room-metadata",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)),
-        move |_ctx| {
-            let state = state.clone();
-            async move {
-                recover(&state)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("{}", error.message))
-            }
-        },
-    );
-    recovery.spawn("comms-room-recovery");
+    jobs.spawn_local_group("comms-room-recovery", |recovery| {
+        let inventory = state.clone();
+        recovery.register(
+            "comms-room-inventory",
+            crate::jobs::PeriodicCfg::every(Duration::from_secs(60)),
+            move |_ctx| {
+                let state = inventory.clone();
+                async move {
+                    super::moderation::maintenance::refresh(&state)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("{}", error.message))
+                }
+            },
+        );
+        let state = state.clone();
+        recovery.register(
+            "comms-room-metadata",
+            crate::jobs::PeriodicCfg::every(Duration::from_secs(5)),
+            move |_ctx| {
+                let state = state.clone();
+                async move {
+                    recover(&state)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("{}", error.message))
+                }
+            },
+        );
+    });
 }
 
 async fn recover(state: &CommsState) -> Result<(), ApiError> {

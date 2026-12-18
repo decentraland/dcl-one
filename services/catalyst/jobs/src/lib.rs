@@ -22,7 +22,8 @@
 //!
 //! Separate notification and expiry dispatchers run handlers registered with
 //! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
-//! rules as an independent periodic job.
+//! rules as an independent periodic job. [`Jobs::spawn_local_group`] configures
+//! and starts [`LocalGroup`] operations on every enabled replica without leases.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
 //! cancellation point. Every lease statement and the keeper's wait for the

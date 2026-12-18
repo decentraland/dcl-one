@@ -1,4 +1,4 @@
-//! Separate dispatchers for notifications, file maintenance, local groups and expiry. Modules register a
+//! Separate dispatchers for notifications, file maintenance and expiry. Modules register a
 //! bounded pass over durable work, never a task or a private scheduling loop.
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 
@@ -76,19 +76,8 @@ struct Route {
     failures: u32,
 }
 
-impl JobContext {
-    /// Stop a cancellation-safe delivery operation on shutdown or lease loss.
-    /// Only use this for work that can be dropped and safely retried.
-    pub async fn interruptible<T>(&self, work: impl Future<Output = T>) -> std::io::Result<T> {
-        self.cancel
-            .run_until_cancelled(work)
-            .await
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Interrupted))
-    }
-}
-
 /// One process-local dispatcher with independent periodic operations.
-/// Each operation keeps its own deadlines, metrics, errors and panic boundary.
+/// Each operation keeps its own schedule, metrics, errors and panic boundary.
 #[must_use]
 pub struct LocalGroup<'a> {
     jobs: &'a Jobs,
@@ -105,27 +94,59 @@ impl LocalGroup<'_> {
         self.jobs
             .register_route(&self.routes, Scope::Local, name.into(), cfg, pass);
     }
-
-    pub fn spawn(mut self, name: &'static str) {
-        let routes = self.routes.get_mut();
-        routes.report_operations();
-        self.jobs.local_handlers.lock().append(&mut routes.handlers);
-        self.jobs.start_dispatcher(name, &self.routes);
-    }
 }
 
 impl Jobs {
-    pub fn local_group(&self) -> LocalGroup<'_> {
-        LocalGroup {
+    /// Configure and start together so no registered operation can be forgotten.
+    pub fn spawn_local_group(
+        &self,
+        name: &'static str,
+        configure: impl FnOnce(&mut LocalGroup<'_>),
+    ) {
+        let mut group = LocalGroup {
             jobs: self,
             routes: parking_lot::Mutex::default(),
+        };
+        configure(&mut group);
+        let routes = group.routes.get_mut();
+        routes.report_operations();
+        let mut local = self.local_handlers.lock();
+        let jobs = self.jobs.lock();
+        for candidate in
+            std::iter::once(name).chain(routes.handlers.iter().map(|h| h.name.as_str()))
+        {
+            assert!(
+                !jobs.iter().any(|j| j.name == candidate)
+                    && !local.iter().any(|h| h.name == candidate),
+                "duplicate local job name: {candidate}"
+            );
         }
+        assert!(
+            !routes.handlers.iter().any(|h| h.name == name),
+            "local operation shadows dispatcher: {name}"
+        );
+        drop(jobs);
+        local.append(&mut routes.handlers);
+        self.start_dispatcher(name, &group.routes);
     }
 
     pub fn local_group_reports(&self) -> Vec<super::JobReport> {
         Self::handler_reports(&self.local_handlers.lock())
     }
+}
 
+impl JobContext {
+    /// Stop a cancellation-safe delivery operation on shutdown or lease loss.
+    /// Only use this for work that can be dropped and safely retried.
+    pub async fn interruptible<T>(&self, work: impl Future<Output = T>) -> std::io::Result<T> {
+        self.cancel
+            .run_until_cancelled(work)
+            .await
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Interrupted))
+    }
+}
+
+impl Jobs {
     /// Register a notification source or channel before starting the dispatcher.
     pub fn register_delivery<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, body: F)
     where
@@ -584,7 +605,15 @@ impl Route {
             trace.passes += 1;
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
-                trace.progress = Some(outcome.to_owned());
+                trace.progress = Some(if !self.fleet_wide && self.operations.is_some() {
+                    format!(
+                        "pass {} {outcome} in {} ms",
+                        trace.passes,
+                        started.elapsed().as_millis()
+                    )
+                } else {
+                    outcome.to_owned()
+                });
             }
         }
         let detail = if self.operations.is_some() {
@@ -604,6 +633,53 @@ mod tests {
     use super::*;
     use crate::LeaseSettings;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test]
+    async fn local_group_keeps_failures_visible_while_healthy_operations_continue() {
+        let jobs = Jobs::new();
+        jobs.spawn_local_group("room", |group| {
+            group.register(
+                "inventory",
+                PeriodicCfg::every(Duration::from_secs(60)),
+                |_| async { anyhow::bail!("offline") },
+            );
+            group.register(
+                "metadata",
+                PeriodicCfg::every(Duration::from_millis(10)),
+                |_| async { Ok(()) },
+            );
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if jobs
+                    .local_group_reports()
+                    .iter()
+                    .any(|r| r.name == "metadata" && r.passes >= 2)
+                    && jobs.report().iter().any(|r| {
+                        r.name == "room" && r.last_error.as_deref() == Some("inventory: offline")
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "local operation shadows dispatcher")]
+    async fn a_local_operation_cannot_shadow_its_dispatcher() {
+        Jobs::new().spawn_local_group("room", |group| {
+            group.register(
+                "room",
+                PeriodicCfg::every(Duration::from_secs(5)),
+                |_| async { Ok(()) },
+            );
+        });
+    }
 
     #[tokio::test]
     async fn a_returning_maintenance_owner_reports_only_its_new_lease_failures() {

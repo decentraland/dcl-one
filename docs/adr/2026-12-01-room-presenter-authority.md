@@ -20,7 +20,10 @@ supply an empty authority set.
 Each LiveKit-configured serve runs one local `comms-room-recovery` dispatcher
 independently of fleet job leases. The metadata operation runs five seconds
 after its prior pass. The inventory operation runs sixty seconds after its own
-pass. Both retain their own deadlines, retries, and per-operation metrics.
+pass. Both retain their own schedules, retries, and per-operation metrics.
+Use `spawn_local_group` for related per-replica operations. Its configuration
+closure completes registration before launch. A forced shutdown reports
+the single parent task. Claims expire if the process stops during repair.
 Each admits four projections, allowing eight to overlap per serve. A successful complete absence may
 park only unchanged captured schedules, preserving the incarnation, grants and
 initialization. Explicit edits and inventory rediscovery wake them again;
