@@ -8,7 +8,7 @@
 //! ten (`events::MAX_EVENT_RECURRENT`). `count` and `until` may coexist as
 //! upstream accepted them (`toRRule`, `:152-166`): the series stops at
 //! whichever comes first. A rule bounded by `until` can outlive the stored
-//! window; [`run_once`], the pass [`spawn`] schedules, expands such a local
+//! window. The shared expiry dispatcher calls [`run_once`] to expand such a local
 //! series again from the present before its stored window runs out (upstream's
 //! `updateNextStartAt` cron, `cron.ts:23-48`).
 
@@ -193,9 +193,18 @@ pub(super) fn recompute(raw: &mut Map<String, Value>, now: DateTime<Utc>) -> Res
             let anchor = now
                 - Duration::milliseconds(duration)
                 - Duration::hours(ENDED_OCCURRENCE_GRACE_HOURS);
-            let future = set.after(anchor.with_timezone(&rrule::Tz::UTC)).all(budget);
-            if !future.dates.is_empty() {
-                result = future;
+            // A new schedule usually starts in the future. An after-filter
+            // cannot discard any dates in this case, so avoid a second
+            // expansion. Compare before restoring fractional seconds.
+            if result
+                .dates
+                .first()
+                .is_some_and(|first| first.with_timezone(&Utc) < anchor)
+            {
+                let future = set.after(anchor.with_timezone(&rrule::Tz::UTC)).all(budget);
+                if !future.dates.is_empty() {
+                    result = future;
+                }
             }
         }
         if !result.dates.is_empty() {
@@ -289,19 +298,19 @@ async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<Str
         "{}(raw->>'recurrent_until')",
         crate::schema_functions::UTC_TIMESTAMP.name
     );
+    // Match event_window_expiry_idx even with a generic prepared plan.
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM explore.event \
          WHERE origin = 'local' AND recurrent AND NOT rejected AND NOT deleted \
            AND (jsonb_typeof(raw->'recurrent_count') IS DISTINCT FROM 'number' OR (raw->>'recurrent_count')::float8 = 0) \
            AND finish_at < $1::timestamptz AT TIME ZONE 'UTC' AND {until} > finish_at \
            AND {until} > $3::timestamptz AT TIME ZONE 'UTC' \
-           AND jsonb_typeof(raw->'recurrent_dates') = 'array' AND jsonb_array_length(raw->'recurrent_dates') >= $4 \
+           AND raw->>'recurrent_until' IS NOT NULL AND cardinality(recurrence_dates) >= {MAX_OCCURRENCES} \
          ORDER BY recurrence_checked_at NULLS FIRST, finish_at, id LIMIT $2"
     )))
     .bind(now + Duration::days(REROLL_HORIZON_DAYS))
     .bind(REROLL_BATCH)
     .bind(now)
-    .bind(i32::from(MAX_OCCURRENCES))
     .fetch_all(pool)
     .await?)
 }
@@ -362,13 +371,13 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<boo
     Ok(true)
 }
 
-/// Runs [`run_once`] every hour (the first pass jittered), waiting longer
-/// after a failed pass.
-pub(crate) fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
+/// The shared expiry dispatcher handles only windows that can run out.
+/// Keep the existing lease during rolling upgrades with older API replicas.
+pub(crate) fn register_window_expiry(pool: PgPool, jobs: &crate::jobs::Jobs) {
     let cfg = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(3600))
         .with_jitter(std::time::Duration::from_secs(30))
         .with_error_backoff(std::time::Duration::from_secs(3600));
-    jobs.spawn_periodic_leased("explore-event-recurrence", cfg, move |_ctx| {
+    jobs.register_expiry("explore-event-recurrence", cfg, move |_ctx| {
         let pool = pool.clone();
         async move {
             run_once(&pool, Utc::now()).await?;
@@ -515,6 +524,45 @@ mod tests {
         .await
         .unwrap();
     }
+    /// Run with --nocapture against a disposable database. The write samples
+    /// include PostgreSQL's generated columns and triggers, but exclude HTTP.
+    #[tokio::test]
+    async fn measure_schedule_materialization() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let now = parse_rfc3339("2099-01-01T00:00:00Z").unwrap();
+        let mut counted = event();
+        counted.insert("recurrent_count".into(), json!(1000));
+        for (name, mut raw, expected) in [
+            ("weekly", event(), 3),
+            ("weekly-count", counted, 1000),
+            ("hourly-year", hourly_year(), 1000),
+        ] {
+            let mut compute = Vec::new();
+            let mut write = Vec::new();
+            for i in 0..=20 {
+                let started = std::time::Instant::now();
+                recompute(&mut raw, now).unwrap();
+                let elapsed = started.elapsed();
+                assert_eq!(raw["recurrent_dates"].as_array().unwrap().len(), expected);
+                let id = format!("{name}-{i}");
+                let started = std::time::Instant::now();
+                insert(&pool, &id, "local", &raw).await;
+                if i != 0 {
+                    compute.push(elapsed);
+                    write.push(started.elapsed());
+                }
+            }
+            compute.sort_unstable();
+            write.sort_unstable();
+            eprintln!(
+                "{name} {expected} dates, 20 samples, expansion p50/p95 {:?}/{:?}, insert p50/p95 {:?}/{:?}",
+                compute[9], compute[18], write[9], write[18]
+            );
+        }
+    }
+
     async fn stored(pool: &PgPool, id: &str) -> (String, String, String) {
         sqlx::query_as(
             "SELECT raw->'recurrent_dates'->>0, next_start_at::text, finish_at::text FROM explore.event WHERE id = $1",
