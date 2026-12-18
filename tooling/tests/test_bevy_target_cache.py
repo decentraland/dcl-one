@@ -35,6 +35,7 @@ class KeyTest(unittest.TestCase):
                            'library/vendor/rusty_enet/src/lib.rs': 'pub fn host() {}\n',
                            'library/vendor/basisu/src/lib.rs': 'pub fn transcode() {}\n',
                            'library/dcl-satellite-tiles/src/lib.rs': 'pub fn tile_jpeg() {}\n',
+                           'library/dcl-imposter-tiles/src/lib.rs': 'pub fn scene_key() {}\n',
                            'rendering/bevy-explorer/scene-runtime/scene_rewrite/src/lib.rs': 'pub fn rewrite() {}\n',
                            'rendering/bevy-explorer/source/Cargo.lock': 'version = 4\n',
                            'rendering/bevy-explorer/source/Cargo.toml': '[workspace]\nmembers = ["crates/*"]\n',

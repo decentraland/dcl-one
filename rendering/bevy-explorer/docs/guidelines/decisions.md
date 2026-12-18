@@ -1838,8 +1838,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     those heights most of the entities in range on open land would be bushes: about 49,000 at
     parcel 100,100 with the Landscape Distance at 1000 m, against about 3,000 with the impostors
     off. The trees' own heights are above the floor, so they switch where Unity's do.
-  - The impostors draw with boimp's own impostor material, the one the scene impostors use,
-    extended with the models' sky light, read four texels at a time and blended at their edges, so
+  - The impostors draw with the scene imposters' material, boimp's own extended with the sky light
+    of a live scene's surfaces (`scene_material::ImposterLight`), read four texels at a time and
+    blended at their edges, so
     they draw in the sorted transparent pass and write no depth: ambient occlusion sees what stands
     behind them, and depth of field focuses on them at the depth of the surface they were baked
     from, not of the box they are drawn on. They cast no shadows, and receive the sun's softened
@@ -2525,10 +2526,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 - **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
   flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
-- **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
-  tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
-  sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.
-  Turning the tint off restores the original shaders.
+- **The imposter debug tint swaps materials.** Explorer owns the requested tile identity, so
+  while `/debug_imposters` is on each tile's mesh draws a copy of its imposter's material tinted
+  with that tile's colour, and a tile drawn from a larger one's bake shows its own colour.
+  Turning the tint off puts the shared materials back and drops the copies.
 - **Fog does not hide the loading edge.** The fog is the sky preset's: one exponential density
   (0.0005 per metre) and a colour by time of day, as the Unity client renders it. It does not
   thicken with a shorter scene load distance, so the edge of the loaded scenes shows through it,

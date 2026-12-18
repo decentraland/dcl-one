@@ -91,8 +91,8 @@ exclude = ["../../library/vendor/rusty_enet", "../../library/vendor/basisu", "ca
 [workspace.package]
 version = "0.1.0"
 
-# Every member declares `[lints] workspace = true`, but library/dcl-satellite-tiles: the Explorer workspace builds it
-# too, so it inherits nothing and spells these lints out.
+# Every member declares `[lints] workspace = true`, but library/dcl-satellite-tiles and library/dcl-imposter-tiles: the
+# Explorer workspace builds them too, so they inherit nothing and spell these lints out.
 [workspace.lints.rust]
 unsafe_code = "deny"
 
@@ -121,6 +121,7 @@ dcl-livekit-token = { path = "../../library/dcl-livekit-token" }
 dcl-preview-tunnel = { path = "../../library/dcl-preview-tunnel" }
 dcl-preview-tunnel-protocol = { path = "../../library/dcl-preview-tunnel-protocol" }
 dcl-scene-authoring = { path = "../../library/dcl-scene-authoring" }
+dcl-imposter-tiles = { path = "../../library/dcl-imposter-tiles" }
 dcl-satellite-tiles = { path = "../../library/dcl-satellite-tiles" }
 dcl-scene-cli = { path = "../../apps/dcl-scene-cli" }
 tokio = { version = "1", features = ["full"] }
@@ -288,6 +289,7 @@ tikv-jemallocator = "0.7"
 
 [dev-dependencies]
 bcrypt.workspace = true
+dcl-imposter-tiles.workspace = true
 catalyst-db = { path = "db", features = ["test-support"] }
 catalyst-fed = { path = "fed", features = ["test-support"] }
 catalyst-shop = { path = "shop", features = ["test-support"] }

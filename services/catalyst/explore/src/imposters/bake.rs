@@ -2,23 +2,30 @@
 //! renderer (`engine/src/bin/impost.rs`, shipped in the engine's
 //! `batch-tools` package with its `dcl_deno_ipc` sidecar), run under an
 //! optional display wrapper with a hard timeout that kills its whole process
-//! group. It loads the scenes from this node's own realm and content, and
-//! each run gets private XDG data/cache/config dirs inside its staging
+//! group. It loads the scenes of the realm the missing request named (its
+//! `?realm=`, once the realm table admits it), and each run gets private XDG data/cache/config dirs inside its staging
 //! directory, so its session log and caches go with it.
+//! A bake is asked for one archive, `v{version}/{level}/{x},{y}.{key}.zip`:
+//! the renderer is told that key (`--expect-key`) and exits with
+//! [`STALE_KEY_EXIT`], baking nothing, when the realm's scenes give the tile
+//! another key or it writes another version; the tile is
+//! then neither counted nor rested. A bake whose archive is already stored is not run. With
+//! `PUBLIC_URL` set the renderer downloads the tiles this node already holds
+//! from its `/bvimposters` (`--imposter-source`) and bakes only the missing
+//! ones; without it, it bakes every tile under the one asked for.
 //! The renderer writes zips for every level up to the tile's under a
-//! staging directory; each one is verified against its key (the crc in the
-//! name must be the spec's) and landed in the store, then the store is
-//! evicted back under its budget.
+//! staging directory (`imposters/v{version}/{level}/`); each one is
+//! verified against its key (the key in the name must be the spec's) and
+//! landed in the store, then the store is evicted back under its budget.
 //!
-//! With `IMPOSTERS_DIR` set there is no store: each verified zip the
-//! renderer wrote for the realm it loads (its output directory is that
-//! realm's about URL, percent-encoded) is published under the bake realm's
-//! canonical name ([`BakeRealm`], `realms/<name>/<level>/<x>,<y>.<crc>.zip`,
-//! [`crate::publication`]), and a zip under any other realm directory is
-//! dropped. A zip that cannot be published is skipped, and one that conflicts
+//! With `IMPOSTERS_DIR` set there is no store: each verified zip is
+//! published under its key ([`crate::publication`]), whatever realm the
+//! renderer loaded, since an archive belongs to no realm. A zip that cannot
+//! be published is skipped, and one that conflicts
 //! with a healthy archive published under its key is dropped and logged. A
 //! bake that kept nothing for either reason is not counted against the tile
-//! nor as its success, but still waits out the cooldown. The queue is then
+//! nor as its success, but still waits out the cooldown. One that kept others
+//! and not the archive asked for is no success either. The queue is then
 //! rows of `ops.imposter_bakes` ([`super::bake_rows`]), not the markers
 //! below, and `IMPOSTER_BAKES_DIR`, which is required, holds only each
 //! bake's staging. Without publications, `IMPOSTER_BAKES_DIR` moves the
@@ -32,8 +39,11 @@
 //!
 //! Without publications the queue lives under the store root
 //! (`BVIMPOSTERS_STORE_ROOT`), or in `IMPOSTER_BAKES_DIR` when set: a miss
-//! leaves a marker `bake/wanted/<level>,<x>,<y>` (at most `queue_depth` of
-//! them, a tile once), and the worker, while its process holds the
+//! leaves a marker `bake/wanted/v<version>,<level>,<x>,<y>,<key>,<realm>` (at
+//! most `queue_depth` of them, an archive once and a realm's tile once, under
+//! the latest key asked for), none while a held marker of the realm has a tile
+//! that covers the missed one (the renderer's own downloads of the tiles below
+//! it miss), and the worker, while its process holds the
 //! `imposters-bake` lease, takes them oldest first, one at a time, holding
 //! the tile under `bake/inflight/` meanwhile; a marker another holder has
 //! locked is left to it. An API replica stands the worker down. The
@@ -49,8 +59,10 @@
 //! age alone. A lease that ends while the renderer runs kills it, and the
 //! tile goes back to the queue unless another holder took its marker
 //! meanwhile; a harvest that has started runs to its end and counts. Either
-//! way the bake's staging directory is removed. Failures feed the bake
-//! quarantine (`quarantine`). A bake starts only once the realm
+//! way the bake's staging directory is removed. A renderer that fails or
+//! outlives the timeout has the archives it finished harvested too. Failures
+//! feed the bake quarantine (`quarantine`), but not a timeout that placed an
+//! archive that was not there. A bake starts only once the realm
 //! answers `/about` with 200 (a bootstrapping node answers 503, and the
 //! renderer then never loads a scene); until then the tile is dropped
 //! without counting against it, and the next miss asks again. The
@@ -68,7 +80,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::filecache::FileCache;
-use crate::imposters::key::{TileKey, parse_zip_request, same_realm};
+use crate::imposters::key::{ImposterKey, TileKey, parse_version, parse_zip_request};
 use crate::imposters::quarantine::Quarantine;
 use crate::publication::{Outcome, PublishedStore};
 
@@ -80,6 +92,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1800);
 /// a later miss asked for; short, so a redeployed scene's imposter follows soon.
 pub(crate) const BAKE_COOLDOWN: Duration = Duration::from_secs(600);
 const MAX_RECENT_BAKES: usize = 10_000;
+/// `impost`'s exit code when the realm's scenes give the tile another key than
+/// the one asked for, or it writes another version.
+pub const STALE_KEY_EXIT: i32 = 3;
 /// How long past the bake timeout a held marker stays its holder's: the realm
 /// check, the harvest and the eviction pass run outside the timeout.
 pub(crate) const HOLD_GRACE: Duration = Duration::from_secs(300);
@@ -92,13 +107,10 @@ pub struct BakeConfig {
     pub confined: Option<Arc<crate::shared::generator_work::GeneratorWorkVolume>>,
     /// `BVIMPOSTERS_IMPOST_BIN`.
     pub bin: String,
-    /// `BVIMPOSTERS_IMPOST_SERVER`: the realm the renderer loads.
-    pub server: String,
-    /// `BVIMPOSTERS_IMPOST_CONTENT_SERVER`; empty omits `--content-server`.
-    pub content_server: String,
-    /// `BVIMPOSTERS_IMPOST_SDK6_ADAPTION_LAYER`; empty omits
-    /// `--sdk6-adaption-layer`, and an SDK6 scene then bakes empty.
-    pub sdk6_adaption_layer: String,
+    /// This node's `/bvimposters` (under `PUBLIC_URL`), which the renderer
+    /// downloads the tiles it already holds from; empty bakes them all
+    /// (`--no-download`).
+    pub imposter_source: String,
     pub timeout: Duration,
     pub queue_depth: usize,
     /// [`POLL`]; no environment variable sets it.
@@ -118,19 +130,6 @@ pub struct BakeTarget {
     /// `IMPOSTERS_DIR`: every harvested zip is published here, and kept
     /// nowhere else.
     pub published: Option<PublishedStore>,
-    /// With publications, what a harvest publishes and under which name.
-    pub realm: Option<BakeRealm>,
-}
-
-/// The one staged realm directory a harvest publishes and the canonical
-/// name it publishes under.
-#[derive(Clone, Debug)]
-pub struct BakeRealm {
-    /// The realm the renderer loads, as it names its output directory
-    /// ([`crate::imposters::key::renderer_realm`]).
-    pub renderer: String,
-    /// `BVIMPOSTERS_BAKE_REALM`.
-    pub name: String,
 }
 
 impl BakeTarget {
@@ -142,7 +141,6 @@ impl BakeTarget {
             staging_dir: store.tmp_dir(),
             store: Some(store),
             published: None,
-            realm: None,
         }
     }
 
@@ -158,10 +156,10 @@ impl BakeTarget {
         target
     }
 
-    /// Staging in `IMPOSTER_BAKES_DIR` (`workspace`), every zip of `realm`
-    /// published to `IMPOSTERS_DIR` and nothing landed on the pod; the queue
-    /// is rows, so no marker directory is made.
-    pub fn shared(workspace: PathBuf, published: PublishedStore, realm: BakeRealm) -> Self {
+    /// Staging in `IMPOSTER_BAKES_DIR` (`workspace`), every zip published
+    /// to `IMPOSTERS_DIR` and nothing landed on the pod; the queue is rows,
+    /// so no marker directory is made.
+    pub fn shared(workspace: PathBuf, published: PublishedStore) -> Self {
         let staging_dir = workspace.join("staging");
         sweep_abandoned_staging(&staging_dir);
         Self {
@@ -169,10 +167,35 @@ impl BakeTarget {
             queue_dir: workspace,
             staging_dir,
             published: Some(published),
-            realm: Some(realm),
+        }
+    }
+
+    /// Whether `archive` is already kept: published, or in the store.
+    pub async fn holds(&self, archive: &ImposterKey) -> bool {
+        let rel = archive.rel();
+        match (&self.published, &self.store) {
+            (Some(published), _) => published.present(&rel).await,
+            (None, Some(store)) => store.path(&rel).is_some_and(|path| path.is_file()),
+            (None, None) => false,
         }
     }
 }
+
+/// The renderer found that the realm's scenes give the tile another key than
+/// the one asked for, or that it writes another version: nothing was baked,
+/// and it is no failure of the tile.
+#[derive(Debug)]
+pub struct StaleKey;
+
+impl std::fmt::Display for StaleKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the realm's scenes give the tile another key, or the renderer writes another version",
+        )
+    }
+}
+
+impl std::error::Error for StaleKey {}
 
 /// A bake whose zips were all good but none could be published: the
 /// publications failed, not the tile, so it is not quarantined.
@@ -204,6 +227,39 @@ impl std::fmt::Display for BakeConflict {
 }
 
 impl std::error::Error for BakeConflict {}
+
+/// A bake that did not make the archive it was asked for: its renderer ran
+/// out of time or failed, or ended without it. The archives it had finished
+/// are kept.
+#[derive(Debug)]
+pub struct Unfinished {
+    pub baked: Baked,
+    pub timed_out: bool,
+    /// The renderer ended well and zips of it could not be published.
+    pub unpublished: bool,
+    error: anyhow::Error,
+}
+
+impl Unfinished {
+    /// Whether the bake is no failure of the archive: it only needs more time
+    /// (it ran out of it having published archives that were not there, which
+    /// the next one downloads), or the publications failed.
+    pub fn uncounted(&self) -> bool {
+        self.unpublished || (self.timed_out && self.baked.placed > 0)
+    }
+}
+
+impl std::fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.error)?;
+        if self.baked.kept > 0 {
+            write!(f, " ({} finished archives kept)", self.baked.kept)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Unfinished {}
 
 /// A bake stopped while its renderer ran: nothing was harvested.
 #[derive(Debug)]
@@ -446,24 +502,52 @@ pub struct BakeQueue {
     wanted: PathBuf,
     inflight: PathBuf,
     notify: Notify,
-    recent: parking_lot::Mutex<std::collections::HashMap<TileKey, std::time::Instant>>,
+    recent: parking_lot::Mutex<std::collections::HashMap<ImposterKey, std::time::Instant>>,
     /// Names this queue as the holder in the markers it takes.
     token: String,
 }
 
-fn marker_name(tile: &TileKey) -> String {
-    format!("{},{},{}", tile.level, tile.x, tile.y)
+/// A marker's name: the archive, then the realm its renderer loads,
+/// percent-encoded so it holds no comma or slash.
+fn marker_name(archive: &ImposterKey, realm: &str) -> String {
+    format!(
+        "v{},{},{},{},{},{}",
+        archive.version,
+        archive.tile.level,
+        archive.tile.x,
+        archive.tile.y,
+        archive.hex(),
+        urlencoding::encode(realm)
+    )
 }
 
-fn parse_marker(name: &str) -> Option<TileKey> {
+/// The longest marker name a filesystem takes.
+const MAX_MARKER_NAME: usize = 255;
+
+fn parse_marker(name: &str) -> Option<ImposterKey> {
     let mut parts = name.split(',');
+    let version = parse_version(parts.next()?)?;
     let level = parts.next()?.parse().ok()?;
     let x = parts.next()?.parse().ok()?;
     let y = parts.next()?.parse().ok()?;
+    let key = dcl_imposter_tiles::parse_key(parts.next()?)?;
+    marker_realm(parts.next()?)?;
     if parts.next().is_some() {
         return None;
     }
-    TileKey::new(level, x, y)
+    ImposterKey::new(version, level, x, y, key)
+}
+
+/// The realm a marker's name ends with, decoded; `None` when it names none.
+fn marker_realm(encoded: &str) -> Option<String> {
+    let realm = urlencoding::decode(encoded).ok()?.into_owned();
+    (!realm.is_empty()).then_some(realm)
+}
+
+/// The realm of the marker at `path`.
+fn realm_of(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    marker_realm(name.rsplit_once(',')?.1)
 }
 
 /// A held marker's record: its holder's token and when the bake started.
@@ -497,25 +581,30 @@ fn same_file(_file: &std::fs::File, path: &Path) -> bool {
     path.exists()
 }
 
-/// The markers under `dir`, oldest first; a name that is no tile is dropped.
-fn markers(dir: &Path) -> Vec<(TileKey, PathBuf)> {
+/// The markers under `dir` of archives in the version this build's renderer
+/// writes, oldest first. Those of another version are another build's, and
+/// left to it; a name that is no archive is dropped.
+fn markers(dir: &Path) -> Vec<(ImposterKey, PathBuf)> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut found: Vec<(SystemTime, TileKey, PathBuf)> = Vec::new();
+    let mut found: Vec<(SystemTime, ImposterKey, PathBuf)> = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
         let Some(tile) = entry.file_name().to_str().and_then(parse_marker) else {
             let _ = std::fs::remove_file(&path);
             continue;
         };
+        if tile.version != dcl_imposter_tiles::BAKE_VERSION {
+            continue;
+        }
         let modified = entry
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
         found.push((modified, tile, path));
     }
-    found.sort();
+    found.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
     found
         .into_iter()
         .map(|(_, tile, path)| (tile, path))
@@ -531,11 +620,6 @@ struct Claim {
 }
 
 impl BakeQueue {
-    #[cfg(test)]
-    pub(crate) fn target(&self) -> &BakeTarget {
-        &self.target
-    }
-
     pub fn new(cfg: BakeConfig, target: BakeTarget, quarantine: Arc<Quarantine>) -> Arc<Self> {
         let wanted = target.queue_dir.join("wanted");
         let inflight = target.queue_dir.join("inflight");
@@ -562,7 +646,7 @@ impl BakeQueue {
     /// removed and queued again since it was opened is another file, and is
     /// left for the next pass. The record is best effort (a full disk fails
     /// it): a marker without one goes by its age.
-    fn claim(&self, tile: &TileKey, wanted: &Path) -> std::io::Result<Claim> {
+    fn claim(&self, archive: &ImposterKey, wanted: &Path) -> std::io::Result<Claim> {
         let mut file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -577,9 +661,10 @@ impl BakeQueue {
             .set_len(0)
             .and_then(|()| file.write_all(record.as_bytes()))
         {
-            tracing::warn!(tile = %tile.label(), error = %e, "bake marker record not written");
+            tracing::warn!(archive = %archive.rel(), error = %e, "bake marker record not written");
         }
-        let held = self.inflight.join(marker_name(tile));
+        let name = wanted.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+        let held = self.inflight.join(name);
         std::fs::rename(wanted, &held)?;
         Ok(Claim {
             held,
@@ -591,7 +676,7 @@ impl BakeQueue {
     /// The oldest wanted marker this queue can take. A marker another holder
     /// has locked, or has already moved, is left to it; one that cannot be
     /// taken for any other reason is dropped.
-    fn claim_next(&self) -> Option<(TileKey, PathBuf, Claim)> {
+    fn claim_next(&self) -> Option<(ImposterKey, PathBuf, Claim)> {
         for (tile, wanted) in markers(&self.wanted) {
             match self.claim(&tile, &wanted) {
                 Ok(claim) => return Some((tile, wanted, claim)),
@@ -601,7 +686,7 @@ impl BakeQueue {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound
                     ) => {}
                 Err(e) => {
-                    tracing::warn!(tile = %tile.label(), error = %e, "bake marker unmovable, dropped");
+                    tracing::warn!(archive = %tile.rel(), error = %e, "bake marker unmovable, dropped");
                     let _ = std::fs::remove_file(&wanted);
                 }
             }
@@ -623,16 +708,16 @@ impl BakeQueue {
     /// Puts a claimed marker back in the queue with the age it was queued
     /// at, so it keeps its oldest-first place; a marker another holder took
     /// is left to it. Answers whether it went back.
-    fn requeue(&self, tile: &TileKey, wanted: &Path, claim: &Claim) -> bool {
+    fn requeue(&self, archive: &ImposterKey, wanted: &Path, claim: &Claim) -> bool {
         if !self.still_ours(claim) {
-            tracing::warn!(tile = %tile.label(), "bake marker taken by another holder, not requeued");
+            tracing::warn!(archive = %archive.rel(), "bake marker taken by another holder, not requeued");
             return false;
         }
         if let Some(queued) = claim.queued {
             let _ = claim.lock.set_modified(queued);
         }
         if let Err(e) = std::fs::rename(&claim.held, wanted) {
-            tracing::warn!(tile = %tile.label(), error = %e, "bake marker not requeued");
+            tracing::warn!(archive = %archive.rel(), error = %e, "bake marker not requeued");
             return false;
         }
         true
@@ -643,7 +728,7 @@ impl BakeQueue {
     /// goes by its age alone.
     fn reclaim(&self) {
         let now = SystemTime::now();
-        for (tile, held) in markers(&self.inflight) {
+        for (archive, held) in markers(&self.inflight) {
             let Ok(file) = std::fs::File::open(&held) else {
                 continue;
             };
@@ -660,25 +745,25 @@ impl BakeQueue {
             if !(gone || overdue) || !same_file(&file, &held) {
                 continue;
             }
-            tracing::warn!(tile = %tile.label(), overdue, "bake failed, its baker died during it");
-            self.quarantine.record_failure(&tile);
+            tracing::warn!(archive = %archive.rel(), overdue, "bake failed, its baker died during it");
+            self.quarantine.record_failure(&archive);
             let _ = std::fs::remove_file(held);
         }
     }
 
-    fn recently_baked(&self, tile: &TileKey) -> bool {
+    fn recently_baked(&self, archive: &ImposterKey) -> bool {
         self.recent
             .lock()
-            .get(tile)
+            .get(archive)
             .is_some_and(|at| at.elapsed() < BAKE_COOLDOWN)
     }
 
-    fn record_baked(&self, tile: TileKey) {
+    fn record_baked(&self, archive: ImposterKey) {
         let mut recent = self.recent.lock();
         if recent.len() >= MAX_RECENT_BAKES {
             recent.retain(|_, at| at.elapsed() < BAKE_COOLDOWN);
         }
-        recent.insert(tile, std::time::Instant::now());
+        recent.insert(archive, std::time::Instant::now());
     }
 
     /// The worker, a fleet-wide job: it bakes in the process holding the
@@ -694,15 +779,39 @@ impl BakeQueue {
         });
     }
 
-    pub fn enqueue(&self, tile: TileKey) -> bool {
-        if self.recently_baked(&tile) {
+    /// Queues `archive` for a bake that loads `realm`, unless it was baked
+    /// within the cooldown, is queued or held already, a held marker of
+    /// `realm` has a tile that covers it (that bake makes it, and the
+    /// renderer's own downloads of the tiles below miss), or the queue is
+    /// full. The marker `realm` has for another key of the tile is replaced:
+    /// the latest key it asked for is the one baked.
+    pub fn enqueue(&self, archive: ImposterKey, realm: &str) -> bool {
+        if self.recently_baked(&archive) {
             return false;
         }
-        let name = marker_name(&tile);
-        if self.inflight.join(&name).exists() {
+        let of_realm = |marker: &Path| realm_of(marker).as_deref() == Some(realm);
+        if markers(&self.inflight).iter().any(|(held, marker)| {
+            *held == archive || (held.tile.covers(&archive.tile) && of_realm(marker))
+        }) {
             return false;
         }
-        if markers(&self.wanted).len() >= self.cfg.queue_depth {
+        let mut wanted = markers(&self.wanted);
+        if wanted.iter().any(|(queued, _)| *queued == archive) {
+            return false;
+        }
+        if let Some(index) = wanted
+            .iter()
+            .position(|(queued, marker)| queued.tile == archive.tile && of_realm(marker))
+        {
+            let (_, stale) = wanted.remove(index);
+            let _ = std::fs::remove_file(stale);
+        }
+        if wanted.len() >= self.cfg.queue_depth {
+            return false;
+        }
+        let name = marker_name(&archive, realm);
+        if name.len() > MAX_MARKER_NAME {
+            tracing::warn!(archive = %archive.rel(), %realm, "bake not enqueued, the realm's address is too long for a marker");
             return false;
         }
         let created = std::fs::OpenOptions::new()
@@ -717,8 +826,14 @@ impl BakeQueue {
     }
 
     pub fn snapshot(&self) -> (Vec<TileKey>, Option<TileKey>) {
-        let queue = markers(&self.wanted).into_iter().map(|(t, _)| t).collect();
-        let inflight = markers(&self.inflight).into_iter().map(|(t, _)| t).next();
+        let queue = markers(&self.wanted)
+            .into_iter()
+            .map(|(archive, _)| archive.tile)
+            .collect();
+        let inflight = markers(&self.inflight)
+            .into_iter()
+            .map(|(archive, _)| archive.tile)
+            .next();
         (queue, inflight)
     }
 
@@ -728,7 +843,7 @@ impl BakeQueue {
                 return;
             }
             self.reclaim();
-            let Some((tile, wanted, claim)) = self.claim_next() else {
+            let Some((archive, wanted, claim)) = self.claim_next() else {
                 tokio::select! {
                     _ = self.notify.notified() => {}
                     _ = tokio::time::sleep(self.cfg.poll) => {}
@@ -736,26 +851,40 @@ impl BakeQueue {
                 }
                 continue;
             };
-            if self.quarantine.is_quarantined(&tile) {
-                tracing::info!(tile = %tile.label(), "bake suppressed, tile quarantined");
-            } else if self.recently_baked(&tile) {
-                tracing::info!(tile = %tile.label(), "bake suppressed, tile baked recently");
-            } else if let Err(reason) = realm_ready(&self.http, &self.cfg.server).await {
+            let tile = archive.tile;
+            // A claimed marker parsed, so it names its realm.
+            let realm = realm_of(&claim.held).unwrap_or_default();
+            if self.quarantine.is_quarantined(&archive) {
+                tracing::info!(archive = %archive.rel(), "bake suppressed, archive quarantined");
+            } else if self.recently_baked(&archive) {
+                tracing::info!(archive = %archive.rel(), "bake suppressed, archive baked recently");
+            } else if self.target.holds(&archive).await {
+                tracing::info!(archive = %archive.rel(), "bake suppressed, archive already stored");
+            } else if let Err(reason) = realm_ready(&self.http, &realm).await {
                 tracing::info!(tile = %tile.label(), %reason, "bake deferred, realm not ready");
             } else {
-                match run_bake(&self.cfg, &self.target, tile, &cancel).await {
+                match run_bake(&self.cfg, &self.target, &realm, archive, &[], &cancel).await {
                     Err(e) if e.is::<Cancelled>() => {
-                        self.requeue(&tile, &wanted, &claim);
+                        self.requeue(&archive, &wanted, &claim);
                         return;
                     }
-                    Ok(count) => {
-                        tracing::info!(tile = %tile.label(), count, "bake harvested");
-                        self.quarantine.record_success(&tile);
-                        self.record_baked(tile);
+                    Err(e) if e.is::<StaleKey>() => {
+                        tracing::info!(archive = %archive.rel(), "bake skipped, the realm's scenes give the tile another key");
+                    }
+                    Ok(baked) => {
+                        // No table to record them in without publications.
+                        tracing::info!(tile = %tile.label(), count = baked.kept, degraded = baked.degraded.len(), "bake harvested");
+                        self.quarantine.record_success(&archive);
+                        self.record_baked(archive);
                     }
                     Err(e) => {
                         tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake failed");
-                        self.quarantine.record_failure(&tile);
+                        if !e
+                            .downcast_ref::<Unfinished>()
+                            .is_some_and(Unfinished::uncounted)
+                        {
+                            self.quarantine.record_failure(&archive);
+                        }
                     }
                 }
             }
@@ -790,23 +919,25 @@ pub(crate) async fn realm_ready(http: &reqwest::Client, server: &str) -> Result<
     }
 }
 
-pub fn bake_args(tile: TileKey, cfg: &BakeConfig, staging: &Path) -> Vec<String> {
+pub fn bake_args(
+    archive: &ImposterKey,
+    server: &str,
+    cfg: &BakeConfig,
+    staging: &Path,
+) -> Vec<String> {
+    let tile = archive.tile;
     let extent = 1i32 << tile.level;
     let half = extent / 2;
-    let mut args = vec!["--server".to_string(), cfg.server.clone()];
-    if !cfg.content_server.is_empty() {
-        args.push("--content-server".to_string());
-        args.push(cfg.content_server.clone());
+    let mut args = vec!["--server".to_string(), server.to_string()];
+    if cfg.imposter_source.is_empty() {
+        args.push("--no-download".to_string());
+    } else {
+        args.push("--imposter-source".to_string());
+        args.push(cfg.imposter_source.clone());
     }
-    if !cfg.sdk6_adaption_layer.is_empty() {
-        args.push("--sdk6-adaption-layer".to_string());
-        args.push(cfg.sdk6_adaption_layer.clone());
-    }
-    // the renderer resolves no tile without an imposter store to key its cache by; with
-    // --no-download it never fetches from it, so this node's own store names it
     args.extend([
-        "--imposter-url-base".to_string(),
-        format!("{}/bvimposters", cfg.server.trim_end_matches('/')),
+        "--expect-key".to_string(),
+        archive.expect_arg(),
         "--location".to_string(),
         format!("{},{}", tile.x + half, tile.y + half),
         "--range".to_string(),
@@ -815,23 +946,59 @@ pub fn bake_args(tile: TileKey, cfg: &BakeConfig, staging: &Path) -> Vec<String>
         tile.level.to_string(),
         "--threads".to_string(),
         "4".to_string(),
-        "--no-download".to_string(),
         "--zip-output".to_string(),
         staging.display().to_string(),
+        "--degraded".to_string(),
+        staging.join(DEGRADED_FILE).display().to_string(),
     ]);
     args
 }
 
-/// Runs the renderer for `tile` and harvests what it wrote. `cancel` stops
+/// The file in a bake's staging that names the archives holding a scene that
+/// failed: those inside the tile recorded before, then each the bake makes,
+/// added before that archive is complete (impost's `--degraded`).
+const DEGRADED_FILE: &str = "degraded.txt";
+
+/// The most a degraded list may hold: a name for each of
+/// [`HARVEST_MAX_ENTRIES`] archives, with room to spare.
+const DEGRADED_FILE_MAX_BYTES: usize = 1 << 20;
+
+/// A bake's kept archives, and those of them that hold a scene that failed.
+#[derive(Debug, Default)]
+pub struct Baked {
+    pub kept: usize,
+    /// Those of `kept` that were not there before.
+    pub placed: usize,
+    pub degraded: Vec<ImposterKey>,
+}
+
+impl From<Harvested> for Baked {
+    fn from(harvested: Harvested) -> Self {
+        Self {
+            kept: harvested.kept,
+            placed: harvested.placed,
+            degraded: harvested.degraded,
+        }
+    }
+}
+
+/// Runs the renderer for `tile` against the realm at `server` (the address a
+/// missing request named) and harvests what it wrote. `cancel` stops
 /// the bake only while the renderer runs (its process group is killed, the
-/// answer is [`Cancelled`]); a harvest that has started runs to its end, also
+/// answer is [`Cancelled`]). A renderer that fails or outlives the timeout
+/// answers [`Unfinished`], with what it had finished harvested all the same,
+/// and so does one that ends without `archive`.
+/// A harvest that has started runs to its end, also
 /// when this future is dropped, so what it published is what is answered.
 pub async fn run_bake(
     cfg: &BakeConfig,
     target: &BakeTarget,
-    tile: TileKey,
+    server: &str,
+    archive: ImposterKey,
+    degraded: &[ImposterKey],
     cancel: &CancellationToken,
-) -> Result<usize> {
+) -> Result<Baked> {
+    let tile = archive.tile;
     let staging = {
         let dir = target.staging_dir.clone();
         let (path, owner) = tokio::task::spawn_blocking(move || StagingLock::create(&dir))
@@ -844,10 +1011,15 @@ pub async fn run_bake(
     };
     let staging_dir = staging.path.clone();
     let staging_path = staging_dir.as_path();
+    let seed: String = degraded.iter().map(|d| d.rel() + "\n").collect();
+    if let Err(e) = tokio::fs::write(staging_path.join(DEGRADED_FILE), seed).await {
+        staging.discard().await;
+        return Err(e).context("writing the bake's degraded archives");
+    }
 
     let mut argv: Vec<String> = cfg.wrapper.split_whitespace().map(String::from).collect();
     argv.push(cfg.bin.clone());
-    argv.extend(bake_args(tile, cfg, staging_path));
+    argv.extend(bake_args(&archive, server, cfg, staging_path));
     let program = argv.remove(0);
 
     tracing::info!(tile = %tile.label(), %program, args = ?argv, "bake starting");
@@ -906,11 +1078,15 @@ pub async fn run_bake(
             return Err(Cancelled.into());
         }
     };
-    match output {
-        Ok(Ok(output)) if output.status.success() => {}
-        result => {
+    let failure = match output {
+        Ok(Ok(output)) if output.status.success() => None,
+        Ok(Ok(output)) if output.status.code() == Some(STALE_KEY_EXIT) => {
             staging.discard().await;
-            return Err(match result {
+            return Err(StaleKey.into());
+        }
+        result => {
+            let timed_out = result.is_err();
+            let error = match result {
                 Ok(Ok(output)) => {
                     let text = format!(
                         "{}\n{}",
@@ -928,10 +1104,13 @@ pub async fn run_bake(
                 }
                 Ok(Err(e)) => anyhow!(e).context("waiting for bake process"),
                 Err(_) => anyhow!("bake timed out after {:?}", cfg.timeout),
-            });
+            };
+            Some((timed_out, error))
         }
-    }
+    };
 
+    // Also what a renderer that failed or ran out of time had finished: an
+    // archive gets its spec last, and one without it fails its verification.
     // The task owns the staging: it ends, removes the directory and only
     // then unlocks it even when nothing awaits it any more.
     let harvested = {
@@ -942,7 +1121,15 @@ pub async fn run_bake(
             harvested
         })
         .await
-        .context("harvest task")??
+        .context("harvest task")?
+    };
+    let harvested = match harvested {
+        Ok(harvested) => harvested,
+        Err(e) if failure.is_some() => {
+            tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "an unfinished bake's archives were not kept");
+            Harvested::default()
+        }
+        Err(e) => return Err(e),
     };
     if let Some(store) = &target.store
         && let Some(pass) = store.spawn_evict_if_over_budget()
@@ -953,6 +1140,15 @@ pub async fn run_bake(
     if harvested.conflicted > 0 {
         // Usual when a tile already published is baked again.
         tracing::warn!(tile = %tile.label(), conflicted = harvested.conflicted, kept = harvested.kept, "baked zips conflict with their publications; the published archives stay");
+    }
+    if let Some((timed_out, error)) = failure {
+        return Err(Unfinished {
+            baked: harvested.into(),
+            timed_out,
+            unpublished: false,
+            error,
+        }
+        .into());
     }
     if harvested.kept == 0 {
         if harvested.conflicted > 0 {
@@ -969,7 +1165,16 @@ pub async fn run_bake(
         }
         return Err(anyhow!("bake produced no harvestable zips"));
     }
-    Ok(harvested.kept)
+    if !target.holds(&archive).await {
+        return Err(Unfinished {
+            unpublished: harvested.unpublished > 0,
+            baked: harvested.into(),
+            timed_out: false,
+            error: anyhow!("bake did not make the archive it was asked for"),
+        }
+        .into());
+    }
+    Ok(harvested.into())
 }
 
 /// Whether a publication failed on the key's file rather than on the ledger:
@@ -986,13 +1191,35 @@ fn file_fault(e: &anyhow::Error) -> bool {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Harvested {
     pub kept: usize,
+    /// Those of `kept` that were not there before.
+    pub placed: usize,
     pub unpublished: usize,
     pub conflicted: usize,
     /// Staged entries refused: a link, no regular file, too large.
     pub refused: usize,
+    /// The kept archives the renderer names as holding a scene that failed.
+    pub degraded: Vec<ImposterKey>,
 }
 
-/// Directory entries one harvest walks at most, across its realm and level
+/// The archives a renderer's degraded list names, in this list's order; a
+/// line that names none is skipped.
+fn read_degraded(staging: &Path) -> Vec<ImposterKey> {
+    let path = staging.join(DEGRADED_FILE);
+    let bytes = match read_staged(&path, DEGRADED_FILE_MAX_BYTES) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "the bake's degraded list is unreadable; its archives are not marked");
+            return Vec::new();
+        }
+    };
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|line| dcl_imposter_tiles::Archive::from_path(line.trim()))
+        .map(ImposterKey::from)
+        .collect()
+}
+
+/// Directory entries one harvest walks at most, across its version and level
 /// directories: a level-5 tile holds 1,365 tiles of levels 0 to 5.
 const HARVEST_MAX_ENTRIES: usize = 4096;
 /// Refused staged entries a harvest logs one by one; the rest are counted.
@@ -1042,56 +1269,46 @@ fn refuse(harvested: &mut Harvested, path: &Path, why: &dyn std::fmt::Display) {
     }
 }
 
-/// Keeps every verified zip under `staging/imposters/realms/*/{0..=max_level}/`:
-/// landed in the store, or with publications on published under the bake
-/// realm's name when it lies in the renderer's own realm directory
-/// ([`BakeRealm`]); any other directory is then skipped. What the renderer
-/// left is not trusted: no link is followed (a directory on the way that is
-/// a link is skipped, an archive is opened with `O_NOFOLLOW`), an archive
-/// that is no regular file or is larger than [`super::MAX_ARCHIVE_BYTES`] is
-/// refused without blocking, and at most [`HARVEST_MAX_ENTRIES`] entries are
-/// walked. A refused entry is logged and counted ([`Harvested::refused`]);
-/// its siblings are still kept.
+/// Keeps every verified zip under `staging/imposters/v*/{0..=max_level}/`:
+/// landed in the store, or with publications on published under its key.
+/// What the renderer left is not trusted: no link is followed (a directory
+/// on the way that is a link is skipped, an archive is opened with
+/// `O_NOFOLLOW`), an archive that is no regular file or is larger than
+/// [`super::MAX_ARCHIVE_BYTES`] is refused without blocking, and at most
+/// [`HARVEST_MAX_ENTRIES`] entries are walked. A refused entry is logged and
+/// counted ([`Harvested::refused`]); its siblings are still kept.
 pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Result<Harvested> {
     let mut harvested = Harvested::default();
     let mut walked = 0usize;
     let imposters = staging.join("imposters");
-    let realms_root = imposters.join("realms");
-    for dir in [&imposters, &realms_root] {
-        match std::fs::symlink_metadata(dir) {
-            // Nothing staged.
-            Err(_) => return Ok(harvested),
-            Ok(md) if !md.file_type().is_dir() => {
-                refuse(&mut harvested, dir, &"not a directory");
-                return Ok(harvested);
-            }
-            Ok(_) => {}
+    match std::fs::symlink_metadata(&imposters) {
+        // Nothing staged.
+        Err(_) => return Ok(harvested),
+        Ok(md) if !md.file_type().is_dir() => {
+            refuse(&mut harvested, &imposters, &"not a directory");
+            return Ok(harvested);
         }
+        Ok(_) => {}
     }
-    let Ok(realms) = std::fs::read_dir(&realms_root) else {
+    let Ok(versions) = std::fs::read_dir(&imposters) else {
         return Ok(harvested);
     };
-    'walk: for realm in realms.flatten() {
+    let mut kept = std::collections::HashSet::new();
+    'walk: for version in versions.flatten() {
         walked += 1;
         if walked > HARVEST_MAX_ENTRIES {
             break 'walk;
         }
-        if !real_dir(&realm.path()) {
-            refuse(&mut harvested, &realm.path(), &"not a directory");
+        let version_name = version.file_name().to_string_lossy().into_owned();
+        if parse_version(&version_name).is_none() {
             continue;
         }
-        let staged = realm.file_name().to_string_lossy().into_owned();
-        let realm_dir = target
-            .realm
-            .as_ref()
-            .filter(|bake| same_realm(&staged, &bake.renderer))
-            .map(|bake| bake.name.as_str());
-        if target.published.is_some() && realm_dir.is_none() {
-            tracing::warn!(realm = %staged, "staged directory is not the renderer's realm, not published");
+        if !real_dir(&version.path()) {
+            refuse(&mut harvested, &version.path(), &"not a directory");
             continue;
         }
         for level in 0..=max_level {
-            let level_dir = realm.path().join(level.to_string());
+            let level_dir = version.path().join(level.to_string());
             if std::fs::symlink_metadata(&level_dir).is_err() {
                 continue;
             }
@@ -1108,7 +1325,7 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                     break 'walk;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let Some(key) = parse_zip_request(&level.to_string(), &name) else {
+                let Some(key) = parse_zip_request(&version_name, &level.to_string(), &name) else {
                     continue;
                 };
                 let bytes = match read_staged(&entry.path(), super::MAX_ARCHIVE_BYTES) {
@@ -1122,8 +1339,8 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                     tracing::warn!(file = %name, error = %format!("{e:#}"), "harvest zip failed verification");
                     continue;
                 }
-                if let (Some(published), Some(dir)) = (&target.published, realm_dir) {
-                    let rel = key.published_rel(dir);
+                let rel = key.rel();
+                if let Some(published) = &target.published {
                     // Harvest runs on a blocking thread of the runtime.
                     let body = bytes::Bytes::from(bytes);
                     let publish = || {
@@ -1143,7 +1360,11 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                         outcome => outcome,
                     };
                     match outcome {
-                        Ok(Outcome::Placed | Outcome::Kept) => harvested.kept += 1,
+                        Ok(outcome @ (Outcome::Placed | Outcome::Kept)) => {
+                            harvested.kept += 1;
+                            harvested.placed += usize::from(outcome == Outcome::Placed);
+                            kept.insert(key);
+                        }
                         Ok(Outcome::Conflict(_)) => harvested.conflicted += 1,
                         Err(e) => {
                             tracing::warn!(key = %rel, error = %format!("{e:#}"), "publishing a baked zip failed");
@@ -1153,8 +1374,11 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                 } else if let Some(store) = &target.store {
                     // Written through the store, never renamed from staging,
                     // which may lie on another filesystem.
-                    store.land_blocking(&key.rel(), &bytes)?;
+                    let held = store.path(&rel).is_some_and(|path| path.is_file());
+                    store.land_blocking(&rel, &bytes)?;
                     harvested.kept += 1;
+                    harvested.placed += usize::from(!held);
+                    kept.insert(key);
                 }
             }
         }
@@ -1171,6 +1395,12 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
             "staged bake output refused (the first ones logged)"
         );
     }
+    if !kept.is_empty() {
+        harvested.degraded = read_degraded(staging)
+            .into_iter()
+            .filter(|archive| kept.contains(archive))
+            .collect();
+    }
     Ok(harvested)
 }
 
@@ -1184,6 +1414,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
+    /// The realm the tests' bakes are queued for and load.
+    const TEST_REALM: &str = "https://catalyst.example";
+
     fn test_cfg(bin: &str) -> BakeConfig {
         BakeConfig {
             confined: None,
@@ -1191,13 +1424,34 @@ mod tests {
             // ETXTBSY while a sibling test's forked child still holds its write fd.
             wrapper: "/bin/sh".to_string(),
             bin: bin.to_string(),
-            server: "https://catalyst.example".to_string(),
-            content_server: "http://localhost:5141".to_string(),
-            sdk6_adaption_layer: String::new(),
+            imposter_source: String::new(),
             timeout: Duration::from_secs(30),
             queue_depth: 1,
             poll: POLL,
         }
+    }
+
+    /// A key per small number, as distinct as real ones.
+    fn k(n: u64) -> u128 {
+        (u128::from(n) << 64) | u128::from(n)
+    }
+
+    /// The archive a miss of `tile` asks for: the key the fake renderers
+    /// write for 2,4.
+    fn asked(tile: TileKey) -> ImposterKey {
+        ImposterKey::new(1, tile.level, tile.x, tile.y, k(777)).unwrap()
+    }
+
+    /// [`run_bake`] of the archive [`asked`] for `tile`.
+    async fn run_bake_tile(
+        cfg: &BakeConfig,
+        target: &BakeTarget,
+        tile: TileKey,
+        cancel: &CancellationToken,
+    ) -> Result<usize> {
+        run_bake(cfg, target, TEST_REALM, asked(tile), &[], cancel)
+            .await
+            .map(|baked| baked.kept)
     }
 
     #[test]
@@ -1230,17 +1484,16 @@ mod tests {
     #[test]
     fn args_for_level_zero() {
         let cfg = test_cfg("/bin/impost");
-        let tile = TileKey::new(0, 7, -3).unwrap();
-        let args = bake_args(tile, &cfg, Path::new("/s/j1"));
+        let archive = asked(TileKey::new(0, 7, -3).unwrap());
+        let args = bake_args(&archive, TEST_REALM, &cfg, Path::new("/s/j1"));
         assert_eq!(
             args,
             vec![
                 "--server",
                 "https://catalyst.example",
-                "--content-server",
-                "http://localhost:5141",
-                "--imposter-url-base",
-                "https://catalyst.example/bvimposters",
+                "--no-download",
+                "--expect-key",
+                "v1/0/7,-3=00000000000003090000000000000309",
                 "--location",
                 "7,-3",
                 "--range",
@@ -1249,43 +1502,42 @@ mod tests {
                 "0",
                 "--threads",
                 "4",
-                "--no-download",
                 "--zip-output",
-                "/s/j1"
+                "/s/j1",
+                "--degraded",
+                "/s/j1/degraded.txt"
             ]
         );
     }
 
+    /// With this node's store named, the renderer downloads what it holds
+    /// and bakes only the rest.
     #[test]
-    fn empty_content_server_is_omitted() {
+    fn a_bake_downloads_from_the_node_when_it_is_named() {
         let mut cfg = test_cfg("/bin/impost");
-        cfg.content_server = String::new();
-        let tile = TileKey::new(0, 7, -3).unwrap();
-        let args = bake_args(tile, &cfg, Path::new("/s/j1"));
-        assert!(!args.contains(&"--content-server".to_string()));
-        assert!(!args.contains(&"--sdk6-adaption-layer".to_string()));
-        assert_eq!(args[2], "--imposter-url-base");
-    }
-
-    #[test]
-    fn the_adaption_layer_is_passed_when_set() {
-        let mut cfg = test_cfg("/bin/impost");
-        cfg.sdk6_adaption_layer = "http://127.0.0.1:5235/layer.js".to_string();
-        let args = bake_args(TileKey::new(0, 7, -3).unwrap(), &cfg, Path::new("/s/j1"));
-        assert_eq!(
-            args[4..6],
-            ["--sdk6-adaption-layer", "http://127.0.0.1:5235/layer.js"]
+        cfg.imposter_source = "https://node.example/bvimposters".to_string();
+        let args = bake_args(
+            &asked(TileKey::new(0, 7, -3).unwrap()),
+            TEST_REALM,
+            &cfg,
+            Path::new("/s/j1"),
         );
+        assert_eq!(
+            args[2..4],
+            ["--imposter-source", "https://node.example/bvimposters"]
+        );
+        assert!(!args.contains(&"--no-download".to_string()));
     }
 
     #[test]
     fn args_for_level_two() {
         let cfg = test_cfg("/bin/impost");
-        let tile = TileKey::new(2, -64, -128).unwrap();
-        let args = bake_args(tile, &cfg, Path::new("/s/j2"));
-        assert_eq!(args[7], "-62,-126");
-        assert_eq!(args[9], "2");
-        assert_eq!(args[11], "2");
+        let archive = asked(TileKey::new(2, -64, -128).unwrap());
+        let args = bake_args(&archive, TEST_REALM, &cfg, Path::new("/s/j2"));
+        assert_eq!(args[4], "v1/2/-64,-128=00000000000003090000000000000309");
+        assert_eq!(args[6], "-62,-126");
+        assert_eq!(args[8], "2");
+        assert_eq!(args[10], "2");
     }
 
     #[cfg(unix)]
@@ -1296,27 +1548,27 @@ mod tests {
         let fixtures = dir.0.join("fixtures");
         std::fs::create_dir_all(&fixtures).unwrap();
         std::fs::write(
-            fixtures.join("2,4.777.zip"),
-            zips::test_zip_bytes(2, 4, 777),
+            fixtures.join("2,4.00000000000003090000000000000309.zip"),
+            zips::test_zip_bytes(2, 4, k(777)),
         )
         .unwrap();
         std::fs::write(
-            fixtures.join("2,4.888.zip"),
-            zips::test_zip_bytes(2, 4, 888),
+            fixtures.join("2,4.00000000000003780000000000000378.zip"),
+            zips::test_zip_bytes(2, 4, k(888)),
         )
         .unwrap();
         std::fs::write(
-            fixtures.join("3,5.999.zip"),
-            zips::test_zip_bytes(3, 5, 999),
+            fixtures.join("3,5.00000000000003e700000000000003e7.zip"),
+            zips::test_zip_bytes(3, 5, k(999)),
         )
         .unwrap();
         let body = format!(
-            "out=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/realms/enc/0\" \"$out/imposters/realms/enc/1\"\ncp '{f}/2,4.777.zip' \"$out/imposters/realms/enc/1/\"\ncp '{f}/2,4.888.zip' \"$out/imposters/realms/enc/0/\"\ncp '{f}/3,5.999.zip' \"$out/imposters/realms/enc/0/\"",
+            "out=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/v1/0\" \"$out/imposters/v1/1\"\ncp '{f}/2,4.00000000000003090000000000000309.zip' \"$out/imposters/v1/1/\"\ncp '{f}/2,4.00000000000003780000000000000378.zip' \"$out/imposters/v1/0/\"\ncp '{f}/3,5.00000000000003e700000000000003e7.zip' \"$out/imposters/v1/0/\"",
             f = fixtures.display()
         );
         let script = write_script(&dir.0, "fake-impost.sh", &body);
         let tile = TileKey::new(1, 2, 4).unwrap();
-        let harvested = run_bake(
+        let harvested = run_bake_tile(
             &test_cfg(&script),
             &BakeTarget::legacy(store.clone()),
             tile,
@@ -1325,56 +1577,63 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(harvested, 3);
-        assert!(store.store_dir().join("1").join("2,4.777.zip").exists());
-        assert!(store.store_dir().join("0").join("2,4.888.zip").exists());
-        assert!(store.store_dir().join("0").join("3,5.999.zip").exists());
+        assert!(
+            store
+                .store_dir()
+                .join("v1")
+                .join("1")
+                .join("2,4.00000000000003090000000000000309.zip")
+                .exists()
+        );
+        assert!(
+            store
+                .store_dir()
+                .join("v1")
+                .join("0")
+                .join("2,4.00000000000003780000000000000378.zip")
+                .exists()
+        );
+        assert!(
+            store
+                .store_dir()
+                .join("v1")
+                .join("0")
+                .join("3,5.00000000000003e700000000000003e7.zip")
+                .exists()
+        );
         assert_eq!(staging_entries(&store), 0);
     }
 
-    /// The realm the fake renderer loads, published as `main`.
-    const RENDERER: &str = "https://catalyst.example";
-
-    fn bake_realm() -> BakeRealm {
-        BakeRealm {
-            renderer: crate::imposters::key::renderer_realm(RENDERER),
-            name: "main".to_string(),
-        }
-    }
-
-    /// The renderer's output directory for [`RENDERER`].
-    fn renderer_dir() -> String {
-        crate::imposters::key::realm_dir_of(&bake_realm().renderer).unwrap()
-    }
-
     #[cfg(unix)]
-    fn shared_bake_script(dir: &TempDir, realm_dir: &str) -> String {
+    fn shared_bake_script(dir: &TempDir) -> String {
         let fixtures = dir.0.join("fixtures");
         std::fs::create_dir_all(&fixtures).unwrap();
         std::fs::write(
-            fixtures.join("2,4.777.zip"),
-            zips::test_zip_bytes(2, 4, 777),
+            fixtures.join("2,4.00000000000003090000000000000309.zip"),
+            zips::test_zip_bytes(2, 4, k(777)),
         )
         .unwrap();
         std::fs::write(
-            fixtures.join("3,5.999.zip"),
-            zips::test_zip_bytes(3, 5, 999),
+            fixtures.join("3,5.00000000000003e700000000000003e7.zip"),
+            zips::test_zip_bytes(3, 5, k(999)),
         )
         .unwrap();
+        // 2,4 holds a scene that failed: its archive joins the degraded list,
+        // which is first kept as the bake was given it.
         let body = format!(
-            "out=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/realms/{r}/0\"\ncp '{f}/2,4.777.zip' \"$out/imposters/realms/{r}/0/\"\ncp '{f}/3,5.999.zip' \"$out/imposters/realms/{r}/0/\"",
-            r = realm_dir,
+            "out=\"\"\ndeg=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  if [ \"$1\" = \"--degraded\" ]; then deg=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/v1/0\"\ncp '{f}/2,4.00000000000003090000000000000309.zip' \"$out/imposters/v1/0/\"\ncp '{f}/3,5.00000000000003e700000000000003e7.zip' \"$out/imposters/v1/0/\"\nif [ -n \"$deg\" ]; then cp \"$deg\" '{f}/given-degraded.txt'; echo 'v1/0/2,4.00000000000003090000000000000309.zip' >> \"$deg\"; fi",
             f = fixtures.display()
         );
         write_script(&dir.0, "fake-impost.sh", &body)
     }
 
-    /// With publications, a bake publishes each zip of the renderer's realm
-    /// under the bake realm's name and writes nothing outside its workspace.
+    /// With publications, a bake publishes each zip under its key and writes
+    /// nothing outside its workspace.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_shared_bake_publishes_and_keeps_nothing_local() {
         let dir = tempdir("bake-shared");
-        let script = shared_bake_script(&dir, &renderer_dir());
+        let script = shared_bake_script(&dir);
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
         let published = PublishedStore::open(
@@ -1384,23 +1643,19 @@ mod tests {
         )
         .unwrap();
         let workspace = dir.0.join("bakes");
-        let target = BakeTarget::shared(workspace.clone(), published.clone(), bake_realm());
+        let target = BakeTarget::shared(workspace.clone(), published.clone());
         let tile = TileKey::new(0, 2, 4).unwrap();
         assert_eq!(
-            run_bake(&test_cfg(&script), &target, tile, &CancellationToken::new())
+            run_bake_tile(&test_cfg(&script), &target, tile, &CancellationToken::new())
                 .await
                 .unwrap(),
             2
         );
         for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
-            let key = crate::imposters::key::ImposterKey::new(0, x, y, crc).unwrap();
-            assert!(published.contains(&key.published_rel("main")));
+            let key = crate::imposters::key::ImposterKey::new(1, 0, x, y, k(crc)).unwrap();
+            assert!(published.contains(&key.rel()));
         }
-        let realms: Vec<_> = std::fs::read_dir(shared.join("realms"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(realms, ["main"], "under the canonical name alone");
+        assert!(!shared.join("realms").exists(), "under no realm");
         let mut top: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1422,7 +1677,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unpublishable_bake_is_not_the_tiles_failure() {
         let dir = tempdir("bake-shared-down");
-        let script = shared_bake_script(&dir, &renderer_dir());
+        let script = shared_bake_script(&dir);
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
         let published = PublishedStore::open(
@@ -1432,8 +1687,8 @@ mod tests {
         )
         .unwrap();
         let workspace = dir.0.join("bakes");
-        let target = BakeTarget::shared(workspace.clone(), published, bake_realm());
-        let err = run_bake(
+        let target = BakeTarget::shared(workspace.clone(), published);
+        let err = run_bake_tile(
             &test_cfg(&script),
             &target,
             TileKey::new(0, 2, 4).unwrap(),
@@ -1453,24 +1708,18 @@ mod tests {
         );
     }
 
-    /// The bake realm of the row tests.
-    const BAKE_REALM: &str = "main";
-
-    /// Runs one bake of `tile` through the row baker against a realm that
-    /// is ready: queues it, and returns how many times the renderer ran
-    /// once the baker is done with it.
+    /// Runs one bake of `archive` through the row baker, queued for
+    /// `realm` (a [`ready_realm`]): queues it, and returns how many times the
+    /// renderer ran once the baker is done with it.
     #[cfg(unix)]
     async fn bake_through_the_worker(
         dir: &TempDir,
         published: PublishedStore,
         rows: Arc<MemoryBakeRows>,
-        tile: TileKey,
+        realm: &str,
+        archive: ImposterKey,
     ) -> usize {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let server = format!("http://{}", listener.local_addr().unwrap());
-        let realm = axum::Router::new().route("/about", axum::routing::get(|| async { "{}" }));
-        tokio::spawn(async move { axum::serve(listener, realm).await });
-        let inner = shared_bake_script(dir, &renderer_dir());
+        let inner = shared_bake_script(dir);
         let runs = dir.0.join("runs");
         let bin = write_script(
             &dir.0,
@@ -1480,23 +1729,16 @@ mod tests {
                 runs.display()
             ),
         );
-        let mut cfg = test_cfg(&bin);
-        cfg.server = server;
+        let cfg = test_cfg(&bin);
         // The realm asked for readiness is not the one the fake renderer names.
-        let target = BakeTarget::shared(dir.0.join("bakes"), published, bake_realm());
+        let target = BakeTarget::shared(dir.0.join("bakes"), published);
         let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
         policy.poll = Duration::from_millis(50);
-        let bakes = RowBakes::new(
-            rows.clone(),
-            BAKE_REALM.to_string(),
-            1,
-            policy,
-            Some((cfg, target)),
-        );
+        let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(bakes.clone().worker(cancel.clone()));
         assert!(
-            rows.enqueue(BAKE_REALM, tile, false, 1)
+            rows.enqueue(realm, archive, false, 1)
                 .await
                 .unwrap()
                 .queued()
@@ -1504,7 +1746,7 @@ mod tests {
         let ran = || std::fs::read_to_string(&runs).map_or(0, |text| text.lines().count());
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+                let open = rows.snapshot(2).await.unwrap();
                 if ran() > 0 && open.queued.is_empty() && open.baking.is_empty() {
                     return;
                 }
@@ -1516,6 +1758,71 @@ mod tests {
         cancel.cancel();
         worker.await.unwrap();
         ran()
+    }
+
+    /// A bake is given the degraded archives inside its tile, and those it
+    /// made that it names as degraded are recorded once published; the ones
+    /// it was given and did not make stay as they were.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bake_reads_and_records_its_degraded_archives() {
+        let dir = tempdir("bake-worker-degraded");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let rows = MemoryBakeRows::shared();
+        let realm = ready_realm().await;
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        let inside = ImposterKey::new(1, 0, 2, 4, k(5)).unwrap();
+        let outside = ImposterKey::new(1, 0, 9, 9, k(5)).unwrap();
+        rows.record_degraded(&[inside, outside]).await.unwrap();
+        let runs =
+            bake_through_the_worker(&dir, published, rows.clone(), &realm, asked(tile)).await;
+        assert_eq!(runs, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("fixtures/given-degraded.txt")).unwrap(),
+            format!("{}\n", inside.rel())
+        );
+        assert_eq!(
+            *rows.degraded.lock(),
+            std::collections::HashSet::from([inside, outside, asked(tile)])
+        );
+    }
+
+    /// A renderer that ends well without the archive it was asked for has the
+    /// ones it made published and marked, and counts as a failure: a success
+    /// would reset the count, and the tile would be baked for nothing for ever.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bake_without_the_archive_asked_for_is_no_success() {
+        let dir = tempdir("bake-worker-other");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let rows = MemoryBakeRows::shared();
+        let realm = ready_realm().await;
+        // The renderer makes 2,4 and 3,5 of level 0, not the tile above them.
+        let above = asked(TileKey::new(1, 2, 4).unwrap());
+        let made = asked(TileKey::new(0, 2, 4).unwrap());
+        let runs =
+            bake_through_the_worker(&dir, published.clone(), rows.clone(), &realm, above).await;
+        assert_eq!(runs, 1);
+        assert_eq!(rows.row(&above), Some((1, 1)), "a failure");
+        assert!(published.present(&made.rel()).await, "kept all the same");
+        assert_eq!(
+            *rows.degraded.lock(),
+            std::collections::HashSet::from([made])
+        );
     }
 
     /// A bake the ledger could not record is not the tile's failure, but the
@@ -1534,17 +1841,19 @@ mod tests {
         )
         .unwrap();
         let rows = MemoryBakeRows::shared();
+        let realm = ready_realm().await;
         let tile = TileKey::new(0, 2, 4).unwrap();
-        let runs = bake_through_the_worker(&dir, published, rows.clone(), tile).await;
+        let runs =
+            bake_through_the_worker(&dir, published, rows.clone(), &realm, asked(tile)).await;
         assert_eq!(runs, 1);
         assert_eq!(
-            rows.row(BAKE_REALM, tile),
+            rows.row(&asked(tile)),
             Some((0, 1)),
             "not the tile's failure"
         );
         assert!(
             !rows
-                .enqueue(BAKE_REALM, tile, false, 1)
+                .enqueue(&realm, asked(tile), false, 1)
                 .await
                 .unwrap()
                 .queued(),
@@ -1573,16 +1882,13 @@ mod tests {
         .unwrap();
         let mut kept = Vec::new();
         for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
-            let key = crate::imposters::key::ImposterKey::new(0, x, y, crc).unwrap();
+            let key = crate::imposters::key::ImposterKey::new(1, 0, x, y, k(crc)).unwrap();
             let other = zips::stored_zip_bytes(&[
-                (
-                    key.spec_member_name(),
-                    format!("{{\"crc\":{crc}}}").into_bytes(),
-                ),
+                (key.spec_member_name(), zips::test_spec(1, k(crc))),
                 (format!("{x},{y}.boimp"), vec![9; 32]),
             ])
             .unwrap();
-            let rel = key.published_rel("main");
+            let rel = key.rel();
             assert!(matches!(
                 crate::imposters::publish_verified(&published, &rel, &key, other.clone().into())
                     .await
@@ -1591,40 +1897,36 @@ mod tests {
             ));
             kept.push((rel, other));
         }
-        // The tile failed once before and is due again.
+        // The renderer writes both archives, though it was asked for another
+        // key of the tile: the one asked for is not published, so it runs. It
+        // failed once before and is due again.
         let rows = MemoryBakeRows::shared();
-        let tile = TileKey::new(0, 2, 4).unwrap();
+        let realm = ready_realm().await;
+        let other_key = ImposterKey::new(1, 0, 2, 4, k(1)).unwrap();
         assert!(
-            rows.enqueue(BAKE_REALM, tile, false, 1)
+            rows.enqueue(&realm, other_key, false, 1)
                 .await
                 .unwrap()
                 .queued()
         );
-        let failed = rows
-            .claim(BAKE_REALM, Duration::from_secs(60))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            rows.rest(BAKE_REALM, &failed, 1, Duration::ZERO, None)
-                .await
-                .unwrap()
-        );
-        let runs = bake_through_the_worker(&dir, published.clone(), rows.clone(), tile).await;
+        let failed = rows.claim(Duration::from_secs(60)).await.unwrap().unwrap();
+        assert!(rows.rest(&failed, 1, Duration::ZERO, None).await.unwrap());
+        let runs =
+            bake_through_the_worker(&dir, published.clone(), rows.clone(), &realm, other_key).await;
         assert_eq!(runs, 1);
         for (rel, other) in kept {
             assert_eq!(std::fs::read(published.path(&rel).unwrap()).unwrap(), other);
         }
         assert!(
             !rows
-                .enqueue(BAKE_REALM, tile, false, 1)
+                .enqueue(&realm, other_key, false, 1)
                 .await
                 .unwrap()
                 .queued(),
             "the next miss waits out the cooldown"
         );
         assert_eq!(
-            rows.row(BAKE_REALM, tile),
+            rows.row(&other_key),
             Some((1, 2)),
             "the earlier failure still counts: a conflict is neither a failure nor a success"
         );
@@ -1648,53 +1950,202 @@ mod tests {
             crate::publication::MemoryLedger::shared(),
         )
         .unwrap();
-        let mut cfg = test_cfg(&write_script(&dir.0, "fail.sh", "exit 1"));
-        cfg.server = server;
-        let target = BakeTarget::shared(dir.0.join("bakes"), published, bake_realm());
+        let cfg = test_cfg(&write_script(&dir.0, "fail.sh", "exit 1"));
+        let target = BakeTarget::shared(dir.0.join("bakes"), published);
         let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
         policy.poll = Duration::from_millis(20);
         policy.cooldown = Duration::ZERO;
         let rows = MemoryBakeRows::shared();
-        let bakes = RowBakes::new(
-            rows.clone(),
-            BAKE_REALM.to_string(),
-            1,
-            policy,
-            Some((cfg, target)),
-        );
+        let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(bakes.worker(cancel.clone()));
         let tile = TileKey::new(0, 2, 4).unwrap();
         for failures in 1..=2 {
             assert!(
-                rows.enqueue(BAKE_REALM, tile, false, 1)
+                rows.enqueue(&server, asked(tile), false, 1)
                     .await
                     .unwrap()
                     .queued()
             );
             assert!(
                 crate::shared::test_wait::until(async || {
-                    rows.row(BAKE_REALM, tile) == Some((failures, i64::from(failures)))
-                        && rows
-                            .snapshot(BAKE_REALM, 2)
-                            .await
-                            .unwrap()
-                            .baking
-                            .is_empty()
+                    rows.row(&asked(tile)) == Some((failures, i64::from(failures)))
+                        && rows.snapshot(2).await.unwrap().baking.is_empty()
                 })
                 .await,
                 "failure {failures} was never recorded"
             );
         }
-        let refused = rows.snapshot(BAKE_REALM, 2).await.unwrap().refused;
+        let refused = rows.snapshot(2).await.unwrap().refused;
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert!(
             !rows
-                .enqueue(BAKE_REALM, tile, false, 1)
+                .enqueue(&server, asked(tile), false, 1)
                 .await
                 .unwrap()
                 .queued()
         );
+        cancel.cancel();
+        worker.await.unwrap();
+    }
+
+    /// A tile whose key went stale while it was queued is neither counted nor
+    /// rested: the next miss, with the new key, queues it at once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_gone_stale_in_the_queue_leaves_the_tile_open() {
+        let dir = tempdir("bake-worker-stale");
+        let realm = ready_realm().await;
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let cfg = test_cfg(&write_script(&dir.0, "stale.sh", "exit 3"));
+        let target = BakeTarget::shared(dir.0.join("bakes"), published);
+        let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
+        policy.poll = Duration::from_millis(20);
+        let rows = MemoryBakeRows::shared();
+        let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.worker(cancel.clone()));
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        for (claims, key) in [(1, k(1)), (2, k(2))] {
+            let archive = ImposterKey { key, ..asked(tile) };
+            assert!(
+                rows.enqueue(&realm, archive, false, 1)
+                    .await
+                    .unwrap()
+                    .queued(),
+                "no rest holds the tile"
+            );
+            assert!(
+                crate::shared::test_wait::until(async || {
+                    rows.row(&archive) == Some((0, claims))
+                        && rows.snapshot(2).await.unwrap().baking.is_empty()
+                })
+                .await
+            );
+        }
+        cancel.cancel();
+        worker.await.unwrap();
+    }
+
+    /// A renderer of the level-1 tile 2,4 that finishes the archive of 2,4
+    /// below it, which holds a scene that failed, leaves the tile's own
+    /// without its spec and that of 3,4 cut short, and then hangs; once
+    /// `crash` exists, it also finishes 3,5 and fails instead.
+    #[cfg(unix)]
+    fn unfinished_bake_script(dir: &TempDir, crash: &Path) -> String {
+        let fixtures = dir.0.join("fixtures");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        let finished = zips::test_zip_bytes(2, 4, k(777));
+        let name = |x: i32, y: i32, key: u128| format!("{x},{y}.{key:032x}.zip");
+        let no_spec = [("2,4-floor.boimp".to_string(), vec![2u8; 32])];
+        for (file, bytes) in [
+            (name(2, 4, k(777)), finished.clone()),
+            (name(3, 4, k(888)), finished[..finished.len() / 2].to_vec()),
+            (
+                format!("parent-{}", name(2, 4, k(777))),
+                zips::stored_zip_bytes(&no_spec).unwrap(),
+            ),
+            (name(3, 5, k(999)), zips::test_zip_bytes(3, 5, k(999))),
+        ] {
+            std::fs::write(fixtures.join(file), bytes).unwrap();
+        }
+        let body = format!(
+            r#"while [ $# -gt 0 ]; do
+  if [ "$1" = "--zip-output" ]; then out="$2"; fi
+  if [ "$1" = "--degraded" ]; then deg="$2"; fi
+  shift
+done
+mkdir -p "$out/imposters/v1/0" "$out/imposters/v1/1"
+echo 'v1/0/{done}' >> "$deg"
+cp '{f}/{done}' '{f}/{cut}' "$out/imposters/v1/0/"
+cp '{f}/parent-{done}' "$out/imposters/v1/1/{done}"
+if [ ! -f '{crash}' ]; then exec sleep 60; fi
+cp '{f}/{late}' "$out/imposters/v1/0/"
+exit 1"#,
+            f = fixtures.display(),
+            done = name(2, 4, k(777)),
+            cut = name(3, 4, k(888)),
+            late = name(3, 5, k(999)),
+            crash = crash.display(),
+        );
+        write_script(&dir.0, "unfinished-impost.sh", &body)
+    }
+
+    /// A bake that runs out of time or fails publishes the archives it had
+    /// finished, with their degraded marks, and none it had not. A timeout
+    /// counts as a failure only when it published nothing new; a renderer
+    /// that fails always does.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unfinished_bake_keeps_the_archives_it_finished() {
+        let dir = tempdir("bake-worker-unfinished");
+        let realm = ready_realm().await;
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let crash = dir.0.join("crash");
+        let mut cfg = test_cfg(&unfinished_bake_script(&dir, &crash));
+        cfg.timeout = Duration::from_secs(3);
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
+        let mut policy = Policy::new(5, Duration::from_secs(3600), cfg.timeout);
+        policy.poll = Duration::from_millis(20);
+        policy.cooldown = Duration::ZERO;
+        let rows = MemoryBakeRows::shared();
+        let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.worker(cancel.clone()));
+        let tile = TileKey::new(1, 2, 4).unwrap();
+        let finished = ImposterKey::new(1, 0, 2, 4, k(777)).unwrap();
+        let cut = ImposterKey::new(1, 0, 3, 4, k(888)).unwrap();
+        let late = ImposterKey::new(1, 0, 3, 5, k(999)).unwrap();
+
+        for (run, crashes, failures, why) in [
+            (1, false, 0, "it timed out having published a new archive"),
+            (2, false, 1, "it timed out with nothing new"),
+            (3, true, 2, "the renderer failed"),
+        ] {
+            if crashes {
+                std::fs::write(&crash, "").unwrap();
+            }
+            assert!(
+                rows.enqueue(&realm, asked(tile), false, 1)
+                    .await
+                    .unwrap()
+                    .queued()
+            );
+            assert!(
+                crate::shared::test_wait::until(async || {
+                    let open = rows.snapshot(5).await.unwrap();
+                    rows.row(&asked(tile))
+                        .is_some_and(|(_, claims)| claims == run)
+                        && open.queued.is_empty()
+                        && open.baking.is_empty()
+                })
+                .await,
+                "bake {run} never ended"
+            );
+            assert_eq!(rows.row(&asked(tile)), Some((failures, run)), "{why}");
+            assert!(published.present(&finished.rel()).await);
+            assert!(!published.present(&cut.rel()).await, "cut short");
+            assert!(!published.present(&asked(tile).rel()).await, "no spec");
+            assert_eq!(published.present(&late.rel()).await, crashes);
+            assert_eq!(
+                *rows.degraded.lock(),
+                std::collections::HashSet::from([finished])
+            );
+        }
         cancel.cancel();
         worker.await.unwrap();
     }
@@ -1744,20 +2195,13 @@ mod tests {
                 gate.display()
             ),
         );
-        let mut cfg = test_cfg(&script);
-        cfg.server = server;
-        let target = BakeTarget::shared(dir.0.join("bakes"), published, bake_realm());
+        let cfg = test_cfg(&script);
+        let target = BakeTarget::shared(dir.0.join("bakes"), published);
         let mut policy = Policy::new(3, Duration::from_secs(3600), cfg.timeout);
         policy.poll = Duration::from_millis(20);
         policy.realm_retry = Duration::ZERO;
         let rows = MemoryBakeRows::shared();
-        let bakes = RowBakes::new(
-            rows.clone(),
-            BAKE_REALM.to_string(),
-            2,
-            policy,
-            Some((cfg, target)),
-        );
+        let bakes = RowBakes::new(rows.clone(), 2, policy, Some((cfg, target)));
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(bakes.worker(cancel.clone()));
         let (tile, other) = (
@@ -1765,7 +2209,7 @@ mod tests {
             TileKey::new(0, 3, 5).unwrap(),
         );
         assert!(
-            rows.enqueue(BAKE_REALM, tile, false, 2)
+            rows.enqueue(&server, asked(tile), false, 2)
                 .await
                 .unwrap()
                 .queued()
@@ -1774,12 +2218,12 @@ mod tests {
         // Not ready: claimed and given back, again and again, uncounted.
         assert!(
             crate::shared::test_wait::until(async || {
-                rows.row(BAKE_REALM, tile)
+                rows.row(&asked(tile))
                     .is_some_and(|(_, claims)| claims >= 3)
             })
             .await
         );
-        assert_eq!(rows.row(BAKE_REALM, tile).unwrap().0, 0);
+        assert_eq!(rows.row(&asked(tile)).unwrap().0, 0);
         assert!(!marker.exists(), "the renderer never ran");
 
         // Ready; once the bake runs its outcome is made unwritable: the
@@ -1790,7 +2234,7 @@ mod tests {
         rows.unwritable
             .store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(
-            rows.enqueue(BAKE_REALM, other, false, 2)
+            rows.enqueue(&server, asked(other), false, 2)
                 .await
                 .unwrap()
                 .queued()
@@ -1798,16 +2242,16 @@ mod tests {
         std::fs::write(&gate, b"").unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(ran(), 1, "no other tile is claimed meanwhile");
-        assert_eq!(rows.row(BAKE_REALM, other), Some((0, 0)));
-        let claims = rows.row(BAKE_REALM, tile).unwrap().1;
+        assert_eq!(rows.row(&asked(other)), Some((0, 0)));
+        let claims = rows.row(&asked(tile)).unwrap().1;
 
         rows.unwritable
             .store(false, std::sync::atomic::Ordering::Relaxed);
         assert!(
             crate::shared::test_wait::until(async || {
-                rows.row(BAKE_REALM, tile) == Some((1, claims))
+                rows.row(&asked(tile)) == Some((1, claims))
                     && rows
-                        .row(BAKE_REALM, other)
+                        .row(&asked(other))
                         .is_some_and(|(failures, later)| failures == 1 && later > claims)
             })
             .await,
@@ -1891,7 +2335,7 @@ mod tests {
             crate::publication::MemoryLedger::shared(),
         )
         .unwrap();
-        let inner = shared_bake_script(&dir, &renderer_dir());
+        let inner = shared_bake_script(&dir);
         let (runs, gate) = (dir.0.join("runs"), dir.0.join("gate"));
         let bin = write_script(
             &dir.0,
@@ -1902,29 +2346,22 @@ mod tests {
                 gate.display()
             ),
         );
-        let mut cfg = test_cfg(&bin);
-        cfg.server = server;
+        let cfg = test_cfg(&bin);
         let workspace = dir.0.join("bakes");
-        let target = BakeTarget::shared(workspace.clone(), published.clone(), bake_realm());
+        let target = BakeTarget::shared(workspace.clone(), published.clone());
         let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
         policy.poll = Duration::from_millis(20);
         let rows = MemoryBakeRows::shared();
-        let bakes = RowBakes::new(
-            rows.clone(),
-            BAKE_REALM.to_string(),
-            1,
-            policy,
-            Some((cfg, target)),
-        );
+        let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
         let ran = || std::fs::read_to_string(&runs).map_or(0, |text| text.lines().count());
         let tile = TileKey::new(0, 2, 4).unwrap();
-        let key = crate::imposters::key::ImposterKey::new(0, 2, 4, 777).unwrap();
-        let archive = published.path(&key.published_rel("main")).unwrap();
+        let key = crate::imposters::key::ImposterKey::new(1, 0, 2, 4, k(777)).unwrap();
+        let archive = published.path(&key.rel()).unwrap();
 
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(bakes.clone().worker(cancel.clone()));
         assert!(
-            rows.enqueue(BAKE_REALM, tile, false, 1)
+            rows.enqueue(&server, asked(tile), false, 1)
                 .await
                 .unwrap()
                 .queued()
@@ -1933,9 +2370,9 @@ mod tests {
         assert_eq!(staged_bakes(&workspace), 1);
         cancel.cancel();
         worker.await.unwrap();
-        let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+        let open = rows.snapshot(2).await.unwrap();
         assert_eq!((open.queued, open.baking), (vec![tile], vec![]));
-        assert_eq!(rows.row(BAKE_REALM, tile).unwrap().0, 0, "uncounted");
+        assert_eq!(rows.row(&asked(tile)).unwrap().0, 0, "uncounted");
         assert_eq!(staged_bakes(&workspace), 0, "the staging is removed");
         assert!(!archive.exists(), "a cancelled render publishes nothing");
 
@@ -1948,7 +2385,7 @@ mod tests {
         let worker = tokio::spawn(bakes.worker(cancel.clone()));
         assert!(
             crate::shared::test_wait::until(async || {
-                let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+                let open = rows.snapshot(2).await.unwrap();
                 ran() == 2 && open.queued.is_empty() && open.baking.is_empty()
             })
             .await
@@ -1958,9 +2395,9 @@ mod tests {
         assert_eq!(ran(), 2, "one render per holder");
         assert_eq!(
             std::fs::read(&archive).unwrap(),
-            zips::test_zip_bytes(2, 4, 777)
+            zips::test_zip_bytes(2, 4, k(777))
         );
-        assert_eq!(rows.row(BAKE_REALM, tile).unwrap().0, 0);
+        assert_eq!(rows.row(&asked(tile)).unwrap().0, 0);
         assert_eq!(staged_bakes(&workspace), 0);
     }
 
@@ -1981,25 +2418,18 @@ mod tests {
         });
         let published =
             PublishedStore::open(shared, crate::publication::IMPOSTERS, ledger.clone()).unwrap();
-        let mut cfg = test_cfg(&shared_bake_script(&dir, &renderer_dir()));
-        cfg.server = server;
+        let cfg = test_cfg(&shared_bake_script(&dir));
         let workspace = dir.0.join("bakes");
-        let target = BakeTarget::shared(workspace.clone(), published.clone(), bake_realm());
+        let target = BakeTarget::shared(workspace.clone(), published.clone());
         let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
         policy.poll = Duration::from_millis(20);
         let rows = MemoryBakeRows::shared();
-        let bakes = RowBakes::new(
-            rows.clone(),
-            BAKE_REALM.to_string(),
-            1,
-            policy,
-            Some((cfg, target)),
-        );
+        let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
         let tile = TileKey::new(0, 2, 4).unwrap();
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(bakes.worker(cancel.clone()));
         assert!(
-            rows.enqueue(BAKE_REALM, tile, false, 1)
+            rows.enqueue(&server, asked(tile), false, 1)
                 .await
                 .unwrap()
                 .queued()
@@ -2014,7 +2444,7 @@ mod tests {
         cancel.cancel();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!worker.is_finished(), "the harvest is awaited");
-        let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+        let open = rows.snapshot(2).await.unwrap();
         assert_eq!(
             (open.queued, open.baking),
             (vec![], vec![tile]),
@@ -2024,22 +2454,22 @@ mod tests {
 
         ledger.gate.add_permits(64);
         worker.await.unwrap();
-        let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+        let open = rows.snapshot(2).await.unwrap();
         assert_eq!((open.queued, open.baking), (vec![], vec![]));
-        assert_eq!(rows.row(BAKE_REALM, tile).unwrap().0, 0);
+        assert_eq!(rows.row(&asked(tile)).unwrap().0, 0);
         assert!(
             !rows
-                .enqueue(BAKE_REALM, tile, false, 1)
+                .enqueue(&server, asked(tile), false, 1)
                 .await
                 .unwrap()
                 .queued(),
             "recorded as baked: the tile rests"
         );
         for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
-            let key = crate::imposters::key::ImposterKey::new(0, x, y, crc).unwrap();
+            let key = crate::imposters::key::ImposterKey::new(1, 0, x, y, k(crc)).unwrap();
             assert_eq!(
-                std::fs::read(published.path(&key.published_rel("main")).unwrap()).unwrap(),
-                zips::test_zip_bytes(x, y, crc)
+                std::fs::read(published.path(&key.rel()).unwrap()).unwrap(),
+                zips::test_zip_bytes(x, y, k(crc))
             );
         }
         assert_eq!(staged_bakes(&workspace), 0);
@@ -2050,7 +2480,6 @@ mod tests {
     #[test]
     fn a_zip_without_its_spec_is_skipped_not_unpublished() {
         let dir = tempdir("bake-shared-nospec");
-        let realm = renderer_dir();
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
         let published = PublishedStore::open(
@@ -2060,20 +2489,23 @@ mod tests {
         )
         .unwrap();
         let staging = dir.0.join("bakes/staging/bake-x");
-        let level = staging.join("imposters/realms").join(&realm).join("0");
+        let level = staging.join("imposters/v1/0");
         std::fs::create_dir_all(&level).unwrap();
         let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
-        std::fs::write(level.join("2,4.777.zip"), no_spec).unwrap();
-        let target = BakeTarget::shared(dir.0.join("bakes"), published, bake_realm());
+        std::fs::write(
+            level.join("2,4.00000000000003090000000000000309.zip"),
+            no_spec,
+        )
+        .unwrap();
+        let target = BakeTarget::shared(dir.0.join("bakes"), published);
         assert_eq!(harvest(&target, &staging, 0).unwrap(), Harvested::default());
     }
 
-    /// With publications, a harvest publishes the renderer's own realm
-    /// directory, in whatever form it is written, under the bake realm's
-    /// name; a directory of any other realm, or one named like a canonical
-    /// name, is skipped and counted nowhere.
+    /// With publications, a harvest publishes every version directory's
+    /// zips under their keys, whatever realm the renderer loaded; a
+    /// directory that names no version is skipped and counted nowhere.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_harvest_publishes_only_the_renderers_realm_under_the_bake_realm() {
+    async fn a_harvest_publishes_each_version_under_its_keys() {
         let dir = tempdir("bake-harvest-rule");
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
@@ -2084,50 +2516,50 @@ mod tests {
         )
         .unwrap();
         let staging = dir.0.join("bakes/staging/bake-x");
-        let stage = |realm_dir: &str, x: i32| {
-            let level = staging.join("imposters/realms").join(realm_dir).join("0");
+        let stage = |dir: &str, version: u16, x: i32| {
+            let level = staging.join("imposters").join(dir).join("0");
             std::fs::create_dir_all(&level).unwrap();
             std::fs::write(
-                level.join(format!("{x},4.777.zip")),
-                zips::test_zip_bytes(x, 4, 777),
+                level.join(format!("{x},4.00000000000003090000000000000309.zip")),
+                zips::test_zip_bytes_of(version, x, 4, k(777)),
             )
             .unwrap();
         };
-        let dir_of = |realm: &str| crate::imposters::key::realm_dir_of(realm).unwrap();
-        stage(&renderer_dir(), 2);
-        stage(&dir_of("HTTPS://Catalyst.Example:443/"), 3);
-        stage(&dir_of("https://other.example/about"), 4);
-        stage(&dir_of("https://catalyst.example/main/about"), 5);
-        stage("main", 6);
-        stage("enc", 7);
-        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone(), bake_realm());
+        stage("v1", 1, 2);
+        stage("v2", 2, 3);
+        for skipped in ["realms", "v0", "v01", "enc"] {
+            stage(skipped, 1, 4);
+        }
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
         let harvested = tokio::task::block_in_place(|| harvest(&target, &staging, 0)).unwrap();
         assert_eq!(
             harvested,
             Harvested {
                 kept: 2,
+                placed: 2,
                 unpublished: 0,
                 conflicted: 0,
-                refused: 0
+                refused: 0,
+                degraded: Vec::new(),
             }
         );
-        let mut files: Vec<_> = std::fs::read_dir(shared.join("realms/main/0"))
+        for (version, x) in [(1, 2), (2, 3)] {
+            let key = ImposterKey::new(version, 0, x, 4, k(777)).unwrap();
+            assert!(published.contains(&key.rel()), "{}", key.rel());
+        }
+        let mut tops: Vec<_> = std::fs::read_dir(&shared)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
             .collect();
-        files.sort();
-        assert_eq!(files, ["2,4.777.zip", "3,4.777.zip"]);
-        assert_eq!(
-            std::fs::read_dir(shared.join("realms")).unwrap().count(),
-            1,
-            "no other realm directory is written"
-        );
+        tops.sort();
+        assert_eq!(tops, ["v1", "v2"], "nothing else is written");
     }
 
     /// What the renderer leaves is not trusted: an archive that is a link
     /// (to a valid archive elsewhere, to a device, to a FIFO), a FIFO, a file
     /// larger than an archive may be, a linked level directory and a linked
-    /// realm directory are each refused at once, without following the link
+    /// version directory are each refused at once, without following the link
     /// or waiting on the FIFO, and the valid sibling archive is published.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2143,41 +2575,63 @@ mod tests {
         )
         .unwrap();
         let staging = dir.0.join("bakes/staging/bake-x");
-        let realms = staging.join("imposters/realms");
-        let level = realms.join(renderer_dir()).join("0");
+        let versions = staging.join("imposters");
+        let level = versions.join("v1/0");
         std::fs::create_dir_all(&level).unwrap();
-        let zip = |x: i32| zips::test_zip_bytes(x, 4, 777);
-        std::fs::write(level.join("2,4.777.zip"), zip(2)).unwrap();
+        let zip = |x: i32| zips::test_zip_bytes(x, 4, k(777));
+        std::fs::write(
+            level.join("2,4.00000000000003090000000000000309.zip"),
+            zip(2),
+        )
+        .unwrap();
         // Valid archives outside the staging, which only a followed link reaches.
         let outside = dir.0.join("outside");
         std::fs::create_dir_all(outside.join("level")).unwrap();
-        std::fs::create_dir_all(outside.join("realm/0")).unwrap();
-        std::fs::write(outside.join("3,4.777.zip"), zip(3)).unwrap();
+        std::fs::create_dir_all(outside.join("version/0")).unwrap();
         std::fs::write(
-            outside.join("level/0,0.777.zip"),
-            zips::test_zip_bytes(0, 0, 777),
+            outside.join("3,4.00000000000003090000000000000309.zip"),
+            zip(3),
         )
         .unwrap();
-        std::fs::write(outside.join("realm/0/9,4.777.zip"), zip(9)).unwrap();
-        symlink(outside.join("3,4.777.zip"), level.join("3,4.777.zip")).unwrap();
-        symlink("/dev/zero", level.join("4,4.777.zip")).unwrap();
-        let fifo = level.join("6,4.777.zip");
+        std::fs::write(
+            outside.join("level/0,0.00000000000003090000000000000309.zip"),
+            zips::test_zip_bytes(0, 0, k(777)),
+        )
+        .unwrap();
+        std::fs::write(
+            outside.join("version/0/9,4.00000000000003090000000000000309.zip"),
+            zip(9),
+        )
+        .unwrap();
+        symlink(
+            outside.join("3,4.00000000000003090000000000000309.zip"),
+            level.join("3,4.00000000000003090000000000000309.zip"),
+        )
+        .unwrap();
+        symlink(
+            "/dev/zero",
+            level.join("4,4.00000000000003090000000000000309.zip"),
+        )
+        .unwrap();
+        let fifo = level.join("6,4.00000000000003090000000000000309.zip");
         let made = std::process::Command::new("mkfifo")
             .arg(&fifo)
             .status()
             .unwrap();
         assert!(made.success() && fifo.exists());
-        symlink(&fifo, level.join("7,4.777.zip")).unwrap();
-        std::fs::File::create(level.join("8,4.777.zip"))
+        symlink(
+            &fifo,
+            level.join("7,4.00000000000003090000000000000309.zip"),
+        )
+        .unwrap();
+        std::fs::File::create(level.join("8,4.00000000000003090000000000000309.zip"))
             .unwrap()
             .set_len(u64::try_from(crate::imposters::MAX_ARCHIVE_BYTES).unwrap() + 1)
             .unwrap();
         symlink(outside.join("level"), level.with_file_name("1")).unwrap();
-        let other_spelling =
-            crate::imposters::key::realm_dir_of("HTTPS://Catalyst.Example:443/").unwrap();
-        symlink(outside.join("realm"), realms.join(other_spelling)).unwrap();
+        symlink(outside.join("version"), versions.join("v2")).unwrap();
 
-        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone(), bake_realm());
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
         let harvested = tokio::time::timeout(
             Duration::from_secs(10),
             tokio::task::spawn_blocking({
@@ -2193,17 +2647,20 @@ mod tests {
             harvested,
             Harvested {
                 kept: 1,
+                placed: 1,
                 unpublished: 0,
                 conflicted: 0,
-                refused: 7
+                refused: 7,
+                degraded: Vec::new(),
             }
         );
-        let files: Vec<_> = std::fs::read_dir(shared.join("realms/main/0"))
+        let files: Vec<_> = std::fs::read_dir(shared.join("v1/0"))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(files, ["2,4.777.zip"]);
-        assert!(!shared.join("realms/main/1").exists(), "the linked level");
+        assert_eq!(files, ["2,4.00000000000003090000000000000309.zip"]);
+        assert!(!shared.join("v1/1").exists(), "the linked level");
+        assert!(!shared.join("v2").exists(), "the linked version");
     }
 
     /// A publication that fails on the key's file is tried once more before
@@ -2214,7 +2671,7 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
         let dir = tempdir("bake-harvest-retry");
         let shared = dir.0.join("shared");
-        std::fs::create_dir_all(shared.join("realms/main/0")).unwrap();
+        std::fs::create_dir_all(shared.join("v1/0")).unwrap();
         let published = PublishedStore::open(
             shared.clone(),
             crate::publication::IMPOSTERS,
@@ -2222,16 +2679,17 @@ mod tests {
         )
         .unwrap();
         let staging = dir.0.join("bakes/staging/bake-x");
-        let level = staging
-            .join("imposters/realms")
-            .join(renderer_dir())
-            .join("0");
+        let level = staging.join("imposters/v1/0");
         std::fs::create_dir_all(&level).unwrap();
-        let zip = zips::test_zip_bytes(2, 4, 777);
-        std::fs::write(level.join("2,4.777.zip"), &zip).unwrap();
+        let zip = zips::test_zip_bytes(2, 4, k(777));
+        std::fs::write(level.join("2,4.00000000000003090000000000000309.zip"), &zip).unwrap();
         // The tile's archive is already there: the publication hashes it.
-        std::fs::write(shared.join("realms/main/0/2,4.777.zip"), &zip).unwrap();
-        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone(), bake_realm());
+        std::fs::write(
+            shared.join("v1/0/2,4.00000000000003090000000000000309.zip"),
+            &zip,
+        )
+        .unwrap();
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone());
         let harvest = || tokio::task::block_in_place(|| harvest(&target, &staging, 0)).unwrap();
 
         published.faults().hash_read_fails.store(ATTEMPTS, SeqCst);
@@ -2284,7 +2742,7 @@ mod tests {
         );
         let tile = TileKey::new(1, 2, 4).unwrap();
         // It writes no archive, so the bake fails after the child ran.
-        let _ = run_bake(
+        let _ = run_bake_tile(
             &test_cfg(&script),
             &BakeTarget::legacy(store.clone()),
             tile,
@@ -2317,18 +2775,29 @@ mod tests {
         let dir = tempdir("bake-harvest-copy");
         let store = store(&dir);
         let staging = dir.0.join("scratch/staging/bake-x");
-        let level = staging.join("imposters/realms/enc/0");
+        let level = staging.join("imposters/v1/0");
         std::fs::create_dir_all(&level).unwrap();
-        let bytes = zips::test_zip_bytes(2, 4, 888);
-        std::fs::write(level.join("2,4.888.zip"), &bytes).unwrap();
+        let bytes = zips::test_zip_bytes(2, 4, k(888));
+        std::fs::write(
+            level.join("2,4.00000000000003780000000000000378.zip"),
+            &bytes,
+        )
+        .unwrap();
         let target = BakeTarget::new(store.clone(), Some(dir.0.join("scratch")));
         assert_eq!(harvest(&target, &staging, 0).unwrap().kept, 1);
         assert_eq!(
-            std::fs::read(store.store_dir().join("0/2,4.888.zip")).unwrap(),
+            std::fs::read(
+                store
+                    .store_dir()
+                    .join("v1/0/2,4.00000000000003780000000000000378.zip")
+            )
+            .unwrap(),
             bytes
         );
         assert!(
-            level.join("2,4.888.zip").exists(),
+            level
+                .join("2,4.00000000000003780000000000000378.zip")
+                .exists(),
             "the staging file is copied, not renamed across directories"
         );
         assert_eq!(staging_entries(&store), 0);
@@ -2480,7 +2949,7 @@ mod tests {
         let dir = tempdir("bake-fail");
         let store = store(&dir);
         let script = write_script(&dir.0, "fail.sh", "echo no realm >&2; exit 1");
-        let err = run_bake(
+        let err = run_bake_tile(
             &test_cfg(&script),
             &BakeTarget::legacy(store.clone()),
             TileKey::new(0, 0, 0).unwrap(),
@@ -2498,7 +2967,7 @@ mod tests {
         let store = store(&dir);
         let cfg = test_cfg(&dir.0.join("no-such-bin").display().to_string());
         assert!(
-            run_bake(
+            run_bake_tile(
                 &cfg,
                 &BakeTarget::legacy(store.clone()),
                 TileKey::new(0, 0, 0).unwrap(),
@@ -2518,7 +2987,7 @@ mod tests {
         let script = write_script(&dir.0, "hang.sh", "exec sleep 60");
         let mut cfg = test_cfg(&script);
         cfg.timeout = Duration::from_millis(200);
-        let err = run_bake(
+        let err = run_bake_tile(
             &cfg,
             &BakeTarget::legacy(store.clone()),
             TileKey::new(0, 0, 0).unwrap(),
@@ -2533,6 +3002,35 @@ mod tests {
         assert_eq!(staging_entries(&store), 0);
     }
 
+    /// Without publications too, what a bake finished before its timeout is
+    /// kept, and only the first such bake made progress.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_bake_lands_what_it_finished() {
+        let dir = tempdir("bake-timeout-kept");
+        let store = store(&dir);
+        let mut cfg = test_cfg(&unfinished_bake_script(&dir, &dir.0.join("crash")));
+        cfg.timeout = Duration::from_secs(3);
+        let tile = TileKey::new(1, 2, 4).unwrap();
+        for progressed in [true, false] {
+            let err = run_bake_tile(
+                &cfg,
+                &BakeTarget::legacy(store.clone()),
+                tile,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+            let unfinished = err.downcast_ref::<Unfinished>().unwrap();
+            assert_eq!(unfinished.baked.kept, 1, "{err}");
+            assert_eq!(unfinished.uncounted(), progressed);
+            let finished = ImposterKey::new(1, 0, 2, 4, k(777)).unwrap();
+            assert!(store.path(&finished.rel()).unwrap().is_file());
+            assert!(!store.path(&asked(tile).rel()).unwrap().exists());
+            assert_eq!(staging_entries(&store), 0);
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn empty_harvest_is_an_error() {
@@ -2540,7 +3038,7 @@ mod tests {
         let store = store(&dir);
         let script = write_script(&dir.0, "noop.sh", "exit 0");
         assert!(
-            run_bake(
+            run_bake_tile(
                 &test_cfg(&script),
                 &BakeTarget::legacy(store.clone()),
                 TileKey::new(0, 0, 0).unwrap(),
@@ -2560,9 +3058,9 @@ mod tests {
         let queue = BakeQueue::new(test_cfg("/bin/true"), BakeTarget::legacy(store), quarantine);
         let a = TileKey::new(0, 0, 0).unwrap();
         let b = TileKey::new(0, 1, 0).unwrap();
-        assert!(queue.enqueue(a));
-        assert!(!queue.enqueue(a));
-        assert!(!queue.enqueue(b));
+        assert!(queue.enqueue(asked(a), TEST_REALM));
+        assert!(!queue.enqueue(asked(a), TEST_REALM));
+        assert!(!queue.enqueue(asked(b), TEST_REALM));
         let (pending, inflight) = queue.snapshot();
         assert_eq!(pending, vec![a]);
         assert_eq!(inflight, None);
@@ -2578,9 +3076,9 @@ mod tests {
         let queue = BakeQueue::new(cfg, BakeTarget::legacy(store), quarantine);
         let baked = TileKey::new(0, 0, 0).unwrap();
         let other = TileKey::new(0, 1, 0).unwrap();
-        queue.record_baked(baked);
-        assert!(!queue.enqueue(baked));
-        assert!(queue.enqueue(other));
+        queue.record_baked(asked(baked));
+        assert!(!queue.enqueue(asked(baked), TEST_REALM));
+        assert!(queue.enqueue(asked(other), TEST_REALM));
     }
 
     fn queue(dir: &TempDir, max_failures: u32) -> (Arc<BakeQueue>, Arc<Quarantine>) {
@@ -2601,12 +3099,16 @@ mod tests {
         /// A wanted marker for a tile that already has a held one, as a miss
         /// racing the holder's release leaves.
         fn enqueue_unchecked(&self, tile: &TileKey) -> bool {
-            std::fs::write(self.wanted.join(marker_name(tile)), b"").is_ok()
+            std::fs::write(
+                self.wanted.join(marker_name(&asked(*tile), TEST_REALM)),
+                b"",
+            )
+            .is_ok()
         }
     }
 
     fn hold(queue: &BakeQueue, tile: &TileKey, record: &str) -> PathBuf {
-        let held = queue.inflight.join(marker_name(tile));
+        let held = queue.inflight.join(marker_name(&asked(*tile), TEST_REALM));
         std::fs::write(&held, record).unwrap();
         held
     }
@@ -2619,7 +3121,7 @@ mod tests {
         let held = hold(&queue, &tile, &holder_record("other", SystemTime::now()));
         queue.reclaim();
         assert!(!held.exists());
-        assert!(quarantine.is_quarantined(&tile));
+        assert!(quarantine.is_quarantined(&asked(tile)));
     }
 
     #[test]
@@ -2627,25 +3129,27 @@ mod tests {
         let dir = tempdir("bake-live");
         let (queue, quarantine) = queue(&dir, 1);
         let wanted_tile = TileKey::new(0, 3, 4).unwrap();
-        assert!(queue.enqueue(wanted_tile));
+        assert!(queue.enqueue(asked(wanted_tile), TEST_REALM));
         let other = BakeQueue::new(
             test_cfg("/bin/true"),
             queue.target.clone(),
             quarantine.clone(),
         );
-        let wanted = queue.wanted.join(marker_name(&wanted_tile));
-        let claim = other.claim(&wanted_tile, &wanted).unwrap();
+        let wanted = queue
+            .wanted
+            .join(marker_name(&asked(wanted_tile), TEST_REALM));
+        let claim = other.claim(&asked(wanted_tile), &wanted).unwrap();
         let held = claim.held.clone();
         queue.reclaim();
         assert!(held.exists(), "a locked, fresh marker is its holder's");
         assert!(other.still_ours(&claim) && !queue.still_ours(&claim));
-        assert!(!quarantine.is_quarantined(&wanted_tile));
+        assert!(!quarantine.is_quarantined(&asked(wanted_tile)));
 
         let overdue = SystemTime::now() - queue.cfg.timeout - HOLD_GRACE - Duration::from_secs(1);
         std::fs::write(&held, holder_record(&other.token, overdue)).unwrap();
         queue.reclaim();
         assert!(!held.exists(), "an overdue marker is reclaimed");
-        assert!(quarantine.is_quarantined(&wanted_tile));
+        assert!(quarantine.is_quarantined(&asked(wanted_tile)));
         drop(claim);
     }
 
@@ -2654,8 +3158,8 @@ mod tests {
         let dir = tempdir("bake-contended");
         let (queue, _quarantine) = queue(&dir, 1);
         let busy = TileKey::new(0, 1, 1).unwrap();
-        assert!(queue.enqueue(busy));
-        let busy_marker = queue.wanted.join(marker_name(&busy));
+        assert!(queue.enqueue(asked(busy), TEST_REALM));
+        let busy_marker = queue.wanted.join(marker_name(&asked(busy), TEST_REALM));
         let other = std::fs::File::open(&busy_marker).unwrap();
         other.try_lock().unwrap();
         assert!(queue.claim_next().is_none());
@@ -2663,10 +3167,14 @@ mod tests {
 
         let wanted: Vec<TileKey> = (2..4).map(|x| TileKey::new(0, x, 1).unwrap()).collect();
         for tile in &wanted {
-            std::fs::write(queue.wanted.join(marker_name(tile)), b"").unwrap();
+            std::fs::write(
+                queue.wanted.join(marker_name(&asked(*tile), TEST_REALM)),
+                b"",
+            )
+            .unwrap();
         }
         let (tile, _, claim) = queue.claim_next().unwrap();
-        assert_ne!(tile, busy, "the next marker is taken instead");
+        assert_ne!(tile.tile, busy, "the next marker is taken instead");
         assert!(queue.still_ours(&claim));
         assert!(busy_marker.exists());
         drop(other);
@@ -2679,14 +3187,14 @@ mod tests {
         let dir = tempdir("bake-requeued-inode");
         let (queue, _quarantine) = queue(&dir, 1);
         let tile = TileKey::new(0, 3, 3).unwrap();
-        assert!(queue.enqueue(tile));
-        let marker = queue.wanted.join(marker_name(&tile));
+        assert!(queue.enqueue(asked(tile), TEST_REALM));
+        let marker = queue.wanted.join(marker_name(&asked(tile), TEST_REALM));
         let opened = std::fs::File::open(&marker).unwrap();
         assert!(same_file(&opened, &marker));
         // Keep the old inode alive so the new marker cannot reuse its number.
         std::fs::remove_file(&marker).unwrap();
         assert!(!same_file(&opened, &marker), "a removed marker is gone");
-        assert!(queue.enqueue(tile));
+        assert!(queue.enqueue(asked(tile), TEST_REALM));
         assert!(
             !same_file(&opened, &marker),
             "the new marker is another file"
@@ -2704,13 +3212,16 @@ mod tests {
         let stale = std::fs::File::open(&held).unwrap();
         assert!(queue.enqueue_unchecked(&tile));
         let claim = queue
-            .claim(&tile, &queue.wanted.join(marker_name(&tile)))
+            .claim(
+                &asked(tile),
+                &queue.wanted.join(marker_name(&asked(tile), TEST_REALM)),
+            )
             .unwrap();
         assert!(stale.try_lock().is_ok(), "the replaced file is unlocked");
         assert!(!same_file(&stale, &held), "and is no longer the marker");
         queue.reclaim();
         assert!(held.exists(), "the live marker is kept");
-        assert!(!quarantine.is_quarantined(&tile));
+        assert!(!quarantine.is_quarantined(&asked(tile)));
         drop(claim);
     }
 
@@ -2719,8 +3230,8 @@ mod tests {
         let dir = tempdir("bake-requeue");
         let (queue, _quarantine) = queue(&dir, 1);
         let tile = TileKey::new(0, 6, 6).unwrap();
-        assert!(queue.enqueue(tile));
-        let wanted = queue.wanted.join(marker_name(&tile));
+        assert!(queue.enqueue(asked(tile), TEST_REALM));
+        let wanted = queue.wanted.join(marker_name(&asked(tile), TEST_REALM));
         let queued = SystemTime::now() - Duration::from_secs(600);
         std::fs::File::options()
             .write(true)
@@ -2730,8 +3241,8 @@ mod tests {
             .unwrap();
         let queued = std::fs::metadata(&wanted).unwrap().modified().unwrap();
 
-        let claim = queue.claim(&tile, &wanted).unwrap();
-        assert!(queue.requeue(&tile, &wanted, &claim));
+        let claim = queue.claim(&asked(tile), &wanted).unwrap();
+        assert!(queue.requeue(&asked(tile), &wanted, &claim));
         assert!(!claim.held.exists());
         assert_eq!(
             std::fs::metadata(&wanted).unwrap().modified().unwrap(),
@@ -2744,11 +3255,11 @@ mod tests {
         let dir = tempdir("bake-requeue-taken");
         let (queue, _quarantine) = queue(&dir, 1);
         let tile = TileKey::new(0, 7, 7).unwrap();
-        assert!(queue.enqueue(tile));
-        let wanted = queue.wanted.join(marker_name(&tile));
-        let claim = queue.claim(&tile, &wanted).unwrap();
+        assert!(queue.enqueue(asked(tile), TEST_REALM));
+        let wanted = queue.wanted.join(marker_name(&asked(tile), TEST_REALM));
+        let claim = queue.claim(&asked(tile), &wanted).unwrap();
         std::fs::write(&claim.held, holder_record("other", SystemTime::now())).unwrap();
-        assert!(!queue.requeue(&tile, &wanted, &claim));
+        assert!(!queue.requeue(&asked(tile), &wanted, &claim));
         assert!(claim.held.exists() && !wanted.exists());
     }
 
@@ -2759,9 +3270,12 @@ mod tests {
         let dir = tempdir("bake-no-record");
         let (queue, _quarantine) = queue(&dir, 1);
         let tile = TileKey::new(0, 8, 8).unwrap();
-        assert!(queue.enqueue(tile));
+        assert!(queue.enqueue(asked(tile), TEST_REALM));
         let claim = queue
-            .claim(&tile, &queue.wanted.join(marker_name(&tile)))
+            .claim(
+                &asked(tile),
+                &queue.wanted.join(marker_name(&asked(tile), TEST_REALM)),
+            )
             .unwrap();
         claim.lock.set_len(0).unwrap();
         assert!(queue.still_ours(&claim));
@@ -2790,7 +3304,7 @@ mod tests {
             .unwrap();
         queue.reclaim();
         assert!(!held.exists());
-        assert!(quarantine.is_quarantined(&tile));
+        assert!(quarantine.is_quarantined(&asked(tile)));
     }
 
     #[tokio::test]
@@ -2803,18 +3317,126 @@ mod tests {
         let jobs = crate::jobs::Jobs::new();
         queue.spawn_worker(&jobs);
         assert!(
-            crate::shared::test_wait::until(async || quarantine.is_quarantined(&tile)).await,
+            crate::shared::test_wait::until(async || quarantine.is_quarantined(&asked(tile))).await,
             "the dead baker's tile was never quarantined"
         );
         assert_eq!(queue.snapshot(), (Vec::new(), None));
     }
 
     #[test]
-    fn markers_name_their_tile() {
-        let tile = TileKey::new(2, -4, 8).unwrap();
-        assert_eq!(parse_marker(&marker_name(&tile)), Some(tile));
-        assert_eq!(parse_marker("2,-4"), None);
-        assert_eq!(parse_marker("1,1,0"), None, "not level-aligned");
+    fn markers_name_their_archive() {
+        let archive = asked(TileKey::new(2, -4, 8).unwrap());
+        let name = marker_name(&archive, TEST_REALM);
+        assert_eq!(parse_marker(&name), Some(archive));
+        assert_eq!(
+            realm_of(Path::new(&name)).as_deref(),
+            Some(TEST_REALM),
+            "the realm comes back from the name"
+        );
+        let hex = archive.hex();
+        assert_eq!(
+            parse_marker("2,-4,8"),
+            None,
+            "a marker of the earlier layout"
+        );
+        assert_eq!(
+            parse_marker(&format!("v1,2,-4,8,{hex}")),
+            None,
+            "a marker that names no realm"
+        );
+        assert_eq!(
+            parse_marker(&format!("v1,1,1,0,{hex},x")),
+            None,
+            "not level-aligned"
+        );
+        assert_eq!(parse_marker(&format!("v0,2,-4,8,{hex},x")), None);
+        assert_eq!(parse_marker("v1,2,-4,8,42,x"), None, "a 32-bit key");
+    }
+
+    /// A miss of another key of a queued tile replaces its marker: the key
+    /// clients ask for now is the one baked.
+    #[tokio::test]
+    async fn the_latest_key_of_a_tile_is_the_one_queued() {
+        let dir = tempdir("bake-latest-key");
+        let (queue, _quarantine) = queue(&dir, 1);
+        let tile = TileKey::new(0, 1, 1).unwrap();
+        let newer = ImposterKey::new(1, 0, 1, 1, k(2)).unwrap();
+        assert!(queue.enqueue(asked(tile), TEST_REALM));
+        assert!(queue.enqueue(newer, TEST_REALM));
+        let queued: Vec<_> = markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
+        assert_eq!(queued, [newer]);
+    }
+
+    /// Two worlds with other scenes at one tile wait and bake apart; a third
+    /// with the scenes of one of them shares its marker.
+    #[tokio::test]
+    async fn realms_with_other_scenes_at_a_tile_queue_apart() {
+        let dir = tempdir("bake-two-worlds");
+        let quarantine = Arc::new(Quarantine::load(dir.0.join("quarantine.json"), 1, 86400));
+        let mut cfg = test_cfg("/bin/true");
+        cfg.queue_depth = 4;
+        let queue = BakeQueue::new(cfg, BakeTarget::legacy(store(&dir)), quarantine);
+        let ours = asked(TileKey::new(0, 0, 0).unwrap());
+        let theirs = ImposterKey::new(1, 0, 0, 0, k(2)).unwrap();
+        assert!(queue.enqueue(ours, TEST_REALM));
+        assert!(queue.enqueue(theirs, "https://other.example.test"));
+        assert!(!queue.enqueue(theirs, "https://third.example.test"));
+        let queued: std::collections::HashSet<_> =
+            markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
+        assert_eq!(queued, [ours, theirs].into());
+
+        let (held, _, _claim) = queue.claim_next().unwrap();
+        let newer = ImposterKey::new(1, 0, 0, 0, k(3)).unwrap();
+        let (baking, waiting) = if held == ours {
+            (TEST_REALM, "https://other.example.test")
+        } else {
+            ("https://other.example.test", TEST_REALM)
+        };
+        assert!(!queue.enqueue(newer, baking), "its bake of the tile runs");
+        assert!(queue.enqueue(newer, waiting), "in place of its older key");
+        let queued: Vec<_> = markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
+        assert_eq!(queued, [newer]);
+    }
+
+    /// A marker of another version is another build's: it takes no place of
+    /// this one's, is not claimed here, and stays for that build.
+    #[tokio::test]
+    async fn a_marker_of_another_version_is_left_to_its_build() {
+        let dir = tempdir("bake-other-version");
+        let (queue, _quarantine) = queue(&dir, 1);
+        let ours = asked(TileKey::new(0, 1, 1).unwrap());
+        let other = ImposterKey {
+            version: ours.version + 1,
+            ..ours
+        };
+        let left = queue.wanted.join(marker_name(&other, TEST_REALM));
+        std::fs::write(&left, b"").unwrap();
+        assert!(queue.enqueue(ours, TEST_REALM), "the only place is free");
+        assert_eq!(queue.claim_next().unwrap().0, ours);
+        assert!(queue.claim_next().is_none(), "not ours to bake");
+        assert!(left.exists());
+    }
+
+    /// While a tile is baking no miss of a tile it covers is queued: that
+    /// bake makes it, and the renderer's own downloads of the tiles below
+    /// miss.
+    #[tokio::test]
+    async fn a_tile_a_held_bake_covers_is_not_queued() {
+        let dir = tempdir("bake-covered");
+        let (queue, _quarantine) = queue(&dir, 1);
+        let held = TileKey::new(2, 0, 0).unwrap();
+        hold(
+            &queue,
+            &held,
+            &holder_record(&queue.token, SystemTime::now()),
+        );
+        for (level, x, y) in [(2, 0, 0), (1, 2, 2), (0, 3, 3)] {
+            assert!(!queue.enqueue(asked(TileKey::new(level, x, y).unwrap()), TEST_REALM));
+        }
+        assert!(
+            queue.enqueue(asked(TileKey::new(0, 4, 0).unwrap()), TEST_REALM),
+            "outside it"
+        );
     }
 
     #[tokio::test]
@@ -2872,8 +3494,8 @@ mod tests {
         let fixtures = dir.0.join("fixtures");
         std::fs::create_dir_all(&fixtures).unwrap();
         std::fs::write(
-            fixtures.join("2,4.777.zip"),
-            zips::test_zip_bytes(2, 4, 777),
+            fixtures.join("2,4.00000000000003090000000000000309.zip"),
+            zips::test_zip_bytes(2, 4, k(777)),
         )
         .unwrap();
         let escapes = [
@@ -2887,8 +3509,8 @@ mod tests {
              [ \"$PWD\" = \"$out\" ] || exit 7\n\
              case \"$HOME|$TMPDIR|$XDG_CACHE_HOME\" in \"$out/home|$out/tmp|$out/home/.cache\") ;; *) exit 8 ;; esac\n\
              for f in '{}' '{}' '{}' '{}'; do echo x > \"$f\" && exit 9; done\n\
-             mkdir -p \"$out/imposters/realms/enc/1\" \"$TMPDIR/scratch\"\n\
-             cp '{f}/2,4.777.zip' \"$out/imposters/realms/enc/1/\"",
+             mkdir -p \"$out/imposters/v1/1\" \"$TMPDIR/scratch\"\n\
+             cp '{f}/2,4.00000000000003090000000000000309.zip' \"$out/imposters/v1/1/\"",
             escapes[0].display(),
             escapes[1].display(),
             escapes[2].display(),
@@ -2913,7 +3535,7 @@ mod tests {
         cfg.confined = Some(Arc::new(volume));
         let target = BakeTarget::new(store.clone(), Some(work.clone()));
         let tile = TileKey::new(1, 2, 4).unwrap();
-        let mut result = run_bake(&cfg, &target, tile, &CancellationToken::new()).await;
+        let mut result = run_bake_tile(&cfg, &target, tile, &CancellationToken::new()).await;
         for _ in 0..20 {
             if !result
                 .as_ref()
@@ -2922,11 +3544,18 @@ mod tests {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-            result = run_bake(&cfg, &target, tile, &CancellationToken::new()).await;
+            result = run_bake_tile(&cfg, &target, tile, &CancellationToken::new()).await;
         }
         let harvested = result.unwrap();
         assert_eq!(harvested, 1);
-        assert!(store.store_dir().join("1").join("2,4.777.zip").exists());
+        assert!(
+            store
+                .store_dir()
+                .join("v1")
+                .join("1")
+                .join("2,4.00000000000003090000000000000309.zip")
+                .exists()
+        );
         for escape in &escapes {
             assert!(!escape.exists(), "{} was written", escape.display());
         }

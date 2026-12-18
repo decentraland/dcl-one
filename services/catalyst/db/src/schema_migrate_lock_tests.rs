@@ -2258,4 +2258,12 @@ const MAIN_STEP_LOCKS: &str = r#"
 0139 credits.usage_settlements ACCESS EXCLUSIVE
 0140 builder.items ACCESS EXCLUSIVE
 0141 shop.land_listing ACCESS EXCLUSIVE
+0142 ops.imposter_bakes ACCESS EXCLUSIVE
+0142 ops.imposter_bakes ACCESS EXCLUSIVE
+0142 ops.imposter_bakes ACCESS EXCLUSIVE
+0142 ops.imposter_bakes ACCESS EXCLUSIVE
+0142 ops.imposter_bakes constraint imposter_bakes_pkey
+0142 ops.imposter_bakes ACCESS EXCLUSIVE
+0142 ops.imposter_bakes constraint imposter_bakes_realm_check
+0142 ops.imposter_bakes ACCESS EXCLUSIVE
 "#;

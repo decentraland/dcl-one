@@ -24,6 +24,7 @@ use common::{
 use highlight::HighlightPlugin;
 
 pub mod highlight;
+pub mod imposter_light;
 
 pub type SceneMaterial = ExtendedMaterial<SceneBound>;
 

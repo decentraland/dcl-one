@@ -21,6 +21,15 @@ use render::{DclImposterRenderPlugin, SceneImposter};
 pub struct DclImposterPlugin {
     pub zip_output: Option<PathBuf>,
     pub download: bool,
+    /// The tile (its parcel and level) a run is asked to bake: never downloaded, even when a store
+    /// has it by now, since the run ends once its archive is written.
+    pub asked: Option<(IVec2, usize)>,
+}
+
+impl DclImposterPlugin {
+    fn downloads(&self, parcel: IVec2, level: usize) -> bool {
+        self.download && self.asked != Some((parcel, level))
+    }
 }
 
 impl Plugin for DclImposterPlugin {

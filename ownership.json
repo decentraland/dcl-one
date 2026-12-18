@@ -154,6 +154,17 @@
       ]
     },
     {
+      "id": "imposter-tiles",
+      "description": "Imposter tile keys and archive names, which the Explorer engine and the catalyst node share",
+      "owners": [
+        "@decentraland/client",
+        "@decentraland/apis"
+      ],
+      "paths": [
+        "/library/dcl-imposter-tiles/"
+      ]
+    },
+    {
       "id": "sdk",
       "description": "The creator SDK packages (@dcl/sdk, ecs, react-ecs, js-runtime, sdk-commands, playground-assets)",
       "owners": [],

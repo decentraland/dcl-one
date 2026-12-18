@@ -152,6 +152,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0139_credits_spent_elsewhere",
             "0140_builder_item_sent_files",
             "0141_shop_land_listing_map_usd",
+            "0142_imposter_bake_archives",
         ])
         .collect()
 }

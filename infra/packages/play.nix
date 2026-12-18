@@ -19,7 +19,7 @@ let
       /rendering/bevy-explorer/source
       /rendering/bevy-explorer/vendor
       # path crates the engine compiles from library/ (tooling/play-artifact.py, LIBRARY_CRATES)
-      /library/vendor/basisu /library/dcl-satellite-tiles
+      /library/vendor/basisu /library/dcl-satellite-tiles /library/dcl-imposter-tiles
       /rendering/avatar-preview
       /library/protocol/proto
       # what the scene runtime in the package is built from (tooling/play-artifact.py, SCENE_RUNTIME)

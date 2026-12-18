@@ -910,6 +910,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0139_credits_spent_elsewhere",
             "0140_builder_item_sent_files",
             "0141_shop_land_listing_map_usd",
+            "0142_imposter_bake_archives",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

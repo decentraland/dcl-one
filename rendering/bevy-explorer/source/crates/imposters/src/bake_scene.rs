@@ -10,7 +10,7 @@ use std::{
 use bevy::{
     diagnostic::FrameCount,
     math::FloatOrd,
-    platform::collections::HashMap,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{primitives::Aabb, view::RenderLayers},
 };
@@ -22,7 +22,7 @@ use common::{
     sets::SceneSets,
     structs::{AppConfig, CurrentRealm, DebugInfo, PrimaryUser, SceneImposterBake},
 };
-use crc::CRC_32_CKSUM;
+use dcl_imposter_tiles::scene_key;
 use ipfs::IpfsAssetServer;
 use scene_material::{BoundRegion, SceneBounds, SceneMaterial};
 
@@ -37,7 +37,8 @@ use zip::{write::SimpleFileOptions, ZipWriter};
 
 use crate::{
     imposter_spec::{
-        floor_path, spec_path, texture_path, write_imposter, zip_path, BakedScene, ImposterSpec,
+        archive_name, floor_path, spec_path, texture_path, write_imposter, zip_path, BakedScene,
+        ImposterSpec,
     },
     render::{
         BakingIngredients, ImposterSpecManager, ImposterState, RetryImposter, SceneImposter,
@@ -60,6 +61,7 @@ impl Plugin for DclImposterBakeScenePlugin {
         }
         app.init_resource::<ImposterBakeList>()
             .init_resource::<CurrentImposterImposter>()
+            .init_resource::<DegradedImposters>()
             .add_systems(
                 Update,
                 (
@@ -78,7 +80,11 @@ impl Plugin for DclImposterBakeScenePlugin {
 
 #[derive(Component)]
 pub struct ImposterOven {
+    /// When the region being baked was started.
     start_tick: u32,
+    /// A camera was made to bake before all it sees could be drawn. No later one waits: the wait is
+    /// for asset uploads and pipelines, which the scene's cameras share, so it has been had.
+    forced: bool,
     hash: String,
     unbaked_parcels: Vec<BoundRegion>,
     /// Parcels we've consumed from `unbaked_parcels` so far. Includes empties
@@ -88,6 +94,60 @@ pub struct ImposterOven {
     /// still empty → re-bake".
     processed_parcels: Vec<IVec2>,
     baked_scene: BakedScene,
+    /// The scene failed (it broke, never loaded or never got ready, or a camera was made to bake
+    /// before all it sees could be drawn): what it had is baked.
+    degraded: bool,
+}
+
+/// The archives, `(level, parcel, key)`, holding a scene that failed: the scene's own tiles, and
+/// every tile baked from one of them. Seeded with those baked before; a bake adds its own.
+#[derive(Resource, Default, Debug)]
+pub struct DegradedImposters {
+    archives: HashSet<(usize, IVec2, u128)>,
+    list: Option<PathBuf>,
+}
+
+impl DegradedImposters {
+    /// `list`: the file each archive marked from now on is added to, by its name in a store.
+    pub fn new(archives: HashSet<(usize, IVec2, u128)>, list: Option<PathBuf>) -> Self {
+        Self { archives, list }
+    }
+
+    fn contains(&self, level: usize, parcel: IVec2, crc: u128) -> bool {
+        self.archives.contains(&(level, parcel, crc))
+    }
+
+    /// Call before the archive gets its spec, which completes it: a bake stopped at any moment
+    /// then leaves no complete archive of a failed scene off the list. An archive that could not
+    /// be listed must not be completed.
+    pub fn mark(&mut self, level: usize, parcel: IVec2, crc: u128) -> std::io::Result<()> {
+        if self.contains(level, parcel, crc) {
+            return Ok(());
+        }
+        if let Some(list) = &self.list {
+            let mut list = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(list)?;
+            list.write_all((archive_name(level, parcel, crc) + "\n").as_bytes())?;
+        }
+        self.archives.insert((level, parcel, crc));
+        Ok(())
+    }
+}
+
+/// Makes `cam` bake without what it still waits for. Whether it was waiting: one that has its
+/// picture and is only being read back has missed nothing.
+fn force(cam: &mut ImposterBakeCamera) -> bool {
+    cam.wait_for_render = false;
+    cam.state == BakeState::Rendering
+}
+
+/// Ends a run that cannot list a degraded archive: only `impost` has a list, and what it finished
+/// before is kept.
+fn exit_unlisted(commands: &mut Commands, error: &std::io::Error) {
+    error!("failed to add to the list of degraded imposters: {error}");
+    commands.send_event(AppExit::error());
 }
 
 const SCENE_BAKE_TICK: u32 = 200;
@@ -137,13 +197,15 @@ fn make_scene_oven(
                 };
                 commands.spawn(ImposterOven {
                     start_tick: tick.0,
+                    forced: false,
                     hash: hash.clone(),
                     unbaked_parcels: vec![BoundRegion::new(*parcel, *parcel, 1)],
                     processed_parcels: Vec::new(),
                     baked_scene: BakedScene {
-                        crc: crc::Crc::<u32>::new(&CRC_32_CKSUM).checksum(hash.as_bytes()),
+                        crc: scene_key(hash),
                         ..Default::default()
                     },
+                    degraded: true,
                 });
             }
             return;
@@ -288,13 +350,15 @@ fn make_scene_oven(
         // spawn oven
         commands.spawn(ImposterOven {
             start_tick: tick.0,
+            forced: false,
             hash: hash.clone(),
             unbaked_parcels,
             processed_parcels: Vec::new(),
             baked_scene: BakedScene {
-                crc: crc::Crc::<u32>::new(&CRC_32_CKSUM).checksum(hash.as_bytes()),
+                crc: scene_key(hash),
                 ..Default::default()
             },
+            degraded: context.broken() || spawning_forever,
         });
     }
 }
@@ -314,6 +378,7 @@ fn bake_scene_imposters(
     mut materials: ResMut<Assets<SceneMaterial>>,
     config: Res<AppConfig>,
     plugin: Res<DclImposterPlugin>,
+    mut degraded: ResMut<DegradedImposters>,
 ) {
     let realm = &current_realm.about_url;
     if let Ok((baking_ent, mut oven)) = baking.single_mut() {
@@ -342,12 +407,19 @@ fn bake_scene_imposters(
                 // frame — infinite re-bake.
                 let scene_crc = oven.baked_scene.crc;
                 for parcel in &oven.processed_parcels {
+                    if oven.degraded {
+                        if let Err(e) = degraded.mark(0, *parcel, scene_crc) {
+                            exit_unlisted(&mut commands, &e);
+                            return;
+                        }
+                    }
                     let imposter_spec = oven.baked_scene.imposters.get(parcel).copied();
                     let single = BakedScene {
                         imposters: imposter_spec
                             .map(|s| HashMap::from_iter([(*parcel, s)]))
                             .unwrap_or_default(),
                         crc: scene_crc,
+                        ..Default::default()
                     };
                     write_imposter(ipfas.ipfs_cache_path(), realm, *parcel, 0, &single);
                     if let Some(output_path) = plugin.zip_output.clone() {
@@ -355,7 +427,6 @@ fn bake_scene_imposters(
                             |_| {},
                             spec_path(ipfas.ipfs_cache_path(), realm, *parcel, 0),
                             output_path,
-                            realm.clone(),
                             *parcel,
                             0,
                             Some(scene_crc),
@@ -373,6 +444,7 @@ fn bake_scene_imposters(
             };
 
             debug!("baking region: {:?}", region);
+            oven.start_tick = tick.0;
             oven.processed_parcels.push(region.parcel_min());
 
             // region bounds
@@ -497,7 +569,6 @@ fn bake_scene_imposters(
                         save_asset_callback,
                         path,
                         output_path,
-                        realm.clone(),
                         region.parcel_min(),
                         0,
                         Some(oven.baked_scene.crc),
@@ -548,7 +619,6 @@ fn bake_scene_imposters(
                     save_asset_callback,
                     path,
                     output_path,
-                    realm.clone(),
                     region.parcel_min(),
                     0,
                     Some(oven.baked_scene.crc),
@@ -568,11 +638,14 @@ fn bake_scene_imposters(
             }
 
             // force failed
-            if oven.start_tick + 200 < tick.0 {
+            if oven.forced || oven.start_tick + 200 < tick.0 {
                 for (_, mut cam) in all_baking_cams.iter_mut() {
                     if cam.wait_for_render {
                         debug!("forcing failed bake ...");
-                        cam.wait_for_render = false;
+                        if force(&mut cam) {
+                            oven.forced = true;
+                            oven.degraded = true;
+                        }
                     }
                 }
             }
@@ -617,15 +690,14 @@ fn save_and_zip_callback<T>(
     save_asset_callback: impl FnOnce(T) + Send + Sync + 'static,
     path: PathBuf,
     zip: PathBuf,
-    id: String,
     parcel: IVec2,
     level: usize,
-    crc: Option<u32>,
+    crc: Option<u128>,
 ) -> impl FnOnce(T) + Send + Sync + 'static {
     move |arg: T| {
         save_asset_callback(arg);
 
-        let output_path = zip_path(Some(&zip), &id, parcel, level, crc);
+        let output_path = zip_path(Some(&zip), parcel, level, crc);
         let target_file = path.file_name().unwrap().to_string_lossy().into_owned();
 
         // create folder if required
@@ -695,13 +767,15 @@ fn bake_imposter_imposter(
     mut commands: Commands,
     mut current_imposter: ResMut<CurrentImposterImposter>,
     mut all_baking_cams: Query<(Entity, &mut ImposterBakeCamera)>,
-    mut baking: Local<Option<(u32, BakedScene)>>,
+    // (start tick, the tile, whether a child is degraded or a camera was forced)
+    mut baking: Local<Option<(u32, BakedScene, bool)>>,
     ipfas: IpfsAssetServer,
     current_realm: Res<CurrentRealm>,
     tick: Res<FrameCount>,
     config: Res<AppConfig>,
     plugin: Res<DclImposterPlugin>,
     mut manager: ImposterSpecManager,
+    mut degraded: ResMut<DegradedImposters>,
 ) {
     if baking.is_some() {
         let all_cams_finished = all_baking_cams
@@ -709,12 +783,18 @@ fn bake_imposter_imposter(
             .all(|(_, cam)| cam.state == BakeState::Finished);
 
         if all_cams_finished {
-            let (_, baking) = baking.take().unwrap();
+            let (_, baking, from_degraded) = baking.take().unwrap();
             debug!("all cams done");
             let Some(CurrentImposterImposterDetail { parcel, level, .. }) = current_imposter.0
             else {
                 return;
             };
+            if from_degraded {
+                if let Err(e) = degraded.mark(level, parcel, baking.crc) {
+                    exit_unlisted(&mut commands, &e);
+                    return;
+                }
+            }
 
             for (ent, _) in all_baking_cams.iter() {
                 if let Ok(mut commands) = commands.get_entity(ent) {
@@ -739,17 +819,20 @@ fn bake_imposter_imposter(
                         level,
                     ),
                     output_path,
-                    current_realm.about_url.clone(),
                     parcel,
                     level,
                     Some(baking.crc),
                 )(());
             }
             current_imposter.0.as_mut().unwrap().complete = true;
-        } else if tick.0 > baking.as_ref().unwrap().0 + 100 {
-            for (_, mut cam) in all_baking_cams.iter_mut() {
-                debug!("forcing failed imposter bake ...");
-                cam.wait_for_render = false;
+        } else if let Some((start_tick, _, from_degraded)) = baking.as_mut() {
+            if tick.0 > *start_tick + 100 {
+                for (_, mut cam) in all_baking_cams.iter_mut() {
+                    if cam.wait_for_render {
+                        debug!("forcing failed imposter bake ...");
+                        *from_degraded |= force(&mut cam);
+                    }
+                }
             }
         }
 
@@ -779,8 +862,13 @@ fn bake_imposter_imposter(
         let mut emax = Vec3::MIN;
         let mut max_child_overhang = 0.0f32;
         let mut child_states: Vec<(IVec2, &'static str)> = Vec::new();
+        let mut from_degraded = false;
         for offset in [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE] {
             let key = (*parcel + offset * next_size, level - 1, true);
+            from_degraded |= manager
+                .pointers
+                .crc(key.0, key.1)
+                .is_some_and(|crc| degraded.contains(key.1, key.0, crc));
 
             let spec_state = manager.get_spec(
                 &SceneImposter {
@@ -868,7 +956,6 @@ fn bake_imposter_imposter(
                     save_asset_callback,
                     path,
                     output_path,
-                    current_realm.about_url.clone(),
                     *parcel,
                     *level,
                     Some(*crc),
@@ -928,7 +1015,6 @@ fn bake_imposter_imposter(
                     save_asset_callback,
                     path,
                     output_path,
-                    current_realm.about_url.clone(),
                     *parcel,
                     *level,
                     Some(*crc),
@@ -947,7 +1033,7 @@ fn bake_imposter_imposter(
             ));
         }
 
-        *baking = Some((tick.0, baked_scene));
+        *baking = Some((tick.0, baked_scene, from_degraded));
     }
 }
 
@@ -959,6 +1045,13 @@ pub enum ImposterToBake {
 
 #[derive(Resource, Default, Debug)]
 pub struct ImposterBakeList(Vec<ImposterToBake>);
+
+impl ImposterBakeList {
+    /// Whether no bake is in progress.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 fn pick_imposter_to_bake(
     q: Query<&SceneImposter, (Without<RetryImposter>, Without<Children>)>,
@@ -994,6 +1087,8 @@ fn pick_imposter_to_bake(
 
     let mut missing = q
         .iter()
+        // an ingredient is left over from the bake that just ended, and is baked already
+        .filter(|imposter| !imposter.as_ingredient)
         .map(|imposter| {
             let midpoint = (imposter.parcel.as_vec2() + ((1 << imposter.level) as f32) * 0.5)
                 * Vec2::new(1.0, -1.0)
@@ -1057,7 +1152,6 @@ fn pick_imposter_to_bake(
             if let Some(output_path) = plugin.zip_output.clone() {
                 let path = zip_path(
                     Some(&output_path),
-                    &current_realm.about_url,
                     imposter.parcel,
                     imposter.level,
                     scene_pointers.crc(imposter.parcel, imposter.level),
@@ -1078,7 +1172,7 @@ pub struct CurrentImposterImposterDetail {
     parcel: IVec2,
     level: usize,
     complete: bool,
-    crc: u32,
+    crc: u128,
 }
 
 fn check_bake_state(
@@ -1152,7 +1246,8 @@ fn check_bake_state(
                     let crc = manager.pointers.crc(parcel, *level).unwrap();
                     manager.clear_mip(*parcel, *level, crc);
                     current_imposter_imposter.0 = None;
-                    baking.0.clear();
+                    // only this mip: a mip it was baked for goes on with its other children
+                    baking.0.pop();
                     return;
                 }
 
@@ -1264,6 +1359,24 @@ fn output_progress(
 
 #[cfg(test)]
 mod test {
+    /// Forcing a camera that has its picture, and is only being read back, loses nothing.
+    #[test]
+    fn only_a_camera_still_waiting_bakes_incomplete_when_forced() {
+        use super::{force, BakeState, ImposterBakeCamera};
+        for (state, incomplete) in [
+            (BakeState::Rendering, true),
+            (BakeState::RunningCallback, false),
+            (BakeState::Finished, false),
+        ] {
+            let mut cam = ImposterBakeCamera {
+                state,
+                ..Default::default()
+            };
+            assert_eq!(force(&mut cam), incomplete, "{state:?}");
+            assert!(!cam.wait_for_render);
+        }
+    }
+
     /// A text shape's imposter bake (`text_sdf_baker.wgsl`, which draws through
     /// `bound_material_baker.wgsl`) compiles on this machine's adapter: a text quad in front of
     /// a bake camera. Needs a GPU, so `#[ignore]`d and skipped by CI:

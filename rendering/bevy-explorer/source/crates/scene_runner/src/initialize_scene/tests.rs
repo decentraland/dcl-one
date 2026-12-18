@@ -1731,3 +1731,93 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
         "https://realm/about:1:2"
     );
 }
+
+fn pointers_with(scenes: &[(&str, &[(i32, i32)])]) -> ScenePointers {
+    let mut pointers = ScenePointers::default();
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(7));
+    for (hash, parcels) in scenes {
+        for &(x, y) in *parcels {
+            pointers.insert(
+                IVec2::new(x, y),
+                PointerResult::Exists {
+                    hash: (*hash).to_owned(),
+                    urn: None,
+                },
+            );
+        }
+    }
+    pointers.set_all_scenes_known();
+    pointers
+}
+
+/// Parcels which sit at the same slots, in another order, at different levels: a key that is
+/// linear in its children gives both the same weight, and the scene cancels out of the tile.
+#[test]
+fn redeploying_a_scene_changes_every_tile_over_it() {
+    for parcels in [
+        &[(1, 0), (2, 0)][..],
+        &[(1, 1), (2, 1), (1, 2), (2, 2)],
+        &[(0, 1), (0, 2)],
+    ] {
+        let mut old = pointers_with(&[("old", parcels)]);
+        let mut new = pointers_with(&[("new", parcels)]);
+        for level in 0..=3 {
+            let (x, y) = parcels[0];
+            let parcel = IVec2::new(x, y);
+            let key = old.crc(parcel, level).unwrap();
+            assert_ne!(key, 0, "{parcels:?} at level {level}");
+            assert_ne!(
+                Some(key),
+                new.crc(parcel, level),
+                "{parcels:?} at level {level}"
+            );
+        }
+    }
+}
+
+#[test]
+fn swapping_two_scenes_changes_the_tile() {
+    let mut a = pointers_with(&[("one", &[(1, 0)]), ("two", &[(2, 0)])]);
+    let mut b = pointers_with(&[("two", &[(1, 0)]), ("one", &[(2, 0)])]);
+    assert_ne!(a.crc(IVec2::ZERO, 2), b.crc(IVec2::ZERO, 2));
+}
+
+#[test]
+fn a_tile_without_scenes_has_key_0() {
+    let mut pointers = pointers_with(&[("scene", &[(0, 0)])]);
+    for level in 0..=2 {
+        assert_eq!(pointers.crc(IVec2::splat(4), level), Some(0));
+    }
+    assert_ne!(pointers.crc(IVec2::ZERO, 3), Some(0));
+}
+
+/// A realm with nothing inside the bake clip is told from one that has not loaded.
+#[test]
+fn a_bake_clip_outside_the_realm_is_empty_once_that_is_known() {
+    let clip = (IVec2::splat(32), IVec2::splat(63));
+    let unbounded = (IVec2::MAX, IVec2::MIN);
+    let mut pointers = ScenePointers::default();
+    pointers.set_bake_clip(clip.0, clip.1);
+    assert!(!pointers.bake_clip_is_empty(), "no realm yet");
+
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(2));
+    assert!(pointers.bake_clip_is_empty(), "outside the realm's map");
+    assert_eq!(pointers.crc(clip.0, 5), Some(0));
+
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(40));
+    assert!(!pointers.bake_clip_is_empty(), "partly inside it");
+
+    // a world whose about has no map is bounded by its scenes
+    pointers.set_realm(unbounded.0, unbounded.1);
+    let scene = PointerResult::Exists {
+        hash: "scene".to_owned(),
+        urn: None,
+    };
+    pointers.insert(IVec2::ZERO, scene);
+    assert!(
+        !pointers.bake_clip_is_empty(),
+        "its scenes are still placed"
+    );
+    pointers.set_all_scenes_known();
+    assert!(pointers.bake_clip_is_empty(), "none of them is in the clip");
+}

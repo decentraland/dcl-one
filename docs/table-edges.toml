@@ -148,6 +148,7 @@ explore = [
   "ops.asset_bundle_manifests",
   "ops.file_publications",
   "ops.imposter_bakes",
+  "ops.imposter_degraded",
   "presence.scene_occupancy",
   "presence.snapshots",
   "shop.items",

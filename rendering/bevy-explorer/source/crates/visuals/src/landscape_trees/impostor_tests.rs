@@ -29,12 +29,13 @@ use super::{
         model_range, screen_height, switch_distance, ImpostorDraw, ImpostorsEnabled, Lod,
         IMPOSTOR_FLOOR, IMPOSTOR_SCALES,
     },
-    material::{StoneMaterial, TreeImpostor, TreeMaterial},
+    material::{StoneMaterial, TreeMaterial},
     prototypes::PROTOTYPES,
     spawn_tests::{layout, open_land, settle},
     LandscapeTreeAssets, LandscapeTreesPlugin, Tree, ASSET_DIR, IMPOSTOR_DIR,
 };
 use crate::solids::Solid;
+use scene_material::imposter_light::{ImposterLight, LitImposter};
 
 const TREES: [usize; 3] = [5, 6, 7];
 
@@ -345,7 +346,7 @@ fn drawn(app: &mut App, key: (IVec2, u32)) -> Option<(Entity, bool, Vec<Drawn>)>
             if world.get::<SceneRoot>(child).is_some() {
                 Drawn::Model
             } else {
-                assert!(world.get::<MeshMaterial3d<TreeImpostor>>(child).is_some());
+                assert!(world.get::<MeshMaterial3d<LitImposter>>(child).is_some());
                 Drawn::Impostor
             }
         })
@@ -523,7 +524,7 @@ fn impostor_materials_follow_the_scale() {
     .init_asset::<TreeMaterial>()
     .init_asset::<StoneMaterial>()
     .init_asset::<Imposter>()
-    .init_asset::<TreeImpostor>()
+    .init_asset::<LitImposter>()
     .register_asset_loader(ImposterLoader)
     .init_resource::<TreeWind>()
     .add_systems(Startup, setup)
@@ -547,7 +548,7 @@ fn impostor_materials_follow_the_scale() {
     let assets = app.world().resource::<LandscapeTreeAssets>();
     let draw = app.world().resource::<ImpostorDraw>();
     let imposters = app.world().resource::<Assets<Imposter>>();
-    let scaled_materials = app.world().resource::<Assets<TreeImpostor>>();
+    let scaled_materials = app.world().resource::<Assets<LitImposter>>();
     for (prototype, base) in assets.impostors.iter().enumerate() {
         let materials = &draw.materials[prototype];
         let Some(base) = base else {
@@ -596,7 +597,7 @@ fn gpu_app() -> App {
         ImposterBakePlugin,
         MaterialPlugin::<TreeMaterial>::default(),
         ImposterBakeMaterialPlugin::<TreeMaterial>::default(),
-        MaterialPlugin::<TreeImpostor>::default(),
+        MaterialPlugin::<LitImposter>::default(),
     ));
     super::embed_shaders(&mut app);
     app
@@ -794,11 +795,8 @@ fn tree_bake_shader_compiles() {
             .unwrap()
             .clone();
         let material = world
-            .resource_mut::<Assets<TreeImpostor>>()
-            .add(TreeImpostor {
-                base,
-                extension: super::material::ImpostorLight {},
-            });
+            .resource_mut::<Assets<LitImposter>>()
+            .add(ImposterLight::material(base));
         world.spawn((
             Mesh3d(unit.clone()),
             MeshMaterial3d(material),
@@ -831,10 +829,7 @@ fn tree_bake_shader_compiles() {
 
     let started = Instant::now();
     let impostor_shader = server
-        .load::<Shader>(match super::impostor_fragment() {
-            bevy::render::render_resource::ShaderRef::Path(path) => path,
-            _ => unreachable!(),
-        })
+        .load::<Shader>("embedded://shaders/imposter_light.wgsl")
         .id();
     let (ok, baking, drawing, errors) = loop {
         app.update();
@@ -892,7 +887,7 @@ fn tree_bake_shader_compiles() {
     // the impostors' own fragment stage, writing focus, in the stored format (every impostor is
     // in boimp's larger palette)
     assert!(drawing >= 1, "only {drawing} impostor pipelines compiled");
-    pipeline_test::assert_web_binding_budget::<TreeImpostor>(&app);
+    pipeline_test::assert_web_binding_budget::<LitImposter>(&app);
 }
 
 /// Bakes the impostors the client embeds, into `LANDSCAPE_IMPOSTORS_OUT` (the system's temporary

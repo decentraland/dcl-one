@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use catalyst::explore::imposters::bake::BakeConfig;
 use catalyst::explore::imposters::bake_rows::PgBakeRows;
-use catalyst::explore::imposters::{self, Settings, State, Upstream, key, zips};
+use catalyst::explore::imposters::{self, Settings, State, Upstream, zips};
 use catalyst::explore::publication::{IMPOSTERS, Ledger, PgLedger};
 use sha2::Digest as _;
 use sqlx::PgPool;
@@ -37,12 +37,31 @@ const HANGING: i32 = 14;
 /// Answers this mock's own bytes, once the gate opens.
 const GATED: i32 = 16;
 
-/// A tile zip; `fill` makes different bytes for one key.
-fn tile_zip(x: i32, y: i32, crc: u32, fill: u8) -> Vec<u8> {
+/// The key of the scene a test's small number stands for.
+fn k(n: u32) -> u128 {
+    dcl_imposter_tiles::scene_key(&format!("scene-{n}"))
+}
+
+/// A level-0 archive's file name for the key of `n`.
+fn zip_name(x: i32, y: i32, n: u32) -> String {
+    format!("{x},{y}.{:032x}.zip", k(n))
+}
+
+/// A tile zip keyed by [`k`]`(n)`; `fill` makes different bytes for one key.
+fn tile_zip(x: i32, y: i32, n: u32, fill: u8) -> Vec<u8> {
+    keyed_zip(x, y, k(n), fill)
+}
+
+fn keyed_zip(x: i32, y: i32, key: u128, fill: u8) -> Vec<u8> {
+    let spec = dcl_imposter_tiles::Spec {
+        version: 1,
+        imposters: Default::default(),
+        crc: key,
+    };
     zips::stored_zip_bytes(&[
         (
             format!("{x},{y}-spec.json"),
-            serde_json::to_vec(&serde_json::json!({"imposters": {}, "crc": crc})).unwrap(),
+            serde_json::to_vec(&spec).unwrap(),
         ),
         (format!("{x},{y}.boimp"), vec![fill; 64]),
         (format!("{x},{y}-floor.boimp"), vec![fill; 32]),
@@ -74,21 +93,21 @@ impl Mock {
 
 async fn upstream_tile(
     AxState(mock): AxState<Arc<Mock>>,
-    AxPath((_realm, _level, file)): AxPath<(String, String, String)>,
+    AxPath((_version, _level, file)): AxPath<(String, String, String)>,
 ) -> Response {
     *mock.hits.lock().entry(file.clone()).or_default() += 1;
-    let Some((coords, crc)) = file
+    let Some((coords, key)) = file
         .strip_suffix(".zip")
         .and_then(|stem| stem.rsplit_once('.'))
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let crc: u32 = crc.parse().unwrap();
+    let key = u128::from_str_radix(key, 16).unwrap();
     let (x, y) = coords.split_once(',').unwrap();
     let (x, y): (i32, i32) = (x.parse().unwrap(), y.parse().unwrap());
     match x {
-        VALID => tile_zip(x, y, crc, 1).into_response(),
-        FORGED => tile_zip(x, y, crc + 1, 1).into_response(),
+        VALID => keyed_zip(x, y, key, 1).into_response(),
+        FORGED => keyed_zip(x, y, key ^ 1, 1).into_response(),
         SPECLESS => zips::stored_zip_bytes(&[(format!("{x},{y}.boimp"), vec![1; 8])])
             .unwrap()
             .into_response(),
@@ -97,15 +116,15 @@ async fn upstream_tile(
         BROKEN => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         SLOW => {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            tile_zip(x, y, crc, 1).into_response()
+            keyed_zip(x, y, key, 1).into_response()
         }
         HANGING => {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            tile_zip(x, y, crc, 1).into_response()
+            keyed_zip(x, y, key, 1).into_response()
         }
         GATED => {
             let _permit = mock.gate.acquire().await.unwrap();
-            tile_zip(x, y, crc, mock.fill).into_response()
+            keyed_zip(x, y, key, mock.fill).into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
@@ -126,7 +145,7 @@ async fn mock_upstream(fill: u8) -> (String, Arc<Mock>) {
     });
     let router = Router::new()
         .route(
-            "/imposters/realms/{realm}/{level}/{file}",
+            "/imposters/{version}/{level}/{file}",
             axum::routing::get(upstream_tile),
         )
         .with_state(mock.clone());
@@ -157,11 +176,38 @@ struct Pod {
     jobs: Option<catalyst::jobs::Jobs>,
 }
 
+/// A realm, its own content server, with one scene on each of these parcels.
+async fn scene_realm() -> String {
+    let scenes = serde_json::json!([
+        { "id": "scene-4242", "pointers": ["20,22"] },
+        { "id": "scene-1", "pointers": ["30,32"] },
+        { "id": "scene-77", "pointers": ["40,42", format!("{ABSENT},2")] },
+        { "id": "scene-78", "pointers": [format!("{VALID},2")] },
+    ]);
+    let content = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+    let url = content.clone();
+    let about = async move || {
+        axum::Json(serde_json::json!({ "content": { "publicUrl": url.get().unwrap() } }))
+    };
+    let listing = async move || axum::Json(scenes);
+    let realm = serve(
+        Router::new()
+            .route("/about", axum::routing::get(about))
+            .route("/entities/active/scenes", axum::routing::get(listing)),
+    )
+    .await;
+    content.set(realm.clone()).unwrap();
+    realm
+}
+
 struct Cluster {
     db: ScratchDb,
     root: PathBuf,
     shared: PathBuf,
     client: reqwest::Client,
+    /// A realm of every pod's table that is ready and has the scenes the
+    /// baking tests ask for, so a bake of a miss naming it runs.
+    realm: String,
 }
 
 impl Cluster {
@@ -174,11 +220,13 @@ impl Cluster {
             .timeout(Duration::from_secs(20))
             .build()
             .unwrap();
+        let realm = scene_realm().await;
         Some(Self {
             db,
             root,
             shared,
             client,
+            realm,
         })
     }
 
@@ -197,11 +245,8 @@ impl Cluster {
     ) -> Pod {
         let mut settings = Settings::for_tests(self.root.join(uuid::Uuid::new_v4().to_string()));
         settings.publication_dir = Some(self.shared.clone());
-        settings.realms = vec![(NAME.to_string(), vec![REALM.to_string()])];
-        settings.upstream = upstream.map(|base| Upstream {
-            base,
-            realm: REALM.to_string(),
-        });
+        settings.realms = self.table();
+        settings.upstream = upstream.map(|base| Upstream { base });
         settings.upstream_timeout = Duration::from_secs(1);
         edit(&mut settings);
         let pool = ledger.unwrap_or_else(|| self.db.pool.clone());
@@ -218,10 +263,18 @@ impl Cluster {
         Pod { base, jobs: None }
     }
 
-    /// A pod with no upstream whose misses of the realm [`NAME`] ask for a
-    /// bake; with `renderer` (its script and the realm it loads) it is the
-    /// baker.
-    async fn bake_pod(&self, renderer: Option<(&Path, &str)>) -> Pod {
+    /// The pods' realm table: the realm [`NAME`], spelt [`REALM`] and
+    /// [`Cluster::realm`].
+    fn table(&self) -> Vec<(String, Vec<String>)> {
+        vec![(
+            NAME.to_string(),
+            vec![REALM.to_string(), self.realm.clone()],
+        )]
+    }
+
+    /// A pod with no upstream whose misses of a URL of the realm [`NAME`]
+    /// ask for a bake; with `renderer` (its script) it is the baker.
+    async fn bake_pod(&self, renderer: Option<&Path>) -> Pod {
         self.bake_pod_with(renderer, catalyst::jobs::Jobs::new(), 3)
             .await
     }
@@ -230,24 +283,21 @@ impl Cluster {
     /// tile after `max_failures` failed bakes.
     async fn bake_pod_with(
         &self,
-        renderer: Option<(&Path, &str)>,
+        renderer: Option<&Path>,
         jobs: catalyst::jobs::Jobs,
         max_failures: u32,
     ) -> Pod {
         let mut settings = Settings::for_tests(self.root.join(uuid::Uuid::new_v4().to_string()));
         settings.publication_dir = Some(self.shared.clone());
-        settings.realms = vec![(NAME.to_string(), vec![REALM.to_string()])];
-        settings.bake_realm = Some(NAME.to_string());
+        settings.realms = self.table();
         settings.bake_max_failures = max_failures;
-        if let Some((bin, server)) = renderer {
+        if let Some(bin) = renderer {
             settings.bake_dir = Some(self.root.join("bakes"));
             settings.bake = Some(BakeConfig {
                 wrapper: "/bin/sh".to_string(),
                 confined: None,
                 bin: bin.display().to_string(),
-                server: server.to_string(),
-                content_server: String::new(),
-                sdk6_adaption_layer: String::new(),
+                imposter_source: String::new(),
                 timeout: Duration::from_secs(30),
                 queue_depth: 1,
                 poll: Duration::from_millis(50),
@@ -283,10 +333,9 @@ impl Cluster {
         realm: &str,
         x: i32,
         y: i32,
-        crc: u32,
+        n: u32,
     ) -> (StatusCode, Option<String>, Vec<u8>) {
-        self.get_file(pod, realm, &format!("{x},{y}.{crc}.zip"))
-            .await
+        self.get_file(pod, realm, &zip_name(x, y, n)).await
     }
 
     async fn get_file(
@@ -295,12 +344,11 @@ impl Cluster {
         realm: &str,
         file: &str,
     ) -> (StatusCode, Option<String>, Vec<u8>) {
-        // The engine escapes the realm segment twice; the router undoes one.
-        let realm = urlencoding::encode(realm).replace('%', "%25");
+        let realm = urlencoding::encode(realm);
         let resp = self
             .client
             .get(format!(
-                "{}/bvimposters/imposters/realms/{realm}/0/{file}",
+                "{}/bvimposters/imposters/v1/0/{file}?realm={realm}",
                 pod.base
             ))
             .send()
@@ -314,15 +362,18 @@ impl Cluster {
         (status, source, resp.bytes().await.unwrap().to_vec())
     }
 
-    /// The published path of a tile of the upstream realm: under its name.
-    fn rel(x: i32, y: i32, crc: u32) -> String {
-        format!("realms/{NAME}/0/{x},{y}.{crc}.zip")
+    /// The published path of a tile: under its key, in no realm.
+    fn rel(x: i32, y: i32, n: u32) -> String {
+        format!("v1/0/{}", zip_name(x, y, n))
     }
 
-    /// Every file under the publications' `realms/`.
+    /// Every file of the publications but the store's own dot directories.
     fn files(&self) -> Vec<PathBuf> {
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().starts_with('.') {
+                    continue;
+                }
                 if entry.path().is_dir() {
                     walk(&entry.path(), out);
                 } else {
@@ -331,34 +382,34 @@ impl Cluster {
             }
         }
         let mut out = Vec::new();
-        walk(&self.shared.join("realms"), &mut out);
+        walk(&self.shared, &mut out);
         out
     }
 
-    fn file(&self, x: i32, y: i32, crc: u32) -> PathBuf {
-        self.shared.join(Self::rel(x, y, crc))
+    fn file(&self, x: i32, y: i32, n: u32) -> PathBuf {
+        self.shared.join(Self::rel(x, y, n))
     }
 
     /// The ledger's rows for a tile of the upstream realm: (sha256, generation).
-    async fn rows(&self, x: i32, y: i32, crc: u32) -> Vec<(Option<Vec<u8>>, i64)> {
+    async fn rows(&self, x: i32, y: i32, n: u32) -> Vec<(Option<Vec<u8>>, i64)> {
         sqlx::query_as(
             "SELECT sha256, generation FROM ops.file_publications \
              WHERE namespace = $1 AND key LIKE '%/' || $2",
         )
         .bind(IMPOSTERS)
-        .bind(format!("0/{x},{y}.{crc}.zip"))
+        .bind(format!("0/{}", zip_name(x, y, n)))
         .fetch_all(&self.db.pool)
         .await
         .unwrap()
     }
 
     /// Waits for the detached landing: the file on the mount and its row.
-    async fn published(&self, x: i32, y: i32, crc: u32) -> Vec<u8> {
-        let path = self.file(x, y, crc);
+    async fn published(&self, x: i32, y: i32, n: u32) -> Vec<u8> {
+        let path = self.file(x, y, n);
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let Ok(bytes) = std::fs::read(&path)
-                    && let [(Some(sha), _)] = self.rows(x, y, crc).await.as_slice()
+                    && let [(Some(sha), _)] = self.rows(x, y, n).await.as_slice()
                     && sha2::Sha256::digest(&bytes).as_slice() == sha.as_slice()
                 {
                     return bytes;
@@ -368,17 +419,6 @@ impl Cluster {
         })
         .await
         .expect("the tile was published")
-    }
-
-    /// Waits until the pod serves a read-through tile from its memory copy.
-    async fn kept_in_memory(&self, pod: &Pod, realm: &str, x: i32, y: i32, crc: u32) {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while self.get(pod, realm, x, y, crc).await.1.as_deref() != Some("store") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the fetched tile was kept in memory");
     }
 
     async fn teardown(self) {
@@ -391,14 +431,12 @@ fn staged(shared: &Path) -> usize {
     std::fs::read_dir(shared.join(".staging")).map_or(0, |dir| dir.count())
 }
 
-/// Pod A publishes an upstream tile under the realm's name; pod B, with
-/// cold memory and its own upstream, serves it from the mount for every
-/// spelling of the realm and for its name without asking upstream; a pod
-/// whose upstream is down serves the published copy and 502s only a tile
-/// nobody published; a realm the table lacks is read through to the
-/// upstream and keeps nothing.
+/// Pod A publishes an upstream tile under its key; pod B, with cold memory
+/// and its own upstream, serves it from the mount to every realm without
+/// asking upstream; a pod whose upstream is down serves the published copy
+/// and 502s only a tile nobody published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_tile_one_pod_publishes_every_pod_serves_in_every_spelling() {
+async fn a_tile_one_pod_publishes_every_pod_serves_to_every_realm() {
     let Some(cluster) = Cluster::new("imposters-two-pods").await else {
         return;
     };
@@ -413,29 +451,20 @@ async fn a_tile_one_pod_publishes_every_pod_serves_in_every_spelling() {
     assert_eq!(body, tile_zip(VALID, 2, 77, 1));
     assert_eq!(cluster.published(VALID, 2, 77).await, body);
 
-    for spelling in [
+    for realm in [
         REALM.to_string(),
-        format!("{REALM}/"),
         format!("{REALM}/about"),
-        format!("{REALM}/about/"),
-        "HTTPS://Realm-Provider.Example.TEST/main/about".to_string(),
-        "https://realm-provider.example.test:443/main/about".to_string(),
-        NAME.to_string(),
+        "https://other.example.test".to_string(),
+        "https://worlds.example.test/world/a.dcl.eth/about".to_string(),
     ] {
         for pod in [&pod_a, &pod_b, &down] {
-            let (status, source, served) = cluster.get(pod, &spelling, VALID, 2, 77).await;
+            let (status, source, served) = cluster.get(pod, &realm, VALID, 2, 77).await;
             assert_eq!(
                 (status, source.as_deref()),
                 (StatusCode::OK, Some("published")),
-                "{spelling}"
+                "{realm}"
             );
-            assert_eq!(served, body, "{spelling}");
-            let (status, _, spec) = cluster
-                .get_file(pod, &spelling, &format!("{VALID},2.77-spec.json"))
-                .await;
-            assert_eq!(status, StatusCode::OK, "{spelling}");
-            let spec: serde_json::Value = serde_json::from_slice(&spec).unwrap();
-            assert_eq!(spec["crc"], 77);
+            assert_eq!(served, body, "{realm}");
         }
     }
     assert_eq!(mock_a.total(), 1, "pod A fetched the tile once");
@@ -451,231 +480,10 @@ async fn a_tile_one_pod_publishes_every_pod_serves_in_every_spelling() {
         StatusCode::BAD_GATEWAY,
         "nothing published, upstream down"
     );
-    let (status, source, served) = cluster
-        .get(&pod_b, "https://other.example.test", VALID, 2, 77)
-        .await;
-    assert_eq!(
-        (status, source.as_deref()),
-        (StatusCode::OK, Some("cdn")),
-        "no publication stands in for another realm"
-    );
-    assert_eq!(served, body);
-    assert_eq!(mock_b.total(), 1);
     // A landing would be detached: give one the time to show.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(cluster.rows(VALID, 2, 77).await.len(), 1);
     assert_eq!(cluster.files(), [cluster.file(VALID, 2, 77)]);
-    cluster.teardown().await;
-}
-
-/// A request whose realm the table does not name is read through to the
-/// upstream by tile and crc on a pod with a working upstream, asking it once
-/// for every such realm (then served from the pod's memory), and its spec is
-/// a 404: no file, no ledger row and no bake row are
-/// left. Without an upstream it is a 404 that asks nothing. The same tile
-/// asked in the realm's own spelling is then fetched and published under the
-/// realm's name.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unknown_realm_leaves_no_file_and_no_ledger_row() {
-    let Some(cluster) = Cluster::new("imposters-unknown-realm").await else {
-        return;
-    };
-    let (up, mock) = mock_upstream(1).await;
-    let pod = cluster.pod(Some(up), None).await;
-    let bare = cluster.pod(None, None).await;
-    let unknowns = [
-        "https://other.example.test/main",
-        "https://realm-provider.example.test/other/about",
-        "https://realm-provider.example.test/Main",
-        "https://worlds-content-server.example.test/world/name.dcl.eth/about",
-        "unknown",
-    ];
-    for (asked, unknown) in unknowns.into_iter().enumerate() {
-        let (status, source, body) = cluster.get(&pod, unknown, VALID, 4, 21).await;
-        let from = if asked == 0 { "cdn" } else { "store" };
-        assert_eq!(
-            (status, source.as_deref()),
-            (StatusCode::OK, Some(from)),
-            "{unknown}"
-        );
-        assert_eq!(body, tile_zip(VALID, 4, 21, 1), "{unknown}");
-        if asked == 0 {
-            cluster.kept_in_memory(&pod, unknown, VALID, 4, 21).await;
-        }
-        assert_eq!(
-            mock.hits(&format!("{VALID},4.21.zip")),
-            1,
-            "{unknown}: one fetch, then the memory copy"
-        );
-        let (status, _, _) = cluster.get(&pod, unknown, ABSENT, 4, 21).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
-        for pod in [&pod, &bare] {
-            let (status, _, _) = cluster
-                .get_file(pod, unknown, &format!("{VALID},4.21-spec.json"))
-                .await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
-        }
-        let (status, _, _) = cluster.get(&bare, unknown, VALID, 4, 21).await;
-        assert_eq!(
-            status,
-            StatusCode::NOT_FOUND,
-            "{unknown} without an upstream"
-        );
-    }
-    // A landing would be detached: give one the time to show.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(cluster.files().is_empty(), "{:?}", cluster.files());
-    let rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM ops.file_publications WHERE namespace = $1")
-            .bind(IMPOSTERS)
-            .fetch_one(&cluster.db.pool)
-            .await
-            .unwrap();
-    assert_eq!(rows, 0);
-    assert!(cluster.bakes().await.is_empty());
-    assert_eq!(staged(&cluster.shared), 0);
-
-    let (status, source, body) = cluster.get(&pod, REALM, VALID, 4, 21).await;
-    assert_eq!((status, source.as_deref()), (StatusCode::OK, Some("cdn")));
-    assert_eq!(cluster.published(VALID, 4, 21).await, body);
-    assert_eq!(cluster.files(), [cluster.file(VALID, 4, 21)]);
-    cluster.teardown().await;
-}
-
-/// A pod with `PUBLIC_URL` and no `BVIMPOSTERS_REALMS` answers the realm the
-/// web client names Genesis by, the realm provider's about URL under the
-/// node's own origin (`<PUBLIC_URL>/realm-provider-ea/main/about`), as
-/// `main`: the tile is fetched and published under `realms/main/`, and every
-/// other address the node answers that document at reads the same archive. A
-/// world's realm stays unknown: read through to the upstream, kept nowhere.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_realm_the_web_client_names_resolves_without_a_realm_table() {
-    let Some(cluster) = Cluster::new("imposters-own-realm").await else {
-        return;
-    };
-    let (up, mock) = mock_upstream(1).await;
-    let public = "https://play.example.test";
-    let pod = cluster
-        .pod_with(Some(up), None, |settings| {
-            settings.realms.clear();
-            settings.public_url = Some(format!("{public}/"));
-        })
-        .await;
-    // As the engine prints the about URL it loaded the realm from.
-    let named = |path: &str| String::from(url::Url::parse(&format!("{public}{path}")).unwrap());
-    let web = named("/realm-provider-ea/main/about");
-    assert_eq!(
-        web,
-        "https://play.example.test/realm-provider-ea/main/about"
-    );
-
-    let (status, source, body) = cluster.get(&pod, &web, VALID, 6, 41).await;
-    assert_eq!((status, source.as_deref()), (StatusCode::OK, Some("cdn")));
-    assert_eq!(body, tile_zip(VALID, 6, 41, 1));
-    assert_eq!(cluster.published(VALID, 6, 41).await, body);
-    assert_eq!(cluster.files(), [cluster.file(VALID, 6, 41)]);
-    let (status, _, spec) = cluster
-        .get_file(&pod, &web, &format!("{VALID},6.41-spec.json"))
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let spec: serde_json::Value = serde_json::from_slice(&spec).unwrap();
-    assert_eq!(spec["crc"], 41);
-
-    for path in [
-        "/about",
-        "/main",
-        "/main/about",
-        "/realm-provider-ea/main",
-        "/realm-provider-ea/about",
-    ] {
-        let (status, _, served) = cluster.get(&pod, &named(path), VALID, 6, 41).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(served, body, "{path}");
-    }
-    assert_eq!(mock.total(), 1, "one fetch for every spelling");
-
-    for world in [
-        "/world/name.dcl.eth/about",
-        "/worlds-content-server/world/name.dcl.eth/about",
-    ] {
-        let (status, source, served) = cluster.get(&pod, &named(world), VALID, 6, 41).await;
-        assert_eq!(status, StatusCode::OK, "{world}");
-        assert!(
-            matches!(source.as_deref(), Some("cdn" | "store")),
-            "{world}: {source:?}"
-        );
-        assert_eq!(served, body, "{world}");
-    }
-    assert_eq!(
-        mock.total(),
-        2,
-        "a world's realm reads the upstream once, then its memory copy"
-    );
-    assert_eq!(cluster.files(), [cluster.file(VALID, 6, 41)]);
-    cluster.teardown().await;
-}
-
-/// Archives in the directory named after the configured spelling or after
-/// its about URL, which no pod writes, are served by every pod
-/// for every spelling and for the name, with no upstream asked. The
-/// directory of a spelling the table lacks is not read: that request is the
-/// upstream's, or a 404 without one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_legacy_directory_of_a_configured_spelling_is_still_read() {
-    let Some(cluster) = Cluster::new("imposters-legacy-dirs").await else {
-        return;
-    };
-    let store = catalyst::explore::publication::PublishedStore::open(
-        cluster.shared.clone(),
-        IMPOSTERS,
-        Arc::new(PgLedger::new(cluster.db.pool.clone())),
-    )
-    .unwrap();
-    let about = format!("{REALM}/about");
-    let unlisted = "https://other.example.test/main";
-    let legacy = [(REALM, 20, 3u8), (about.as_str(), 22, 4), (unlisted, 24, 5)];
-    for (spelling, y, fill) in legacy {
-        let rel = format!(
-            "realms/{}/0/{VALID},{y}.31.zip",
-            urlencoding::encode(spelling)
-        );
-        store
-            .publish(&rel, tile_zip(VALID, y, 31, fill).into())
-            .await
-            .unwrap();
-    }
-    let (up, mock) = mock_upstream(1).await;
-    let pods = [
-        cluster.pod(Some(up), None).await,
-        cluster.pod(None, None).await,
-    ];
-    for pod in &pods {
-        for request in [REALM, about.as_str(), NAME] {
-            for (_, y, fill) in &legacy[..2] {
-                let (status, source, body) = cluster.get(pod, request, VALID, *y, 31).await;
-                assert_eq!(
-                    (status, source.as_deref()),
-                    (StatusCode::OK, Some("published")),
-                    "{request} y={y}"
-                );
-                assert_eq!(body, tile_zip(VALID, *y, 31, *fill));
-            }
-        }
-        let (status, _, body) = cluster.get(pod, unlisted, VALID, 24, 31).await;
-        assert_ne!(
-            body,
-            tile_zip(VALID, 24, 31, 5),
-            "an unlisted spelling's directory"
-        );
-        let expected = if pod.base == pods[0].base {
-            StatusCode::OK
-        } else {
-            StatusCode::NOT_FOUND
-        };
-        assert_eq!(status, expected);
-    }
-    assert_eq!(mock.total(), 1, "only the unlisted spelling asked");
-    assert_eq!(cluster.files().len(), 3, "a read moves nothing");
     cluster.teardown().await;
 }
 
@@ -706,7 +514,7 @@ async fn each_upstream_answer_has_one_outcome() {
                 "x={x} waited past its deadline"
             );
         }
-        assert_eq!(mock.hits(&format!("{x},2.5.zip")), fetches, "x={x}");
+        assert_eq!(mock.hits(&zip_name(x, 2, 5)), fetches, "x={x}");
         assert!(!cluster.file(x, 2, 5).exists(), "x={x}");
         assert!(cluster.rows(x, 2, 5).await.is_empty(), "x={x}");
     }
@@ -726,14 +534,14 @@ async fn a_digest_conflict_across_pods_serves_the_published_copy() {
     mock_a.open_gate();
     let pod_a = cluster.pod(Some(up_a), None).await;
     let pod_b = cluster.pod(Some(up_b), None).await;
-    let file = format!("{GATED},2.9.zip");
+    let file = zip_name(GATED, 2, 9);
 
     let waiting = {
         let client = cluster.client.clone();
         let url = format!(
-            "{}/bvimposters/imposters/realms/{}/0/{file}",
+            "{}/bvimposters/imposters/v1/0/{file}?realm={}",
             pod_b.base,
-            urlencoding::encode(REALM).replace('%', "%25")
+            urlencoding::encode(REALM)
         );
         tokio::spawn(async move { client.get(url).send().await.unwrap() })
     };
@@ -786,9 +594,10 @@ async fn concurrent_misses_across_pods_publish_once() {
     for i in 0..64 {
         let client = cluster.client.clone();
         let url = format!(
-            "{}/bvimposters/imposters/realms/{}/0/{SLOW},4.11.zip",
+            "{}/bvimposters/imposters/v1/0/{}?realm={}",
             pods[i % 2].base,
-            urlencoding::encode(REALM).replace('%', "%25")
+            zip_name(SLOW, 4, 11),
+            urlencoding::encode(REALM)
         );
         requests.push(tokio::spawn(async move {
             let resp = client.get(url).send().await.unwrap();
@@ -836,11 +645,7 @@ async fn an_outage_keeps_nothing_and_a_corrupt_archive_is_repaired() {
         let (status, source, body) = cluster.get(&ledger_down, REALM, VALID, 6, 3).await;
         assert_eq!((status, source.as_deref()), (StatusCode::OK, Some("cdn")));
         assert_eq!(body, tile_zip(VALID, 6, 3, 1));
-        assert_eq!(
-            mock.hits(&format!("{VALID},6.3.zip")),
-            fetches,
-            "not remembered"
-        );
+        assert_eq!(mock.hits(&zip_name(VALID, 6, 3)), fetches, "not remembered");
         // The detached landing gives up on the database before the next miss.
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -885,9 +690,9 @@ async fn an_outage_keeps_nothing_and_a_corrupt_archive_is_repaired() {
 }
 
 /// A miss on a replica with no baker is queued in the database, baked once
-/// by the other replica, published under the realm's name and then served
-/// by both. The baked tile rests: a later miss of it on either replica runs
-/// no second bake. A realm the table lacks leaves no row.
+/// by the other replica, published under its key and then served by both.
+/// The baked tile rests: a later miss of it on either replica runs no second
+/// bake. A miss naming a realm the table lacks queues nothing.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by_both() {
@@ -895,19 +700,16 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
     let Some(cluster) = Cluster::new("imposters-two-pods-bake").await else {
         return;
     };
-    // The realm the renderer loads: only its `/about` is asked, for readiness.
-    let server = serve(Router::new().route("/about", axum::routing::get(|| async { "{}" }))).await;
-    let (x, y, crc) = (20, 22, 4242);
-    let zip = tile_zip(x, y, crc, 5);
-    let fixture = cluster.root.join(format!("{x},{y}.{crc}.zip"));
+    let (x, y, n) = (20, 22, 4242);
+    let zip = tile_zip(x, y, n, 5);
+    let fixture = cluster.root.join(zip_name(x, y, n));
     std::fs::write(&fixture, &zip).unwrap();
-    let renderer_dir = key::realm_dir_of(&key::renderer_realm(&server)).unwrap();
     let ran = cluster.root.join("ran");
     let bin = cluster.root.join("impost.sh");
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\necho run >> '{ran}'\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/realms/{renderer_dir}/0\"\ncp '{fixture}' \"$out/imposters/realms/{renderer_dir}/0/\"\n",
+            "#!/bin/sh\necho run >> '{ran}'\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/v1/0\"\ncp '{fixture}' \"$out/imposters/v1/0/\"\n",
             ran = ran.display(),
             fixture = fixture.display(),
         ),
@@ -917,18 +719,18 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
     let runs = || std::fs::read_to_string(&ran).map_or(0, |text| text.lines().count());
 
     let reader = cluster.bake_pod(None).await;
-    let baker = cluster.bake_pod(Some((&bin, &server))).await;
+    let baker = cluster.bake_pod(Some(&bin)).await;
 
     let (status, _, _) = cluster
-        .get(&reader, "https://unknown.example.test", x, y, crc)
+        .get(&reader, "https://unknown.example.test", x, y, n)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _, _) = cluster.get(&reader, REALM, x, y, crc).await;
+    let (status, _, _) = cluster.get(&reader, &cluster.realm, x, y, n).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the miss asks for the bake");
 
     let served = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let (status, source, body) = cluster.get(&reader, NAME, x, y, crc).await;
+            let (status, source, body) = cluster.get(&reader, NAME, x, y, n).await;
             if status == StatusCode::OK {
                 assert_eq!(source.as_deref(), Some("published"));
                 return body;
@@ -939,14 +741,14 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
     .await
     .expect("the replica without a baker never served the baked tile");
     assert_eq!(served, zip);
-    assert_eq!(cluster.published(x, y, crc).await, zip);
+    assert_eq!(cluster.published(x, y, n).await, zip);
     for pod in [&reader, &baker] {
         for spelling in [
             REALM.to_string(),
             format!("{REALM}/about"),
             NAME.to_string(),
         ] {
-            let (status, source, body) = cluster.get(pod, &spelling, x, y, crc).await;
+            let (status, source, body) = cluster.get(pod, &spelling, x, y, n).await;
             assert_eq!(
                 (status, source.as_deref()),
                 (StatusCode::OK, Some("published")),
@@ -955,7 +757,7 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
             assert_eq!(body, zip);
         }
     }
-    assert_eq!(cluster.files(), [cluster.file(x, y, crc)]);
+    assert_eq!(cluster.files(), [cluster.file(x, y, n)]);
 
     // The outcome is recorded: the tile rests, uncounted, claimed once.
     let recorded = tokio::time::timeout(Duration::from_secs(10), async {
@@ -973,9 +775,9 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
     assert!(recorded > 0, "claimed");
     assert_eq!(runs(), 1, "baked once");
 
-    // Another crc of the resting tile, missed on each replica: no second bake.
+    // Another key of the resting tile, missed on each replica: no second bake.
     for pod in [&baker, &reader] {
-        let (status, _, _) = cluster.get(pod, REALM, x, y, crc + 1).await;
+        let (status, _, _) = cluster.get(pod, &cluster.realm, x, y, n + 1).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1004,20 +806,18 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
     let Some(cluster) = Cluster::new("imposters-two-pods-takeover").await else {
         return;
     };
-    let server = serve(Router::new().route("/about", axum::routing::get(|| async { "{}" }))).await;
     let (bad_x, bad_y) = (30, 32);
-    let (x, y, crc) = (40, 42, 77);
-    let zip = tile_zip(x, y, crc, 6);
-    let fixture = cluster.root.join(format!("{x},{y}.{crc}.zip"));
+    let (x, y, n) = (40, 42, 77);
+    let zip = tile_zip(x, y, n, 6);
+    let fixture = cluster.root.join(zip_name(x, y, n));
     std::fs::write(&fixture, &zip).unwrap();
-    let renderer_dir = key::realm_dir_of(&key::renderer_realm(&server)).unwrap();
     let ran = cluster.root.join("ran");
     let bin = cluster.root.join("impost.sh");
     // Fails the bad tile, bakes any other.
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\nout=\"\"\nloc=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  if [ \"$1\" = \"--location\" ]; then loc=\"$2\"; fi\n  shift\ndone\necho \"$loc\" >> '{ran}'\nif [ \"$loc\" = \"{bad_x},{bad_y}\" ]; then exit 1; fi\nmkdir -p \"$out/imposters/realms/{renderer_dir}/0\"\ncp '{fixture}' \"$out/imposters/realms/{renderer_dir}/0/\"\n",
+            "#!/bin/sh\nout=\"\"\nloc=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  if [ \"$1\" = \"--location\" ]; then loc=\"$2\"; fi\n  shift\ndone\necho \"$loc\" >> '{ran}'\nif [ \"$loc\" = \"{bad_x},{bad_y}\" ]; then exit 1; fi\nmkdir -p \"$out/imposters/v1/0\"\ncp '{fixture}' \"$out/imposters/v1/0/\"\n",
             ran = ran.display(),
             fixture = fixture.display(),
         ),
@@ -1039,11 +839,9 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
         rows.into_iter().find(|(at, ..)| *at == bad_x)
     };
 
-    let first = cluster
-        .bake_pod_with(Some((&bin, &server)), leased(), 1)
-        .await;
+    let first = cluster.bake_pod_with(Some(&bin), leased(), 1).await;
     let reader = cluster.bake_pod(None).await;
-    let (status, _, _) = cluster.get(&reader, REALM, bad_x, bad_y, 1).await;
+    let (status, _, _) = cluster.get(&reader, &cluster.realm, bad_x, bad_y, 1).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let row = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
@@ -1059,9 +857,7 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
     assert_eq!(runs_of(format!("{bad_x},{bad_y}")), 1);
 
     // The second baker waits for the lease; the first one gives it up.
-    let second = cluster
-        .bake_pod_with(Some((&bin, &server)), leased(), 1)
-        .await;
+    let second = cluster.bake_pod_with(Some(&bin), leased(), 1).await;
     let stopped = first
         .jobs
         .as_ref()
@@ -1069,11 +865,11 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
         .shutdown(Duration::from_secs(10))
         .await;
     assert!(stopped.is_empty(), "{stopped:?}");
-    let (status, _, _) = cluster.get(&reader, REALM, x, y, crc).await;
+    let (status, _, _) = cluster.get(&reader, &cluster.realm, x, y, n).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the miss asks for the bake");
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let (status, _, body) = cluster.get(&reader, NAME, x, y, crc).await;
+            let (status, _, body) = cluster.get(&reader, NAME, x, y, n).await;
             if status == StatusCode::OK {
                 assert_eq!(body, zip);
                 return;
@@ -1087,7 +883,7 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
     // Misses of the refused tile on replicas that never asked for it.
     let late = cluster.bake_pod(None).await;
     for pod in [&second, &late] {
-        let (status, _, _) = cluster.get(pod, REALM, bad_x, bad_y, 2).await;
+        let (status, _, _) = cluster.get(pod, &cluster.realm, bad_x, bad_y, 1).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1117,9 +913,10 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
 }
 
 /// A miss's bake row is a rebake exactly when the ledger records an archive
-/// of its tile under any crc, whatever crc the request names: a tile one pod
-/// published is a rebake on another pod's miss of another crc, a tile never
-/// published is not, and the depth of rebakes never refuses it.
+/// of its tile under any key, whatever key the request names: a tile one pod
+/// published is a rebake on another pod's miss of another key, a tile never
+/// published is not, and the depth of rebakes never refuses it. A key the
+/// realm's scenes don't give a tile queues nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_miss_is_queued_as_a_rebake_only_when_its_tile_is_published() {
     let Some(cluster) = Cluster::new("imposters-bake-class").await else {
@@ -1150,12 +947,12 @@ async fn a_miss_is_queued_as_a_rebake_only_when_its_tile_is_published() {
         .expect("the misses were queued")
     };
     // The rebake first: an open row of any class fills the rebakes' depth.
-    for crc in [78, 4_000_000] {
-        let (status, _, _) = cluster.get(&asker, REALM, VALID, 2, crc).await;
+    for n in [4_000_000, 78] {
+        let (status, _, _) = cluster.get(&asker, &cluster.realm, VALID, 2, n).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     rows(1).await;
-    let (status, _, _) = cluster.get(&asker, REALM, ABSENT, 2, 77).await;
+    let (status, _, _) = cluster.get(&asker, &cluster.realm, ABSENT, 2, 77).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let classes = rows(2).await;
     assert_eq!(

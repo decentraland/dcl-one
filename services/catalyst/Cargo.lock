@@ -1730,6 +1730,7 @@ dependencies = [
  "clap",
  "dcl-auth",
  "dcl-http",
+ "dcl-imposter-tiles",
  "dcl-metrics",
  "futures",
  "getrandom 0.4.4",
@@ -2078,6 +2079,7 @@ dependencies = [
  "dashmap",
  "dcl-auth",
  "dcl-http",
+ "dcl-imposter-tiles",
  "dcl-metrics",
  "dcl-satellite-tiles",
  "flate2",
@@ -3591,6 +3593,15 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "dcl-imposter-tiles"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

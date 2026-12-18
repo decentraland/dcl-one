@@ -62,6 +62,9 @@
 # satellite-tiles
 /library/dcl-satellite-tiles/ @decentraland/client @decentraland/apis
 
+# imposter-tiles
+/library/dcl-imposter-tiles/ @decentraland/client @decentraland/apis
+
 # sdk
 # UNASSIGNED /library/js-sdk-toolchain/
 # UNASSIGNED /library/hashing/

@@ -1,22 +1,7 @@
-use bevy::{
-    asset::weak_handle,
-    prelude::*,
-    render::{
-        mesh::MeshTag,
-        render_resource::{ShaderImport, Source},
-    },
-};
-use boimp::{
-    render::{FRAGMENT_HANDLE, VERTEX_HANDLE},
-    Imposter,
-};
+use bevy::{platform::collections::HashMap, prelude::*};
+use scene_material::imposter_light::LitImposter;
 
-use crate::render::SceneImposter;
-
-const BOIMP_VERTEX: Handle<Shader> = weak_handle!("ff86185c-bf78-46e3-b706-c21f8b22a581");
-const BOIMP_FRAGMENT: Handle<Shader> = weak_handle!("20036dff-2ed9-4b19-b763-e96500175228");
-const VERTEX_IMPORT: &str = "dcl_imposters::boimp_vertex";
-const FRAGMENT_IMPORT: &str = "dcl_imposters::boimp_fragment";
+use crate::render::{DrawnImposter, SceneImposter};
 
 #[derive(Resource, Default)]
 pub(super) struct DebugImpostersEnabled(pub bool);
@@ -25,130 +10,109 @@ pub(super) struct ImposterDebugTintPlugin;
 
 impl Plugin for ImposterDebugTintPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DebugImpostersEnabled>().add_systems(
-            PostUpdate,
-            (
-                update_debug_shaders.run_if(resource_changed::<DebugImpostersEnabled>),
-                tag_new_tiles,
-                update_tile_colors.run_if(resource_changed::<DebugImpostersEnabled>),
-            )
-                .chain(),
-        );
+        app.init_resource::<DebugImpostersEnabled>()
+            .init_resource::<TintedMaterials>()
+            .add_systems(
+                PostUpdate,
+                (
+                    tag_new_tiles,
+                    update_tile_colors.run_if(resource_changed::<DebugImpostersEnabled>),
+                )
+                    .chain(),
+            );
     }
 }
 
-fn update_debug_shaders(
-    debug: Res<DebugImpostersEnabled>,
-    mut shaders: ResMut<Assets<Shader>>,
-    mut originals: Local<Option<[Shader; 2]>>,
-) {
-    let handles = [
-        (
-            VERTEX_HANDLE,
-            BOIMP_VERTEX,
-            VERTEX_IMPORT,
-            include_str!("shaders/debug_vertex.wgsl"),
-            "dcl_imposters/debug_vertex.wgsl",
-        ),
-        (
-            FRAGMENT_HANDLE,
-            BOIMP_FRAGMENT,
-            FRAGMENT_IMPORT,
-            include_str!("shaders/debug_fragment.wgsl"),
-            "dcl_imposters/debug_fragment.wgsl",
-        ),
-    ];
-    if !debug.0 {
-        if let Some(originals) = originals.take() {
-            for ((handle, original_handle, ..), original) in handles.into_iter().zip(originals) {
-                shaders.insert(handle.id(), original);
-                shaders.remove(original_handle.id());
-            }
-        }
-        return;
-    }
-    if originals.is_some() {
-        return;
-    }
-
-    let [Some((vertex, vertex_import)), Some((fragment, fragment_import))] =
-        handles.each_ref().map(|(handle, _, import_path, ..)| {
-            let original = shaders.get(handle.id())?;
-            let Source::Wgsl(source) = &original.source else {
-                return None;
-            };
-            // The pipeline cache retains resolved asset-path imports when a shader
-            // is replaced. A named module lets the original shaders be restored.
-            let mut import = original.clone();
-            import.import_path = ShaderImport::Custom((*import_path).to_owned());
-            import.source =
-                Source::Wgsl(format!("#define_import_path {import_path}\n{source}").into());
-            Some((original.clone(), import))
-        })
-    else {
-        warn!("imposter debug tint needs boimp's WGSL render shaders");
-        return;
-    };
-    for ((handle, original_handle, _, wrapper, path), import) in
-        handles.into_iter().zip([vertex_import, fragment_import])
-    {
-        // Naga Oil exposes the original entry point as a function so the debug
-        // shader reuses its sampling, lighting and depth tests.
-        shaders.insert(original_handle.id(), import);
-        shaders.insert(handle.id(), Shader::from_wgsl(wrapper, path));
-    }
-    *originals = Some([vertex, fragment]);
-}
-
+/// A tile's mesh: the colour it is drawn in while debugging, and its own material.
 #[derive(Component)]
-pub(super) struct TileDebugColor(u32);
+pub(super) struct TileDebugColor {
+    color: Vec4,
+    material: Handle<LitImposter>,
+}
+
+/// The tinted copies of the imposters' materials, by material and colour, kept while debugging.
+#[derive(Resource, Default)]
+struct TintedMaterials(HashMap<(AssetId<LitImposter>, [u8; 4]), Handle<LitImposter>>);
+
+impl TintedMaterials {
+    fn get(
+        &mut self,
+        material: &Handle<LitImposter>,
+        color: Vec4,
+        materials: &mut Assets<LitImposter>,
+    ) -> Handle<LitImposter> {
+        let key = (material.id(), color.to_array().map(|c| (c * 255.0) as u8));
+        if let Some(tinted) = self.0.get(&key) {
+            return tinted.clone();
+        }
+        let Some(mut tinted) = materials.get(material).cloned() else {
+            return material.clone();
+        };
+        tinted.extension.tint = color;
+        let tinted = materials.add(tinted);
+        self.0.insert(key, tinted.clone());
+        tinted
+    }
+}
 
 fn tag_new_tiles(
     mut commands: Commands,
     debug: Res<DebugImpostersEnabled>,
     tiles: Query<&SceneImposter>,
-    meshes: Query<(Entity, &ChildOf), Added<MeshMaterial3d<Imposter>>>,
+    mut meshes: Query<
+        (Entity, &ChildOf, &mut MeshMaterial3d<LitImposter>),
+        (Added<MeshMaterial3d<LitImposter>>, With<DrawnImposter>),
+    >,
+    mut tinted: ResMut<TintedMaterials>,
+    mut materials: ResMut<Assets<LitImposter>>,
 ) {
-    for (entity, parent) in &meshes {
+    for (entity, parent, mut material) in &mut meshes {
         let Ok(tile) = tiles.get(parent.parent()) else {
             continue;
         };
         if tile.as_ingredient {
             continue;
         }
-        let color = tile_debug_color(tile);
         // Use the tile that owns this mesh at spawn. During a pending LOD switch its
         // child may temporarily be reparented to a different tile.
-        commands.entity(entity).insert((
-            TileDebugColor(color),
-            MeshTag(if debug.0 { color } else { 0 }),
-        ));
+        let color = tile_debug_color(tile);
+        let own = material.0.clone();
+        if debug.0 {
+            material.0 = tinted.get(&own, color, &mut materials);
+        }
+        commands.entity(entity).insert(TileDebugColor {
+            color,
+            material: own,
+        });
     }
 }
 
 fn update_tile_colors(
     debug: Res<DebugImpostersEnabled>,
-    mut meshes: Query<(&TileDebugColor, &mut MeshTag, &mut Mesh3d)>,
+    mut meshes: Query<(&TileDebugColor, &mut MeshMaterial3d<LitImposter>)>,
+    mut tinted: ResMut<TintedMaterials>,
+    mut materials: ResMut<Assets<LitImposter>>,
 ) {
-    for (color, mut tag, mut mesh) in &mut meshes {
-        let next = if debug.0 { color.0 } else { 0 };
-        if tag.0 != next {
-            tag.0 = next;
-            // The GPU mesh extractor reads MeshTag when Mesh3d changes.
-            mesh.set_changed();
-        }
+    for (tile, mut material) in &mut meshes {
+        material.0 = if debug.0 {
+            tinted.get(&tile.material, tile.color, &mut materials)
+        } else {
+            tile.material.clone()
+        };
+    }
+    if !debug.0 {
+        tinted.0.clear();
     }
 }
 
-fn tile_debug_color(tile: &SceneImposter) -> u32 {
+fn tile_debug_color(tile: &SceneImposter) -> Vec4 {
     // Coordinates are the lower corner in parcels. A one-tile step in either axis
     // produces a substantial hue change, including when adjacent tiles borrow one bake.
     let size = 1_i64 << tile.level;
     let x = i64::from(tile.parcel.x).div_euclid(size);
     let y = i64::from(tile.parcel.y).div_euclid(size);
     let hue = (5 * x + 9 * y + 11 * tile.level as i64).rem_euclid(23) as f32 * (360.0 / 23.0);
-    let [r, g, b, _] = Color::hsl(hue, 0.9, 0.6).to_linear().to_u8_array();
-    u32::from_le_bytes([r, g, b, 0])
+    Color::hsl(hue, 0.9, 0.6).to_linear().to_vec4().with_w(1.0)
 }
 
 #[cfg(test)]
@@ -172,10 +136,11 @@ mod tests {
             render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
         },
     };
-    use boimp::{GridMode, ImposterData, ImposterRenderPlugin};
+    use boimp::{GridMode, Imposter, ImposterData, ImposterRenderPlugin};
     use pipeline_test::{
         assert_web_binding_budget, compile_pipelines, headless_app, render_target,
     };
+    use scene_material::imposter_light::{add_lit_imposter_plugin, ImposterLight};
 
     use super::*;
     use crate::{
@@ -183,22 +148,15 @@ mod tests {
         imposter_spec::ImposterSpec,
     };
 
-    /// Exercise the real forward shader and mesh extraction with two requests sharing one bake.
+    /// Exercise the lit imposter shader and the material swap with two requests sharing one bake.
     #[test]
     #[ignore = "needs a GPU; run with --ignored"]
     fn debug_imposter_colors_render() {
         let mut app = headless_app();
         app.add_plugins((ImposterRenderPlugin, ImposterDebugTintPlugin));
+        add_lit_imposter_plugin(&mut app);
         app.finish();
         app.cleanup();
-
-        let original_shader = app
-            .world()
-            .resource::<Assets<Shader>>()
-            .get(FRAGMENT_HANDLE.id())
-            .unwrap()
-            .path
-            .clone();
 
         let target = render_target(&mut app);
         let world = app.world_mut();
@@ -242,12 +200,14 @@ mod tests {
             alpha_mode: AlphaMode::Blend,
             vram_bytes: 0,
         };
-        let mut materials = world.resource_mut::<Assets<Imposter>>();
-        let masked = materials.add(Imposter {
+        let masked = Imposter {
             alpha_mode: AlphaMode::Mask(0.4),
             ..blend.clone()
-        });
-        let material = materials.add(blend);
+        };
+        let imposter = world.resource_mut::<Assets<Imposter>>().add(blend.clone());
+        let mut materials = world.resource_mut::<Assets<LitImposter>>();
+        let masked = materials.add(ImposterLight::material(masked));
+        let material = materials.add(ImposterLight::material(blend));
         for parcel_x in [-3, -2] {
             let tile = SceneImposter {
                 parcel: IVec2::new(parcel_x, 1),
@@ -267,6 +227,9 @@ mod tests {
                 ChildOf(parent),
                 Mesh3d(mesh),
                 MeshMaterial3d(material.clone()),
+                DrawnImposter {
+                    _imposter: imposter.clone(),
+                },
                 NotShadowCaster,
                 transform,
             ));
@@ -307,15 +270,7 @@ mod tests {
 
         compile_pipelines(&mut app);
         assert_web_binding_budget::<Imposter>(&app);
-        assert_eq!(
-            app.world()
-                .resource::<Assets<Shader>>()
-                .get(FRAGMENT_HANDLE.id())
-                .unwrap()
-                .path,
-            original_shader,
-            "debug off uses the original fragment shader"
-        );
+        assert_web_binding_budget::<LitImposter>(&app);
         let original = read_target(&mut app, &target);
         let original_colors = sample_colors(&original);
         assert_eq!(
@@ -365,15 +320,6 @@ mod tests {
             app.world_mut().resource_mut::<DebugImpostersEnabled>().0 = false;
             compile_pipelines(&mut app);
             assert_eq!(read_target(&mut app, &target), original);
-            assert_eq!(
-                app.world()
-                    .resource::<Assets<Shader>>()
-                    .get(FRAGMENT_HANDLE.id())
-                    .unwrap()
-                    .path,
-                original_shader,
-                "turning debug off restores the original fragment shader"
-            );
         }
     }
 
