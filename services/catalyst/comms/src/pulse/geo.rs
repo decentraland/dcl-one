@@ -14,6 +14,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::Context;
+use catalyst_shared::client_ip::is_internal;
 
 const IPV4_FILE: &str = "geo-whois-asn-country-ipv4-num.csv";
 const IPV6_FILE: &str = "geo-whois-asn-country-ipv6-num.csv";
@@ -196,10 +197,7 @@ impl ContinentResolver {
     /// loopback, private, link-local, shared-address or multicast address is `Unknown` whatever
     /// the data lists for it (the data does list some private networks).
     pub fn resolve(&self, ip: IpAddr) -> Continent {
-        let ip = match ip {
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-            IpAddr::V4(_) => ip,
-        };
+        let ip = ip.to_canonical();
         if is_local(ip) {
             return Continent::Unknown;
         }
@@ -212,27 +210,9 @@ impl ContinentResolver {
 }
 
 /// Whether `ip` is an address no region can be given: it is not reachable on the public internet.
+/// `ip` is canonical, so an IPv4-mapped address is already the IPv4 one.
 fn is_local(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [first, second, ..] = v4.octets();
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                // 100.64.0.0/10, shared address space.
-                || (first == 100 && second & 0xc0 == 64)
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
-        }
-    }
+    is_internal(ip) || ip.is_multicast() || matches!(ip, IpAddr::V4(v4) if v4.is_broadcast())
 }
 
 /// The continent of each country, keyed by its upper-case ISO alpha-2 code.
