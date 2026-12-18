@@ -35,6 +35,7 @@ use dcl_component::{
     proto_components::sdk::components::{PbMainCamera, PbRealmInfo, PbVisibilityComponent},
     DclReader, DclWriter, SceneComponentId, SceneEntityId,
 };
+use dcl_imposter_tiles::{parent_key, scene_key};
 use dcl_types::{
     interface::{crdt_context::CrdtContext, CrdtComponentInterfaces, CrdtStore, CrdtType},
     SceneElapsedTime, SceneId, SceneResponse, SceneResponseSender, SceneWake,
@@ -44,7 +45,6 @@ use ipfs::{
     EntityDefinition, IpfsAssetServer, RealmInitialLocation, SceneIpfsLocation,
 };
 use scene_material::{BoundRegion, SceneBounds, FIXED_SCENE_HEIGHT};
-use sha2::{Digest, Sha256};
 use system_bridge::{LiveSceneInfo, SystemApi, SystemBridge};
 
 use super::{update_world::CrdtExtractors, LoadSceneEvent, PrimaryUser, SceneSets, SceneUpdates};
@@ -1041,33 +1041,6 @@ impl PortableScenes {
 
 pub use common::partition::PARCEL_SIZE;
 
-/// The key of a scene's own (level 0) imposters, from its entity hash. Never 0, which means
-/// "no scene".
-pub fn scene_imposter_key(hash: &str) -> u128 {
-    truncated_digest(Sha256::digest(hash.as_bytes()).into())
-}
-
-/// The key of an imposter tile, from its four children's in order; 0 only when all of them are.
-/// The hash must not be linear (a crc, an xor of rotations): the same scene repeats across
-/// children and levels, and its contributions could then cancel.
-fn mip_imposter_key(children: [u128; 4]) -> u128 {
-    if children == [0; 4] {
-        return 0;
-    }
-    let mut hasher = Sha256::new();
-    for child in children {
-        hasher.update(child.to_le_bytes());
-    }
-    truncated_digest(hasher.finalize().into())
-}
-
-/// The first 128 bits: a forged key needs a second preimage, 2^128 tries.
-fn truncated_digest(digest: [u8; 32]) -> u128 {
-    let mut key = [0; 16];
-    key.copy_from_slice(&digest[..16]);
-    u128::from_le_bytes(key).max(1)
-}
-
 #[derive(Resource, Debug)]
 pub struct ScenePointers {
     pointers: HashMap<IVec2, PointerResult>,
@@ -1405,8 +1378,8 @@ impl ScenePointers {
         self.realm_bounds.1
     }
 
-    /// The key of the imposter tile at `parcel` and `level`: [`scene_imposter_key`] of its scene
-    /// at level 0, [`mip_imposter_key`] of its four children above. 0 where the tile has no
+    /// The key of the imposter tile at `parcel` and `level`: [`scene_key`] of its scene at
+    /// level 0, [`parent_key`] of its four children above. 0 where the tile has no
     /// scenes, None until its pointers have resolved.
     pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u128> {
         let parcel: IVec2 = *parcel.borrow();
@@ -1442,7 +1415,7 @@ impl ScenePointers {
 
         if level == 0 {
             let crc = match self.get(parcel) {
-                Some(PointerResult::Exists { hash, .. }) => scene_imposter_key(hash),
+                Some(PointerResult::Exists { hash, .. }) => scene_key(hash),
                 Some(PointerResult::Nothing) => 0,
                 None => return None,
             };
@@ -1464,7 +1437,7 @@ impl ScenePointers {
                 level - 1,
             )?;
         }
-        let calc = mip_imposter_key(children);
+        let calc = parent_key(children);
         // println!("success {level}");
         self.crcs[level][index] = Some(calc);
         Some(calc)

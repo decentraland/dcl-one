@@ -22,13 +22,13 @@ use common::{
     sets::SceneSets,
     structs::{AppConfig, CurrentRealm, DebugInfo, PrimaryUser, SceneImposterBake},
 };
+use dcl_imposter_tiles::scene_key;
 use ipfs::IpfsAssetServer;
 use scene_material::{BoundRegion, SceneBounds, SceneMaterial};
 
 use scene_runner::{
     initialize_scene::{
-        scene_imposter_key, CurrentImposterScene, LiveScenes, PointerResult, ScenePointers,
-        PARCEL_SIZE,
+        CurrentImposterScene, LiveScenes, PointerResult, ScenePointers, PARCEL_SIZE,
     },
     renderer_context::RendererSceneContext,
     update_world::gltf_container::{GltfDefinition, GltfProcessed},
@@ -181,7 +181,7 @@ fn make_scene_oven(
                     unbaked_parcels: vec![BoundRegion::new(*parcel, *parcel, 1)],
                     processed_parcels: Vec::new(),
                     baked_scene: BakedScene {
-                        crc: scene_imposter_key(hash),
+                        crc: scene_key(hash),
                         ..Default::default()
                     },
                     degraded: true,
@@ -333,7 +333,7 @@ fn make_scene_oven(
             unbaked_parcels,
             processed_parcels: Vec::new(),
             baked_scene: BakedScene {
-                crc: scene_imposter_key(hash),
+                crc: scene_key(hash),
                 ..Default::default()
             },
             degraded: context.broken() || spawning_forever,

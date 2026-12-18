@@ -17,6 +17,7 @@ on:
       - library/vendor/rusty_enet/**
       - library/vendor/basisu/**
       - library/dcl-satellite-tiles/**
+      - library/dcl-imposter-tiles/**
       - tooling/dev-regressions*
       - tooling/bevy-ci.py
       - tooling/ci_paths.py

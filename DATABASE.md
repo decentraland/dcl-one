@@ -1682,8 +1682,11 @@ Invariants:
   made it) is not baked: the row rests with no rest and its `failures`
   unchanged. A renderer that finds the realm's scenes give the tile another
   key than the one asked, or that writes another version (`impost` exit 3),
-  bakes nothing: the row rests for the cooldown with `failures` unchanged,
-  so a client still asking for an old key cannot loop the renderer. A bake
+  bakes nothing: the row rests with no rest and its `failures` unchanged. A
+  miss is queued only with the key its realm's scenes give the tile
+  (`explore/src/imposters/scenes.rs`, read before the enqueue), so this is a
+  scene deployed while the row was queued, and a client still asking for an
+  old key cannot loop the renderer. A bake
   that kept an archive rests the row for the cooldown (600 seconds) with
   `failures = 0`. A bake that kept nothing because its
   archives could not be published, or conflict with healthy published ones,

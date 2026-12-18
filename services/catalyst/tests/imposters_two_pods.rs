@@ -37,9 +37,9 @@ const HANGING: i32 = 14;
 /// Answers this mock's own bytes, once the gate opens.
 const GATED: i32 = 16;
 
-/// The key a test's small number stands for, as distinct as real ones.
+/// The key of the scene a test's small number stands for.
 fn k(n: u32) -> u128 {
-    (u128::from(n) << 64) | u128::from(n)
+    dcl_imposter_tiles::scene_key(&format!("scene-{n}"))
 }
 
 /// A level-0 archive's file name for the key of `n`.
@@ -49,11 +49,15 @@ fn zip_name(x: i32, y: i32, n: u32) -> String {
 
 /// A tile zip keyed by [`k`]`(n)`; `fill` makes different bytes for one key.
 fn tile_zip(x: i32, y: i32, n: u32, fill: u8) -> Vec<u8> {
+    keyed_zip(x, y, k(n), fill)
+}
+
+fn keyed_zip(x: i32, y: i32, key: u128, fill: u8) -> Vec<u8> {
     zips::stored_zip_bytes(&[
         (
             format!("{x},{y}-spec.json"),
             // as the engine writes it: the key a bare JSON number
-            format!(r#"{{"imposters":{{}},"crc":{}}}"#, k(n)).into_bytes(),
+            format!(r#"{{"imposters":{{}},"crc":{key}}}"#).into_bytes(),
         ),
         (format!("{x},{y}.boimp"), vec![fill; 64]),
         (format!("{x},{y}-floor.boimp"), vec![fill; 32]),
@@ -88,19 +92,18 @@ async fn upstream_tile(
     AxPath((_version, _level, file)): AxPath<(String, String, String)>,
 ) -> Response {
     *mock.hits.lock().entry(file.clone()).or_default() += 1;
-    let Some((coords, crc)) = file
+    let Some((coords, key)) = file
         .strip_suffix(".zip")
         .and_then(|stem| stem.rsplit_once('.'))
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // the small number the key stands for
-    let crc = u32::try_from(u128::from_str_radix(crc, 16).unwrap() & u128::from(u32::MAX)).unwrap();
+    let key = u128::from_str_radix(key, 16).unwrap();
     let (x, y) = coords.split_once(',').unwrap();
     let (x, y): (i32, i32) = (x.parse().unwrap(), y.parse().unwrap());
     match x {
-        VALID => tile_zip(x, y, crc, 1).into_response(),
-        FORGED => tile_zip(x, y, crc + 1, 1).into_response(),
+        VALID => keyed_zip(x, y, key, 1).into_response(),
+        FORGED => keyed_zip(x, y, key ^ 1, 1).into_response(),
         SPECLESS => zips::stored_zip_bytes(&[(format!("{x},{y}.boimp"), vec![1; 8])])
             .unwrap()
             .into_response(),
@@ -109,15 +112,15 @@ async fn upstream_tile(
         BROKEN => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         SLOW => {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            tile_zip(x, y, crc, 1).into_response()
+            keyed_zip(x, y, key, 1).into_response()
         }
         HANGING => {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            tile_zip(x, y, crc, 1).into_response()
+            keyed_zip(x, y, key, 1).into_response()
         }
         GATED => {
             let _permit = mock.gate.acquire().await.unwrap();
-            tile_zip(x, y, crc, mock.fill).into_response()
+            keyed_zip(x, y, key, mock.fill).into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
@@ -169,13 +172,37 @@ struct Pod {
     jobs: Option<catalyst::jobs::Jobs>,
 }
 
+/// A realm, its own content server, with one scene on each of these parcels.
+async fn scene_realm() -> String {
+    let scenes = serde_json::json!([
+        { "id": "scene-4242", "pointers": ["20,22"] },
+        { "id": "scene-1", "pointers": ["30,32"] },
+        { "id": "scene-77", "pointers": ["40,42", format!("{ABSENT},2")] },
+        { "id": "scene-78", "pointers": [format!("{VALID},2")] },
+    ]);
+    let content = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+    let url = content.clone();
+    let about = async move || {
+        axum::Json(serde_json::json!({ "content": { "publicUrl": url.get().unwrap() } }))
+    };
+    let listing = async move || axum::Json(scenes);
+    let realm = serve(
+        Router::new()
+            .route("/about", axum::routing::get(about))
+            .route("/entities/active/scenes", axum::routing::get(listing)),
+    )
+    .await;
+    content.set(realm.clone()).unwrap();
+    realm
+}
+
 struct Cluster {
     db: ScratchDb,
     root: PathBuf,
     shared: PathBuf,
     client: reqwest::Client,
-    /// A realm of every pod's table that is ready: only its `/about` is
-    /// asked, so a bake of a miss naming it runs.
+    /// A realm of every pod's table that is ready and has the scenes the
+    /// baking tests ask for, so a bake of a miss naming it runs.
     realm: String,
 }
 
@@ -189,8 +216,7 @@ impl Cluster {
             .timeout(Duration::from_secs(20))
             .build()
             .unwrap();
-        let realm =
-            serve(Router::new().route("/about", axum::routing::get(|| async { "{}" }))).await;
+        let realm = scene_realm().await;
         Some(Self {
             db,
             root,
@@ -857,7 +883,7 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
     // Misses of the refused tile on replicas that never asked for it.
     let late = cluster.bake_pod(None).await;
     for pod in [&second, &late] {
-        let (status, _, _) = cluster.get(pod, &cluster.realm, bad_x, bad_y, 2).await;
+        let (status, _, _) = cluster.get(pod, &cluster.realm, bad_x, bad_y, 1).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -889,8 +915,8 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
 /// A miss's bake row is a rebake exactly when the ledger records an archive
 /// of its tile under any key, whatever key the request names: a tile one pod
 /// published is a rebake on another pod's miss of another key, a tile never
-/// published is not, and the depth of rebakes never refuses it. A second
-/// key of a queued tile replaces the first.
+/// published is not, and the depth of rebakes never refuses it. A key the
+/// realm's scenes don't give a tile queues nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_miss_is_queued_as_a_rebake_only_when_its_tile_is_published() {
     let Some(cluster) = Cluster::new("imposters-bake-class").await else {
@@ -921,12 +947,12 @@ async fn a_miss_is_queued_as_a_rebake_only_when_its_tile_is_published() {
         .expect("the misses were queued")
     };
     // The rebake first: an open row of any class fills the rebakes' depth.
-    for crc in [78, 4_000_000] {
-        let (status, _, _) = cluster.get(&asker, REALM, VALID, 2, crc).await;
+    for crc in [4_000_000, 78] {
+        let (status, _, _) = cluster.get(&asker, &cluster.realm, VALID, 2, crc).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     rows(1).await;
-    let (status, _, _) = cluster.get(&asker, REALM, ABSENT, 2, 77).await;
+    let (status, _, _) = cluster.get(&asker, &cluster.realm, ABSENT, 2, 77).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let classes = rows(2).await;
     assert_eq!(

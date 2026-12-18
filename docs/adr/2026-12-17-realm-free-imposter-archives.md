@@ -38,12 +38,20 @@ and spellings that said which directory a request read.
   derived the key from. The table is the only list of addresses a bake
   loads; a realm's bare name, or an address the table lacks, queues
   nothing.
+- **The node checks a key before it queues a bake.** It reads the realm's
+  scenes as the Explorer does: the list in a World's about document, else the
+  content server's `GET /entities/active/scenes`, else `POST /entities/active`
+  for the tile's parcels. A miss whose key those scenes don't give its tile
+  queues nothing. Scenes are held for a minute, and read again after 10
+  seconds for a key they don't give, so a redeployed scene's new key is taken
+  soon. A realm whose scenes cannot be read queues nothing. The Explorer and
+  the node compute keys with one crate, `library/dcl-imposter-tiles`.
 - **A bake names the archive asked for.** The queue keeps the key a miss
   asked for, and the renderer is given it (`impost --expect-key`): when the
   realm's scenes give the tile another key, or the renderer writes another
-  version, it bakes nothing. A claimed archive already published is not
-  baked. The renderer downloads the tiles the node already holds and bakes
-  only the missing ones.
+  version, it bakes nothing, and the tile does not rest. A claimed archive
+  already published is not baked. The renderer downloads the tiles the node
+  already holds and bakes only the missing ones.
 - **A bake that cannot run scenes fails whole.** `impost` starts its scene
   host as the satellite capture does: confined (seccomp, `no_new_privs` and
   Landlock ABI 3 or later, so Linux only) and compiling the scene
@@ -74,8 +82,10 @@ and spellings that said which directory a request read.
   tries, which can be bought; one realm's scene could then stand in for
   another's tile. 128 bits put that out of reach, so the realm table needs to
   be no security boundary.
-- **A code shared by the Explorer and the node to compute keys.** The node
-  never computes a key: it asks the renderer, which already does.
+- **Leaving the key's check to the renderer alone.** The renderer finds a
+  wrong key only once it runs and knows the realm's scenes, so anyone could
+  ask for made-up keys, spend the one bake slot on them and, with the rest
+  that kept this from repeating, keep a tile from its real key.
 
 ## Consequences
 

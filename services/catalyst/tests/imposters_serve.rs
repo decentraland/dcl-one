@@ -17,9 +17,9 @@ use tokio::process::{Child, Command};
 /// The realm Genesis City clients name.
 const MAIN_REALM: &str = "https://realm-provider.decentraland.org/main";
 
-/// A key per small number, as distinct as real ones.
+/// The key of the scene a test's small number stands for.
 fn k(n: u64) -> u128 {
-    (u128::from(n) << 64) | u128::from(n)
+    dcl_imposter_tiles::scene_key(&format!("scene-{n}"))
 }
 
 /// The level-0 archive of `x`,`y` keyed by [`k`]`(n)`.
@@ -320,11 +320,21 @@ async fn a_tile_one_process_bakes_another_serves() {
     let bakes = root.join("bakes");
     std::fs::create_dir_all(&bakes).unwrap();
 
-    // The realm requests name and the renderer loads: only its `/about` is
-    // asked, for readiness.
+    // The realm requests name and the renderer loads: its about document and
+    // its one scene are read.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
-    let realm = axum::Router::new().route("/about", axum::routing::get(|| async { "{}" }));
+    let about = serde_json::json!({ "content": { "publicUrl": server } });
+    let scenes = serde_json::json!([{ "id": "scene-4242", "pointers": ["10,20"] }]);
+    let realm = axum::Router::new()
+        .route(
+            "/about",
+            axum::routing::get(async move || axum::Json(about)),
+        )
+        .route(
+            "/entities/active/scenes",
+            axum::routing::get(async move || axum::Json(scenes)),
+        );
     tokio::spawn(async move { axum::serve(listener, realm).await });
 
     // What requests name the node by; never dialed.

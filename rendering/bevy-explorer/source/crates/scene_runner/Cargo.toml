@@ -17,6 +17,7 @@ common = { workspace = true }
 dcl_component = { workspace = true }
 dcl_types = { workspace = true }
 ipfs = { workspace = true }
+dcl-imposter-tiles = { workspace = true }
 comms = { workspace = true }
 ui_core = { workspace = true }
 console = { workspace = true }
@@ -56,7 +57,6 @@ multihash-codetable = { workspace = true }
 base64 = { workspace = true }
 async-std = { workspace = true }
 web-time = { workspace = true }
-sha2 = { workspace = true }
 
 petgraph = "0.7.1"
 spin_sleep = "1.1.1"
@@ -77,3 +77,4 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 pipeline_test = { workspace = true }
 taffy = { workspace = true }
 test_logging = { workspace = true }
+sha2 = { workspace = true }

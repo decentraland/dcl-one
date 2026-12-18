@@ -8,9 +8,8 @@
 //! A bake is asked for one archive, `v{version}/{level}/{x},{y}.{key}.zip`:
 //! the renderer is told that key (`--expect-key`) and exits with
 //! [`STALE_KEY_EXIT`], baking nothing, when the realm's scenes give the tile
-//! another key or it writes another version; that rests the tile without
-//! counting against it, and the next miss, of the key clients now ask for,
-//! queues it again. A bake whose archive is already stored is not run. With
+//! another key or it writes another version; the tile is
+//! then neither counted nor rested. A bake whose archive is already stored is not run. With
 //! `PUBLIC_URL` set the renderer downloads the tiles this node already holds
 //! from its `/bvimposters` (`--imposter-source`) and bakes only the missing
 //! ones; without it, it bakes every tile under the one asked for.
@@ -1968,6 +1967,51 @@ mod tests {
                 .unwrap()
                 .queued()
         );
+        cancel.cancel();
+        worker.await.unwrap();
+    }
+
+    /// A tile whose key went stale while it was queued is neither counted nor
+    /// rested: the next miss, with the new key, queues it at once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_gone_stale_in_the_queue_leaves_the_tile_open() {
+        let dir = tempdir("bake-worker-stale");
+        let realm = ready_realm().await;
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let cfg = test_cfg(&write_script(&dir.0, "stale.sh", "exit 3"));
+        let target = BakeTarget::shared(dir.0.join("bakes"), published);
+        let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
+        policy.poll = Duration::from_millis(20);
+        let rows = MemoryBakeRows::shared();
+        let bakes = RowBakes::new(rows.clone(), 1, policy, Some((cfg, target)));
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.worker(cancel.clone()));
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        for (claims, key) in [(1, k(1)), (2, k(2))] {
+            let archive = ImposterKey { key, ..asked(tile) };
+            assert!(
+                rows.enqueue(&realm, archive, false, 1)
+                    .await
+                    .unwrap()
+                    .queued(),
+                "no rest holds the tile"
+            );
+            assert!(
+                crate::shared::test_wait::until(async || {
+                    rows.row(&realm, tile) == Some((0, claims))
+                        && rows.snapshot(2).await.unwrap().baking.is_empty()
+                })
+                .await
+            );
+        }
         cancel.cancel();
         worker.await.unwrap();
     }

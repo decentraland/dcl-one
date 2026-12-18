@@ -256,6 +256,8 @@ rusty_enet = { path = "../../../library/vendor/rusty_enet", version = "0.4.0" }
 basisu = { path = "../../../library/vendor/basisu", version = "=0.1.0" }
 # Satellite map tile paths and their KTX2 to JPEG conversion, shared with the catalyst node.
 dcl-satellite-tiles = { path = "../../../library/dcl-satellite-tiles" }
+# The keys of imposter tiles, shared with the catalyst node.
+dcl-imposter-tiles = { path = "../../../library/dcl-imposter-tiles" }
 # Zstandard decoding of KTX2 levels; the same version and features the vendored basisu uses.
 ruzstd = { version = "0.9.1", default-features = false }
 # enables naga_oil function overrides on non-`virtual` bevy_pbr functions (e.g.

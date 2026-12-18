@@ -4530,6 +4530,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b319d1b62ffbd002e057f36bebd1f42b9f97927c9577461d855f3513c4289f"
 
 [[package]]
+name = "dcl-imposter-tiles"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "dcl-rpc"
 version = "2.3.7"
 dependencies = [
@@ -7682,6 +7689,7 @@ dependencies = [
  "clap",
  "common",
  "console 0.1.0",
+ "dcl-imposter-tiles",
  "futures-lite",
  "ipfs",
  "naga_oil",
@@ -11869,6 +11877,7 @@ dependencies = [
  "comms",
  "console 0.1.0",
  "cosmic-text",
+ "dcl-imposter-tiles",
  "dcl_component",
  "dcl_deno_ipc",
  "dcl_types",

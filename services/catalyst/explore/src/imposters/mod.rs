@@ -63,6 +63,7 @@ pub mod bake_rows;
 pub mod key;
 pub mod quarantine;
 pub mod quarantine_list;
+mod scenes;
 pub mod seed;
 pub mod zips;
 
@@ -95,6 +96,9 @@ pub(crate) const MAX_ARCHIVE_BYTES: usize = 64 << 20;
 const UPSTREAM_BODY_CAP: usize = MAX_ARCHIVE_BYTES;
 /// Upstream fetches in flight at once.
 const UPSTREAM_CONCURRENCY: usize = 8;
+/// Missed keys checked against their realm's scenes at once; a miss past
+/// them asks nothing, and its next miss asks again.
+const KEY_CHECKS_IN_FLIGHT: usize = 8;
 
 /// The old `BVIMPOSTERS_*` variables as `Config` carries them.
 #[derive(Clone, Debug, Default)]
@@ -355,6 +359,9 @@ pub struct State {
     http: crate::http::Outbound,
     /// Bounds the upstream fetches in flight.
     upstream_slots: tokio::sync::Semaphore,
+    scenes: scenes::RealmScenes,
+    /// [`KEY_CHECKS_IN_FLIGHT`] permits.
+    key_checks: Arc<tokio::sync::Semaphore>,
 }
 
 pub type Shared = Arc<State>;
@@ -493,6 +500,11 @@ impl State {
             bake,
             http,
             upstream_slots: tokio::sync::Semaphore::new(UPSTREAM_CONCURRENCY),
+            #[cfg(not(test))]
+            scenes: scenes::RealmScenes::new(),
+            #[cfg(test)]
+            scenes: scenes::RealmScenes::taking_any_key(),
+            key_checks: Arc::new(tokio::sync::Semaphore::new(KEY_CHECKS_IN_FLIGHT)),
         }))
     }
 
@@ -504,11 +516,12 @@ impl State {
 
     /// Queues a bake of an archive missed by a request naming `realm`,
     /// inside the bake bounds, without waiting; only a miss of a realm in the
-    /// table asks, and the bake loads that realm. With publications the row's class is read from the
+    /// table asks, and only with the key that realm's scenes give the tile
+    /// ([`scenes`]), and the bake loads that realm. With publications the row's class is read from the
     /// ledger first, detached ([`tile_published`]): a tile with an archive
     /// of its version under any key is a rebake, which waits behind every
     /// tile never baked.
-    fn maybe_enqueue_bake_for(&self, realm: Option<&str>, archive: ImposterKey) {
+    fn maybe_enqueue_bake_for(self: &Arc<Self>, realm: Option<&str>, archive: ImposterKey) {
         if !key::within_bake_bounds(&archive.tile) {
             return;
         }
@@ -516,15 +529,42 @@ impl State {
             return;
         };
         match &self.bake {
+            None => return,
+            Some(Baker::Rows(rows)) if !rows.wants(archive.tile) => return,
+            Some(Baker::Files(_)) if self.quarantine.is_quarantined(&archive.tile) => {
+                tracing::info!(tile = %archive.tile.label(), "bake suppressed, tile quarantined");
+                return;
+            }
+            Some(_) => {}
+        }
+        let Ok(permit) = self.key_checks.clone().try_acquire_owned() else {
+            return;
+        };
+        let state = self.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            match state.scenes.give(&address, &archive).await {
+                Ok(true) => state.enqueue_bake(address, archive),
+                Ok(false) => {
+                    tracing::debug!(archive = %archive.rel(), realm = %address, "bake not enqueued, the realm's scenes give the tile another key");
+                }
+                Err(e) => {
+                    tracing::warn!(archive = %archive.rel(), realm = %address, error = %format!("{e:#}"), "bake not enqueued, the realm's scenes unread");
+                }
+            }
+        });
+    }
+
+    fn enqueue_bake(&self, address: String, archive: ImposterKey) {
+        match &self.bake {
             None => {}
             Some(Baker::Rows(rows)) => {
                 let published = self.published.clone();
                 rows.enqueue_classified(address, archive, tile_published(published, archive));
             }
             Some(Baker::Files(queue)) => {
-                if self.quarantine.is_quarantined(&archive.tile) {
-                    tracing::info!(tile = %archive.tile.label(), "bake suppressed, tile quarantined");
-                } else if queue.enqueue(archive, &address) {
+                let queued = queue.enqueue(archive, &address);
+                if queued {
                     tracing::info!(archive = %archive.rel(), "bake enqueued");
                 }
             }
@@ -570,6 +610,8 @@ impl State {
 impl State {
     /// The queued tiles and the one baking, once this pod's enqueues ended.
     pub(crate) async fn bake_queue(&self) -> (Vec<key::TileKey>, Option<key::TileKey>) {
+        let checks = u32::try_from(KEY_CHECKS_IN_FLIGHT).unwrap();
+        drop(self.key_checks.acquire_many(checks).await.unwrap());
         match &self.bake {
             Some(Baker::Files(queue)) => queue.snapshot(),
             Some(Baker::Rows(rows)) => {
@@ -2144,6 +2186,48 @@ mod tests {
             queued,
             "a request naming no realm queues none"
         );
+    }
+
+    /// A key the realm's scenes don't give its tile queues nothing, and does
+    /// not keep the tile from the key they do give.
+    #[tokio::test]
+    async fn a_miss_of_a_key_the_realm_does_not_give_queues_no_bake() {
+        for publications in [true, false] {
+            let dir = tempdir("imp-bake-forged");
+            let (server, _) = scenes::tests::serve(scenes::tests::Realm {
+                scenes: vec![("a", vec!["2,4"])],
+                lists: true,
+                ..Default::default()
+            })
+            .await;
+            let pod = table_pod(&dir, &[("main", &[server.as_str()])], |settings| {
+                settings.bake = Some(test_bake());
+                if publications {
+                    settings.bake_dir = Some(dir.0.join("bakes"));
+                } else {
+                    settings.publication_dir = None;
+                    std::fs::create_dir_all(&settings.store_root).unwrap();
+                }
+            })
+            .await;
+            pod.scenes
+                .any_key
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            let real = ImposterKey::new(1, 0, 2, 4, dcl_imposter_tiles::scene_key("a")).unwrap();
+            let forged = ImposterKey { key: k(9), ..real };
+            let elsewhere = ImposterKey::new(1, 0, 3, 4, real.key).unwrap();
+            let enc = key::realm_dir_of(&server).unwrap();
+            for (asked, queued) in [
+                (forged, vec![]),
+                (elsewhere, vec![]),
+                (real, vec![real.tile]),
+            ] {
+                let (status, _, _) =
+                    body_of(get_in_realm(&pod, &enc, 0, asked.zip_name()).await).await;
+                assert_eq!(status, StatusCode::NOT_FOUND);
+                assert_eq!(pod.bake_queue().await.0, queued, "{}", asked.rel());
+            }
+        }
     }
 
     /// A published tile whose archive cannot be read answers 503, and queues

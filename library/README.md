@@ -10,6 +10,7 @@ The one exception is `ui/apps/<app>/`, which holds UI used by a single app
 | `dcl-http/` | API errors, capped bodies, JSON-RPC, outbound client | catalyst, dcl-auth |
 | `dcl-metrics/` | HTTP, WebSocket and service instrumentation, Prometheus exposition | Catalyst services, Pulse, message router |
 | `dcl-livekit-token/` | Offline LiveKit tokens | comms, SDK preview |
+| `dcl-imposter-tiles/` | The keys of imposter tiles; inherits nothing from the catalyst workspace, as `dcl-satellite-tiles/` ([ADR](../docs/adr/2026-12-17-realm-free-imposter-archives.md)) | Explorer (`scene_runner`, `imposters`), catalyst (`explore`) |
 | `dcl-satellite-tiles/` | Satellite map tile paths and their Basis KTX2 to JPEG conversion; inherits nothing from the catalyst workspace, so the Explorer builds it from `library/` alone ([ADR](../docs/adr/2026-12-08-shared-satellite-tiles.md)) | Explorer (`image_processing`), catalyst (`explore`, `/satellite-maps`) |
 | `dcl-scene-authoring/` | Composites, CRDT encoding | scene CLI, scene build |
 | `dcl-scene-build/` | SDK7 scene build, native and WASI | sites, scene CLI tests |

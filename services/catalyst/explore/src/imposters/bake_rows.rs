@@ -3,7 +3,8 @@
 //! reach the one baker: a row per realm and tile, the realm being the address
 //! a missing request named (a URL of a realm in the table, which the bake
 //! loads), `queued`, `baking` or `resting`, holding the
-//! archive last asked for (`version`, `key`): a miss of another key while
+//! archive last asked for (`version`, `key`), which the caller checked to be
+//! the one the realm's scenes give the tile (`scenes`): a miss of another key while
 //! the row is queued replaces it, so the bake is of the key clients ask for
 //! now.
 //!
@@ -915,7 +916,7 @@ impl RowBakes {
     /// Whether this replica would ask for `tile` now in either class: not
     /// when it asked for it within [`SAME_TILE_PAUSE`] or found it resting
     /// and its rest is not over. Asked before the tile's class is read.
-    fn wants(&self, tile: TileKey) -> bool {
+    pub(super) fn wants(&self, tile: TileKey) -> bool {
         let now = Instant::now();
         self.guards.iter().all(|guards| {
             guards
@@ -1132,13 +1133,14 @@ impl RowBakes {
                         }
                     }
                     Err(e) if e.is::<bake::Cancelled>() => End::Release(Duration::ZERO),
-                    // Not the tile's failure; the cooldown keeps a client
-                    // that still asks for the old key from looping the renderer.
+                    // Not the tile's failure: the key was the realm's when it
+                    // was queued, so a scene was deployed since. No rest: the
+                    // next miss has the new key, and one of the old is refused.
                     Err(e) if e.is::<StaleKey>() => {
                         tracing::info!(archive = %archive.rel(), "bake not run, the realm's scenes give the tile another key");
                         End::Rest {
                             failures: claim.failures,
-                            rest: self.policy.cooldown,
+                            rest: Duration::ZERO,
                             error: Some(format!("{e:#}")),
                         }
                     }
