@@ -3,9 +3,14 @@ import type { CSSProperties, ReactNode } from 'react'
 import { ProfilePic } from '../../../index'
 import { GeneralVerified, GeneralWallet } from '../../../foundations/icons'
 
+import { readableOnDark } from '../../../components/ProfilePic/nameColor'
+
 import { CopyAddress } from '../CopyAddress'
 
 import styles from './ProfileHeader.module.css'
+
+// The header sits on the lighter end of the profile gradient (profile-tokens.css: start and middle).
+const NAME_SURFACES = ['#7434b1', '#481c6c']
 
 type ProfileHeaderProps = {
   address: string
@@ -31,7 +36,11 @@ export function ProfileHeader({
   actions
 }: ProfileHeaderProps) {
   return (
-    <header className={styles.root} style={{ '--name-color': nameColor } as CSSProperties}>
+    // The member's colour, lifted toward white only as far as the name needs to read on the gradient.
+    <header
+      className={styles.root}
+      style={{ '--name-color': readableOnDark(nameColor, NAME_SURFACES) } as CSSProperties}
+    >
       <div className={styles.identity}>
         <ProfilePic name={name} src={avatarUrl} size={72} nameColor={nameColor} />
         <div className={styles.nameBlock}>

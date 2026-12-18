@@ -87,7 +87,7 @@ describe('when a profile tab is loading', () => {
         exploreHref="/social"
       />
     )
-    expect(screen.getByRole('status').textContent).toBe('Loading communities')
+    expect(screen.getByRole('status').textContent).toBe('\u00a0Loading communities')
     const grid = container.querySelector('ul[aria-hidden="true"]') as HTMLElement
     expect(grid.querySelectorAll('[aria-busy="true"]')).toHaveLength(5)
   })
@@ -110,7 +110,7 @@ describe('when a profile tab is loading', () => {
     const { container } = render(
       <CollectiblesPanel state={{ kind: 'loading', label: 'Loading assets', cards: 8 }} />
     )
-    expect(screen.getByRole('status').textContent).toBe('Loading assets')
+    expect(screen.getByRole('status').textContent).toBe('\u00a0Loading assets')
     expect(container.querySelectorAll('ul[aria-hidden="true"] > li')).toHaveLength(8)
   })
 

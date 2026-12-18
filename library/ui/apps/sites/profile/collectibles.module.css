@@ -120,6 +120,12 @@
   min-width: 0;
 }
 
+/* A grid cell, so the skeleton, which has no width of its own, fills the column as the card will. */
+.skeletonCell {
+  display: grid;
+  min-width: 0;
+}
+
 .more {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
   display: flex;

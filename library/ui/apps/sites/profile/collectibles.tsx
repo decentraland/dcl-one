@@ -276,10 +276,18 @@ export function CollectiblesPanel({
         tabIndex={panelTabIndex(state, panel !== undefined, panelRef !== undefined)}
       >
         {/* One live region, always mounted, so a screen reader hears how loading ended. */}
-        <p className={countShown ? styles.count : styles.status} role="status">
+        <p
+          className={
+            countShown || (state.kind === 'loading' && state.cards) ? styles.count : styles.status
+          }
+          role="status"
+        >
           {state.kind === 'loading' ? (
             <>
-              {state.cards ? null : (
+              {state.cards ? (
+                // The line the count takes once loaded, so the grid does not move when it arrives.
+                <span aria-hidden="true">{'\u00a0'}</span>
+              ) : (
                 <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
               )}
               <span className={styles.visuallyHidden}>{state.label}</span>
@@ -307,7 +315,7 @@ export function CollectiblesPanel({
         {state.kind === 'loading' && state.cards ? (
           <ul className={styles.grid} aria-hidden="true">
             {Array.from({ length: state.cards }, (_, index) => (
-              <li key={index} className={styles.item}>
+              <li key={index} className={styles.skeletonCell}>
                 <ShopCardSkeleton variant="catalogue" />
               </li>
             ))}
