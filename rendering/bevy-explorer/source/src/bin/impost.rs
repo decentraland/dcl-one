@@ -123,12 +123,25 @@ impl FromStr for ExpectedKey {
         let (tile, key) = arg.split_once('=').ok_or_else(malformed)?;
         let (version, tile) = tile.split_once('/').ok_or_else(malformed)?;
         let (level, parcel) = tile.split_once('/').ok_or_else(malformed)?;
-        Ok(Self {
+        let expected = Self {
             version: version.to_owned(),
             level: level.parse().map_err(|_| malformed())?,
             parcel: parse_parcel(parcel)?,
             key: u128::from_str_radix(key, 16).map_err(|_| malformed())?,
-        })
+        };
+        // such a tile is never baked, and the run would wait for it
+        let side = u32::try_from(expected.level)
+            .ok()
+            .and_then(|level| 1i32.checked_shl(level))
+            .filter(|side| *side > 0)
+            .ok_or_else(malformed)?;
+        if expected.parcel.rem_euclid(IVec2::splat(side)) != IVec2::ZERO {
+            return Err(format!("{arg:?}: no level {level} tile starts there"));
+        }
+        if expected.key == 0 {
+            return Err(format!("{arg:?}: key 0 is a tile without scenes"));
+        }
+        Ok(expected)
     }
 }
 
@@ -178,6 +191,13 @@ fn main() -> AppExit {
             );
             return AppExit::from_code(STALE_KEY_EXIT);
         }
+    }
+    if let Some(expected) = args.expect_key.as_ref().filter(|e| e.level > args.levels) {
+        eprintln!(
+            "impost: a level {} tile was asked for, above --levels {}",
+            expected.level, args.levels
+        );
+        return AppExit::error();
     }
     if let Some(source) = &args.imposter_source {
         imposters::imposter_spec::set_source(source);
@@ -293,7 +313,9 @@ struct ExpectedArchive(Option<PathBuf>);
 
 /// Whether every scene of the realm is known, so the keys are final.
 fn resolved(realm: &CurrentRealm, pointers: &ScenePointers) -> bool {
-    !realm.address.is_empty() && pointers.min().cmple(pointers.max()).all() && pointers.is_full()
+    !realm.address.is_empty()
+        && (pointers.bake_clip_is_empty()
+            || pointers.min().cmple(pointers.max()).all() && pointers.is_full())
 }
 
 /// Exit with [`STALE_KEY_EXIT`] once the keys are final, if the expected tile has another.
@@ -431,6 +453,32 @@ mod tests {
         }
     }
 
+    /// A tile outside the realm ends the run as stale; before the realm loads nothing does.
+    #[test]
+    fn a_tile_outside_the_realm_is_stale() {
+        let mut app = App::new();
+        app.add_event::<AppExit>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<CurrentRealm>()
+            .insert_resource("v1/5/32,32=1".parse::<ExpectedKey>().unwrap())
+            .add_systems(Update, exit_when_stale);
+        app.world_mut()
+            .resource_mut::<ScenePointers>()
+            .set_bake_clip(IVec2::splat(32), IVec2::splat(63));
+        app.update();
+        assert_eq!(app.should_exit(), None);
+
+        app.world_mut().resource_mut::<CurrentRealm>().address = "https://realm.test".to_owned();
+        app.update();
+        assert_eq!(app.should_exit(), None, "its bounds are not known yet");
+
+        app.world_mut()
+            .resource_mut::<ScenePointers>()
+            .set_realm(IVec2::ZERO, IVec2::splat(2));
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::from_code(STALE_KEY_EXIT)));
+    }
+
     #[test]
     fn expect_key_refuses_a_malformed_argument() {
         for arg in [
@@ -440,6 +488,10 @@ mod tests {
             "v1/3/0,0=-1",
             "v1/3/0,0=xyz",
             "v1/3/0=1",
+            "v1/3/-16,100=1",
+            "v1/31/0,0=1",
+            "v1/64/0,0=1",
+            "v1/3/0,0=0",
         ] {
             assert!(arg.parse::<ExpectedKey>().is_err(), "{arg}");
         }

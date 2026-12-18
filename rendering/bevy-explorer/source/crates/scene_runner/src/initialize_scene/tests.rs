@@ -1790,3 +1790,34 @@ fn a_tile_without_scenes_has_key_0() {
     }
     assert_ne!(pointers.crc(IVec2::ZERO, 3), Some(0));
 }
+
+/// A realm with nothing inside the bake clip is told from one that has not loaded.
+#[test]
+fn a_bake_clip_outside_the_realm_is_empty_once_that_is_known() {
+    let clip = (IVec2::splat(32), IVec2::splat(63));
+    let unbounded = (IVec2::MAX, IVec2::MIN);
+    let mut pointers = ScenePointers::default();
+    pointers.set_bake_clip(clip.0, clip.1);
+    assert!(!pointers.bake_clip_is_empty(), "no realm yet");
+
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(2));
+    assert!(pointers.bake_clip_is_empty(), "outside the realm's map");
+    assert_eq!(pointers.crc(clip.0, 5), Some(0));
+
+    pointers.set_realm(IVec2::ZERO, IVec2::splat(40));
+    assert!(!pointers.bake_clip_is_empty(), "partly inside it");
+
+    // a world whose about has no map is bounded by its scenes
+    pointers.set_realm(unbounded.0, unbounded.1);
+    let scene = PointerResult::Exists {
+        hash: "scene".to_owned(),
+        urn: None,
+    };
+    pointers.insert(IVec2::ZERO, scene);
+    assert!(
+        !pointers.bake_clip_is_empty(),
+        "its scenes are still placed"
+    );
+    pointers.set_all_scenes_known();
+    assert!(pointers.bake_clip_is_empty(), "none of them is in the clip");
+}

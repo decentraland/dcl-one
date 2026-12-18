@@ -1050,6 +1050,8 @@ pub struct ScenePointers {
     // empty for reads/crc, while still letting the bake generate mips from
     // the in-range parcels. None = no clipping (normal client behaviour).
     bake_clip: Option<(IVec2, IVec2)>,
+    // the realm has bounds, and they lie outside the clip
+    clipped_away: bool,
     crcs: Vec<Vec<Option<u128>>>,
     terrain: TerrainTargets,
     // Whether the realm has a landscape ([`Self::find_landscape`]), kept once known: the scene
@@ -1074,6 +1076,7 @@ impl Default for ScenePointers {
             pointers: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
             bake_clip: None,
+            clipped_away: false,
             crcs: Default::default(),
             terrain: Default::default(),
             landscape: None,
@@ -1174,10 +1177,12 @@ impl ScenePointers {
     }
 
     pub fn set_realm(&mut self, min_bound: IVec2, max_bound: IVec2) {
+        let bounded = min_bound.cmple(max_bound).all();
         let (min_bound, max_bound) = match self.bake_clip {
             Some((clip_min, clip_max)) => (min_bound.max(clip_min), max_bound.min(clip_max)),
             None => (min_bound, max_bound),
         };
+        self.clipped_away = bounded && min_bound.cmpgt(max_bound).any();
         self.realm_bounds = (min_bound, max_bound);
         self.all_scenes_known = false;
         self.pointers.clear();
@@ -1322,6 +1327,16 @@ impl ScenePointers {
             self.set_realm(rmin, rmax);
         }
     }
+
+    /// Whether the realm is known to have nothing inside the bake clip: its bounds lie outside it,
+    /// or its scenes are all placed and none is there. The bounds alone do not tell: they are
+    /// empty too until the realm has loaded.
+    pub fn bake_clip_is_empty(&self) -> bool {
+        self.bake_clip.is_some()
+            && self.realm_bounds.0.cmpgt(self.realm_bounds.1).any()
+            && (self.clipped_away || self.all_scenes_known)
+    }
+
     pub fn insert(&mut self, parcel: IVec2, result: PointerResult) -> Option<(IVec2, IVec2)> {
         // Respect bake_clip: parcels outside the clip aren't stored at all.
         // Storing them (as Nothing) would inflate `pointers.len()` past
@@ -1383,6 +1398,9 @@ impl ScenePointers {
     /// scenes, None until its pointers have resolved.
     pub fn crc(&mut self, parcel: impl Borrow<IVec2>, level: usize) -> Option<u128> {
         let parcel: IVec2 = *parcel.borrow();
+        if self.bake_clip_is_empty() {
+            return Some(0);
+        }
 
         // println!("crc {parcel} {level}");
         while self.crcs.len() <= level {
