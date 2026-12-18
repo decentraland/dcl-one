@@ -85,10 +85,10 @@ const PRUNE_MARGIN_SECS: f64 = 0.6;
 const CADENCE_GAPS: usize = 6;
 /// The far tier sends a delta every 200 ms, the nearer ones every 100 ms, and a lost delta leaves
 /// one 200 ms gap among 100 ms ones. A delta is stamped when its input reached the server, up to a
-/// sender's interval before the tick that sends it, so a far pair can be under 140 ms apart too.
-/// So the far tier is taken only once each of the last [`CADENCE_GAPS`] gaps is over the first
-/// bound, and a nearer one once each is under the second, or on a delta that carries a velocity
-/// or a gait blend.
+/// sender's interval (100 ms) before the tick that sends it, so a far pair can be under 140 ms
+/// apart too, but six far gaps in a row span at least 1.1 s. So the far tier is taken only once
+/// each of the last [`CADENCE_GAPS`] gaps is over the first bound, and a nearer one once their
+/// mean is under the second, or on a delta that carries a velocity or a gait blend.
 const FAR_CADENCE_ABOVE_SECS: f64 = 0.17;
 const NEAR_CADENCE_BELOW_SECS: f64 = 0.14;
 
@@ -763,8 +763,8 @@ enum ShownTier {
     /// Nothing yet: it plays as the middle tier.
     #[default]
     Unknown,
-    /// A delta carried a velocity or a gait blend, or each of the last [`CADENCE_GAPS`] gaps was
-    /// under [`NEAR_CADENCE_BELOW_SECS`].
+    /// A delta carried a velocity or a gait blend, or the mean of the last [`CADENCE_GAPS`] gaps
+    /// was under [`NEAR_CADENCE_BELOW_SECS`].
     Nearer,
     /// Each of the last [`CADENCE_GAPS`] gaps was over [`FAR_CADENCE_ABOVE_SECS`].
     Far,
@@ -772,14 +772,19 @@ enum ShownTier {
 
 impl Cadence {
     /// Takes in a state, `carries_motion` telling whether it is a Pulse state that brought a
-    /// velocity or a gait blend of its own ([`Received::carries_motion`]). Only regular deltas
-    /// show the tier.
+    /// velocity or a gait blend of its own ([`Received::carries_motion`]). Any delta that carries
+    /// either shows a nearer tier, a resync's reply or a held delta replayed too; a full state
+    /// carries both at any tier. The tier's cadence is read from the regular deltas alone.
     fn observe(&mut self, sample: &Sample, carries_motion: bool) {
+        let delta = matches!(
+            sample.kind,
+            SampleKind::Delta | SampleKind::ResyncReply | SampleKind::Replay
+        );
+        if carries_motion && delta {
+            self.shown = ShownTier::Nearer;
+        }
         if sample.kind != SampleKind::Delta {
             return;
-        }
-        if carries_motion {
-            self.shown = ShownTier::Nearer;
         }
         let Some(previous) = self.previous.replace(sample.server_secs) else {
             return;
@@ -799,15 +804,13 @@ impl Cadence {
         if carries_motion || self.filled < CADENCE_GAPS {
             return;
         }
-        let (shortest, longest) = self
-            .gaps
-            .iter()
-            .fold((f64::MAX, 0.0_f64), |(lo, hi), &gap| {
-                (lo.min(gap), hi.max(gap))
-            });
-        if shortest > FAR_CADENCE_ABOVE_SECS {
+        let mean = self.gaps.iter().sum::<f64>() / CADENCE_GAPS as f64;
+        if self
+            .interval()
+            .is_some_and(|shortest| shortest > FAR_CADENCE_ABOVE_SECS)
+        {
             self.shown = ShownTier::Far;
-        } else if longest < NEAR_CADENCE_BELOW_SECS {
+        } else if mean < NEAR_CADENCE_BELOW_SECS {
             self.shown = ShownTier::Nearer;
         }
     }
@@ -2395,18 +2398,38 @@ mod tests {
         assert!(cadence.nearer());
     }
 
-    /// Six 100 ms gaps in a row show a nearer tier as well: one promoted at a steady velocity,
-    /// whose deltas carry none until it changes.
+    /// Gaps that average under 140 ms show a nearer tier as well: one promoted at a steady
+    /// velocity, whose deltas carry none until it changes. Four 100 ms gaps after two 200 ms ones
+    /// do; three do not.
     #[test]
-    fn six_tenth_of_a_second_gaps_leave_the_far_tier() {
+    fn short_gaps_on_average_leave_the_far_tier() {
         let mut cadence = cadence_of((0..7).map(|k| 0.2 * k as f64));
         assert_eq!(cadence.tier(), Tier::Far);
-        for k in 1..=6 {
+        for k in 1..=4 {
             assert_eq!(cadence.tier(), Tier::Far, "after {} short gaps", k - 1);
             cadence.observe(&received_far(1.2 + 0.1 * k as f64).sample, false);
         }
         assert_eq!(cadence.tier(), Tier::Mid);
         assert!(cadence.nearer());
+    }
+
+    /// A delta that answers a resync, or one held and replayed, shows a nearer tier when it
+    /// carries a velocity; a full state, which carries one at any tier, does not.
+    #[test]
+    fn a_delta_off_the_regular_stream_that_carries_motion_shows_a_nearer_tier() {
+        for (kind, nearer) in [
+            (SampleKind::ResyncReply, true),
+            (SampleKind::Replay, true),
+            (SampleKind::Full, false),
+            (SampleKind::Join, false),
+            (SampleKind::Change, false),
+        ] {
+            let mut cadence = Cadence::default();
+            let mut state = received(0.0, Vec3::X);
+            state.sample.kind = kind;
+            cadence.observe(&state.sample, true);
+            assert_eq!(cadence.nearer(), nearer, "{kind:?}");
+        }
     }
 
     #[test]
