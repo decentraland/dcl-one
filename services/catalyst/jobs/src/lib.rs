@@ -47,6 +47,7 @@ pub mod shared_cache;
 mod wake;
 #[cfg(feature = "test-support")]
 pub use hints::assert_no_hint;
+pub use hints::hint;
 pub use instrumentation::FAMILIES;
 pub use wake::notify;
 

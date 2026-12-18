@@ -1678,20 +1678,23 @@ async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_
         1
     );
 
-    // The overlapping event scan reads receipts too. Block only the
-    // diagnostic after processing has committed, as a real lock can do.
-    let mut blocker = db.pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE credits.photo_goal_receipts IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *blocker)
+    // With the tail drained only the diagnostic needs the event timestamp.
+    // Hide it for one pass without blocking the receipt anti-join.
+    sqlx::query("ALTER TABLE camera_reel.photo_events RENAME created_at TO hidden_created_at")
+        .execute(&db.pool)
         .await
         .unwrap();
     let timer = parking_lot::Mutex::new(None);
-    let sample = sample_if_due(&db.pool, &timer).await;
+    let (processed, sample) = process_pass(&state, &timer).await.unwrap();
+    assert_eq!(processed, 0);
     assert!(
         sample.is_none(),
         "a failed query cannot invent an oldest age"
     );
-    blocker.rollback().await.unwrap();
+    sqlx::query("ALTER TABLE camera_reel.photo_events RENAME hidden_created_at TO created_at")
+        .execute(&db.pool)
+        .await
+        .unwrap();
 
     photo(&db.pool, OTHER).await;
     let (processed, sample) = process_pass(&state, &timer).await.unwrap();
@@ -1779,7 +1782,7 @@ async fn photo_hint_advances_a_pass_before_the_recovery_deadline() {
     spawn_job(&state, &jobs);
     assert_early_goal_pass(&jobs, async {
         photo(&db.pool, OWNER).await;
-        crate::jobs::shared_cache::hint(&db.pool, crate::shared::notifications::wake::PHOTO_GOALS);
+        crate::jobs::hint(&db.pool, crate::shared::notifications::wake::PHOTO_GOALS);
         while count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts").await == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

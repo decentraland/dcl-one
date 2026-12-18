@@ -113,7 +113,7 @@ pub async fn store(
     }
     tx.commit().await?;
     if inserted {
-        crate::jobs::shared_cache::hint(
+        crate::jobs::hint(
             &state.credits.pool,
             crate::shared::notifications::wake::ROOM_EVENT,
         );
