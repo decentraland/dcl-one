@@ -329,21 +329,14 @@ pub async fn end_private_call(
         Err(DeleteRoomError::RoomDoesNotExist) => return Ok(None),
         Err(DeleteRoomError::Db(e)) => return Err(e.into()),
     };
-    // Membership retirement and its fallback are already committed.
-    // An unavailable provider slot must not make the end appear to fail.
-    if state.livekit.configured
-        && let Ok(_permit) = state.voice_db.deletes.try_acquire()
-        && let Err(error) = super::lifecycle::attempt_cleanup(
-            state,
-            false,
-            ended.generation.unwrap_or(ended.call.id),
-            ended.cleanup_revision,
-            ended.generation.map(|_| ended.call.id),
-        )
-        .await
-    {
-        tracing::warn!(reason = %error.message, "private room cleanup will retry");
-    }
+    super::lifecycle::cleanup_after_end(
+        state,
+        false,
+        ended.generation.unwrap_or(ended.call.id),
+        ended.cleanup_revision,
+        ended.generation.map(|_| ended.call.id),
+    )
+    .await;
     Ok(Some(ended))
 }
 

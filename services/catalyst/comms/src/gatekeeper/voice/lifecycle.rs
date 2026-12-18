@@ -126,6 +126,38 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
     Ok(())
 }
 
+// The end has committed. The one-minute fallback protects a real provider
+// attempt or a crash. If capacity prevented dispatch, release that delay.
+pub(super) async fn cleanup_after_end(
+    state: &CommsState,
+    community: bool,
+    id: Uuid,
+    revision: Uuid,
+    scope: Option<Uuid>,
+) {
+    if state.livekit.configured
+        && let Ok(_permit) = state.voice_db.deletes.try_acquire()
+    {
+        if let Err(error) = attempt_cleanup(state, community, id, revision, scope).await {
+            tracing::warn!(%id, community, reason = %error.message, "voice room cleanup will retry");
+        }
+        return;
+    }
+    if state.livekit.configured {
+        tracing::warn!(%id, community, "voice delete slots busy, deferring to dispatcher");
+    } else if scope.is_none() {
+        // Leave reusable names on their existing unconfigured-replica path.
+        return;
+    }
+    if let Err(error) = state
+        .voice_db
+        .make_room_cleanup_due(community, id, revision)
+        .await
+    {
+        tracing::warn!(%id, community, %error, "could not advance voice cleanup, fallback already persisted");
+    }
+}
+
 // Explicit end already persisted this intent. A failed first attempt,
 // including a lost acknowledgement, leaves it for the existing dispatcher.
 pub(super) async fn attempt_cleanup(
@@ -361,12 +393,7 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
     if let Some(id) = generation {
         // Immutable names release both the checkout and admission lock now.
         tx.commit().await?;
-        if state.livekit.configured
-            && let Ok(_permit) = state.voice_db.deletes.try_acquire()
-            && let Err(error) = attempt_cleanup(state, true, id, revision, Some(logical)).await
-        {
-            tracing::warn!(%what, reason = %error.message, "community room cleanup will retry");
-        }
+        cleanup_after_end(state, true, id, revision, Some(logical)).await;
     } else {
         // Reusable names must not admit a replacement between retiring the
         // roster and the bounded first delete. On failure commit the retry.

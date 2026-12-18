@@ -66,10 +66,18 @@ Once a provider delete succeeds, retries of ranking or membership work
 skip the permit. Interactive grants and empty ends need no permits.
 
 Private and generated community ends try to reserve a slot after commit.
-A full pool leaves cleanup to the dispatcher. A nonempty legacy community
-end needs the admission lock through its first delete. On a configured
-replica with no free slot it rolls back immediately and returns 503,
-preserving the roster for retry. No transaction waits for a permit.
+If all slots are busy, the replica logs a warning and tries to make the
+saved revision due immediately for the next dispatcher pass. Unconfigured
+replicas do the same for generated rooms. A newer claim keeps its own
+deadline. The update has a 250 ms budget including pool checkout. If
+it times out or fails, the one-minute fallback still covers the end.
+
+A nonempty legacy community end needs the admission lock through its
+first delete. On a configured replica with no free slot it rolls back
+immediately and returns 503,
+preserving the roster for retry. A transparent second attempt after
+releasing the lock could retire a new roster under the same name.
+No transaction waits for a permit.
 
 A webhook retires a generated room when it records the first authorized
 delete attempt, before contacting LiveKit. Retries target the same physical

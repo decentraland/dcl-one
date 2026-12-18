@@ -1100,6 +1100,31 @@ impl VoiceDb {
             .bind(community).bind(limit).fetch_all(&self.pool).await
     }
 
+    /// An explicit end skipped its first attempt. A successor may already
+    /// have claimed this room, so never change a different revision's deadline.
+    pub(super) async fn make_room_cleanup_due(
+        &self,
+        community: bool,
+        id: Uuid,
+        revision: Uuid,
+    ) -> sqlx::Result<()> {
+        let advance = sqlx::query(
+            "UPDATE social.voice_room_cleanup SET due_at=timezone('UTC',clock_timestamp())
+             WHERE community=$1 AND room_id=$2 AND revision=$3
+               AND due_at>timezone('UTC',clock_timestamp())",
+        )
+        .bind(community)
+        .bind(id)
+        .bind(revision)
+        .execute(&self.pool);
+        // Include checkout and any row-lock wait in the same short budget.
+        // The committed fallback is already durable if this times out.
+        tokio::time::timeout(std::time::Duration::from_millis(250), advance)
+            .await
+            .map_err(|_| sqlx::Error::Io(std::io::ErrorKind::TimedOut.into()))??;
+        Ok(())
+    }
+
     pub(super) async fn finish_room_cleanup(
         &self,
         community: bool,
@@ -1326,6 +1351,25 @@ mod tests {
         })
         .await
         .expect("the production writer must reach the database barrier")
+    }
+
+    #[tokio::test]
+    async fn explicit_end_acceleration_bounds_the_checkout_wait() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let _held = pool.acquire().await.unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            db.make_room_cleanup_due(false, Uuid::new_v4(), Uuid::new_v4()),
+        )
+        .await
+        .expect("a full pool must not block a committed end");
+        assert!(matches!(
+            result,
+            Err(sqlx::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut
+        ));
     }
 
     #[tokio::test]
@@ -1598,6 +1642,16 @@ mod tests {
             let (id, rev, scope) = page[0];
             assert_eq!((id, scope), (physical, Some(logical)));
             assert_ne!(rev, first);
+            db.make_room_cleanup_due(is_community, id, first)
+                .await
+                .unwrap();
+            assert!(
+                successor
+                    .claim_room_cleanup(is_community, 4)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
             db.finish_room_cleanup(is_community, id, first)
                 .await
                 .unwrap();

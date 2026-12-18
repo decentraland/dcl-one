@@ -1309,8 +1309,8 @@ mod tests {
             return;
         };
         let mut listener = state(pool.clone());
-        listener.livekit.configured = true;
-        let _held = hold_voice_deletes(&listener).await;
+        let (rooms, server) = record_room_deletes(&mut listener, 0).await;
+        let held = hold_voice_deletes(&listener).await;
         let a = crate::Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
         let b = crate::Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
         let pending = listener
@@ -1378,6 +1378,14 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        let generation: Uuid = sqlx::query_scalar(
+            "SELECT room_generation FROM social.private_voice_chats WHERE id=$1",
+        )
+        .bind(call)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let private = crate::rooms::private_room(call, Some(generation));
         assert!(
             listener
                 .end_private_voice_chat(Some(call), a.as_str())
@@ -1388,6 +1396,7 @@ mod tests {
         let room = community(&pool).await;
         let id = crate::rooms::community_id_from_room_name(&room).unwrap();
         sqlx::query("UPDATE social.community_voice_chat_users SET room_generation=gen_random_uuid() WHERE community_id=$1").bind(id).execute(&pool).await.unwrap();
+        let generated = listener.voice_db.community_room(id).await.unwrap();
         voice::destroy_community_voice_chat(&listener, id, "generated")
             .await
             .unwrap();
@@ -1400,12 +1409,54 @@ mod tests {
                 .is_empty()
         );
         let queued: Vec<(bool, Uuid)> = sqlx::query_as(
-            "SELECT community,logical_scope FROM social.voice_room_cleanup ORDER BY community",
+            "SELECT community,logical_scope FROM social.voice_room_cleanup
+             WHERE due_at<=timezone('UTC',clock_timestamp()) ORDER BY community",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         assert_eq!(queued, vec![(false, call), (true, id.as_uuid())]);
+        assert!(rooms.lock().is_empty());
+        drop(held);
+        // A different replica must see both intents on the very next pass,
+        // without manually advancing either deadline.
+        let mut successor = state(replica(&pool).await);
+        successor.livekit.api_url = listener.livekit.api_url.clone();
+        successor.livekit.configured = true;
+        voice::expire_voice_chats(&successor).await.unwrap();
+        assert_eq!(*rooms.lock(), [private, generated]);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn generated_unconfigured_end_makes_cleanup_due_for_a_configured_replica() {
+        use crate::gatekeeper::voice;
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut first = state(pool.clone());
+        first.livekit.configured = false;
+        let legacy = community(&pool).await;
+        let id = crate::rooms::community_id_from_room_name(&legacy).unwrap();
+        sqlx::query("UPDATE social.community_voice_chat_users SET room_generation=gen_random_uuid() WHERE community_id=$1").bind(id).execute(&pool).await.unwrap();
+        let room = first.voice_db.community_room(id).await.unwrap();
+        voice::destroy_community_voice_chat(&first, id, "generated")
+            .await
+            .unwrap();
+        let mut successor = state(replica(&pool).await);
+        let (rooms, server) = record_room_deletes(&mut successor, 0).await;
+        voice::expire_community_voice_chats(&successor)
+            .await
+            .unwrap();
+        assert_eq!(*rooms.lock(), [room]);
+        server.abort();
     }
 
     #[tokio::test]
@@ -1888,12 +1939,13 @@ mod tests {
         server.abort();
     }
 
-    #[tokio::test]
-    async fn explicit_end_retries_provider_failure_against_retired_generations_only() {
-        use crate::gatekeeper::voice;
-        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
-            return;
-        };
+    async fn record_room_deletes(
+        listener: &mut CommsState,
+        failures: usize,
+    ) -> (
+        Arc<parking_lot::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let rooms = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let observed = rooms.clone();
         let fixture = axum::Router::new().route(
@@ -1903,7 +1955,7 @@ mod tests {
                 async move {
                     let mut requests = observed.lock();
                     requests.push(body.get("room").and_then(Value::as_str).unwrap().to_owned());
-                    let status = if requests.len() <= 2 {
+                    let status = if requests.len() <= failures {
                         axum::http::StatusCode::INTERNAL_SERVER_ERROR
                     } else {
                         axum::http::StatusCode::OK
@@ -1913,10 +1965,20 @@ mod tests {
             }),
         );
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut first = state(pool.clone());
-        first.livekit.api_url = format!("http://{}", socket.local_addr().unwrap());
-        first.livekit.configured = true;
+        listener.livekit.api_url = format!("http://{}", socket.local_addr().unwrap());
+        listener.livekit.configured = true;
         let server = tokio::spawn(async move { axum::serve(socket, fixture).await.unwrap() });
+        (rooms, server)
+    }
+
+    #[tokio::test]
+    async fn explicit_end_retries_provider_failure_against_retired_generations_only() {
+        use crate::gatekeeper::voice;
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut first = state(pool.clone());
+        let (rooms, server) = record_room_deletes(&mut first, 2).await;
         let legacy = community(&pool).await;
         let id = crate::rooms::community_id_from_room_name(&legacy).unwrap();
         sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id=$1")
@@ -1958,6 +2020,10 @@ mod tests {
             .unwrap();
         let private = crate::rooms::private_room(call, Some(generation));
         assert_eq!(*rooms.lock(), [old.clone(), private.clone()]);
+        // Actual attempts still have their fallback delay. A dispatcher
+        // pass before the deadline must not call the provider again.
+        voice::expire_voice_chats(&first).await.unwrap();
+        assert_eq!(rooms.lock().len(), 2);
         let mut second = state(replica(&pool).await);
         second.livekit.api_url = first.livekit.api_url.clone();
         second.livekit.configured = true;
