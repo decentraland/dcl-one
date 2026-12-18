@@ -2,7 +2,7 @@
 import "@/features/shop/test-setup";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { reviewAttempt } from "@shop/model/review";
-import { decodeFunctionData, type Hex } from "viem";
+import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
@@ -15,6 +15,8 @@ import { mountShop } from "./market-test-harness";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
+const ERC721_APPROVAL = toFunctionSelector("setApprovalForAll(address,bool)");
+const COLLECTION_META_TX = toFunctionSelector("executeMetaTransaction(address,bytes,bytes32,bytes32,uint8)");
 let restoreChain: (() => void) | null = null;
 const originalFetch = globalThis.fetch;
 let relayOk = true;
@@ -74,6 +76,14 @@ describe("List a token for sale: a resale, MANA only", () => {
   const boots = (wallet: ReturnType<typeof fakeWallet>) => nfts(nftRow({ tokenId: "105313", itemId: "8", name: "Cyber Boots", owner: wallet.address }));
   const publish = (posted: unknown[] = []): FakeRoute => ({ method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "list-1", contract: MARKET } } }) });
   const signatures = (wallet: ReturnType<typeof fakeWallet>) => wallet.signed.map((data) => (data as { primaryType: string }).primaryType);
+  /** What each call handed to the relay asks for: the collection's approval, or the Marketplace's cancellation. */
+  const relayedCalls = () =>
+    relayed.map((call) => {
+      // The collection and the Marketplace each take the relay's call in a shape of their own.
+      const abi = call.startsWith(COLLECTION_META_TX) ? COLLECTION_V2_ABI : MARKETPLACE_ABI;
+      const inner = decodeFunctionData({ abi, data: call }).args![1] as Hex;
+      return inner.startsWith(ERC721_APPROVAL) ? "setApprovalForAll" : decodeFunctionData({ abi: MARKETPLACE_ABI, data: inner }).functionName;
+    });
 
   it("signs a MANA public_nft_order for the owner, over the token's page, and never sets or shows a credit price", async () => {
     const wallet = fakeWallet();
@@ -148,7 +158,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     await price("3");
     fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
     const confirm = await screen.findByTestId("shop-sell-confirm");
-    expect(within(confirm).getByTestId("shop-sell-warning")).toHaveTextContent("Your wallet takes the current listing down first, and then signs the new one.");
+    expect(within(confirm).getByTestId("shop-sell-warning")).toHaveTextContent("Your wallet may first ask to let the Marketplace sell items of this whole collection. Then it takes the current listing down and signs the new one.");
     fireEvent.click(within(confirm).getByRole("button", { name: "Sell for 3 MANA" }));
     expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! }).args![1] as Hex }).functionName).toBe("cancelSignature");
@@ -263,86 +273,137 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(1);
     });
-  });
 
-  it("a listing that is gone from the node by the time it is taken down asks for a fresh look", async () => {
-    const wallet = fakeWallet();
-    const posted: unknown[] = [];
-    const gone: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ status: 404, body: { ok: false, message: "Trade not found" } }) };
-    mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(jacket(wallet)), gone, publish(posted)] });
-    await sell("3");
-    expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing.");
-    expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
-  });
-
-  it("a date that passed while the dialog stayed open lists nothing and takes nothing down", async () => {
-    const wallet = fakeWallet();
-    const posted: unknown[] = [];
-    mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
-    await price("3");
-    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
-    const confirm = await screen.findByTestId("shop-sell-confirm");
-    // A year later, on the same screen.
-    const later = Date.now() + 365 * 24 * 60 * 60 * 1000;
-    vi.spyOn(Date, "now").mockReturnValue(later);
-    onTestFinished(() => void vi.restoreAllMocks());
-    fireEvent.click(within(confirm).getByRole("button", { name: "Sell for 3 MANA" }));
-    expect(await dialog().findByText("Choose a date after today.")).toBeInTheDocument();
-    expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
-  });
-
-  it("never takes down another listing than the one it opened on, even at the same price", async () => {
-    const wallet = fakeWallet();
-    const posted: unknown[] = [];
-    let tradeId = "old-1";
-    mountShop({ path: page("105312"), who: "web3", wallet, routes: [{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [jacket(wallet, tradeId)], total: 1 } }) }, await trades(wallet), publish(posted)] });
-    await price("3");
-    tradeId = "old-2";
-    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
-    fireEvent.click(await dialog().findByRole("button", { name: "Sell for 3 MANA" }));
-    expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing.");
-    expect(dialog().getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"))).toEqual(["Close", "Close"]);
-    expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
-  });
-
-  it.each<[string, object]>([
-    ["another token's", { sent: [{ assetType: 3, contractAddress: BOOK.collection, tokenId: "999", extra: "" }] }],
-    ["another collection's", { sent: [{ assetType: 3, contractAddress: BOOK.reseller, tokenId: "105312", extra: "" }] }],
-    ["an item's, not a token's", { sent: [{ assetType: 4, contractAddress: BOOK.collection, tokenId: "105312", itemId: "105312", extra: "" }] }],
-    ["somebody else's", { signer: BOOK.reseller }],
-    ["on another chain", { chainId: CHAIN.ETHEREUM, contract: latestOffChainMarketplace(CHAIN.ETHEREUM).address }],
-  ])("never takes down a listing that turns out to be %s", async (_whose, over) => {
-    // A wallet on Ethereum would send there what the answer asks for.
-    const wallet = fakeWallet({ chainId: "chainId" in over ? CHAIN.ETHEREUM : CHAIN.POLYGON });
-    mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(jacket(wallet)), await trades(wallet, over), publish()] });
-    await sell("3");
-    expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
-    expect([relayed.length, wallet.signed.length, wallet.sent.length]).toEqual([0, 0, 0]);
-  });
-
-  it.each<[string, object, boolean]>([
-    ["is this token's at the chain's marketplace", {}, true],
-    ["names no marketplace", { marketplaceAddress: undefined }, true],
-    ["is another token's", { tokenId: "999" }, false],
-    ["is another collection's", { contractAddress: BOOK.reseller }, false],
-    ["is on another chain", { chainId: CHAIN.ETHEREUM }, false],
-    ["is somebody else's", { owner: BOOK.reseller }, false],
-    ["names another marketplace", { marketplaceAddress: `0x${"5e".repeat(20)}` }, false],
-  ])("a classic order that %s is taken down only if it's the one on screen", async (_what, over, taken) => {
-    const wallet = fakeWallet();
-    const posted: unknown[] = [];
-    const row = jacket(wallet, null);
-    const order = { id: row.order!.id, contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, owner: wallet.address, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address, price: MANA(1), ...over };
-    mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order], total: 1 } }) }, publish(posted)] });
-    await sell("3");
-    if (taken) {
+    it("asks for the permission first, then takes the current listing down, then lists", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+      await sell("3");
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
-      const call = decodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, data: wallet.sent[0]!.data });
-      expect([wallet.sent.length, wallet.sent[0]!.to.toLowerCase(), call.functionName, call.args![1]]).toEqual([1, LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address.toLowerCase(), "cancelOrder", 105312n]);
-    } else {
+      expect(relayedCalls()).toEqual(["setApprovalForAll", "cancelSignature"]);
+      expect([wallet.sent.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction", "MetaTransaction", "Trade"], 1]);
+    });
+
+    it("a listing that changes while the permission is confirmed isn't taken down, and nothing is listed", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const old = await trades(wallet);
+      // Once the approval went to the relay, the listing is gone from the node.
+      const later: FakeRoute = { ...old, reply: (request) => (relayed.length > 0 ? { status: 404, body: { ok: false, message: "Trade not found" } } : old.reply(request)) };
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(jacket(wallet)), later, publish(posted)] });
+      await sell("3");
+      expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing.");
+      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
+      expect([wallet.sent.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction"], 0]);
+    });
+
+    it("a date that passes while the permission is confirmed takes nothing down and lists nothing", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const routes = await repriced(wallet, [publish(posted)]);
+      const later = Date.now() + 365 * 24 * 60 * 60 * 1000;
+      onTestFinished(() => void vi.restoreAllMocks());
+      // A year goes by while the relay sends the approval.
+      const before = globalThis.fetch;
+      globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        if (String(url).endsWith("/transactions")) vi.spyOn(Date, "now").mockReturnValue(later);
+        return before(url, init);
+      }) as typeof fetch;
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      await sell("3");
+      expect(await dialog().findByText("Choose a date after today.")).toBeInTheDocument();
+      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
+      expect([wallet.sent.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction"], 0]);
+    });
+  });
+
+  // Whether or not the Marketplace has the permission yet, a listing that is gone or isn't this one is caught before any wallet work.
+  describe.each<[string, boolean]>([
+    ["with the Marketplace's permission", true],
+    ["before the Marketplace has the permission", false],
+  ])("%s", (_state, allowed) => {
+    beforeEach(() => void (approved = allowed));
+
+    it("a listing that is gone from the node by the time it is taken down asks for a fresh look", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const gone: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ status: 404, body: { ok: false, message: "Trade not found" } }) };
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(jacket(wallet)), gone, publish(posted)] });
+      await sell("3");
+      expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing.");
+      expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
+    });
+
+    it("a date that passed while the dialog stayed open lists nothing and takes nothing down", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+      await price("3");
+      fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+      const confirm = await screen.findByTestId("shop-sell-confirm");
+      // A year later, on the same screen.
+      const later = Date.now() + 365 * 24 * 60 * 60 * 1000;
+      vi.spyOn(Date, "now").mockReturnValue(later);
+      onTestFinished(() => void vi.restoreAllMocks());
+      fireEvent.click(within(confirm).getByRole("button", { name: "Sell for 3 MANA" }));
+      expect(await dialog().findByText("Choose a date after today.")).toBeInTheDocument();
+      expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
+    });
+
+    it("never takes down another listing than the one it opened on, even at the same price", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      let tradeId = "old-1";
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [jacket(wallet, tradeId)], total: 1 } }) }, await trades(wallet), publish(posted)] });
+      await price("3");
+      tradeId = "old-2";
+      fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+      fireEvent.click(await dialog().findByRole("button", { name: "Sell for 3 MANA" }));
+      expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing.");
+      expect(dialog().getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"))).toEqual(["Close", "Close"]);
+      expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
+    });
+
+    it.each<[string, object]>([
+      ["another token's", { sent: [{ assetType: 3, contractAddress: BOOK.collection, tokenId: "999", extra: "" }] }],
+      ["another collection's", { sent: [{ assetType: 3, contractAddress: BOOK.reseller, tokenId: "105312", extra: "" }] }],
+      ["an item's, not a token's", { sent: [{ assetType: 4, contractAddress: BOOK.collection, tokenId: "105312", itemId: "105312", extra: "" }] }],
+      ["somebody else's", { signer: BOOK.reseller }],
+      ["on another chain", { chainId: CHAIN.ETHEREUM, contract: latestOffChainMarketplace(CHAIN.ETHEREUM).address }],
+      ["at no marketplace", { contract: `0x${"5e".repeat(20)}` }],
+    ])("never takes down a listing that turns out to be %s", async (_whose, over) => {
+      // A wallet on Ethereum would send there what the answer asks for.
+      const wallet = fakeWallet({ chainId: "chainId" in over ? CHAIN.ETHEREUM : CHAIN.POLYGON });
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(jacket(wallet)), await trades(wallet, over), publish()] });
+      await sell("3");
       expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
-      expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
-    }
+      expect([relayed.length, wallet.signed.length, wallet.sent.length]).toEqual([0, 0, 0]);
+    });
+
+    it.each<[string, object, boolean]>([
+      ["is this token's at the chain's marketplace", {}, true],
+      ["names no marketplace", { marketplaceAddress: undefined }, true],
+      ["is another token's", { tokenId: "999" }, false],
+      ["is another collection's", { contractAddress: BOOK.reseller }, false],
+      ["is on another chain", { chainId: CHAIN.ETHEREUM }, false],
+      ["is somebody else's", { owner: BOOK.reseller }, false],
+      ["names another marketplace", { marketplaceAddress: `0x${"5e".repeat(20)}` }, false],
+    ])("a classic order that %s is taken down only if it's the one on screen", async (_what, over, taken) => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const row = jacket(wallet, null);
+      const order = { id: row.order!.id, contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, owner: wallet.address, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address, price: MANA(1), ...over };
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(row), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order], total: 1 } }) }, publish(posted)] });
+      await sell("3");
+      if (taken) {
+        expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+        const call = decodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, data: wallet.sent[0]!.data });
+        expect([wallet.sent.length, wallet.sent[0]!.to.toLowerCase(), call.functionName, call.args![1]]).toEqual([1, LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address.toLowerCase(), "cancelOrder", 105312n]);
+      } else {
+        expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+        expect([wallet.sent.length, wallet.signed.length, relayed.length, posted.length]).toEqual([0, 0, 0, 0]);
+      }
+    });
   });
 
   it("an item put up for sale elsewhere meanwhile isn't listed twice", async () => {
