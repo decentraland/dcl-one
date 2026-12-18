@@ -150,7 +150,7 @@ export function CreationCard({
 }: {
   item: ProfileCreation;
   creator?: ShopCardCreator;
-  actions?: boolean;
+  actions?: boolean | "view";
 }) {
   const navigate = useRouterClick();
   const href = assetPage(item.contractAddress, item.itemId, "item");

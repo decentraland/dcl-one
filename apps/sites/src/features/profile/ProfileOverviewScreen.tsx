@@ -18,15 +18,12 @@ import WearablePreview from "../wearable-preview/WearablePreview";
 
 import { CreationCard } from "./collectibles";
 import { useProfileBadges, useWornCollectibles } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
 export type ProfileOverviewScreenProps = {
   profile: ProfileVM;
   /** Whether the wallet has a profile at all; badges are read only then. */
   hasProfile: boolean;
   own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
 };
 
 /** The site is in English; a fixed locale keeps the server and browser renders the same. */
@@ -43,7 +40,7 @@ const NO_WORN_ITEMS = "No equipped items yet.";
 
 /**
  * The collectibles the avatar wears, as the Shop's cards. A visitor gets each card's Buy or View in
- * Shop; on the member's own profile the card only links to the item.
+ * Shop. An owner's cards offer View, as in My Assets.
  */
 function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean }) {
   const query = useWornCollectibles(urns);
@@ -71,7 +68,7 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
               showCount: false,
               children: items.map((item) => (
                 <CollectiblesItem key={item.id}>
-                  <CreationCard item={item} actions={!own} />
+                  <CreationCard item={item} actions={own ? "view" : true} />
                 </CollectiblesItem>
               )),
             };
@@ -93,7 +90,7 @@ function ProfileAvatar({ profile }: { profile: ProfileVM }) {
         content: (
           <WearablePreview
             profile={profile.address}
-            controls={false}
+            controls="rotate"
             spin={false}
             pauseOffscreen
             onStatus={(status) => setReady(status === "ready")}
@@ -104,35 +101,27 @@ function ProfileAvatar({ profile }: { profile: ProfileVM }) {
   );
 }
 
-/** Overview with the profile site's look: header, tab bar, avatar column, About, Links and the items worn. */
-export function ProfileOverviewScreen({ profile, hasProfile, own, tabs, onTab }: ProfileOverviewScreenProps) {
+export function ProfilePortrait({ profile, hasProfile }: Pick<ProfileOverviewScreenProps, "profile" | "hasProfile">) {
+  return hasProfile ? (
+    <ProfileAvatar key={profile.address} profile={profile} />
+  ) : (
+    <AvatarBody imageUrl={profile.bodyUrl || undefined} name={profile.name} />
+  );
+}
+
+export function ProfileOverviewScreen({ profile, hasProfile, own }: ProfileOverviewScreenProps) {
   const badges = useProfileBadges(profile.address, hasProfile);
   return (
-    <ProfileShell
-      profile={profile}
+    <ProfileOverview
       own={own}
-      tabs={tabs}
-      active="overview"
-      onTab={onTab}
-      aside={
-        hasProfile ? (
-          <ProfileAvatar key={profile.address} profile={profile} />
-        ) : (
-          <AvatarBody imageUrl={profile.bodyUrl || undefined} name={profile.name} />
-        )
-      }
-    >
-      <ProfileOverview
-        own={own}
-        bio={profile.bio.trim()}
-        info={profile.info}
-        links={profile.links}
-        badges={badgeItems(badges.data ?? [])}
-        badgesLoading={hasProfile && badges.isPending}
-        badgesError={badges.isError && !badges.data}
-        editHref={playUrl()}
-        equipped={<WornCollectibles urns={profile.wornCollectibles} own={own} />}
-      />
-    </ProfileShell>
+      bio={profile.bio.trim()}
+      info={profile.info}
+      links={profile.links}
+      badges={badgeItems(badges.data ?? [])}
+      badgesLoading={hasProfile && badges.isPending}
+      badgesError={badges.isError && !badges.data}
+      editHref={playUrl()}
+      equipped={<WornCollectibles urns={profile.wornCollectibles} own={own} />}
+    />
   );
 }
