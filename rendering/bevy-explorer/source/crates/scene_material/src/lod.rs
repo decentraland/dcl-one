@@ -30,6 +30,7 @@ pub struct LodPlugin;
 
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
+        // Install the console first in clients. Headless render tests have no console.
         if app.is_plugin_added::<console::ConsolePlugin>() {
             debug::register(app);
         }
@@ -62,58 +63,57 @@ fn bind(
     groups: Query<(Entity, &LodGroup)>,
     changed: Query<(), Changed<LodGroup>>,
     mut removed: RemovedComponents<LodGroup>,
-    renderers: Query<(
-        Option<&Visibility>,
-        Option<&Member>,
-        Has<MeshMaterial3d<SceneMaterial>>,
-    )>,
-    members: Query<Entity, With<Member>>,
+    renderers: Query<(Option<&Visibility>, Has<MeshMaterial3d<SceneMaterial>>)>,
+    mut members: Query<(Entity, &mut Member)>,
 ) {
     if removed.read().count() == 0 && changed.is_empty() {
         return;
     }
 
-    let mut membership = HashMap::<Entity, Member>::default();
+    let mut membership = HashMap::<Entity, (Entity, Vec<usize>)>::default();
     for (owner, group) in &groups {
         if !group.enabled {
             continue;
         }
         for (i, level) in group.levels.iter().enumerate() {
             for &entity in &level.renderers {
-                let Ok((visibility, previous, material)) = renderers.get(entity) else {
-                    warn!("LOD group {owner:?} refers to missing renderer {entity:?}");
-                    continue;
-                };
-                // Keep membership through asynchronous mesh and material assignment.
-                if !material && previous.is_none() {
-                    warn!("LOD group {owner:?} is waiting for a scene material on {entity:?}");
-                }
-                let member = membership.entry(entity).or_insert_with(|| Member {
-                    owner,
-                    levels: Vec::new(),
-                    original: previous
-                        .map_or(visibility.copied().unwrap_or_default(), |m| m.original),
-                    last_written: previous.and_then(|m| m.last_written),
-                });
-                if member.owner != owner {
+                let (claimed, levels) = membership
+                    .entry(entity)
+                    .or_insert_with(|| (owner, Vec::new()));
+                if *claimed != owner {
                     warn!("LOD renderer {entity:?} belongs to multiple groups");
-                    member.owner = Entity::PLACEHOLDER;
+                    *claimed = Entity::PLACEHOLDER;
                 }
-                member.levels.push(i);
+                levels.push(i);
             }
         }
     }
-    for entity in &members {
-        if !membership.contains_key(&entity) {
+    // Check conflicts across all groups, but leave unrelated change ticks alone.
+    for (entity, mut member) in &mut members {
+        if let Some((owner, levels)) = membership.remove(&entity) {
+            if member.owner != owner || member.levels != levels {
+                member.owner = owner;
+                member.levels = levels;
+            }
+        } else {
             // Keep original visibility until apply restores the draw.
-            commands
-                .entity(entity)
-                .entry::<Member>()
-                .and_modify(|mut m| m.levels.clear());
+            member.levels.clear();
         }
     }
-    for (entity, member) in membership {
-        commands.entity(entity).insert(member);
+    for (entity, (owner, levels)) in membership {
+        let Ok((visibility, material)) = renderers.get(entity) else {
+            warn!("LOD group {owner:?} refers to missing renderer {entity:?}");
+            continue;
+        };
+        if !material {
+            debug!("LOD group {owner:?} is waiting for a scene material on {entity:?}");
+        }
+        commands.entity(entity).try_insert(Member {
+            owner,
+            levels,
+            original: visibility.copied().unwrap_or_default(),
+            last_written: None,
+        });
     }
 }
 
@@ -250,7 +250,7 @@ fn apply(
             .ok()
             .filter(|_| !member.levels.is_empty());
         if state.is_none() {
-            commands.entity(entity).remove::<Member>();
+            commands.entity(entity).try_remove::<Member>();
         }
         let Some(mut visibility) = visibility else {
             continue;
@@ -258,8 +258,9 @@ fn apply(
         if member.last_written != Some(*visibility) {
             member.original = *visibility;
         }
-        let active = material && tag.is_some() && mesh.is_some();
-        let (visible, bits) = member.draw(state.filter(|_| active).copied().unwrap_or_default());
+        // A placeholder can be hidden before it has a scene material.
+        let (visible, bits) = member.draw(state.copied().unwrap_or_default());
+        let bits = if material && mesh.is_some() { bits } else { 0 };
         visibility.set_if_neq(visible);
         if member.last_written != Some(visible) {
             member.last_written = Some(visible);
@@ -281,6 +282,58 @@ mod tests {
     use super::*;
     use common::lod::Lod;
     use std::time::Duration;
+
+    #[test]
+    fn adding_another_group_keeps_existing_members_unchanged() {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let add_group = |world: &mut World| {
+            let renderer = world.spawn(Visibility::Inherited).id();
+            world.spawn(LodGroup::new(1., [Lod::new(0., [renderer])]));
+            renderer
+        };
+        let first = add_group(app.world_mut());
+        app.update();
+        let tick = |app: &App| {
+            app.world()
+                .entity(first)
+                .get_ref::<Member>()
+                .unwrap()
+                .last_changed()
+        };
+        let before = tick(&app);
+        add_group(app.world_mut());
+        app.update();
+        assert_eq!(before, tick(&app));
+    }
+
+    #[test]
+    fn despawn_can_win_the_same_command_flush() {
+        let mut world = World::new();
+        let old = world
+            .spawn((
+                Visibility::Hidden,
+                Member {
+                    owner: Entity::PLACEHOLDER,
+                    levels: vec![0],
+                    original: Visibility::Visible,
+                    last_written: Some(Visibility::Hidden),
+                },
+            ))
+            .id();
+        let new = world.spawn(Visibility::Visible).id();
+        world.spawn(LodGroup::new(1., [Lod::new(0., [new])]));
+        // Flush a scene unload ahead of deferred membership insertion and removal.
+        let unload = move |mut commands: Commands| {
+            commands.entity(old).despawn();
+            commands.entity(new).despawn();
+        };
+        let mut schedule = Schedule::default();
+        schedule.add_systems((unload, bind, apply).chain_ignore_deferred());
+        schedule.run(&mut world);
+        assert!(world.get_entity(old).is_err() && world.get_entity(new).is_err());
+    }
 
     #[test]
     fn late_material_and_removal_restore_visibility() {
@@ -307,17 +360,22 @@ mod tests {
             ))
             .id();
         app.update();
+        let visibility = |app: &App| *app.world().get::<Visibility>(renderer).unwrap();
+        assert_eq!(visibility(&app), Visibility::Hidden);
         app.world_mut()
             .entity_mut(renderer)
             .insert((MeshMaterial3d::<SceneMaterial>::default(), MeshTag(0)));
         app.update();
-        let visibility = |app: &App| *app.world().get::<Visibility>(renderer).unwrap();
         assert_eq!(visibility(&app), Visibility::Hidden);
         app.world_mut()
             .entity_mut(renderer)
             .remove::<(MeshMaterial3d<SceneMaterial>, MeshTag)>();
         app.update();
+        assert_eq!(visibility(&app), Visibility::Hidden);
+        app.world_mut().get_mut::<LodGroup>(root).unwrap().enabled = false;
+        app.update();
         assert_eq!(visibility(&app), Visibility::Visible);
+        app.world_mut().get_mut::<LodGroup>(root).unwrap().enabled = true;
         app.world_mut()
             .entity_mut(renderer)
             .insert((MeshMaterial3d::<SceneMaterial>::default(), MeshTag(0)));

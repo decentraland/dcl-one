@@ -32,6 +32,7 @@ pub type SceneMaterial = ExtendedMaterial<SceneBound>;
 const LOD_FADE_SHIFT: u32 = 8;
 const LOD_FADE_MASK: u32 = 0xffff << LOD_FADE_SHIFT;
 const LOD_COARSE: u32 = 1 << 30;
+#[cfg(not(feature = "webgl2"))]
 const LOD_NOISE: Handle<ShaderStorageBuffer> = weak_handle!("44de4ab1-21d0-4a3b-8820-2484bec100d6");
 
 pub const SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG: u32 = 0x01000000;
@@ -208,8 +209,9 @@ pub struct SceneBound {
     #[texture(102)]
     #[sampler(103)]
     pub alpha_texture: Option<Handle<Image>>,
-    #[cfg_attr(not(feature = "webgl2"), storage(104, read_only, visibility(fragment)))]
-    pub lod_noise: Handle<ShaderStorageBuffer>,
+    #[cfg(not(feature = "webgl2"))]
+    #[storage(104, read_only, visibility(fragment))]
+    lod_noise: Handle<ShaderStorageBuffer>,
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
@@ -224,6 +226,7 @@ impl SceneBound {
             },
             cells: bounds.cells.clone(),
             alpha_texture: None,
+            #[cfg(not(feature = "webgl2"))]
             lod_noise: LOD_NOISE,
             inverted_scale: false,
         }

@@ -181,7 +181,8 @@ pub(crate) fn lod_for(prototype: usize, screen_height: f32) -> Lod {
     }
 }
 
-// Landscape spawn bounds and cached visibility ranges use the authored bias together.
+/// Fraction of view height covered by this scaled prototype at a distance in metres.
+/// Use the player reference FOV so zoom leaves switches fixed (see decisions.md).
 pub(crate) fn screen_height(prototype: usize, scale: f32, distance: f32) -> f32 {
     lod::screen_height(
         PROTOTYPES[prototype].lod.size * scale,
@@ -191,6 +192,7 @@ pub(crate) fn screen_height(prototype: usize, scale: f32, distance: f32) -> f32 
     )
 }
 
+/// Distance in metres at which a scale-1 prototype covers this fraction of the view.
 pub(crate) fn switch_distance(prototype: usize, height: f32) -> f32 {
     lod::projected_size(
         PROTOTYPES[prototype].lod.size,

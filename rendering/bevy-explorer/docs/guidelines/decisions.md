@@ -2495,6 +2495,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   view so zoom leaves switch distances alone. A group can follow live zoom by setting
   `reference_fov` to `None`. A single selection serves all passes because the renderer carries
   one fade value. A texture camera affects it only if the owner selects that camera explicitly.
+  A timed fade continues after the camera stops. Bevy's `VisibilityRange` bands track distance
+  and would hold both meshes partway through a transition when the camera stops.
   The group bias starts at the landscape bias of 1. The session control changes groups only.
   Changing the landscape bias would also require rebuilding spawn bounds and visibility ranges.
 - **Dither during mesh changes.** Colour, depth and shadows compare both draws against the same
