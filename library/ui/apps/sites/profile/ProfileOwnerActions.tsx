@@ -68,6 +68,7 @@ type FriendLink = ComponentType<{
 function useLoadOnScroll(
   list: RefObject<HTMLElement | null>,
   end: RefObject<HTMLElement | null>,
+  rows: number,
   enabled: boolean,
   onMore: () => void
 ) {
@@ -80,15 +81,20 @@ function useLoadOnScroll(
     const root = list.current
     const target = end.current
     if (!supported || !enabled || !root || !target) return
+    // A fast page can leave the end visible between samples. Observe it afresh as rows arrive.
+    let active = true
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) more.current()
+        if (active && entries.some((entry) => entry.isIntersecting)) more.current()
       },
       { root, rootMargin: '0px 0px 120px 0px' }
     )
     observer.observe(target)
-    return () => observer.disconnect()
-  }, [list, end, enabled, supported])
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+  }, [list, end, rows, enabled, supported])
   return supported
 }
 
@@ -173,6 +179,7 @@ export function ProfileFriendsDialog({
   const autoLoad = useLoadOnScroll(
     listRef,
     endRef,
+    matches,
     !showingProfile && showMore && !loadingMore && !moreFailed && !needle,
     onMore
   )

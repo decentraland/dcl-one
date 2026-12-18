@@ -33,7 +33,11 @@ const FRIENDS = [
 type Props = ComponentProps<typeof ProfileFriendsDialog>
 
 function show(props: Partial<Props> = {}) {
-  return render(
+  return render(dialog(props))
+}
+
+function dialog(props: Partial<Props>) {
+  return (
     <ProfileFriendsDialog
       total={21}
       friends={FRIENDS}
@@ -121,6 +125,25 @@ describe('ProfileFriendsDialog', () => {
       expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
       act(() => reach())
       expect(onMore).toHaveBeenCalledTimes(1)
+    })
+
+    it('rechecks the end after a fast page and ignores callbacks from retired observers', () => {
+      const onMore = vi.fn()
+      const { rerender, unmount } = show({ friends: FRIENDS.slice(0, 1), onMore })
+      const first = reach
+      act(() => first())
+      expect(onMore).toHaveBeenCalledTimes(1)
+
+      rerender(dialog({ friends: FRIENDS, onMore }))
+      const next = reach
+      act(() => first())
+      expect(onMore).toHaveBeenCalledTimes(1)
+      act(() => next())
+      expect(onMore).toHaveBeenCalledTimes(2)
+
+      unmount()
+      act(() => next())
+      expect(onMore).toHaveBeenCalledTimes(2)
     })
 
     it('offers Try again when the next page failed', () => {

@@ -27,7 +27,6 @@ import {
   type SitesLocale,
   type SitesLocaleHandle,
   ThumbnailPublicBase,
-  webScrollbarClassName,
 } from "@dcl/one-ui";
 
 import { QUERY_CLIENT_CONFIG } from "@/core/lib/query/defaults";
@@ -57,6 +56,7 @@ import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
 import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
+import { documentScrollbarClass } from "./lib/document-scrollbar";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
 import { HolidayDecorationsServerContext, holidayDecorationsOffIn } from "./shop/frames/holidayDecorations";
@@ -261,7 +261,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     // The docs theme boot script sets data-docs-theme* on <html> before hydration.
     <html
       lang={localized ? locale : "en"}
-      className={/^\/(?:profile|events\/(?:new-event|edit-event))(?:\/|$)/.test(path) ? webScrollbarClassName : undefined}
+      className={documentScrollbarClass(path)}
       suppressHydrationWarning
     >
       <head>
