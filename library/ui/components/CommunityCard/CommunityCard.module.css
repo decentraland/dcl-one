@@ -124,7 +124,6 @@
     text-overflow: ellipsis;
   }
 
-  /* The privacy is Figma's generic tag (Tag `label`, size xs, in text/secondary). The member count is not in Figma. */
   .meta {
     composes: text626f64792f7873 from '../../foundations/typography/text-styles.module.css';
     display: flex;

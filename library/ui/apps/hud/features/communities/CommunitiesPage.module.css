@@ -498,8 +498,7 @@
   font-weight: var(--fw-semibold);
 }
 
-/* A sent request, Figma's button-community: Request Sent on 40% black inside a 2px ring of white at 60%;
-   under the pointer or keyboard focus the ring turns System/Red and the label reads Cancel Request. */
+/* A sent request: under the pointer or keyboard focus its ring turns red and it reads Cancel Request. */
 .cardBtn.requestSent {
   --button-background: var(--black-40);
   --button-hover: var(--black-40);
@@ -526,7 +525,7 @@
   display: inline;
 }
 
-/* An invited card's Reject and Accept: two equal columns, whatever border each button draws. */
+/* An invited card's Reject and Accept: equal columns, whatever border each button draws. */
 .cardBtns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -604,9 +603,6 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 15px;
 }
-/* Figma's MembersCell, 159px high: a 12px-round card of 40% black, 60% while hovered, focused within or
-   its menu is open; the member's 48px picture, their name and REJECT and ACCEPT side by side, each 12px
-   from the next, 14px from the card's top and bottom and 12px from its sides. */
 .requestCard {
   position: relative;
   display: flex;
@@ -624,11 +620,11 @@
 .requestCardActive {
   background: var(--black-60);
 }
-/* Figma draws this card's 48px picture under a 3px ring; the shared ProfilePic's 48px ring is 2.4px. */
+/* The design rings this picture at 3px, thicker than ProfilePic's 48px default. */
 .requestCardPic {
   --profile-pic-ring: 3px;
 }
-/* The picture and name open the profile, and so does the rest of the card: the button's hit area covers it. */
+/* The profile button's hit area covers the whole card. */
 .requestCardMain::after {
   content: '';
   position: absolute;
@@ -681,8 +677,7 @@
   min-width: 0;
   padding-inline: var(--dcl-space-16);
 }
-/* The member menu, 10px from the card's top right corner: hidden until the card is hovered, focused
-   within or its menu is open. */
+/* Hidden until the card is hovered, focused within or its menu is open. */
 .requestCardMenu.requestCardMenu {
   position: absolute;
   z-index: 1;

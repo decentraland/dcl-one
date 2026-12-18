@@ -149,10 +149,6 @@ interface CardActions {
 
 // A member views; anyone invited accepts or rejects the invite (asked first); anyone may join a
 // public community; a private one takes a request, which can be cancelled while it waits.
-// The buttons are Figma's community-card ones: tertiary-light (`outline`) for Join and Request to
-// Join, secondary-light for View and Reject, primary for Accept. A sent request is Figma's
-// button-community pair: Request Sent at rest, Cancel Request in a red outline under the pointer or
-// keyboard focus; its accessible name says what pressing does.
 function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcceptInvite, onRejectInvite }: CardActions & { c: Community; onOpen: () => void }): React.JSX.Element {
   const inviteId = !isMember(c.role) ? c.pendingInviteId : undefined
   if (inviteId != null) {
@@ -235,10 +231,8 @@ function openRequestMenu(member: CommunityRequestMember, anchor: HTMLElement, se
   })
 }
 
-/** One join request in Requests Received, Figma's MembersCell: the member's picture over their name,
- *  REJECT and ACCEPT under them, and the member menu at the top right while the card is hovered,
- *  focused or its menu is open. Selecting the card anywhere else opens the passport: the picture and
- *  name are its button, whose hit area covers the card under the other controls. */
+/** One join request in Requests Received. Selecting the card outside its buttons and menu opens the
+ *  passport: the picture and name are a button whose hit area covers the card. */
 function RequestCard({
   member,
   self,

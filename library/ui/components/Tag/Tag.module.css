@@ -1,8 +1,6 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
 /* Figma Tags page. `Status`: Live and Online are 26px rows without a surface (a mark, then 14px
- * semibold text); Streaming and Listening are 26px shadow chips, radius 8px (Streaming, Figma's
- * `stream-tag`: 8px from its ends, a 16px stream mark, 4px, then a 16px players mark 2px before the
- * count); StreamingLarge is an
+ * semibold text); Streaming and Listening are 26px shadow chips, radius 8px; StreamingLarge is an
  * 18px row with a green 13px label; Featured is a 26px chip on the light rainbow. `Location`: 23px,
  * radius 6px, white at 5%, a 14px pin and 12px text at 70%. `CommunityType`: a 10px mark and 12px
  * text at 70%. `ModeratonType`: 18px, radius 6px, white at 10%, 13px text. `Realm`: a 20px pill,
@@ -87,7 +85,7 @@
     background: var(--dcl-neutrals-shadow);
   }
 
-  /* Figma's Connection Status/Online, which has no token. */
+  /* The design's online green, which has no token. */
   .root[data-variant='streaming'] > .icon {
     color: #30cd00;
   }
@@ -354,7 +352,6 @@
     }
   }
 
-  /* Figma's size xs, read with container none: 22px high (body/xs between 2px), a 14px icon, nothing at its ends. */
   .root[data-variant='label'][data-size='xs'] {
     min-height: 22px;
     padding-block: 2px;
