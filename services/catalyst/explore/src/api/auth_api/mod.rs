@@ -657,7 +657,7 @@ pub async fn sweep_expired_requests(
 ) -> sqlx::Result<u64> {
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     read_committed(&mut tx).await?;
-    let removed = delete_expired_requests(&mut tx, now).await?;
+    let removed = delete_expired_requests(&mut tx, now, 1000).await?;
     tx.commit().await?;
     Ok(removed)
 }
@@ -669,17 +669,22 @@ pub async fn sweep_expired_requests(
 /// being taken has committed by then, and a row another transaction holds is left to the next
 /// sweep. `conn` is in a READ COMMITTED transaction ([`read_committed`]), so the second statement
 /// reads the claims committed before the rows were locked.
-async fn delete_expired_requests(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Result<u64> {
+async fn delete_expired_requests(
+    conn: &mut PgConnection,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> sqlx::Result<u64> {
     const NOT_KEPT: &str = "NOT EXISTS (SELECT 1 FROM explore_api.auth_request_relays c \
          WHERE c.request_id = r.request_id AND greatest(r.expiration, c.in_flight_until) >= $2)";
     let retained = naive(now - auth_relays::CLAIM_RETENTION);
     let expired: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT r.request_id FROM explore_api.auth_requests r \
          WHERE r.expiration < $1 AND {NOT_KEPT} \
-         ORDER BY r.expiration LIMIT 1000 FOR UPDATE OF r SKIP LOCKED"
+         ORDER BY r.expiration LIMIT $3 FOR UPDATE OF r SKIP LOCKED"
     )))
     .bind(naive(now))
     .bind(retained)
+    .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
     if expired.is_empty() {
@@ -793,7 +798,9 @@ async fn request_capacity_refusal(
     let max = casts::len_i64(MAX_PENDING_REQUESTS);
     let mut counts = request_counts(conn, source, now).await?;
     if counts.0 >= max {
-        delete_expired_requests(conn, now).await?;
+        // Admission must reclaim capacity up to the global cap. Only the
+        // periodic sweep yields after a smaller batch.
+        delete_expired_requests(conn, now, max).await?;
         // Delivered records only answer 410; under pressure the oldest go,
         // just enough to admit one more. One whose call was relayed stays: a
         // later post of that call is answered from its claim (a delivered
