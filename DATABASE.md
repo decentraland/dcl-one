@@ -285,10 +285,11 @@ area's schema is an edge in `[edges]` like any other.
 | `shop.land_data` | `land_authz.rank_land_name` | each row, and a truncate |
 | `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
 | `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
-| `content.denylist`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
+| `content.denylist`, `content.denylist_remote_source`, `content.denylist_remote`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
 
-The time these functions add to their writes is not measured. Measure the
-write with and without the trigger before changing one.
+See [Remote content deny lists](#remote-content-deny-lists) for the remote
+projection write measurements. Measure each affected write with and without
+its trigger before changing it.
 
 ## Periodic job wake-ups
 
@@ -599,6 +600,7 @@ backlog or repeated failure extends retention.
 | --- | --- | --- |
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
+| `explore-event-recurrence` | Hourly, renew truncated local series ending within seven days. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
 | `opensea-cache-expiry` | On acquisition and hourly thereafter, documents resolved over 60 days ago | 50 batches of 1,000 |
 | `storage-handoff-pin-sweep` | Every ten minutes, expired blob handoff pins | 20 batches of 5,000 |
 | `translation-cache-prune` | Rows older than the configured translation TTL. Run every six hours, or resume after five minutes on reaching either budget. | 200 batches of 1,000 or 45 seconds |
@@ -659,6 +661,8 @@ Cache keys carry the monotonically observed process epoch, so a late fill under
 an old epoch cannot populate a new epoch. A local flush observes its commit at
 once; remote observation has a healthy target of at most five seconds. Cache
 hits require no SQL. Data caches keep their existing five-second TTL and bounds.
+The operator target of 11 seconds allows one recovery interval, the probe
+and a full memo lifetime. Database failures can delay propagation further.
 Authenticated sync and snapshot controls remain emergency exceptions to
 OPS_WRITES_ENABLED, including durable fleet edits from a writes-off API replica;
 cache flush and operator data edits remain gated.
@@ -1764,13 +1768,40 @@ and every 120 seconds, replaces each URL's list in one transaction that checks
 the lease's fence before it commits (stamp the source, delete the ids the new
 list dropped, insert the ids it added: an unchanged list rewrites only the
 source row), then deletes the sources no configured URL names. A URL whose fetch
-fails keeps its rows. Reads: every `serve` process, at boot and every 30 seconds,
-one statement that returns the configured sources with their ids by the primary
-key. A list is a few hundred ids and at most 100,000 (`MAX_ENTRIES`). Invariant:
+fails keeps its rows. Statement triggers advance the `content-denylist-remote`
+revision when source membership or IDs change. Timestamp updates leave it alone.
+Each server checks the revision on a hint and in the shared five-second probe.
+At boot and on revision changes each server runs one statement that returns
+the configured sources with their ids by the primary key. A revision lookup
+has a five-second budget. Loading the full list has a separate 60-second
+budget. Install the triggers late in the migration. If a large publication
+exhausts the trigger lock retries, rerun after that publication commits.
+A list is a few hundred ids and at most 100,000 (`MAX_ENTRIES`). Invariant:
 a reader sees a list whole, the one fetch that stored it. A process that starts
 before a URL has a source row fetches that URL once into its own memory and
 stores nothing. The tables arrive through the additive object pass, and the TS
 importer does not read or write them.
+
+The delete in `store_remote` uses a fresh statement plan so PostgreSQL can
+see the size and contents of the incoming array. On local PostgreSQL 18,
+two unchanged 100,000-ID stores with a cached statement took 36.9 and 37.1
+seconds. In a separate 10,000-ID delete check, forcing a generic plan took
+351–383 ms versus 5–6 ms with a custom plan.
+
+With per-call planning, the following are median elapsed milliseconds for
+`store_remote` through commit in a temporary PostgreSQL 18 database with
+fsync disabled. Each of six paired rounds alternated trigger order. Each
+pair used the same 100,000 synthetic 59-character IDs, first with empty
+tables and then with identical input. Only the remote projection triggers
+were toggled. Foreign keys stayed enabled.
+
+| Write | Triggers enabled | Triggers disabled |
+| --- | ---: | ---: |
+| Initial population | 364 | 369.5 |
+| Identical list | 173.5 | 173.5 |
+
+The initial population timings overlap. These local measurements do not
+establish a speedup from enabling triggers or predict production latency.
 
 ## Shared feature flag documents
 
@@ -5898,6 +5929,23 @@ not clear streaming. Event/table size, oldest `created_at` of unfinished work,
 `retry_at`, effect `attempts`, and budget usage are durable diagnostic facts.
 
 ## Private voice pending and media workload
+
+Private expiry skips locked call rows and rechecks locked participants under a fresh snapshot. Each wave claims at most four cleanup slots before the five-second budget expires. Unclaimed rows keep their due times.
+
+Voice expiry inserts `social.voice_room_cleanup` in the same statement that
+removes the expired rows. The key is `(community, room_id)`. A due index
+orders each kind by `due_at` then room ID. A bounded page claimed with
+`SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
+The media worker holds at most four cleanup transactions concurrently.
+Each deletes the matching revision and commits after the bounded provider
+call. Rollback restores the retry. For a reusable name, a transaction
+advisory lock keyed by community serializes deletion with the voice admission
+insert trigger, including older writers. Other foreign keys remain independent. A fresh check
+for existing users retires obsolete cleanup without deleting the new room.
+Community joins may wait for the five-second provider deadline. Unconfigured
+workers leave queue entries for a configured successor. Failed deletions
+roll back individually without delaying the next database expiry pass.
+After five seconds the current page starts no more provider calls.
 
 `social.private_voice_chats` records call identity and both parties. Absence of
 participant rows means a pending intent; accepting inserts both participants
@@ -11963,6 +12011,13 @@ and the item's first listing for `newest`, and the item's sale time for
 `recently_sold`. The reader counts all qualifying items before pagination
 and fetches complete legacy listing values for the page keys.
 
+When reading trades directly, these pages read open item orders and NFT
+orders separately. A wearable or emote subcategory restricts item orders
+to the contract and canonical item ID pairs of approved items in that
+subcategory. The pair can match several networks. The page checks the
+network and remaining filters when ranking. NFT orders keep their token
+and ownership checks, including Ethereum's wearable lookup.
+
 **V1 legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
 the Account on-sale rows under
@@ -17027,17 +17082,21 @@ query cost and complete-pass age remain unmeasured.
 
 Every `serve`, including replicas with `FLEET_JOBS_ENABLED=false` and disabled
 mirrors, runs the display followers. Explorer flags, satellite regions and the
-world manifest are checked every 5 seconds. Read and installation share a domain
-mutex with startup and manual reload. The flags, satellite regions, content
-denylist and Explorer wallet denylist
-each have a row in `meta.projection_revisions`. Statement triggers advance the
-generation when the selected columns change, including directly issued SQL and
-TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
-The local `shared_cache` module uses the existing `job-wakes` listener for
-seven topics. Five readers refresh in the background. World index pages
-and active credit packs refresh on demand. Selected application writers
-publish best-effort hints on `catalyst_jobs` after commit. Camera verdicts, credit
-pack edits, local denylist edits and world deployments, removals, settings
+world manifest are checked every 5 seconds. Read and installation share a
+domain mutex with startup and manual reload. The flags, satellite regions,
+local Content denylist, remote Content denylist (`content-denylist-remote`) and
+Explorer wallet denylist each have a row in `meta.projection_revisions`. The
+deployment cache reads its own epoch from `content.deployment_cache_control`.
+Statement triggers advance the generation when the selected columns change,
+including directly issued SQL and TRUNCATE. Empty mutations and updates to
+mirror timestamps leave it unchanged.
+The local `shared_cache` module uses the existing `job-wakes` listener.
+Seven readers can share the background probe, including the remote denylist
+and deployment epoch. World index pages and active credit packs refresh on
+demand. Selected application writers
+publish best-effort hints on `catalyst_jobs` after commit. Deployment cache
+flushes, remote list changes, camera verdicts, credit pack edits, local
+denylist edits and world deployments, removals, settings
 and admin blocks send hints outside the request path. Each pool and topic
 has at most one sender. Writes before dispatch share a send. Writes during
 a send request one follow-up at the back of the queue. Up to four sends
@@ -17066,8 +17125,9 @@ DROP TRIGGER IF EXISTS packs_revision_cache_wake ON credits.packs_revision;
 DROP FUNCTION IF EXISTS meta.notify_shared_cache();
 ```
 
-Satellite regions, the Explorer and Content denylists, the world manifest and
-Camera withholding keep their background readers, metrics and handler reports.
+Satellite regions, the Explorer denylist, the local and remote Content denylists,
+the deployment cache epoch, the world manifest and Camera withholding share
+the probe and retain independent reader reports.
 Every five seconds, one SELECT per pool checks their enabled markers, including
 the manifest CID, counts and publication time. This fixed schedule also covers
 deployments without a listening session. A slow

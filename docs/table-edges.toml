@@ -121,6 +121,7 @@ comms = [
   "social.scene_stream_cleanup",
   "social.user_bans",
   "social.user_warnings",
+  "social.voice_room_cleanup",
   "social.world_access_rechecks",
   "social.world_admission_reservations",
   "social.world_lobby_members",
@@ -300,6 +301,8 @@ worlds = [
 # cached projection shares.
 [triggers]
 "content.denylist" = ["meta.advance_projection_revision"]
+"content.denylist_remote" = ["meta.advance_projection_revision"]
+"content.denylist_remote_source" = ["meta.advance_projection_revision"]
 "content.deployments" = ["social.profile_deployed"]
 "explore.event" = ["social.note_ranking_event", "social.note_ranking_rebuild"]
 "explore.satellite_region" = ["meta.advance_projection_revision"]
