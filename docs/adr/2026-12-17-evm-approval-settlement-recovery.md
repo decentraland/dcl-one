@@ -29,9 +29,18 @@ row keeps its attempt count and original deadline. After claiming, still
 verify the actual RPC chain ID or hosted response before settlement.
 
 Keep at least one matching worker for each active provider and chain.
-A missing lookup, provider change
-or lost response before a hosted ID or forwarded hash is saved can leave
-the outcome unknown. Watch unresolved age in dispatcher progress and logs.
+A missing lookup, provider change or lost response before a hosted ID or
+forwarded hash is saved can leave the outcome unknown. Dispatcher progress
+and logs cover claimed rows only. Monitor the count and oldest deadline
+of due rows with zero attempts separately. A growing backlog can indicate
+a chain or provider with no compatible worker.
+
+```sql
+SELECT count(*), min(next_attempt)
+FROM explore_api.auth_relay_recovery
+WHERE attempts = 0 AND next_attempt <= timezone('UTC', now());
+```
+
 Never infer acceptance from a signed hash or resubmit on timeout. Evidence
 expires with the existing claim. Older replicas still suppress duplicates
 but cannot create or process these checkpoints.

@@ -824,6 +824,20 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn recovery_rejects_a_different_provider_before_contacting_it() {
+        let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move || async move {
+            tx.send(()).unwrap();
+            axum::http::StatusCode::OK
+        });
+        let (url, server) = serve(app).await;
+        let other = relayer("https://other.invalid").recovery_provider();
+        assert_eq!(relayer(&url).recover_hash(&other, "tx").await, None);
+        assert!(requests.is_empty());
+        server.abort();
+    }
+
     fn expire_broadcaster(relayer: &Relayer) {
         if let Some(stored) = relayer.broadcaster.lock().as_mut() {
             stored.until = Instant::now();

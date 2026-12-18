@@ -13081,7 +13081,8 @@ confirmed hashes on any worker and restrict lookups to that worker's RPC
 chain or hosted endpoint digest. A worker can scan past incompatible rows
 but cannot change their deadlines or attempts. Monitor due rows separately
 from retries because a missing provider can leave rows unattempted.
-The worker releases the locks before provider reads. A lookup key becomes due at the send ceiling and an accepted hash
+The worker releases the locks before provider reads. A lookup key becomes
+due at the send ceiling and an accepted hash
 after 30 seconds. Recovery checks the claim token under the request lock,
 confirms the matching quota reservation and settles in one transaction.
 Success deletes the checkpoint. Hosted lookups are also retired before

@@ -1034,7 +1034,11 @@ mod tests {
         jobs.start_notification_dispatcher();
         assert!(jobs.report().is_empty());
         assert_eq!(jobs.expiry_reports()[0].state, crate::JobState::StoodDown);
-        assert_eq!(jobs.delivery_reports()[0].state, crate::JobState::StoodDown);
+        let reports = jobs.delivery_reports();
+        assert_eq!(reports.len(), 2);
+        for report in reports {
+            assert_eq!(report.state, crate::JobState::StoodDown);
+        }
     }
 
     #[tokio::test(start_paused = true)]
