@@ -364,6 +364,7 @@ async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
     let app = router(state(pool.clone(), settings.clone()));
     let first = tokio::spawn({
         let user = user.clone();
+        let id = id.clone();
         async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
     });
     tokio::time::timeout(Duration::from_secs(8), gate.sent.notified())
