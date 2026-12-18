@@ -18,6 +18,22 @@
     },
     "nixpkgs": {
       "locked": {
+        "lastModified": 1793876309,
+        "narHash": "sha256-Wojg9lIH/hDH91iDVH2/EPw8oDSpxjxhXONbU1yf4Zg=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "f9a75f41be3a74eab55d3a7679d34ad6cc0da977",
+        "type": "github"
+      }
+    },
+    "nodePkgs": {
+      "locked": {
         "lastModified": 1797514536,
         "narHash": "sha256-su6HQHS+eZs7ejfqFICF23ZGkiAq9Oyzc/dkfRe+VTg=",
         "owner": "NixOS",
@@ -36,6 +52,7 @@
       "inputs": {
         "crane": "crane",
         "nixpkgs": "nixpkgs",
+        "nodePkgs": "nodePkgs",
         "rust-overlay": "rust-overlay"
       }
     },
