@@ -2,9 +2,9 @@
 // The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System, the
 // notifications bell and, where this build offers the scene editor, Create; the bottom group holds
 // the world tools (scene permissions, once its list is designed, and portable experiences), Volume,
-// Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume and Camera each open a panel beside the column, one
-// at a time; Map shows and hides the minimap (whose footer holds the skybox time), and Backpack,
-// Shop and Create open their pages.
+// Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume and Camera each
+// open a panel beside the column, one at a time; Map shows and hides the minimap (whose footer
+// holds the skybox time), and Backpack, Shop and Create open their pages.
 
 import { GeneralCollapseExpandHorizontally, GeneralDebug, MaskIcon, MenuList, MenuPanel, MenuRow } from '@dcl/one-ui'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
@@ -532,7 +532,7 @@ export function Sidebar({
           onClose={closeVoice}
         />
       )}
-      {permissionsAnchor != null && (
+      {PERMISSIONS_LIST_SHOWN && permissionsAnchor != null && (
         <PermissionsPopover
           anchor={permissionsAnchor}
           visit={session.permissions.visit}

@@ -18407,7 +18407,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/permissions/config.ts",
-      "sha256": "eb3872b2039b4e7a33860a1c9c8c45af3cad1fffd98602fbcca9c83073fb5a40"
+      "sha256": "3f927138fe3c4f12eb97fce7a305ebd85220f46426941b21689ff59f2dadf22e"
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.module.css",
@@ -18667,7 +18667,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "6c51f24456553e80b0d8dd06227e8c88cb38eae826a738fe2dc58df37f548e1e"
+      "sha256": "a419b9b36b31d87ef4bef2985ba0eb3328f2ba1c6dcfadf319f49bd3519f65b2"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
