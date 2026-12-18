@@ -25,7 +25,8 @@ export function NewAccountName({
   onJumpIn,
   onBack,
   onLegal,
-  onTermsChecked
+  onTermsChecked,
+  onNameStarted
 }: {
   /** The address an email sign-in used: its newsletter box shows. */
   email: string | null
@@ -36,6 +37,8 @@ export function NewAccountName({
   onLegal?: (doc: 'terms' | 'privacy') => void
   /** The terms box was ticked. */
   onTermsChecked?: () => void
+  /** A key went into the name. */
+  onNameStarted?: () => void
 }): React.JSX.Element {
   const [name, setName] = useState('')
   const [touched, setTouched] = useState(false)
@@ -78,6 +81,7 @@ export function NewAccountName({
           onChange={(e) => {
             setName(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, TYPED_MAX))
             setTouched(true)
+            onNameStarted?.()
           }}
         />
       </div>

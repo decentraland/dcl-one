@@ -18595,7 +18595,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "69117142426e1ff0d0df265faa1c30c60ce29fa862240e3039b46aba8784e247"
+      "sha256": "1da5023e851bab09f50a1d050de0355788e5925c712602056c4899f928d965c2"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18759,7 +18759,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/startup/NewAccountName.tsx",
-      "sha256": "b3e06ad8653e1cf4e25ae914827acc7464cb77703fa84b1a8765b9567fbee575"
+      "sha256": "a224c739a1355e5743ecf0ec923c6d2466e102950d88b3d6fa22c32855873c45"
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupBack.module.css",
@@ -18775,7 +18775,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
-      "sha256": "35ed974f515760f3eb5774f12f02db9c0458f3b36485e72b8ebe1bf947eeef17"
+      "sha256": "e6caced70dffd8ae41098c88db88dd3ffe688d1b08f38412e1dc72b5779b64b5"
     },
     {
       "path": "library/ui/apps/hud/features/startup/StartupFooter.module.css",
@@ -19523,7 +19523,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/newAccount.test.tsx",
-      "sha256": "dc40af9bb7652a21c6d9a0af008ff5f16f2cfe24a888d30bc7e20bede390df94"
+      "sha256": "0c386835ceb413d64633a20e958a1b8b2ebc6ea45d2666db38d3d0f77b9fa680"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
@@ -19695,7 +19695,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "4a1cf6af5726c7859d182df7f23bd4323f3ca0e27557d631cb0313583f4404e3"
+      "sha256": "92a05c70bb3096024549f54c1ef7bff290466a494e3f5e6d2aded48ccd6660bc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",

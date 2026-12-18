@@ -1631,6 +1631,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const welcomeRef = useRef<{ terms: boolean; newProfile: boolean } | null>(null)
   // the name the welcome page's accept deployed, for "Terms of service success"
   const welcomeName = useRef<string | undefined>(undefined)
+  // the starting look last worn by the new account (1-4 body type A, 5-8 B), for "Avatar Edit Success"
+  const welcomeLook = useRef<number | undefined>(undefined)
   // A /hud_login's pick (name and look) went in with its sign-in and stands for the new account's
   // look, name and terms screens, so the welcome page is answered instead of shown.
   const guestPick = useRef<GuestPick | null>(null)
@@ -3285,6 +3287,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             driver.send({ kind: 'getProfile' })
           }
           welcomeRef.current = { terms: msg.terms, newProfile: msg.newProfile }
+          // the page wears its look from here on; an earlier setup's look is not this one's
+          welcomeLook.current = undefined
           if (!msg.terms) termsOk.current = true
           // with the name, so the engine deploys the new profile it holds for the welcome page
           if (chosen != null) {
@@ -3323,6 +3327,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             track('Terms of service success', {
               is_guest: lastLoginType.current === 'guest',
               ...(welcomeName.current != null && { name: welcomeName.current })
+            })
+            // and its avatar, deployed with the name: the look it picked, as the old site's preset
+            const look = welcomeLook.current
+            track('Avatar Edit Success', {
+              is_guest: lastLoginType.current === 'guest',
+              ...(welcomeName.current != null && { profile: welcomeName.current }),
+              ...(look != null && { body_type: look <= 4 ? 'male' : 'female', preset_slot: (look - 1) % 4 }),
+              skipped: false
             })
           }
           releaseLinkRef.current()
@@ -5811,11 +5823,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // a look on the new account's avatar (its starting look, deployed on accept)
   const showLook = useCallback((look: number, avatar: AvatarLook) => {
+    welcomeLook.current = look
     driverRef.current?.send({ kind: 'showLook', look, avatar })
   }, [])
   const openLegal = useCallback((doc: 'terms' | 'privacy') => driverRef.current?.send({ kind: 'openLegal', doc }), [])
   const acceptWelcome = useCallback((name?: string, newsletter?: boolean) => {
     clickButton('LETS_GO', welcomeRef.current?.newProfile ? 'AVATAR_NAMING' : 'WELCOME')
+    // the old sign-in site's click on its profile form's submit
+    if (welcomeRef.current?.newProfile) track('Click Button', { action: 'Submit profile' })
     // the newsletter opt-in goes with the accept, best effort: the sign-up never waits on it
     if (newsletter === true && signInEmail != null) {
       void fetch(`${serviceUrl('builderApi')}/v1/newsletter`, {
