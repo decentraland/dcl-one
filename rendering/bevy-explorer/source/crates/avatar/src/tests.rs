@@ -3105,7 +3105,7 @@ fn a_sound_fired_again_plays_from_the_top() {
 /// before may still be running, and asks for it from the top every time
 #[test]
 fn a_looping_emote_restarts_its_sound_every_loop() {
-    // clips advance, 0.3 s a frame, so in 12 frames the 1 s clip starts twice more
+    // clips advance, 0.3 s a frame, so the 1 s clip loops within the 12 frames below
     let (mut app, player, body) = app_with_emote_player_and(|app| {
         app.add_plugins(bevy::animation::AnimationPlugin)
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
@@ -3148,15 +3148,21 @@ fn a_looping_emote_restarts_its_sound_every_loop() {
         body_plays(app.world(), body, &dance),
         "the emote still loops"
     );
+    // the loops the clip completed, however many frames the emote took to start
+    let world = app.world();
+    let node = world.get::<common::structs::Clips>(body).unwrap().named[dance.as_str()].0;
+    let loops = world
+        .get::<AnimationPlayer>(body)
+        .and_then(|player| player.animation(node))
+        .map(|clip| clip.completions())
+        .unwrap();
+    assert!(loops >= 2, "the clip loops: {loops}");
     // once per loop and no more: each extra firing would be a restart a player hears
+    let mut expected = vec![(sound.clone(), None)];
+    expected.extend((0..loops).map(|_| (sound.clone(), Some(0.0))));
     assert_eq!(
-        fired,
-        vec![
-            (sound.clone(), None),
-            (sound.clone(), Some(0.0)),
-            (sound, Some(0.0)),
-        ],
-        "the first play starts the sound, and each of the two loops after restarts it from the top"
+        fired, expected,
+        "the first play starts the sound, and each loop after restarts it from the top"
     );
 }
 
