@@ -237,6 +237,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         if (old) await estate.fingerprint();
       }
       if (old) {
+        // The date once more, right before the listing on sale goes down: a replacement past it couldn't be listed.
+        if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
         go("cancel");
         if (old.kind === "trade") {
           const trade = old.trade;
@@ -251,7 +253,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       }
       go("sign");
       // Read again after the wallet's steps: what is signed is the Estate as it is now, still the one the page shows.
-      const fingerprint = await estate.fingerprint();
+      // A read that fails here may follow a paid cancellation: it is tried again before the attempt ends.
+      const fingerprint = await estate.fingerprint({ tries: 3 });
       // The listing as confirmed here: this token, this price to this account, until this date.
       const confirmed = confirmIntent({
         kind: "listing",

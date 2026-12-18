@@ -51,8 +51,11 @@ export type OfferedEstate = {
   retry: (() => void) | null;
   /** What the dialog says it is for, such as "Estate · 3 parcels". */
   detail: string | undefined;
-  /** The Estate's fingerprint, if it still holds the parcels shown; undefined for another asset. Throws what to say. */
-  fingerprint(): Promise<`0x${string}` | undefined>;
+  /**
+   * The Estate's fingerprint, if it still holds the parcels shown; undefined for another asset. Throws what to say. `tries`: how
+   * many times a read that fails is made (1 by default); parcels that changed are never read again.
+   */
+  fingerprint(opts?: { tries?: number }): Promise<`0x${string}` | undefined>;
 };
 
 /** `on`: whether an offer can be made here at all; nothing is read otherwise. `what`: what the dialog does with the land. */
@@ -86,12 +89,17 @@ export function useOfferedEstate(target: { contractAddress: string; chainId: num
     empty,
     retry: estate && parcels.isError ? () => void parcels.refetch() : null,
     detail: estate && shown ? `Estate · ${shown.length} ${shown.length === 1 ? "parcel" : "parcels"}` : undefined,
-    fingerprint: async () => {
+    fingerprint: async ({ tries = 1 } = {}) => {
       if (!estate) return undefined;
       if (empty) throw new EstateCheckError(empty, `${empty} Nothing was sent.`);
       if (!shown) throw new EstateCheckError("This Estate's parcels are still being read.", "This Estate's parcels are still being read. Nothing was sent; try again in a moment.");
-      const read = async () => readEstateAsShown(rpcReader(chainId), contractAddress, tokenId, shown, closed.current!.signal);
-      const held = await read().catch(() => {
+      const signal = closed.current!.signal;
+      const read = async (left: number): Promise<Awaited<ReturnType<typeof readEstateAsShown>>> =>
+        readEstateAsShown(rpcReader(chainId), contractAddress, tokenId, shown, signal).catch((error: unknown) => {
+          if (left > 1 && !signal.aborted) return read(left - 1);
+          throw error;
+        });
+      const held = await read(tries).catch(() => {
         throw new EstateCheckError("We couldn't read this Estate's parcels.", "We couldn't read this Estate's parcels. Nothing was sent; try again in a moment.");
       });
       const changed = "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.";
