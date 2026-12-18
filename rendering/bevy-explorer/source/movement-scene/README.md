@@ -140,8 +140,10 @@ sunset) is fitted to frames of the reference client in the test scene (sdk7-test
 20,40) at 00:00, 06:30, 12:00 and 18:30: per channel, the tint that brings the p50 colour of the
 lumps' bodies in footstep, jump and landing puffs to the reference's at that hour. At night the
 reference's lumps are almost flat, where ours keep the highlight and the rim baked into the sheet,
-so the night tint brings the p90 of the footstep, landing and ring lumps to the reference's instead,
-and their p50 sits about a fifth darker than the reference's. Noon is white, night darker and
+so the night tint is fitted to the reference's p90 of the footstep, landing and ring lumps instead:
+the landing's and the ring's come within 1 of it, the footstep's stays 7 below, and their p50 sits
+about a fifth darker than the reference's. Jump puffs were left out of that fit and come out darker
+still (p90 11 below the reference's). Noon is white, night darker and
 bluish, sunrise and sunset warm; between the phases the tint is linear, as
 the engine's light ramps are, and the ring takes the same tint. A channel stops at 1, where the
 engine clamps a particle's colour, so at sunrise and sunset the lumps stay less red than the

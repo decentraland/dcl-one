@@ -2037,11 +2037,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     12:00 and 18:30, by the p50 colour of the lumps' bodies; the ring takes the dust's tint, as
     its own fit differs by at most 0.05 on a channel. At night unity-explorer's lumps are almost
     flat (p50 to p90 luma 119 to 124 for a footstep, 119 to 125 for a landing, 117 to 124 for the
-    ring), where ours keep the highlight and the rim baked into the sheet (118 to 143, 120 to 147,
-    119 to 150 with a tint fitted by the p50). The night tint brings our p90 to theirs instead
-    (117, 124 and 125), so the bodies' p50 is about a fifth darker than theirs (94 to 96 against
-    117 to 119). A flat sheet for the night would close both, at the cost of a second set of
-    sheets. The tint follows the time
+    ring), where ours keep the highlight and the rim baked into the sheet (120 to 151, 118 to 146,
+    118 to 147 with a tint fitted by the p50, in the same capture). The night tint is fitted to
+    their p90 instead, on the footstep, landing and ring lumps: ours comes to 117, 124 and 125, so
+    the footstep's stays 7 below theirs, and the bodies' p50 is about a fifth darker than theirs
+    (94 to 96 against 117 to 119). The jump's lumps were left out of that fit and fall further
+    below: p90 111 against 122, p50 93 against 113. A flat sheet for the night would close both,
+    at the cost of a second set of sheets. The tint follows the time
     alone: a scene that relights its parcels (a root light, an ambient override) leaves it as it
     is, and a lump keeps the tint it left its emitter with. Lighting particles in the engine is the
     next step and would replace the tint; the particle system component would need a way to ask

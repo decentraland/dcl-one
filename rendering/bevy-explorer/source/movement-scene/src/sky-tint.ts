@@ -20,8 +20,10 @@ export const TIME_TO_PHASE: readonly (readonly [number, number])[] = [
 // 20,40) at 00:00, 06:30, 12:00 and 18:30, each on its phase's key: per channel, the tint that brings the p50 colour of
 // a lump's body here, a footstep's, a jump's and a landing's puff, to the reference's at that hour. At night the
 // reference's lumps are almost flat, their p90 luma a few levels over their p50, where ours keep the highlight and the
-// rim baked into the sheet: the night key brings the p90 of a footstep's, a landing's and the ring's lumps to the
-// reference's instead, and leaves their p50 about a fifth darker than the reference's (decisions.md). The ring takes
+// rim baked into the sheet: the night key is fitted to the reference's p90 instead, on a footstep's, a landing's and
+// the ring's lumps. It brings the landing's and the ring's within 1 of the reference's, leaves the footstep's 7 below,
+// and their p50 about a fifth darker than the reference's. A jump's lumps were left out of that fit and come out
+// darker still, their p90 11 below the reference's and their p50 20 below (decisions.md). The ring takes
 // the same tint: its own fit differs by at most 0.05 on a channel. A channel stops at 1, as the engine clamps a
 // particle's colour there, so at sunrise and sunset the lumps stay less red than the reference's (decisions.md).
 export const TINT_BY_PHASE: readonly (readonly [number, readonly [number, number, number]])[] = [
