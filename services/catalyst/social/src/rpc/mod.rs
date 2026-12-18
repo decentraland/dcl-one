@@ -335,19 +335,26 @@ impl State {
                 async move {
                     let swept = ctx
                         .sweep_private_voice_chats_if_due(expiration_ms, batch_size)
-                        .await;
-                    Ok(crate::jobs::expiry_batch_delay(
-                        (swept > 0 && i64::try_from(swept) == Ok(batch_size))
-                            || ctx
-                                .db()
-                                .private_voice_sweep_due(chrono::Utc::now().timestamp_millis()),
-                        interval,
-                    )
-                    .min(interval))
+                        .await?;
+                    let due = ctx
+                        .db()
+                        .private_voice_sweep_due(chrono::Utc::now().timestamp_millis());
+                    Ok(private_voice_delay(swept, batch_size, due, interval))
                 }
             },
         );
     }
+}
+
+fn private_voice_delay(
+    swept: usize,
+    batch_size: i64,
+    overdue: bool,
+    interval: Duration,
+) -> Duration {
+    // A locked row may be overdue for many ticks. Only accelerate after progress.
+    let more = swept > 0 && (i64::try_from(swept) == Ok(batch_size) || overdue);
+    crate::jobs::expiry_batch_delay(more, interval).min(interval)
 }
 
 fn register_voice_notifications(jobs: &Jobs, context: Context, interval_ms: u64) {

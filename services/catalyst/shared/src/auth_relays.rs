@@ -828,31 +828,64 @@ pub async fn store_outcome(
     Ok(answer)
 }
 
-/// Ends every claim still in flight past its ceiling as unknown, storing the node's
-/// indeterminate outcome for its pending request (the auth API's sweeper runs it): the app gets
-/// an outcome although the session that took the claim stopped. How many it ended. A claim that
-/// cannot be ended is logged and left to the next sweep; the others are still ended.
-pub async fn expire_stale(pool: &PgPool) -> sqlx::Result<usize> {
-    let stale: Vec<String> = sqlx::query_scalar(
-        "SELECT request_id FROM explore_api.auth_request_relays \
-         WHERE state = 'in_flight' AND in_flight_until < $1 ORDER BY in_flight_until LIMIT 100",
-    )
-    .bind(naive(Utc::now()))
-    .fetch_all(pool)
-    .await?;
-    let mut ended = 0;
-    for request_id in stale {
-        match expire_one(pool, &request_id).await {
-            Ok(true) => ended += 1,
-            Ok(false) => {}
-            Err(err) => tracing::warn!(
-                request_id = %request_id,
-                error = %err,
-                "auth relay: could not end a stale claim; the next sweep retries"
-            ),
+pub const RELAY_BATCH: i32 = 100;
+
+/// One bounded pass. Continuation depends on selected claims, even when
+/// another writer settled them first or a particular request cannot be ended.
+pub struct RelayBatch {
+    pub ended: usize,
+    pub more: bool,
+}
+
+/// The owner keeps a keyset cursor through one fixed set of stale claims.
+/// A lease transfer can safely start from the beginning. A failed request
+/// remains in flight for a later round without hiding newer requests.
+#[derive(Default)]
+pub struct RelayExpiry {
+    through: Option<NaiveDateTime>,
+    after: Option<(NaiveDateTime, String)>,
+}
+
+impl RelayExpiry {
+    pub async fn sweep(&mut self, pool: &PgPool) -> sqlx::Result<RelayBatch> {
+        let through = *self.through.get_or_insert_with(|| naive(Utc::now()));
+        let stale: Vec<(NaiveDateTime, String)> = sqlx::query_as(
+            "SELECT in_flight_until,request_id FROM explore_api.auth_request_relays
+             WHERE state='in_flight' AND in_flight_until < $1
+               AND ($2::timestamp IS NULL OR (in_flight_until,request_id)>($2,$3))
+             ORDER BY in_flight_until,request_id LIMIT $4",
+        )
+        .bind(through)
+        .bind(self.after.as_ref().map(|row| row.0))
+        .bind(self.after.as_ref().map(|row| row.1.as_str()))
+        .bind(RELAY_BATCH)
+        .fetch_all(pool)
+        .await?;
+        let more = i32::try_from(stale.len()) == Ok(RELAY_BATCH);
+        let mut ended = 0;
+        for row in stale {
+            // Advance before waiting on this request, including when the
+            // dispatcher deadline interrupts a blocked transaction.
+            self.after = Some(row.clone());
+            match expire_one(pool, &row.1).await {
+                Ok(true) => ended += 1,
+                Ok(false) => {}
+                Err(err) => tracing::warn!(
+                    request_id = %row.1, error = %err,
+                    "auth relay: could not end a stale claim; the next round retries"
+                ),
+            }
         }
+        if !more {
+            *self = Self::default();
+        }
+        Ok(RelayBatch { ended, more })
     }
-    Ok(ended)
+}
+
+/// End one batch without retaining a continuation cursor.
+pub async fn expire_stale(pool: &PgPool) -> sqlx::Result<usize> {
+    Ok(RelayExpiry::default().sweep(pool).await?.ended)
 }
 
 /// [`expire_if_stale`] for one request, in its own transaction: whether it ended the claim.

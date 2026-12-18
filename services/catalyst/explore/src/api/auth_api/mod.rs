@@ -50,6 +50,7 @@ use validation::{
 
 const REQUEST_TTL_SECONDS: i64 = 300;
 const MAX_PENDING_REQUESTS: usize = 10_000;
+const SWEEP_BATCH: i32 = 1_000;
 const MAX_REQUESTS_PER_SOURCE: usize = 100;
 const DEFAULT_BODY_SIZE_BYTES: usize = 16 * 1024;
 const IDENTITY_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -109,19 +110,21 @@ async fn record_request_telemetry(req: Request, next: Next) -> Response {
 /// rows, including deletion attempts created by a Magic-enabled API replica.
 pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
     let state = std::sync::Arc::downgrade(state);
+    let relays = std::sync::Arc::new(tokio::sync::Mutex::new(auth_relays::RelayExpiry::default()));
     jobs.register_expiry_with_delay(
         "auth-api-identity-sweep",
         crate::jobs::PeriodicCfg::every(IDENTITY_SWEEP_INTERVAL).after_first_interval(),
         move |_ctx| {
             let state = state.clone();
+            let relays=relays.clone();
             async move {
                 if let Some(state) = state.upgrade() {
                     // First, so no other sweep's failure skips it: a relayed call whose session
                     // stopped past its ceiling ends as unknown, with the node's indeterminate
                     // outcome for the app. A failure is left to the next sweep (or the request's
                     // next claim or outcome), not to the sweeps after it.
-                    let relay_full = match auth_relays::expire_stale(&state.pool).await {
-                        Ok(n) => n == 100,
+                    let relay_full = match relays.lock().await.sweep(&state.pool).await {
+                        Ok(batch) => batch.more,
                         Err(err) => {
                             tracing::warn!(
                                 error = %err,
@@ -139,7 +142,7 @@ pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
                         accounts::sweep_attempts(&mut conn).await?,
                     ];
                     return Ok(crate::jobs::expiry_batch_delay(
-                        relay_full || rows.contains(&1000),
+                        relay_full || rows.iter().any(|n| i32::try_from(*n)==Ok(SWEEP_BATCH)),
                         IDENTITY_SWEEP_INTERVAL,
                     ));
                 }
@@ -657,7 +660,7 @@ pub async fn sweep_expired_requests(
 ) -> sqlx::Result<u64> {
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     read_committed(&mut tx).await?;
-    let removed = delete_expired_requests(&mut tx, now, 1000).await?;
+    let removed = delete_expired_requests(&mut tx, now, i64::from(SWEEP_BATCH)).await?;
     tx.commit().await?;
     Ok(removed)
 }
@@ -2990,6 +2993,64 @@ mod tests {
             "the oldest delivered record goes first"
         );
         assert!(ids.iter().any(|id| id == "r1"));
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn relay_expiry_reaches_the_tail_after_a_full_page_of_failures() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let now = now_micros();
+        seed_requests(
+            &state,
+            101,
+            ChallengeStatus::Pending,
+            now - Duration::minutes(1),
+            now,
+        )
+        .await;
+        sqlx::query("INSERT INTO explore_api.auth_request_relays (request_id,call_hash,reviewed_call,verified_as,token,state,claimed_at,in_flight_until)
+             SELECT request_id,'hash','review','wallet','token','in_flight',now()-interval '1 hour',now()-interval '1 minute' FROM explore_api.auth_requests")
+             .execute(&state.pool).await.unwrap();
+        // All 101 share a deadline. Only the last key in sort order can end.
+        sqlx::raw_sql("CREATE FUNCTION explore_api.reject_early() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+             IF NEW.request_id <> 'r99' THEN RAISE EXCEPTION 'test rejection'; END IF; RETURN NEW; END $$;
+             CREATE TRIGGER reject_early BEFORE UPDATE ON explore_api.auth_request_relays FOR EACH ROW EXECUTE FUNCTION explore_api.reject_early()")
+             .execute(&state.pool).await.unwrap();
+        let mut cursor = auth_relays::RelayExpiry::default();
+        let first = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(first.ended, 0);
+        assert!(first.more);
+        assert_eq!(
+            crate::jobs::expiry_batch_delay(first.more, IDENTITY_SWEEP_INTERVAL),
+            std::time::Duration::from_millis(10)
+        );
+        let tail = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(tail.ended, 1);
+        assert!(!tail.more);
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn scheduled_auth_sweep_caps_requests_but_admission_can_reclaim_the_rest() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let now = now_micros();
+        seed_requests(
+            &state,
+            MAX_PENDING_REQUESTS + 1000,
+            ChallengeStatus::Pending,
+            now - Duration::seconds(1),
+            now,
+        )
+        .await;
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert_eq!(sweep_expired_requests(&mut conn, now).await.unwrap(), 1000);
+        drop(conn);
+        assert_eq!(refusal(&state, Some("new"), now).await, None);
+        assert!(request_ids(&state).await.is_empty());
         db.teardown().await;
     }
 
