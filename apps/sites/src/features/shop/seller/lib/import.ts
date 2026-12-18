@@ -15,6 +15,7 @@ import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT } from "@shop/model/money";
 import {
   cancelTrade,
+  GaslessCancelFailedError,
   createPrimaryUsdPeggedListing,
   ensureMinter,
   fetchTrade,
@@ -255,7 +256,8 @@ export async function importListing(
       try {
         await cancelled;
       } catch (e) {
-        watch.ended(e);
+        // A relay-only cancellation wraps what happened to it: a revert there still says nothing went out.
+        watch.ended(e instanceof GaslessCancelFailedError ? e.original : e);
         throw e;
       }
       removedOld = true;

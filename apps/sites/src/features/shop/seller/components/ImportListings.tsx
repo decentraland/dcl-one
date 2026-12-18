@@ -18,7 +18,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { ChainId } from "@shop/model/chain";
 import { primaryListingUses, randomSalt, usdCentsToUsdWei } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { LoadFailure, Loading, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
+import { LoadFailure, Loading, useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RELIST_FAILED_MESSAGE, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
@@ -57,6 +57,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const provider = useShopProvider({ managed: true });
   const block = useWalletBlock("Moving listings into the Shop", { managed: true });
   const inApp = useSignsInApp();
+  const relayOnly = useRelaysOnly();
   const phaseText = (step: ImportPhase["step"]) => (inApp ? IN_APP_TEXT[step] : undefined) ?? PHASE_TEXT[step];
   const [selected, setSelected] = useState<Record<string, boolean>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits !== null])));
   const [prices, setPrices] = useState<Record<string, string>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits ? String(c.suggestedCredits) : ""])));
@@ -113,7 +114,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           review,
           expiresAtMs,
           cancelOld: !removed[item.oldTradeId],
-          relayOnly: inApp,
+          relayOnly,
           // Kept from the moment it may be sent until the item is listed: the run may not be there to say how it ended.
           onCancellation: (step) => {
             if (step === "may-be-sent") cancellationMayBeSent(account, attempt, moving);
