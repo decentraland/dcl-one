@@ -1443,6 +1443,26 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     assert_eq!(body["placeName"], "Cast Plaza");
     let identity = body["identity"].as_str().unwrap();
     assert!(identity.starts_with(&format!("watch:{audience}:")));
+    let suffix = identity.rsplit(':').next().unwrap();
+    assert!(Uuid::parse_str(suffix).is_ok());
+    // The display name and repeated requests cannot create extra live sessions.
+    let other = random_key();
+    for signer in [&key, &other] {
+        let (status, next) = h
+            .signed(
+                signer,
+                "POST",
+                "/cast/watcher-token",
+                &viewer_metadata(),
+                Some(json!({"location": scene.parcel, "identity": "Another name"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{next}");
+        assert_eq!(
+            next["identity"] == identity,
+            address_of(signer) == address_of(&key)
+        );
+    }
     let claims = claims(&body["token"]);
     assert_eq!(claims["sub"], identity);
     assert_eq!(claims["name"], "Viewer #1");
@@ -1481,6 +1501,10 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     assert_eq!(status, StatusCode::OK, "{body}");
     audience_room(&body, &world_room.room);
     assert_eq!(body["placeName"], world.display());
+    assert_ne!(
+        body["identity"].as_str().unwrap().rsplit(':').next(),
+        Some(suffix)
+    );
 
     // Banned from the scene the stream runs in, on its place.
     h.state

@@ -1588,6 +1588,22 @@ pub async fn streamer_token(
 
 // ── POST /cast/watcher-token ──
 
+// LiveKit permits one participant per identity in a room. Reconnecting with a
+// fresh token replaces this wallet's previous connection, even across issuers.
+// Scope the opaque suffix to the audience so it cannot link separate broadcasts.
+fn watcher_identity(secret: &str, room: &str, wallet: &Address) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts keys of any length");
+    mac.update(b"dcl-cast-watcher-v1\0");
+    mac.update(room.as_bytes());
+    mac.update(b"\0");
+    mac.update(wallet.as_str().as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&mac.finalize().into_bytes()[..16]);
+    format!("watch:{room}:{}", Uuid::from_bytes(bytes))
+}
+
 pub async fn watcher_token(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
@@ -1649,7 +1665,7 @@ pub async fn watcher_token(
         return Err(service_unavailable("Cast playback unavailable"));
     }
     let room = format!("cast-view:{}", access.id);
-    let identity = format!("watch:{room}:{}", Uuid::new_v4());
+    let identity = watcher_identity(&state.livekit.api_secret, &room, watcher);
     let attributes = vec![(WATCHER_WALLET_ATTRIBUTE, watcher.as_str().to_owned())];
     let token = mint(
         &state,

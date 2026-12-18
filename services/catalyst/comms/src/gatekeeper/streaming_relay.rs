@@ -259,41 +259,65 @@ async fn verify(
     (wallet, identities): (Option<Address>, Vec<String>),
 ) -> Viewer {
     if let Some(wallet) = wallet {
-        match admitted(state, scene, key, &wallet).await {
-            Ok(true) => return Viewer::Approved,
-            Err(_) => {
+        match timeout(
+            Duration::from_millis(1500),
+            admitted(state, scene, key, &wallet),
+        )
+        .await
+        {
+            Ok(Ok(true)) => return Viewer::Approved,
+            Ok(Ok(false)) => {}
+            _ => {
                 tracing::warn!(room, "Cast viewer policy lookup unavailable");
                 return Viewer::Unverified;
             }
-            Ok(false) => {}
         }
     }
-    // Bound total time even when the barred wallet holds many sessions. A
-    // timeout or transient failure gets one retry with the same token cutoff.
-    let remove = async {
+    let service = state.room_service();
+    let cutoff = Some(now_ms() / 1000);
+    let service = &service;
+    let removed = remove_sessions(identities, |identity| async move {
         use crate::shared::livekit::RoomServiceError;
-        let service = state.room_service();
-        let cutoff = Some(now_ms() / 1000);
-        for identity in identities {
-            let request = || service.remove_participant_with_cutoff(room, &identity, cutoff);
-            match timeout(Duration::from_secs(1), request()).await {
-                // A viewer already gone is Ok(Removal::Absent).
-                Ok(Ok(_)) => continue,
-                Err(_)
-                | Ok(Err(RoomServiceError::Request | RoomServiceError::Status(429 | 500..=599))) => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    request().await?;
-                }
-                Ok(Err(error)) => return Err(error),
+        let request = || service.remove_participant_with_cutoff(room, &identity, cutoff);
+        match timeout(Duration::from_secs(1), request()).await {
+            // A viewer already gone is Ok(Removal::Absent).
+            Ok(Ok(_)) => true,
+            Err(_)
+            | Ok(Err(RoomServiceError::Request | RoomServiceError::Status(429 | 500..=599))) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                request().await.is_ok()
             }
+            Ok(Err(_)) => false,
         }
-        Ok(())
-    };
-    if !matches!(timeout(Duration::from_secs(3), remove).await, Ok(Ok(()))) {
+    })
+    .await;
+    if !removed {
         tracing::warn!(room, "Cast viewer removal failed, stopping broadcast");
         return Viewer::RemovalFailed;
     }
     Viewer::Removed
+}
+
+// Older tokens can have many distinct identities per wallet. Bound each round
+// independently and let the next inventory pick up any remaining sessions.
+// A confirmed failure still stops playback, even if another removal succeeded.
+async fn remove_sessions<F: Future<Output = bool>>(
+    identities: Vec<String>,
+    remove: impl Fn(String) -> F,
+) -> bool {
+    let mut pending = futures::stream::iter(identities)
+        .map(remove)
+        .buffer_unordered(VIEWER_BATCH);
+    let mut progress = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match tokio::time::timeout_at(deadline, pending.next()).await {
+            Ok(Some(true)) => progress = true,
+            Ok(Some(false)) => return false,
+            Ok(None) => return true,
+            Err(_) => return progress,
+        }
+    }
 }
 
 fn fresh(p: &ParticipantInfo, now: i64, observed: &mut Option<(String, i64)>) -> bool {
@@ -680,6 +704,30 @@ mod tests {
             candidates(rooms.clone(), &active, &mut observed, &mut cursor, 2),
             [rooms[3].clone(), rooms[1].clone()]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_sessions_are_removed_concurrently_and_progress_survives_the_deadline() {
+        let mut sessions: HashSet<_> = (0..50).map(|i| i.to_string()).collect();
+        while !sessions.is_empty() {
+            let remaining = std::cell::RefCell::new(&mut sessions);
+            let remaining = &remaining;
+            let ids = remaining.borrow().iter().cloned().collect();
+            let before = remaining.borrow().len();
+            assert!(
+                remove_sessions(ids, |id| async move {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    remaining.borrow_mut().remove(&id)
+                })
+                .await
+            );
+            assert_eq!(
+                remaining.borrow().len(),
+                before.saturating_sub(3 * VIEWER_BATCH)
+            );
+        }
+        let ids = vec!["blocked".to_owned()];
+        assert!(!remove_sessions(ids, |_| std::future::pending()).await);
     }
 
     #[test]
