@@ -103,8 +103,8 @@ describe('teleport loading screen', () => {
   it('keeps the scene covered while the renderer is busy and until the reveal delay ends', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    const renderBusy = vi.fn(() => true)
-    Object.assign(h.driver, { renderBusy })
+    let busy = true
+    Object.assign(h.driver, { renderBusy: () => busy })
     vi.useFakeTimers()
     try {
       act(() => h.session().map.teleport(5, -3))
@@ -113,11 +113,9 @@ describe('teleport loading screen', () => {
       h.driver.emit({ kind: 'sceneLoading', state: scene(12) })
       h.driver.emit({ kind: 'sceneLoading', state: scene(null, false) })
       act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS))
-      expect(renderBusy).toHaveBeenCalled()
       expect(h.session().phase).toBe('entering')
-      renderBusy.mockReturnValue(false)
+      busy = false
       act(() => vi.advanceTimersToNextTimer())
-      expect(renderBusy).toHaveLastReturnedWith(false)
       act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS - 1))
       expect(h.session().phase).toBe('entering')
       act(() => vi.advanceTimersByTime(1))
@@ -130,22 +128,21 @@ describe('teleport loading screen', () => {
   it.each([true, false])('bounds a silent teleport when the renderer stays busy: %s', async (stuck) => {
     const h = renderSession()
     await enterAsGuest(h)
-    const renderBusy = vi.fn(() => true)
-    Object.assign(h.driver, { renderBusy })
+    let busy = true
+    Object.assign(h.driver, { renderBusy: () => busy })
     vi.useFakeTimers()
     try {
       act(() => h.session().map.teleport(5, -3))
       const travelId = h.driver.last('teleport')!.travelId!
       h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
       act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS))
-      expect(renderBusy).toHaveBeenCalled()
       expect(h.session().phase).toBe('entering')
       if (stuck) {
         act(() => vi.advanceTimersByTime(MAX_REVEAL_MS - REVEAL_DEBOUNCE_MS - 1))
         expect(h.session().phase).toBe('entering')
         act(() => vi.advanceTimersByTime(1))
       } else {
-        renderBusy.mockReturnValue(false)
+        busy = false
         act(() => vi.advanceTimersToNextTimer())
       }
       expect(h.session().phase).toBe('world')

@@ -1156,11 +1156,14 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
 The full-screen map (`library/ui/apps/hud/features/map`, core in `library/explorer-core/features/map`).
 Expectations:
 
-- **Jump In within the same realm** replaces the menu with the loading screen in one render.
-  Scene updates before acceptance cannot dismiss the cover. After acceptance, scene loading
-  takes over. Without a loading update the HUD waits 600 ms, or up to 1.5 seconds if the
-  renderer stays busy. A missing reply expires after 3 seconds. Refusal, a realm change or
-  sign-out cancels the wait.
+- **HUD teleports within the same realm** cover the world as soon as the player jumps from
+  a menu, the minimap, a place card or a coordinate link. The map closes in that same render.
+  `/goto` keeps chat visible for the reply until scene loading starts.
+  Scene updates before acceptance cannot dismiss the cover. After acceptance the first visible
+  update takes over. Updates carry no travel ID, so a nearby scene can finish before the
+  destination starts loading and briefly reveal the world. Without an update the HUD waits
+  600 ms, or up to 1.5 seconds if the renderer stays busy. A later update can bring the loader
+  back. A missing reply expires after 3 seconds. Refusal, a realm change or sign-out cancels the wait.
 - **Signed reads and writes go through the bridge:** places by parcel, the destinations search, likes,
   favourites and a place's photos in `domains/places.ts`; events at parcels and reminders through the
   events domain's own `getEvents` and `setEventAttending`. Each request kind has its own answer kind
@@ -1202,6 +1205,8 @@ Expectations:
   pin outside the city is dropped. Every pin draws the default quest pin: the scene's own icon is
   not read. Clicking one selects its parcel, it never teleports. `?mock=1&mockpins=1` shows two pins.
 - Tests: `library/explorer-core/test/{navmap,mapCore,gridAge}.test.ts`, `library/ui/apps/hud/test/mapGridAge.test.tsx`,
+  `library/ui/apps/hud/test/hosted/loadingProgress.test.tsx` (teleport loading screen),
+  `library/ui/apps/hud/test/hosted/chatGoto.test.tsx`,
   `library/ui/apps/hud/test/hosted/map.page.test.tsx`,
   `hosted/home.session.test.tsx`, `hosted/placeDetail.test.tsx`, `mapEventInfo.test.tsx`, `mapPins.test.tsx`; here,
   `src/test/bridgePlaces.test.ts` and `bridgeEvents.test.ts`. Visual baseline: `panel-map`.
