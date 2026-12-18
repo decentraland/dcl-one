@@ -581,7 +581,7 @@ impl ExploreState {
                 }
             });
         }
-        events::recurrence::register_window_expiry(self.pool.clone(), jobs);
+        events::recurrence::spawn(self.pool.clone(), jobs);
         places::visits::spawn(jobs, self.pool.clone());
         if let Some(scope) = self.settings.places_derive {
             places::derive::spawn_job(

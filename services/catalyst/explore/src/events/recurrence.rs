@@ -373,7 +373,7 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<boo
 
 /// The shared expiry dispatcher handles only windows that can run out.
 /// Keep the existing lease during rolling upgrades with older API replicas.
-pub(crate) fn register_window_expiry(pool: PgPool, jobs: &crate::jobs::Jobs) {
+pub(crate) fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
     let cfg = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(3600))
         .with_jitter(std::time::Duration::from_secs(30))
         .with_error_backoff(std::time::Duration::from_secs(3600));
@@ -524,6 +524,18 @@ mod tests {
         .await
         .unwrap();
     }
+
+    #[tokio::test]
+    async fn window_extension_uses_the_shared_dispatcher() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        spawn(pool, &jobs);
+        assert_eq!(jobs.expiry_names(), ["explore-event-recurrence"]);
+        assert!(jobs.report().is_empty());
+    }
+
     /// Run with --nocapture against a disposable database. The write samples
     /// include PostgreSQL's generated columns and triggers, but exclude HTTP.
     #[tokio::test]
@@ -541,6 +553,7 @@ mod tests {
         ] {
             let mut compute = Vec::new();
             let mut write = Vec::new();
+            let mut edit = Vec::new();
             for i in 0..=20 {
                 let started = std::time::Instant::now();
                 recompute(&mut raw, now).unwrap();
@@ -549,16 +562,38 @@ mod tests {
                 let id = format!("{name}-{i}");
                 let started = std::time::Instant::now();
                 insert(&pool, &id, "local", &raw).await;
+                let inserted = started.elapsed();
+                let mut edited = raw.clone();
+                edited.insert("start_at".into(), json!("2099-06-02T18:00:00Z"));
+                recompute(&mut edited, now).unwrap();
+                assert_ne!(edited["recurrent_dates"], raw["recurrent_dates"]);
+                let started = std::time::Instant::now();
+                let result = sqlx::query(
+                    "UPDATE explore.event SET raw=$2,
+                    start_at=($2::jsonb->>'start_at')::timestamptz AT TIME ZONE 'UTC',
+                    finish_at=($2::jsonb->>'finish_at')::timestamptz AT TIME ZONE 'UTC',
+                    next_start_at=($2::jsonb->>'next_start_at')::timestamptz AT TIME ZONE 'UTC',
+                    next_finish_at=($2::jsonb->>'next_finish_at')::timestamptz AT TIME ZONE 'UTC'
+                    WHERE id=$1",
+                )
+                .bind(&id)
+                .bind(Value::Object(edited))
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert_eq!(result.rows_affected(), 1);
                 if i != 0 {
                     compute.push(elapsed);
-                    write.push(started.elapsed());
+                    write.push(inserted);
+                    edit.push(started.elapsed());
                 }
             }
             compute.sort_unstable();
             write.sort_unstable();
+            edit.sort_unstable();
             eprintln!(
-                "{name} {expected} dates, 20 samples, expansion p50/p95 {:?}/{:?}, insert p50/p95 {:?}/{:?}",
-                compute[9], compute[18], write[9], write[18]
+                "{name} {expected} dates, 20 samples, expansion p50/p95 {:?}/{:?}, insert p50/p95 {:?}/{:?}, update p50/p95 {:?}/{:?}",
+                compute[9], compute[18], write[9], write[18], edit[9], edit[18]
             );
         }
     }
