@@ -450,6 +450,46 @@ describe('My Communities', () => {
     expect(screen.getByRole('button', { name: '+ CREATE A COMMUNITY' })).toBeInTheDocument()
   })
 
+  it('after a failed read, offers Invites & Requests under a plain title, with no placeholder rows and no Discover Communities', () => {
+    renderMine([], { loaded: false, failed: true })
+    expect(screen.getByRole('button', { name: /Invites & Requests/ })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading my communities' })).toBeNull()
+    expect(screen.queryByText('✨ Discover Communities')).toBeNull()
+    expect(screen.getByText('My Communities')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'My Communities' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /VIEW ALL/ })).toBeNull()
+  })
+
+  it('fades the rows under the title only while the list is scrolled, and not on a list shown again', () => {
+    const session = fakeSession()
+    const mine = [community({ id: 'a', name: 'Alpha', role: 'member' })]
+    const page = (over: Partial<CommunitiesState>): React.JSX.Element => (
+      <SessionProvider value={session}>
+        <CommunitiesPage communities={{ ...session.communities, open: true, list: mine, loadBrowse: vi.fn(), ...over }} profile={fakeProfileState()} voiceChat={session.voiceChat} onNavigate={vi.fn()} />
+      </SessionProvider>
+    )
+    const { rerender } = render(page({}))
+    const list = (): HTMLElement => screen.getByRole('button', { name: 'Alpha' }).parentElement!
+    const scrollTo = (top: number): void => {
+      list().scrollTop = top
+      fireEvent.scroll(list())
+    }
+    expect(list().className).toContain('sideList')
+    expect(list().className).not.toContain('sideListScrolled')
+    scrollTo(40)
+    expect(list().className).toContain('sideListScrolled')
+    scrollTo(0)
+    expect(list().className).not.toContain('sideListScrolled')
+    scrollTo(40)
+    rerender(page({ open: false }))
+    rerender(page({}))
+    expect(list().className).not.toContain('sideListScrolled')
+    scrollTo(40)
+    rerender(page({ list: [] }))
+    rerender(page({}))
+    expect(list().className).not.toContain('sideListScrolled')
+  })
+
   it('once read, offers Invites & Requests and draws the role as the shared small tag', () => {
     renderMine([community({ id: 'o', name: 'Owned', role: 'owner', privacy: 'private' })])
     expect(screen.getByRole('button', { name: /Invites & Requests/ })).toBeInTheDocument()

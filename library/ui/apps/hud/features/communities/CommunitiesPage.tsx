@@ -126,6 +126,24 @@ function MyCommunitiesLoading(): React.JSX.Element {
   )
 }
 
+/** Holds its own scrolled state, so a list shown again starts without the fade under the title. */
+function MyCommunitiesList({ children }: { children: React.ReactNode }): React.JSX.Element {
+  const list = useRef<HTMLDivElement>(null)
+  const [scrolled, setScrolled] = useState(false)
+  return (
+    <div className={styles.sideScroll}>
+      <div
+        ref={list}
+        className={scrolled ? `${styles.sideList} ${styles.sideListScrolled}` : styles.sideList}
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+      >
+        {children}
+      </div>
+      <ScrollThumb target={list} className={styles.sideThumbBar} />
+    </div>
+  )
+}
+
 /** My Communities with none: the "Discover Communities" panel, which points to the browse grid. */
 const DISCOVER_TIPS = ['🎯 Connect over shared interests', '🔔 Get notified about community events', '💬 Chat in a shared channel']
 function DiscoverCommunities(): React.JSX.Element {
@@ -429,8 +447,6 @@ export function CommunitiesPage({
   const [tab, setTab] = useState<'browse' | 'mine' | 'invites'>('browse')
   // The Voice Streaming switch: only the communities with a live voice stream.
   const [streaming, setStreaming] = useState(false)
-  const sideList = useRef<HTMLDivElement>(null)
-  const [sideScrolled, setSideScrolled] = useState(false)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const { loadBrowse, loadMoreBrowse, browse, loadInvites, loadInvitesCount } = communities
   // what a delayed search compares with: the grid as it is when the delay ends
@@ -547,7 +563,7 @@ export function CommunitiesPage({
               Create a community
             </Button>
           </div>
-          {communities.loaded && (
+          {(communities.loaded || communities.failed) && (
             <div className={styles.invitesSlot}>
               <button
                 type="button"
@@ -577,28 +593,21 @@ export function CommunitiesPage({
                   <span className={styles.sideHead}>My Communities</span>
                 )}
               </div>
-              {mine.length === 0 ? (
+              {mine.length > 0 ? (
+                <MyCommunitiesList>
+                  {mine.map((c) => (
+                    <MyCommunityRow
+                      key={c.id}
+                      c={c}
+                      listening={inCommunityStream(voiceChat?.state ?? null, c.id)}
+                      listeners={live(c) ? (voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0) : null}
+                      requests={communities.requestsReceived[c.id] ?? 0}
+                      onOpen={() => viewCommunity(c.id)}
+                    />
+                  ))}
+                </MyCommunitiesList>
+              ) : communities.failed ? null : (
                 <MyCommunitiesLoading />
-              ) : (
-                <div className={styles.sideScroll}>
-                  <div
-                    ref={sideList}
-                    className={sideScrolled ? `${styles.sideList} ${styles.sideListScrolled}` : styles.sideList}
-                    onScroll={(e) => setSideScrolled(e.currentTarget.scrollTop > 0)}
-                  >
-                    {mine.map((c) => (
-                      <MyCommunityRow
-                        key={c.id}
-                        c={c}
-                        listening={inCommunityStream(voiceChat?.state ?? null, c.id)}
-                        listeners={live(c) ? (voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0) : null}
-                        requests={communities.requestsReceived[c.id] ?? 0}
-                        onOpen={() => viewCommunity(c.id)}
-                      />
-                    ))}
-                  </div>
-                  <ScrollThumb target={sideList} className={styles.sideThumbBar} />
-                </div>
               )}
             </>
           )}

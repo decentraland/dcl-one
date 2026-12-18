@@ -651,7 +651,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   card shows no spinner while its join or request runs. My Communities is every membership, read
   apart from the grid; when that read fails the list stays as it was and the page asks again the
   next time it opens, without unity-explorer's "error loading My Communities" toast. While it is
-  read the column shows placeholder rows, with no VIEW ALL and no Invites & Requests. VIEW ALL and
+  read the column shows placeholder rows, with no VIEW ALL and no Invites & Requests; a first read
+  that fails ends them, leaving the title over an empty list with Invites & Requests. VIEW ALL and
   the My Communities title both show every membership in the main area and keep their labels; the
   main area's Back returns to every community.
 - **Community invites and join requests.** As unity-explorer: the browser's Invites & Requests
