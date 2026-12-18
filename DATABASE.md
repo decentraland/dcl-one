@@ -16840,13 +16840,14 @@ query cost and complete-pass age remain unmeasured.
 
 Every `serve`, including replicas with `FLEET_JOBS_ENABLED=false` and disabled
 mirrors, runs the display followers. Explorer flags, satellite regions and the
-world manifest are checked every 5 seconds. Read and installation share a domain
-mutex with startup and manual reload. The flags, satellite regions, local Content denylist, remote Content denylist
-(`content-denylist-remote`) and Explorer wallet denylist each have a row
-in `meta.projection_revisions`. The deployment cache reads its own epoch
-from `content.deployment_cache_control`. Statement triggers advance the
-generation when the selected columns change, including directly issued SQL and
-TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
+world manifest are checked every 5 seconds. Read and installation share a
+domain mutex with startup and manual reload. The flags, satellite regions,
+local Content denylist, remote Content denylist (`content-denylist-remote`) and
+Explorer wallet denylist each have a row in `meta.projection_revisions`. The
+deployment cache reads its own epoch from `content.deployment_cache_control`.
+Statement triggers advance the generation when the selected columns change,
+including directly issued SQL and TRUNCATE. Empty mutations and updates to
+mirror timestamps leave it unchanged.
 The local `shared_cache` module uses the existing `job-wakes` listener.
 Seven readers can share the background probe, including the remote denylist
 and deployment epoch. World index pages and active credit packs refresh on
