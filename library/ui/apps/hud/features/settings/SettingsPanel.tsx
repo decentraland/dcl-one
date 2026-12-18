@@ -1,24 +1,30 @@
 // React Settings — a page inside the shared MainMenuShell (consistent top bar with
-// Backpack/etc). "Settings" + category sub-tabs and a two-column grid of controls
-// (light Select / ruby Switch / arrow Slider). Data + actions via the bridge relay
+// Backpack/etc). The shared Settings TitleBar (category sections and the reset) over a two-column grid
+// of controls (white dropdown fields / ruby Switch / arrow Slider). Data + actions via the bridge relay
 // of BevyApi.getSettings / setSetting.
 
 import {
   Button,
+  Dropdown,
   GeneralAudio,
   GeneralChat,
   GeneralControls,
   GeneralFilters,
   GeneralGameplay,
   GeneralGraphics,
+  GeneralInfoButton,
   GeneralLobby,
   GeneralOptimize,
+  GeneralReset,
   Slider,
   Switch,
+  TitleBar,
   Tooltip
 } from '@dcl/one-ui'
-import { memo, useEffect, useId, useMemo, useSyncExternalStore } from 'react'
-import { Select, Tabs, showConfirm } from '../../design'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore } from 'react'
+import { showConfirm } from '../../design'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { pressedWith, releasePointerFocus } from '../../lib/pressedWith'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { Setting } from '@explorer-core/engine/protocol'
@@ -28,7 +34,6 @@ import { LobbyStageTab } from './LobbyStageTab'
 import { clearAutoTranslate, setAutoTranslateDefault } from '@explorer-core/features/chat/translation'
 import { useTranslationPrefs } from '../chat/useTranslation'
 import { PING_MODES, clearPingMode, setPingDefault, usePingPrefs, type PingMode } from '../chat/ping'
-import { Mark } from '../../design/Glyphs'
 import { CAN_ASK_BEFORE_LEAVING } from '@hud-host'
 import { setAskBeforeLeaving, useAskBeforeLeaving } from './askBeforeLeaving'
 import { useAllowedLaunchValues } from './allowedLaunchValues'
@@ -63,7 +68,7 @@ function tabRank(category: string): number {
   return i < 0 ? TAB_ORDER.length : i
 }
 
-// Each tab's shared icon at 24px. A category without one (only the engine's General) shows the shared
+// Each tab's shared icon at the title bar's 20px. A category without one (only the engine's General) shows the shared
 // sliders icon.
 const TAB_ICON: Record<string, typeof GeneralChat> = {
   graphics: GeneralGraphics,
@@ -74,9 +79,12 @@ const TAB_ICON: Record<string, typeof GeneralChat> = {
   performance: GeneralOptimize,
   lobby: GeneralLobby
 }
+// A category is a tab: it sounds as one, and a pointer press leaves it unfocused (review.md §7), as the
+// Backpack's sections do.
+const TAB_PRESS = { 'data-ui-sound': 'tab', onClick: releasePointerFocus } as const
 function TabGlyph({ category }: { category: string }): React.JSX.Element {
   const Icon = TAB_ICON[category.toLowerCase()] ?? GeneralFilters
-  return <Icon size={24} aria-hidden="true" />
+  return <Icon size={20} aria-hidden="true" />
 }
 
 // The reference client groups a tab's rows under headings. The engine sends a category and no
@@ -186,32 +194,90 @@ function valueText(s: Setting): string {
   }
   return `${formatValue(s)}${isPercent(s) ? '%' : ''}`
 }
-function Control({ s, onSet, describedBy }: { s: Setting; onSet: (name: string, value: number) => void; describedBy?: string }): React.JSX.Element {
-  // A negative value is the engine saying the setting is not known yet (e.g. a server-owned
-  // one before the service answers): shown, but not editable. A disabled one shows its value,
-  // greyed out. A choice one past the list is a value none of them is (a run's `--fps 1000`):
-  // Other.
-  const unset = s.value < 0
-  const locked = unset || s.disabled
-  if (isBinary(s)) {
-    return <Switch appearance="hud" checked={s.value >= 1} disabled={locked} onCheckedChange={(c) => onSet(s.name, c ? 1 : 0)} label={s.name} labelHidden aria-describedby={describedBy} />
-  }
-  if (isSelect(s)) {
-    return (
-      <Select
-        variant="light"
-        value={unset ? '' : String(s.value)}
-        disabled={locked}
-        options={s.namedVariants.map((v, i) => ({ value: String(i), label: v.name }))}
-        placeholder={unset ? undefined : 'Other'}
-        onChange={(v) => onSet(s.name, Number(v))}
-        aria-label={s.name}
-        aria-describedby={describedBy}
-      />
-    )
+/** A row's title above its control, as the design's SwitchTitle and slider draw it: the info mark after the
+ *  title shows the description while the pointer is over it, and a slider's value sits at the other end. The
+ *  HUD's tip opens for the pointer alone, so the mark takes no focus: the control itself is described by the text
+ *  (`descriptionId`), which a screen reader reads on focus. The dropdown fields draw their own title (the shared
+ *  Dropdown's `label` and `help`). */
+function FieldHead({ label, description, descriptionId, value }: { label: string; description?: string; descriptionId?: string; value?: string }): React.JSX.Element {
+  return (
+    <div className={styles.fieldHead}>
+      <span className={styles.title}>
+        <span className={styles.label}>{label}</span>
+        {description ? (
+          <Tooltip appearance="hud" label={description} side="bottom" multiline>
+            <span className={styles.info} aria-hidden="true">
+              <GeneralInfoButton size={18} focusable="false" />
+            </span>
+          </Tooltip>
+        ) : null}
+        {description && descriptionId ? (
+          <span id={descriptionId} className={styles.srOnly}>
+            {description}
+          </span>
+        ) : null}
+      </span>
+      {value != null && <span className={styles.value}>{value}</span>}
+    </div>
+  )
+}
+
+/** A dropdown field on the shared Dropdown's `white` variant (the design's dropdown-field). While its list is
+ *  open it is a cancel layer, so the engine's Cancel closes the list and not the page. A pointer press that closes
+ *  the list (a pick, or the field pressed again) lets the focus go, as the HUD's other controls do: the next key is
+ *  the game's, and a focused field would take a letter as typeahead. A keyboard pick keeps the focus. */
+function SelectField({
+  label,
+  value,
+  options,
+  onChange,
+  disabled,
+  placeholder,
+  help
+}: {
+  label: string
+  value: string | null
+  options: { value: string; label: string }[]
+  onChange: (value: string) => void
+  disabled?: boolean
+  placeholder?: string
+  help?: string
+}): React.JSX.Element {
+  const listOpen = useRef(false)
+  const whileOpen = useCallback((close: () => void) => {
+    listOpen.current = true
+    const done = registerCancelLayer(close)
+    return () => {
+      listOpen.current = false
+      done()
+    }
+  }, [])
+  const releaseAfterPointer = (event: React.MouseEvent<HTMLDivElement>): void => {
+    if (pressedWith(event) !== 'pointer') return
+    // the field and its options, not the help button, whose bubble closes when it loses the focus
+    if (!(event.target instanceof Element) || event.target.closest('[role="combobox"], [role="option"]') == null) return
+    const field = event.currentTarget
+    // the list closes as this press's render commits
+    setTimeout(() => {
+      const focused = document.activeElement
+      if (!listOpen.current && focused instanceof HTMLElement && field.contains(focused)) focused.blur()
+    })
   }
   return (
-    <Slider arrows variant="pin" value={s.value} min={s.minValue} max={s.maxValue} step={s.stepSize || 1} disabled={locked} onChange={(v) => onSet(s.name, v)} aria-label={s.name} aria-describedby={describedBy} />
+    <div className={styles.field} onClick={releaseAfterPointer}>
+      <Dropdown
+        variant="white"
+        label={label}
+        value={value}
+        options={options}
+        onChange={onChange}
+        disabled={disabled}
+        placeholder={placeholder}
+        help={help || undefined}
+        helpLabel={`About ${label}`}
+        whileOpen={whileOpen}
+      />
+    </div>
   )
 }
 
@@ -221,23 +287,39 @@ const SettingField = memo(
   function SettingField({ s, onSet }: { s: Setting; onSet: (name: string, value: number) => void }): React.JSX.Element {
     const description = hint(s)
     const reasonId = useId()
-    const label = <span className={styles.label}>{rowLabel(s)}</span>
+    // A negative value is the engine saying the setting is not known yet (e.g. a server-owned
+    // one before the service answers): shown, but not editable. A disabled one shows its value,
+    // greyed out. A choice one past the list is a value none of them is (a run's `--fps 1000`):
+    // Other.
+    const unset = s.value < 0
+    const locked = unset || s.disabled
+    if (isSelect(s)) {
+      const value = String(s.value)
+      const known = !unset && s.value < s.namedVariants.length
+      return (
+        <SelectField
+          label={rowLabel(s)}
+          value={known ? value : null}
+          options={s.namedVariants.map((v, i) => ({ value: String(i), label: v.name }))}
+          placeholder={unset ? '' : 'Other'}
+          disabled={locked}
+          onChange={(v) => onSet(s.name, Number(v))}
+          help={description}
+        />
+      )
+    }
+    // the row's description, which the info mark shows the pointer, for screen readers
+    const describedBy = description ? reasonId : undefined
+    const label = rowLabel(s)
     return (
       <div className={styles.field}>
-        <div className={styles.fieldHead}>
-          {description ? (
-            <Tooltip appearance="hud" label={description} side="bottom" multiline className={styles.hint}>
-              {label}
-            </Tooltip>
-          ) : (
-            label
-          )}
-          {isSlider(s) && <span className={styles.value}>{valueText(s)}</span>}
-        </div>
+        <FieldHead label={label} description={description} descriptionId={describedBy} value={isSlider(s) ? valueText(s) : undefined} />
         <div className={styles.control}>
-          <Control s={s} onSet={onSet} describedBy={s.disabled && description ? reasonId : undefined} />
-          {/* a disabled control's description, for screen readers */}
-          {s.disabled && description ? <span id={reasonId} className={styles.srOnly}>{description}</span> : null}
+          {isBinary(s) ? (
+            <Switch appearance="hud" checked={s.value >= 1} disabled={locked} onCheckedChange={(c) => onSet(s.name, c ? 1 : 0)} label={label} labelHidden aria-describedby={describedBy} />
+          ) : (
+            <Slider arrows variant="pin" value={s.value} min={s.minValue} max={s.maxValue} step={s.stepSize || 1} disabled={locked} onChange={(v) => onSet(s.name, v)} aria-label={label} aria-describedby={describedBy} />
+          )}
         </div>
       </div>
     )
@@ -256,31 +338,20 @@ const SettingField = memo(
 function PingField(): React.JSX.Element {
   const ping = usePingPrefs()
   return (
-      <div className={styles.field}>
-        <div className={styles.fieldHead}>
-          <Tooltip appearance="hud" label="The sound for a chat line landing in a conversation; each conversation's menu can choose otherwise. Sending a message sounds only on All Messages." side="bottom" multiline className={styles.hint}>
-            <span className={styles.label}>Notification Ping</span>
-          </Tooltip>
-        </div>
-        <div className={styles.control}>
-          <Select
-            variant="light"
-            value={ping.default}
-            options={PING_MODES.map((m) => ({ value: m.mode, label: m.label }))}
-            onChange={(v) => setPingDefault(v as PingMode)}
-            aria-label="Notification Ping"
-          />
-        </div>
-      </div>
+    <SelectField
+      label="Notification Ping"
+      value={ping.default}
+      options={PING_MODES.map((m) => ({ value: m.mode, label: m.label }))}
+      onChange={(v) => setPingDefault(v as PingMode)}
+      help="The sound for a chat line landing in a conversation; each conversation's menu can choose otherwise. Sending a message sounds only on All Messages."
+    />
   )
 }
 function AutoTranslateField(): React.JSX.Element {
   const prefs = useTranslationPrefs()
   return (
       <div className={styles.field}>
-        <div className={styles.fieldHead}>
-          <span className={styles.label}>Auto-Translate New Conversations</span>
-        </div>
+        <FieldHead label="Auto-Translate New Conversations" />
         <div className={styles.control}>
           <Switch appearance="hud" checked={prefs.autoDefault} onCheckedChange={setAutoTranslateDefault} label="Auto-Translate New Conversations" labelHidden />
         </div>
@@ -294,9 +365,7 @@ function AskBeforeLeavingField(): React.JSX.Element {
   const ask = useAskBeforeLeaving()
   return (
       <div className={styles.field}>
-        <div className={styles.fieldHead}>
-          <span className={styles.label}>Ask Before Leaving the Page</span>
-        </div>
+        <FieldHead label="Ask Before Leaving the Page" />
         <div className={styles.control}>
           <Switch appearance="hud" checked={ask} onCheckedChange={setAskBeforeLeaving} label="Ask Before Leaving the Page" labelHidden />
         </div>
@@ -311,9 +380,7 @@ function AllowedLaunchValuesField(): React.JSX.Element | null {
   if (allowed.length === 0) return null
   return (
       <div className={styles.field}>
-        <div className={styles.fieldHead}>
-          <span className={styles.label}>Launch Values You Always Allow</span>
-        </div>
+        <FieldHead label="Launch Values You Always Allow" />
         <ul className={styles.allowed} aria-label="Launch values you always allow">
           {allowed.map(([name, value]) => (
             <li key={`${name}=${value}`}>
@@ -389,20 +456,22 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
   }
 
   const head = (
-    <div className={styles.head}>
-      <h1 className={styles.title}>Settings</h1>
-      <Tabs
-        variant="section"
-        className={styles.tabs}
-        items={categories.map((c) => ({ id: c, label: tabLabel(c), icon: <TabGlyph category={c} /> }))}
-        value={activeTab}
-        onChange={setSettingsTab}
-        aria-label="Settings categories"
-      />
-      <button type="button" className={styles.reset} onClick={resetAll}>
-        <Mark name="reset" /> Reset all defaults
-      </button>
-    </div>
+    <TitleBar
+      variant="settings"
+      headingLevel={1}
+      className={styles.head}
+      sectionsLabel="Settings categories"
+      sections={categories.map((c) => ({ id: c, label: tabLabel(c), icon: <TabGlyph category={c} />, ...TAB_PRESS }))}
+      activeId={activeTab}
+      onSelect={setSettingsTab}
+      controls={{
+        reset: (
+          <Button variant="outline" size="md" startIcon={<GeneralReset size={20} />} onClick={resetAll}>
+            Reset to default
+          </Button>
+        )
+      }}
+    />
   )
   const scroll = (
     <div className={styles.scroll}>

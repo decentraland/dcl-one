@@ -82,7 +82,7 @@ async function openGraphics(explorer: Explorer): Promise<void> {
   // the rail's System panel holds the Settings row (#929)
   if (!(await explorer.hud.isVisible(SETTINGS_HEADING))) await pressRailRow(explorer, PAGES.settings.rail!)
   await explorer.hud.wait(SETTINGS_HEADING, { timeoutMs: PAGE_TIMEOUT_MS })
-  await explorer.hud.click({ name: 'Graphics', role: 'tab' })
+  await explorer.hud.click({ name: 'Graphics', role: 'button' })
   await explorer.hud.wait({ name: 'Avatar Ghosts', role: 'switch' }, { timeoutMs: CONTROL_TIMEOUT_MS })
 }
 
@@ -192,11 +192,11 @@ async function chooseSetting(
   name: string,
   wanted: (options: string[], shown: string) => string
 ): Promise<void> {
-  const control: Selector = { name, role: 'button' }
+  const control: Selector = { name, role: 'combobox' }
   restore(() => closeMenuPage(explorer, SETTINGS_HEADING))
   await openGraphics(explorer)
   if (category !== 'Graphics') {
-    await explorer.hud.click({ name: category, role: 'tab' })
+    await explorer.hud.click({ name: category, role: 'button' })
     await explorer.hud.wait(control, { timeoutMs: CONTROL_TIMEOUT_MS })
   }
   const before = await engineValues(explorer, category)

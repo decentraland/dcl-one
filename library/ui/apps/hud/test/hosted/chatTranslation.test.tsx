@@ -428,7 +428,7 @@ describe('translation settings', () => {
         onNavigate={vi.fn()}
       />
     )
-    await userEvent.click(screen.getByRole('tab', { name: 'Chat' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Chat' }))
     await userEvent.click(screen.getByRole('switch', { name: 'Auto-Translate New Conversations' }))
     expect(getPref(PREF.chatAutoTranslateDefault)).toBe('true')
   })
@@ -444,8 +444,8 @@ describe('translation settings', () => {
         onNavigate={vi.fn()}
       />
     )
-    await userEvent.click(screen.getByRole('tab', { name: 'Chat' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Notification Ping' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Chat' }))
+    await userEvent.click(screen.getByRole('combobox', { name: 'Notification Ping' }))
     await userEvent.click(screen.getByRole('option', { name: 'Mentions Only' }))
     expect(getPref(PREF.chatPingDefault)).toBe('mentions')
     expect(pingModeFor('Nearby')).toBe('mentions')
@@ -466,8 +466,8 @@ describe('translation settings', () => {
         onNavigate={vi.fn()}
       />
     )
-    await userEvent.click(screen.getByRole('tab', { name: 'Chat' }))
-    await userEvent.click(screen.getByRole('button', { name: /Reset all defaults/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Chat' }))
+    await userEvent.click(screen.getByRole('button', { name: /Reset to default/ }))
     expect(screen.getByRole('switch', { name: 'Auto-Translate New Conversations' })).not.toBeChecked()
     expect(JSON.parse(getPref(PREF.chatAutoTranslateChannels) ?? '{}')).toEqual({})
     expect(pingModeFor('Nearby')).toBe('all')

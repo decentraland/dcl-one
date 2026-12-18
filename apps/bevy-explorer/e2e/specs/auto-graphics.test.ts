@@ -15,8 +15,8 @@ import { closePage, openWithKey } from './pages.ts'
 const scenario = spec(import.meta.url)
 
 const TOAST_SETTINGS: Selector = { name: 'Open graphics settings', role: 'button' }
-const PERFORMANCE_TAB: Selector = { name: 'Performance', role: 'tab' }
-const GRAPHICS_TAB: Selector = { name: 'Graphics', role: 'tab' }
+const PERFORMANCE_TAB: Selector = { name: 'Performance', role: 'button' }
+const GRAPHICS_TAB: Selector = { name: 'Graphics', role: 'button' }
 const AUTO_GRAPHICS: Selector = { name: 'Auto Graphics', role: 'switch' }
 const TIMEOUT_MS = 20_000
 /** How long one sample message is given to reach the toast before it is raised again: the HUD drops a

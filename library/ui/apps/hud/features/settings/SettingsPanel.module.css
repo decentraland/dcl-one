@@ -1,5 +1,5 @@
 /* Settings page body (the shared top bar lives in MainMenuShell). The page fills the shell's body
-   edge to edge: a title band that stays, and a scrolling area with one centred card. */
+   edge to edge: the title bar that stays, and a scrolling area with one centred card. */
 .page {
   flex: 1;
   display: flex;
@@ -7,56 +7,11 @@
   min-height: 0;
   margin: -22px calc(-1 * var(--menu-gutter, 0px));
 }
+/* The shared Settings TitleBar. A presenting card keeps its close button clear of the bar
+   (--menu-title-end). */
 .head {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: 26px;
-  height: 70px;
-  /* a presenting card keeps its close button clear of the row (--menu-title-end) */
-  padding: 0 var(--menu-title-end, 25px) 0 25px;
-  background: rgba(0, 0, 0, 0.32);
-}
-.title {
-  margin: 0;
-  font-size: 36px;
-  font-weight: 600;
-  line-height: 44px;
-  color: var(--text);
-}
-.tabs {
-  flex-wrap: nowrap;
-  min-width: 0;
-}
-.tabs [role='tab'] {
-  flex: none;
-  gap: 6px;
-  padding: 0 14px 0 12px;
-  white-space: nowrap;
-}
-.tabs [role='tab']:not([aria-selected='true']) {
-  background: rgba(255, 255, 255, 0.15);
-}
-.reset {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 42px;
-  margin-left: auto;
-  padding: 0 14px;
-  border: none;
-  /* the shared section tabs' corners, as on the Places page */
-  border-radius: var(--dcl-radius-md);
-  background: rgba(255, 255, 255, 0.15);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.reset:hover {
-  background: rgba(255, 255, 255, 0.24);
+  padding-inline-end: var(--menu-title-end, 20px);
 }
 
 .scroll {
@@ -96,19 +51,20 @@
   box-sizing: border-box;
   width: min(948px, 100%);
   margin: 0 auto;
-  border-radius: 24px;
-  background: rgba(0, 0, 0, 0.32);
-  padding: 50px clamp(20px, calc(5vw / var(--ui-scale)), 80px) 71px;
+  /* the design's Scrollview: Black 40, radius/xl, 50 / 80 / 70 padding */
+  border-radius: var(--dcl-radius-xl);
+  background: var(--dcl-transparencies-black-40);
+  padding: 50px clamp(20px, calc(5vw / var(--ui-scale)), 80px) 70px;
 }
 
 .card + .card {
   margin-top: 30px;
 }
 .section + .section {
-  margin-top: 51px;
+  margin-top: 50px;
 }
 .sectionTitle {
-  margin: 0 0 31px;
+  margin: 0 0 30px;
   font-size: 20px;
   font-weight: 600;
   line-height: 24px;
@@ -124,7 +80,7 @@
   grid-template-columns: repeat(auto-fit, minmax(min(344px, 100%), 344px));
   justify-content: start;
   column-gap: 100px;
-  row-gap: 31px;
+  row-gap: 30px;
 }
 .field {
   display: flex;
@@ -137,16 +93,31 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 20px;
+  height: 24px;
+}
+/* the title and, when the row has a description, its info mark 8px after it */
+.title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.info {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  /* 70 % white has no token: the shared Dropdown's help mark (its `.helpButton`) draws the same colour, so both
+     info marks of a row read alike */
+  color: color-mix(in srgb, var(--dcl-neutrals-white) 70%, transparent);
+  cursor: help;
 }
 .label {
   font-size: 16px;
   font-weight: 700;
   line-height: 20px;
   color: var(--text);
-}
-.hint {
-  cursor: help;
 }
 .value {
   font-size: 16px;
@@ -155,8 +126,7 @@
   color: var(--text);
 }
 
-/* The control's slot: 40px tall, the control centred in it. The rules below restyle the shared
-   Select, Switch and Slider for the settings rows. */
+/* The switch's or slider's slot under its title: 40px tall, the control centred in it. */
 .control {
   display: flex;
   align-items: center;
@@ -166,32 +136,12 @@
   width: 100%;
 }
 
-.control [aria-haspopup='listbox'] {
-  height: 40px;
-  padding: 0 16px;
-  border-radius: 10px;
-  font-size: 16px;
-  font-weight: 400;
-  letter-spacing: 0.03em;
-}
-.control [aria-haspopup='listbox']:disabled {
-  opacity: 1;
-  background: rgba(255, 255, 255, 0.45);
-}
-.control [aria-haspopup='listbox'] > svg {
-  width: 16px;
-  height: 16px;
-}
-.control [aria-haspopup='listbox'] > svg path {
-  stroke-width: 2;
-}
-
-/* the shared Switch reads these: a 54x30 switch with a flat 26px knob */
+/* the shared Switch reads these: the design's 50x30 switch, White 10 while off, with a flat 25px knob */
 .control {
-  --toggle-w: 54px;
+  --toggle-w: 50px;
   --toggle-h: 30px;
-  --toggle-pad: 2px;
-  --toggle-off: var(--control-track);
+  --toggle-pad: 2.5px;
+  --toggle-off: var(--dcl-transparencies-white-10);
   --toggle-knob-shadow: none;
 }
 
@@ -216,14 +166,11 @@
   color: var(--ink-45);
 }
 
-/* The lobby's section modal: no shell gutter to undo, and the head clear of the modal's close
+/* The lobby's section modal: no shell gutter to undo, and the title bar clear of the modal's close
    button, on its 68 px header line. */
 .compact {
   margin: 0;
   --menu-title-end: 92px;
-}
-.compact .head {
-  height: 68px;
 }
 
 .srOnly {

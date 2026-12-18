@@ -1,9 +1,9 @@
 // QA Automation Suite, General Functionality: SETTINGS (4) and AUTO TRANSLATE (1 of 4). The Settings
 // page (library/ui/apps/hud/features/settings/SettingsPanel.tsx) draws the engine's settings
-// (system_bridge/src/settings) by category, one tab each, plus the HUD's own chat settings in the
-// Chat tab and a Key Bindings tab; every engine setting is a slider (with `decrease`/`increase`
-// arrows), a switch (an off/on pair) or a select (a button that opens a listbox), named by the
-// setting's title.
+// (system_bridge/src/settings) by category, one section button each in the title bar's "Settings
+// categories" group, plus the HUD's own chat settings in the Chat tab and a Key Bindings tab; every
+// engine setting is a slider (with `decrease`/`increase` arrows), a switch (an off/on pair) or a
+// select (a combobox that opens a listbox), named by the title the page shows.
 //
 // | Checklist case          | Here                                                                      | Class   |
 // | Graphics                | the Graphics and Performance tabs list the case's settings; an `increase` | Partial |
@@ -13,8 +13,10 @@
 // | Controls                | the Controls tab lists the sensitivities; an `increase` on Camera         | Partial |
 // |                         | Sensitivity reaches the engine (`/debug_settings Controls`)               |         |
 // | Chat                    | the Chat tab lists Notification Ping, Receive direct messages from and    | Partial |
-// |                         | Language; the Auto-Translate switch and the ping's select change          |         |
-// | Translate Option        | the Language select lists the case's ten languages, by their own names    | Port    |
+// |                         | Translate Messages to; the Auto-Translate switch and the ping's select    |         |
+// |                         | change                                                                    |         |
+// | Translate Option        | the Translate Messages to select (the engine's Language) lists the case's | Port    |
+// |                         | ten languages, by their own names                                         |         |
 //
 // Partial:
 // - Graphics: the web build has no Window mode, Fullscreen Resolution or SSAO (the engine leaves them
@@ -45,11 +47,13 @@ const CONTROL_TIMEOUT_MS = 10_000
 const APPLY_TIMEOUT_MS = 10_000
 
 const HEADING: Selector = { name: 'Settings', role: 'heading' }
-const CATEGORIES: Selector = { name: 'Settings categories', role: 'tablist' }
+const CATEGORIES: Selector = { name: 'Settings categories', role: 'group' }
 
 const slider = (name: string): Selector => ({ name, role: 'slider' })
-const select = (name: string): Selector => ({ name, role: 'button' })
+const select = (name: string): Selector => ({ name, role: 'combobox' })
 const toggle = (name: string): Selector => ({ name, role: 'switch' })
+/** The engine's Language setting, under the title the page gives it (SettingsPanel.tsx ROW_LABEL). */
+const LANGUAGE = 'Translate Messages to'
 
 type Values = Record<string, number>
 
@@ -87,9 +91,9 @@ async function closeSettings(explorer: Explorer): Promise<void> {
   await explorer.hud.waitHidden(HEADING, PAGE_TIMEOUT_MS)
 }
 
-/** Show a category's tab and wait for one of its controls. */
+/** Show a category's tab (its section button in the title bar) and wait for one of its controls. */
 async function showTab(explorer: Explorer, tab: string, control: Selector): Promise<void> {
-  await explorer.hud.click({ name: tab, role: 'tab' })
+  await explorer.hud.click({ name: tab, role: 'button' })
   await explorer.hud.wait(control, { timeoutMs: CONTROL_TIMEOUT_MS })
 }
 
@@ -198,7 +202,7 @@ scenario('the Chat tab lists the chat settings, and its switch and ping change',
   restore(() => closeSettings(explorer))
   await openSettings(explorer)
   await showTab(explorer, 'Chat', select('Notification Ping'))
-  await assertControls(explorer, [select('Receive direct messages from'), select('Language'), toggle('Auto-Translate New Conversations')], 'Chat tab')
+  await assertControls(explorer, [select('Receive direct messages from'), select(LANGUAGE), toggle('Auto-Translate New Conversations')], 'Chat tab')
 
   const auto = toggle('Auto-Translate New Conversations')
   const wasOn = (await explorer.hud.get(auto)).checked === true
@@ -243,9 +247,9 @@ const CASE_LANGUAGES: Record<string, string[]> = {
 scenario('the Language select lists the languages messages translate to', async ({ explorer, restore }) => {
   restore(() => closeSettings(explorer))
   await openSettings(explorer)
-  await showTab(explorer, 'Chat', select('Language'))
-  const current = (await explorer.hud.text(select('Language'))).trim()
-  await explorer.hud.click(select('Language'))
+  await showTab(explorer, 'Chat', select(LANGUAGE))
+  const current = (await explorer.hud.text(select(LANGUAGE))).trim()
+  await explorer.hud.click(select(LANGUAGE))
   const options = (await explorer.hud.list('option')).map((entry) => entry.name)
   // close the list without a change: the option the select shows, chosen again
   const selected = options.find((option) => option === current) ?? options.find((option) => current.includes(option)) ?? options[0]!

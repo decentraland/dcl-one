@@ -579,14 +579,13 @@ export function VerifiedBadge({ size = 14, className }: GlyphProps): React.JSX.E
   return <GeneralVerified size={size} className={className} aria-label="verified" role="img" style={{ flex: 'none' }} />
 }
 
-// Marks: the signs Inter's bundled ranges lack (↺ ● ⋮ ✕ ✓ ▾ ▴ ▸), which a browser would otherwise
+// Marks: the signs Inter's bundled ranges lack (● ⋮ ✕ ✓ ▾ ▴ ▸), which a browser would otherwise
 // take from whatever system font has them, a different one on each OS. Each is drawn on the text's
 // own em box (16 units high, the middle of a lowercase line at y = 8), so it takes the place, size
 // and colour its character had: `size` is in em.
 const MARKS = {
   close: { w: 12, d: 'M2.2 4.2l7.6 7.6M9.8 4.2l-7.6 7.6', stroke: 1.5 },
   check: { w: 12, d: 'M1.6 8.6l3 3 5.8-7', stroke: 1.5 },
-  reset: { w: 14, d: 'M3.3 5.6A4.7 4.7 0 1 1 2.5 10M3.4 2.5l-.1 3.1 3.1.2', stroke: 1.3 },
   dot: { w: 10, d: 'M5 3.6a4.4 4.4 0 1 0 0 8.8 4.4 4.4 0 0 0 0-8.8z', stroke: 0 },
   kebab: { w: 6, d: 'M3 2.3a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM3 6.8a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM3 11.3a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4z', stroke: 0 },
   down: { w: 10, d: 'M1.5 6h7L5 10.8z', stroke: 0 },

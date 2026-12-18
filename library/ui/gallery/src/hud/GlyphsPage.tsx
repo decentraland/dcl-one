@@ -13,7 +13,6 @@ const SOCIAL_NAMES = Object.keys({
 const MARK_NAMES = Object.keys({
   close: 1,
   check: 1,
-  reset: 1,
   dot: 1,
   kebab: 1,
   down: 1,
