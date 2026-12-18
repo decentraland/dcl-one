@@ -115,7 +115,7 @@ impl FileMaintenance {
             jobs.register_route(&jobs.files, scope, name.into(), cfg, body);
         }
         // Seal registration on every replica, including those with no eligible work.
-        jobs.files.lock().prepare_operations();
+        jobs.files.lock().report_operations();
         jobs.start_dispatcher(NAME, &jobs.files);
     }
 }

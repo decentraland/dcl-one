@@ -2312,7 +2312,7 @@ fn holding_sweep_schedule() -> crate::jobs::PeriodicCfg {
         .after_first_interval()
 }
 
-/// The holding sweep changes published content and requires the fleet lease.
+/// Register the holding sweep before file maintenance starts. It changes published content and requires the fleet lease.
 pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
     if state.ab_cdn.published.is_none() {
         return;

@@ -7133,3 +7133,40 @@ async fn flag_publisher_credits_only_keeps_defaults_unsourced_and_reuses_the_sna
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
 }
+
+#[tokio::test]
+async fn registers_a_file_sweep_instead_of_a_standalone_job() {
+    let jobs = crate::jobs::Jobs::new();
+    let mut node = node_without_db(Settings::for_tests(sources_at(
+        "127.0.0.1:1".parse().unwrap(),
+    )))
+    .await;
+    std::fs::create_dir_all(node._tmp.0.join("published")).unwrap();
+    Arc::get_mut(&mut node.state).unwrap().ab_cdn = Arc::new(
+        ab_cdn::Cache::new(
+            node._tmp.0.join("cache"),
+            u64::MAX,
+            Some(node._tmp.0.join("published")),
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap(),
+    );
+    ab_cdn::spawn_jobs(&node.state, &jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    assert!(
+        jobs.file_maintenance_reports()
+            .iter()
+            .any(|report| report.name == "ab-cdn-holding-sweep" && report.fleet_wide)
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|report| report.name == "ab-cdn-holding-sweep")
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+}

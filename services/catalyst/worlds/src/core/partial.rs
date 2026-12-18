@@ -330,7 +330,9 @@ impl ExpiredUploadsCleanup {
     pub(super) fn check_outcome(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.outcome != "error",
-            "worlds partial upload cleanup failed"
+            "worlds partial upload cleanup failed (removed={}, failed={})",
+            self.removed,
+            self.failed
         );
         Ok(())
     }

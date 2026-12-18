@@ -1631,8 +1631,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
     communities::fed::spawn_job(&social.communities, &jobs);
-    // The community collector is the last file sweep registered during startup.
-    files.spawn(&jobs);
     if config.writes.social_writes_enabled {
         tracing::warn!("SOCIAL_WRITES_ENABLED=true: this node is the authority for social writes");
     } else {
@@ -1821,6 +1819,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             snapshot_gen,
         },
     );
+    // Register every file sweep before this point. Late registration panics.
+    files.spawn(&jobs);
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();

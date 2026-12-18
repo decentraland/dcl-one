@@ -2140,7 +2140,7 @@ fn run_result(removed: usize, failed: usize) -> anyhow::Result<usize> {
     Ok(removed)
 }
 
-/// The leased cleanup operation, on a node taking local writes.
+/// Register the leased cleanup operation before file maintenance starts.
 pub fn spawn(jobs: &Jobs, pool: PgPool, storage: Arc<Storage>, limits: Limits) {
     // `Limits::from_config` keeps it positive.
     let interval = Duration::from_millis(limits.cleanup_interval_ms.unsigned_abs());

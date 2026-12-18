@@ -732,7 +732,7 @@ async fn cleanup_records_failure_without_advancing_the_last_success() {
     assert!(failed.fleet_wide);
     assert_eq!(
         failed.last_error.as_deref(),
-        Some("worlds partial upload cleanup failed")
+        Some("worlds partial upload cleanup failed (removed=0, failed=0)")
     );
     assert!(failed.progress.unwrap().contains("(error)"));
     let after: (i64, String, chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(

@@ -523,7 +523,7 @@ impl CoreState {
     /// fleet-wide hourly `worlds-scene-eviction` of expired retired scenes;
     /// the fleet-wide `worlds-owner-reconcile` ([`owners`]) on replicas with
     /// an ENS resolver or authorizing NAME reader, and the
-    /// fleet-wide `worlds-partial-upload-cleanup` of expired partial uploads.
+    /// fleet-wide `worlds-partial-upload-cleanup` registered before file maintenance starts.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if self.policy.can_reconcile_owners() {
             let state = self.clone();

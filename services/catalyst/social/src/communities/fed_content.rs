@@ -386,7 +386,7 @@ pub(super) async fn collect_within(
 }
 
 /// `community-nonce-sweep`: drops the nonces whose replay window closed;
-/// `community-content-gc`: drops bodies no post names (see [`collect`]).
+/// Register `community-content-gc` before file maintenance starts. It drops bodies no post names (see [`collect`]).
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     let content = state.clone();
     let cfg = PeriodicCfg::every(Duration::from_secs(900))
