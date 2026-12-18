@@ -22,13 +22,15 @@
 //! sends this frame goes into the loopback once the frame's pose has propagated, built by a sender
 //! of the replica's own as `broadcast_position` builds it (`PostUpdateSets::Broadcast`); the
 //! ghost's trajectory and the trails of the ghost and the player are traced and drawn while asked
-//! ([`gizmos`], [`trails`], `PostUpdate`); the player and the ghost are recorded as drawn
-//! ([`record`], `Last`).
+//! ([`gizmos`], [`trails`], `PostUpdate`); with animations off, the bones of the player and the
+//! ghost are held in their idle's first frame before the animation is evaluated ([`held_pose`],
+//! `PostUpdate`); the player and the ghost are recorded as drawn ([`record`], `Last`).
 
 pub(crate) mod loopback;
 pub(crate) mod server;
 
 mod gizmos;
+mod held_pose;
 mod impair;
 mod record;
 mod trails;
@@ -192,6 +194,12 @@ const INPUTS: &[DebugInput<'static>] = &[
         label: "Hide my avatar",
         field: "view.hideAvatar",
         command: "/self_replica hide-avatar {value}",
+        kind: DebugInputKind::Toggle,
+    },
+    DebugInput {
+        label: "Animations (off: mine and the ghost stand in the idle's first frame)",
+        field: "view.animations",
+        command: "/self_replica animations {value}",
         kind: DebugInputKind::Toggle,
     },
     DebugInput {
@@ -385,6 +393,13 @@ fn add_replica_systems(app: &mut App) {
                 .after(PostUpdateSets::Broadcast)
                 .run_if(running),
         )
+        // held poses, with or without a ghost: animations off holds the player's avatar too
+        .add_systems(
+            PostUpdate,
+            held_pose::hold_poses
+                .before(bevy::app::Animation)
+                .run_if(held_pose::holding),
+        )
         .add_systems(Last, record_frame.run_if(running));
 }
 
@@ -491,7 +506,7 @@ impl GhostSettings {
                 return Err(format!(
                     "action `{other}`: use start, stop, status, drain, silence-probe, \
                      shift-loss, shift-loss-mode, offset, gizmos, trails, trail-width, \
-                     trail-secs or hide-avatar; \
+                     trail-secs, hide-avatar or animations; \
                      /remote_playback sets how the ghost plays, with every remote avatar"
                 ))
             }
@@ -733,8 +748,9 @@ struct StartOptions {
 }
 
 /// Hide the player's avatar (`hide-avatar`), draw the ghost's trajectory (`gizmos`) or the trails
-/// of the ghost and the player (`trails`), or stop; or set the trails' width (`trail-width`, px)
-/// or length (`trail-secs`).
+/// of the ghost and the player (`trails`), or stop; set the trails' width (`trail-width`, px) or
+/// length (`trail-secs`); or turn the animations of the player's avatar and the ghost off or on
+/// (`animations`).
 fn set_view(
     commands: &mut Commands,
     replica: &mut SelfReplica,
@@ -768,6 +784,15 @@ fn set_view(
         }
         "trail-width" => view.trail.width_px = trails::width_px(value)?,
         "trail-secs" => view.trail.secs = trails::secs(value)?,
+        "animations" => {
+            let ghost = run.as_ref().map(|run| run.ghost);
+            view::animate(
+                commands,
+                view,
+                player.into_iter().chain(ghost),
+                switch(action, value)?,
+            );
+        }
         _ => view::hide_avatar(commands, view, player, switch(action, value)?)?,
     }
     Ok(view.json())
@@ -841,6 +866,12 @@ fn start(
             },
         ))
         .id();
+    if replica.view.held {
+        // animations off holds the ghost as it holds the player
+        commands
+            .entity(ghost)
+            .insert(held_pose::HeldPose::default());
+    }
 
     let start_real = real.elapsed_secs_f64();
     let clock = real.first_update().unwrap_or(real.startup())
@@ -961,10 +992,11 @@ fn stop(
 /// refused while it runs; `drain` replies the oldest of the recording's lines not yet drained
 /// (JSON Lines, the header first), at most `--max-lines` of them: drain until the reply is empty;
 /// `status` replies JSON; `stop` removes the ghost, ends the recording with its footer and turns
-/// `hide-avatar`, `gizmos` and `trails` off. The ghost plays as every remote avatar does,
-/// by the settings `/remote_playback` sets. The other actions set, with their value, what reaches
-/// the ghost and where it is drawn, the ghost alone, for this run and the next: `silence-probe`
-/// (off: no resync request when silent in motion), `shift-loss` (on: the player's unreliable sends
+/// `hide-avatar`, `gizmos` and `trails` off and `animations` on. The ghost plays as every remote
+/// avatar does, by the settings `/remote_playback` sets. The other actions set, with their value,
+/// what reaches the ghost and where it is drawn, the ghost alone, for this run and the next:
+/// `silence-probe` (off: no resync request when silent in motion), `shift-loss` (on: the player's
+/// unreliable sends
 /// are lost while Shift is held), `shift-loss-mode` (`fields`: the conditions' Loss % and burst
 /// apply only while Shift is held, the default; `full`: every unreliable send is lost while it is
 /// held) and `offset` (metres east of where it plays the ghost is drawn, 0 included; a running
@@ -972,8 +1004,9 @@ fn stop(
 /// `gizmos` draws the ghost's states, path and playhead, and `trails` draws where the ghost
 /// (yellow) and the player (cyan) were, over everything at body height (`on` or `off`);
 /// `trail-width` (pixels, 1 to 32, 4 by default) and `trail-secs` (seconds, 0.1 to 30, 3 by
-/// default) set the trails' width and length. None changes input or movement, and each replies
-/// the view. In preview (and the editor) only
+/// default) set the trails' width and length, and `animations off` stands the player's avatar and
+/// the ghost in their idle's first frame while they move (`on`, the default, animates them). None
+/// changes input or movement, and each replies the view. In preview (and the editor) only
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/self_replica")]
 struct SelfReplicaCommand {
@@ -1048,7 +1081,8 @@ fn self_replica_command(
             Some(reply) => input.reply_ok(reply.to_string()),
             None => input.reply_ok(json!({"stopped": false}).to_string()),
         },
-        action @ ("hide-avatar" | "gizmos" | "trails" | "trail-width" | "trail-secs") => {
+        action @ ("hide-avatar" | "gizmos" | "trails" | "trail-width" | "trail-secs"
+        | "animations") => {
             match set_view(
                 &mut commands,
                 &mut replica,
@@ -3060,6 +3094,7 @@ mod tests {
                 "trails": false,
                 "trailWidth": 4.0,
                 "trailSecs": 3.0,
+                "animations": true,
             })
         );
         start_run(&mut app, Net::N0, 1.0);
@@ -3068,11 +3103,14 @@ mod tests {
         }
         view(&mut app, "trail-width", "8").unwrap();
         view(&mut app, "trail-secs", "5").unwrap();
+        view(&mut app, "animations", "off").unwrap();
         app.update();
         assert!(app.world().get::<HidePlayerAvatar>(player).is_some());
+        assert!(app.world().get::<held_pose::HeldPose>(player).is_some());
 
         stop_run(&mut app);
         assert!(app.world().get::<HidePlayerAvatar>(player).is_none());
+        assert!(app.world().get::<held_pose::HeldPose>(player).is_none());
         assert_eq!(
             status_now(&mut app)["view"],
             json!({
@@ -3081,8 +3119,51 @@ mod tests {
                 "trails": false,
                 "trailWidth": 8.0,
                 "trailSecs": 5.0,
+                "animations": true,
             })
         );
+    }
+
+    /// animations off holds the player's avatar and the ghost in their idle's first frame, a ghost
+    /// started after it too, and changes nothing of where they go: the ghost plays the walk the
+    /// player sent; on lets both go, and off again holds the running ghost
+    #[test]
+    fn animations_off_holds_the_player_and_the_ghost_as_they_move() {
+        let (mut app, player) = app();
+        let held =
+            |app: &App, avatar: Entity| app.world().get::<held_pose::HeldPose>(avatar).is_some();
+        assert_eq!(
+            view(&mut app, "animations", "off").unwrap()["animations"],
+            false
+        );
+        app.update();
+        assert!(held(&app, player));
+
+        start_run(&mut app, Net::N0, 1.0);
+        walk(&mut app, player, 2.0);
+        let ghost = ghost(&mut app);
+        assert!(held(&app, ghost));
+        let ghost_x = app
+            .world()
+            .get::<GlobalTransform>(ghost)
+            .unwrap()
+            .translation()
+            .x;
+        assert!(ghost_x > 1.0 + SPEED, "{ghost_x}");
+
+        assert_eq!(
+            view(&mut app, "animations", "on").unwrap()["animations"],
+            true
+        );
+        app.update();
+        assert!(!held(&app, player) && !held(&app, ghost));
+        view(&mut app, "animations", "off").unwrap();
+        app.update();
+        assert!(held(&app, player) && held(&app, ghost));
+        assert_eq!(status_now(&mut app)["view"]["animations"], false);
+        assert!(view(&mut app, "animations", "maybe")
+            .unwrap_err()
+            .contains("on or off"));
     }
 
     /// with the trails on, where the ghost was drawn and where the player was are sampled each
