@@ -26,7 +26,8 @@ import { useMapLayerData } from '../map/useMapLayerData'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
 import { navigation } from '@explorer-core/features/map/navigation'
 import type { Vec2 } from '@explorer-core/features/map/mapCoords'
-import { edgePoint, mapUnitsToMeters, offMap } from '@explorer-core/features/minimap/minimapLayers'
+import { edgePoint, layerRect, mapUnitsToMeters, offMap } from '@explorer-core/features/minimap/minimapLayers'
+import { nextDetailView, type DetailView } from '@explorer-core/features/map/satelliteTiles'
 import { homeOf, isStandingInHome } from '@explorer-core/features/map/home'
 import { fetchPlaceAt, isEmptyPlace, setPlaceFavorite } from '@explorer-core/features/map/mapApi'
 import { jumpInLink } from '@explorer-core/features/map/shareLinks'
@@ -54,6 +55,7 @@ import peopleIcon from '../../assets/minimap/people.png'
 import type { EngineViewportRegion, MinimapStyle } from '@explorer-core/engine/protocol'
 import { hudInsetRef } from '../../lib/hudInset'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { subscribeHudScale } from '@explorer-core/lib/hudScale'
 import styles from './Minimap.module.css'
 import { DclLogo, MaskIcon } from '@dcl/one-ui'
 import { pressedWith, releasePointerFocus, useMenuOpener } from '../../lib/pressedWith'
@@ -62,6 +64,16 @@ import { pressedWith, releasePointerFocus, useMenuOpener } from '../../lib/press
 const MAP_SIZE = 240
 /** Zoom easing, in seconds. Interpolated in log space so each step feels the same. */
 const ZOOM_TIME = 0.2
+/** Share of the view's own size the satellite detail view reaches past it, so walking a few
+ *  parcels asks for no new tiles. */
+const DETAIL_MARGIN = 0.25
+
+/** Device px per layout px of an element: the page's transforms (--ui-scale) and the screen's
+ *  pixel ratio. */
+function deviceScale(el: HTMLElement): number {
+  const layout = el.offsetWidth > 0 ? el.getBoundingClientRect().width / el.offsetWidth : 1
+  return layout * (window.devicePixelRatio || 1)
+}
 
 /** A world point's place in the map layer, by the rule the player's own position follows (the
  *  frame loop's `here`), so a pin's tip and the arrow agree on where a spot is. */
@@ -118,6 +130,9 @@ export const Minimap = memo(function Minimap({
   const donate = useDonate(minimap.donatePlace, { keepWhileAsking: true })
   // Tiles + coords re-render only on a boundary, not per pose sample.
   const [chunks, setChunks] = useState<Chunk[]>([])
+  // What the satellite style shows, for its detail tiles: re-rendered only when the view leaves
+  // the one last reported or needs another level, as the full map's camera reports it.
+  const [detail, setDetail] = useState<DetailView | null>(null)
   const [parcelTile, setParcelTile] = useState(() => parcelTileFor(0, 0))
 
   const surfaceRef = useRef<HTMLDivElement>(null)
@@ -163,8 +178,19 @@ export const Minimap = memo(function Minimap({
     let raf = 0
     let lastChunkKey = ''
     let lastTileUrl = ''
+    let reported: DetailView | null = null
+    // Read at the start of a frame, before this frame's writes, so it forces no layout; read again
+    // once --ui-scale has changed (its signal fires after the write, a `resize` before it) or the
+    // pixel ratio has (a browser zoom or another screen, which fire `resize`).
+    let toDevice = 0
+    const remeasure = (): void => {
+      toDevice = 0
+    }
+    window.addEventListener('resize', remeasure)
+    const offScale = subscribeHudScale(remeasure)
     const tick = (): void => {
       raf = requestAnimationFrame(tick)
+      if (toDevice === 0) toDevice = deviceScale(surface)
       const p = pose.current
       const meters = zoomRef.current
       const pxPerParcel = (MAP_SIZE / meters) * PARCEL_METERS
@@ -219,6 +245,12 @@ export const Minimap = memo(function Minimap({
           lastChunkKey = key
           setChunks(next)
         }
+        // the same extent for the detail tiles, at the device px a parcel covers on screen
+        const view = nextDetailView(reported, layerRect(here.x, here.y, r, BASE_PX_PER_PARCEL), pxPerParcel * toDevice, DETAIL_MARGIN)
+        if (view != null) {
+          reported = view
+          setDetail(view)
+        }
       } else if (effectiveStyle === 'parcel') {
         const tile = parcelTileFor(p.x, p.z)
         if (tile.url !== lastTileUrl) {
@@ -228,7 +260,11 @@ export const Minimap = memo(function Minimap({
       }
     }
     raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('resize', remeasure)
+      offScale()
+    }
   }, [pose, rotation, effectiveStyle, open])
 
   // Zoom: ease in log space so +/- feels uniform across the range, and only commit (render +
@@ -382,10 +418,10 @@ export const Minimap = memo(function Minimap({
   }, [home, teleportToPlace])
 
   const tiles = useMemo(() => {
-    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} />
+    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} detail={detail} />
     if (effectiveStyle === 'parcel') return <ParcelTiles tile={parcelTile} />
     return null
-  }, [effectiveStyle, chunks, parcelTile])
+  }, [effectiveStyle, chunks, detail, parcelTile])
 
   const cameraStyle = effectiveStyle === 'imposters'
   const cutout = open && cameraStyle && cameraReady
