@@ -116,7 +116,7 @@ pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
         crate::jobs::PeriodicCfg::every(IDENTITY_SWEEP_INTERVAL).after_first_interval(),
         move |_ctx| {
             let state = state.clone();
-            let relays=relays.clone();
+            let relays = relays.clone();
             async move {
                 if let Some(state) = state.upgrade() {
                     // First, so no other sweep's failure skips it: a relayed call whose session
@@ -143,7 +143,7 @@ pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
                         accounts::sweep_attempts(&mut conn).await?,
                     ];
                     return Ok(pace.after(crate::jobs::expiry_batch_delay(
-                        relay_full || rows.iter().any(|n| i32::try_from(*n)==Ok(SWEEP_BATCH)),
+                        relay_full || rows.iter().any(|n| i32::try_from(*n) == Ok(SWEEP_BATCH)),
                         IDENTITY_SWEEP_INTERVAL,
                     )));
                 }
@@ -4018,7 +4018,14 @@ mod tests {
             let id = relayed_request(&state, None).await;
             claim_relayed(&state, &id, Duration::minutes(-1)).await;
             if swept_first {
-                assert!(auth_relays::expire_stale(&state.pool).await.unwrap() >= 1);
+                assert!(
+                    auth_relays::RelayExpiry::default()
+                        .sweep(&state.pool)
+                        .await
+                        .unwrap()
+                        .ended
+                        >= 1
+                );
             }
             auth_relays::settle(&state.pool, &id, "session", auth_relays::Settled::Released)
                 .await
@@ -4403,7 +4410,14 @@ mod tests {
         // Undelivered: the late hash replaces the indeterminate outcome.
         let undelivered = relayed_request(&state, None).await;
         claim_relayed(&state, &undelivered, Duration::minutes(-1)).await;
-        assert!(auth_relays::expire_stale(&state.pool).await.unwrap() >= 1);
+        assert!(
+            auth_relays::RelayExpiry::default()
+                .sweep(&state.pool)
+                .await
+                .unwrap()
+                .ended
+                >= 1
+        );
         let (status, body) = call(&app, outcome_post(&undelivered, declined())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(
