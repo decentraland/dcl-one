@@ -1354,7 +1354,14 @@ mod tests {
         .unwrap();
         lock.commit().await.unwrap();
 
-        assert_eq!(pass.await.unwrap().unwrap(), None);
+        assert_eq!(pass.await.unwrap().unwrap(), Some(0));
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>("SELECT listing_id FROM signatures.rental_recheck")
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+            id
+        );
         assert_eq!(state_of(pool, id).await, open());
         db.drop().await;
     }
