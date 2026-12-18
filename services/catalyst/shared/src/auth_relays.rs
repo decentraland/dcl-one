@@ -844,10 +844,21 @@ pub struct RelayBatch {
 pub struct RelayExpiry {
     through: Option<NaiveDateTime>,
     after: Option<(NaiveDateTime, String)>,
+    failed: bool,
+    retry_at: Option<tokio::time::Instant>,
 }
 
 impl RelayExpiry {
     pub async fn sweep(&mut self, pool: &PgPool) -> sqlx::Result<RelayBatch> {
+        if self
+            .retry_at
+            .is_some_and(|at| tokio::time::Instant::now() < at)
+        {
+            return Ok(RelayBatch {
+                ended: 0,
+                more: false,
+            });
+        }
         let through = *self.through.get_or_insert_with(|| naive(Utc::now()));
         let stale: Vec<(NaiveDateTime, String)> = sqlx::query_as(
             "SELECT in_flight_until,request_id FROM explore_api.auth_request_relays
@@ -870,14 +881,25 @@ impl RelayExpiry {
             match expire_one(pool, &row.1).await {
                 Ok(true) => ended += 1,
                 Ok(false) => {}
-                Err(err) => tracing::warn!(
-                    request_id = %row.1, error = %err,
-                    "auth relay: could not end a stale claim; the next round retries"
-                ),
+                Err(err) => {
+                    self.failed = true;
+                    tracing::warn!(
+                        request_id = %row.1, error = %err,
+                        "auth relay: could not end a stale claim; the next round retries"
+                    );
+                }
             }
         }
         if !more {
-            *self = Self::default();
+            // Other auth categories may resume in 10 ms. They must not
+            // repeatedly retry the same failed relay page at that speed.
+            let retry_at = self
+                .failed
+                .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(30));
+            *self = Self {
+                retry_at,
+                ..Self::default()
+            };
         }
         Ok(RelayBatch { ended, more })
     }

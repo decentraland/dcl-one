@@ -44,7 +44,9 @@ Auth expiry handles up to 1,000 rows per ordinary category and follows
 100 stale relay claims per page. A fixed cutoff and an ordered cursor let
 later claims progress even when earlier claims fail. A full selection
 resumes after 10 ms. Failed claims are eligible again on the next scan.
-Admission can still reclaim up to the full request cap.
+After a scan with failures the relay handler waits 30 seconds before retrying,
+even if another category continues sooner. Admission can still reclaim up to
+the full request cap.
 
 Private voice expiry also runs one batch at a time. A delete failure returns
 to the dispatcher for normal retry. An empty batch waits one tick even

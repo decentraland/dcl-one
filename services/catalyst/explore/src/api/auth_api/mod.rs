@@ -3029,6 +3029,14 @@ mod tests {
         let tail = cursor.sweep(&state.pool).await.unwrap();
         assert_eq!(tail.ended, 1);
         assert!(!tail.more);
+        sqlx::query("DROP TRIGGER reject_early ON explore_api.auth_request_relays")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        // A fast continuation from an unrelated auth backlog must not spin.
+        let cooldown = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(cooldown.ended, 0);
+        assert!(!cooldown.more);
         db.teardown().await;
     }
 
