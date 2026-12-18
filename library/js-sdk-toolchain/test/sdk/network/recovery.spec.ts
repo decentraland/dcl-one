@@ -3,16 +3,18 @@ import { CommsMessage } from '../../../packages/@dcl/sdk/network/binary-message-
 
 function setup() {
   const events: string[] = []
+  const progress = jest.fn()
   const client = createRecovery(
     () => events.push('request'),
     (chunks, replace) =>
       events.push((replace ? 'replace ' : 'install ') + chunks.flatMap((c) => Array.from(c)).join(',')),
     (bytes) => events.push('delta ' + bytes[0]),
-    () => events.push('applied')
+    () => events.push('applied'),
+    progress
   )
   client.onServerReady(() => events.push('ready'))
   client.onServerDisconnected(() => events.push('paused'))
-  return { client, events, server: createPublisher() }
+  return { client, events, progress, server: createPublisher() }
 }
 
 it('waits for every distinct chunk and applies intervening changes before readiness', () => {
@@ -54,4 +56,18 @@ it('pauses on silence and requests another snapshot on a missing broadcast', () 
   server.tag(Uint8Array.of(CommsMessage.CRDT, 1))
   client.heartbeat(server.heartbeat())
   expect(events.slice(-2)).toEqual(['paused', 'request'])
+})
+
+it('extends the retry timer only for new parts and replays duplicate broadcasts once', () => {
+  const { client, events, progress, server } = setup()
+  const parts = server.snapshot(client.request(), [Uint8Array.of(1), Uint8Array.of(2)])
+  client.receivePart(parts[0])
+  client.receivePart(parts[0])
+  const update = server.tag(Uint8Array.of(CommsMessage.CRDT, 3)).subarray(1)
+  client.receive(update, false)
+  client.receive(update, false)
+  expect(progress).toHaveBeenCalledTimes(1)
+  client.receivePart(parts[1])
+  client.tick(0.1)
+  expect(events).toEqual(['install 1,2', 'delta 3', 'applied', 'ready'])
 })
