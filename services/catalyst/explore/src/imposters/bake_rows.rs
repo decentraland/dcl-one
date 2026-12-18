@@ -55,7 +55,7 @@ use tokio_util::sync::CancellationToken;
 use crate::imposters::bake::{
     self, BakeConfig, BakeConflict, BakeTarget, Baked, PublishUnavailable, StaleKey, Unfinished,
 };
-use crate::imposters::key::{ImposterKey, TileKey, parse_hex_key};
+use crate::imposters::key::{ImposterKey, TileKey};
 use crate::jobs::{Fence, Jobs, file_maintenance::FileMaintenance};
 
 /// One replica asks for the same archive at most this often.
@@ -296,7 +296,7 @@ fn stored_tile(level: i16, x: i32, y: i32) -> Result<TileKey> {
 fn stored_archive(version: i16, tile: TileKey, key: &str) -> Result<ImposterKey> {
     u16::try_from(version)
         .ok()
-        .zip(parse_hex_key(key))
+        .zip(dcl_imposter_tiles::parse_key(key))
         .and_then(|(version, key)| ImposterKey::new(version, tile.level, tile.x, tile.y, key))
         .with_context(|| {
             format!(

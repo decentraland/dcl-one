@@ -27,6 +27,16 @@ pub fn parent_key(children: [u128; 4]) -> u128 {
     truncated_digest(hasher.finalize().into())
 }
 
+/// A key as file names and the database write it: exactly 32 lowercase hex digits, so each key has
+/// one spelling.
+pub fn parse_key(hex: &str) -> Option<u128> {
+    let digit = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if hex.len() != 32 || !hex.bytes().all(digit) {
+        return None;
+    }
+    u128::from_str_radix(hex, 16).ok()
+}
+
 /// The first 128 bits: a forged key needs a second preimage, 2^128 tries.
 fn truncated_digest(digest: [u8; 32]) -> u128 {
     let mut key = [0; 16];
@@ -48,6 +58,22 @@ mod tests {
             parent_key([a, b, 0, a]),
             0xa134_0bcd_a075_3f33_f6b0_017c_42f3_229b
         );
+    }
+
+    #[test]
+    fn a_key_has_one_spelling() {
+        let key = scene_key("a");
+        let hex = format!("{key:032x}");
+        assert_eq!(parse_key(&hex), Some(key));
+        for other in [
+            hex.to_uppercase(),
+            hex[1..].to_owned(),
+            format!("0{hex}"),
+            format!("+{}", &hex[1..]),
+            String::new(),
+        ] {
+            assert_eq!(parse_key(&other), None, "{other}");
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use bevy::{
     prelude::*,
 };
 use common::structs::IVec2Arg;
+pub use dcl_imposter_tiles::parse_key;
 use ipfs::{ipfs_path::IpfsPath, IpfsIo};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zip::ZipArchive;
@@ -124,7 +125,7 @@ pub(crate) fn floor_path(
 pub const STORE_VERSION: &str = "v1";
 
 /// An archive's name in a store, below its root's `imposters/`.
-pub fn archive_name(level: usize, parcel: IVec2, crc: u128) -> String {
+pub(crate) fn archive_name(level: usize, parcel: IVec2, crc: u128) -> String {
     format!(
         "{STORE_VERSION}/{level}/{},{}.{crc:032x}.zip",
         parcel.x, parcel.y
@@ -133,7 +134,7 @@ pub fn archive_name(level: usize, parcel: IVec2, crc: u128) -> String {
 
 /// Where a store keeps a tile's archive. The key names the tile's scenes, so every realm with
 /// those scenes there shares it; the unpacked cache has no key in its names and stays per realm.
-pub(crate) fn zip_path(
+pub fn zip_path(
     root: Option<&Path>,
     parcel: IVec2,
     level: usize,

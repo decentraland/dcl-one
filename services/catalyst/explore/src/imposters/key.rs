@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use anyhow::Context as _;
+use dcl_imposter_tiles::parse_key;
 
 pub const MAX_LEVEL: u8 = 5;
 
@@ -418,19 +419,6 @@ pub fn parse_version(segment: &str) -> Option<u16> {
     digits.parse().ok().filter(|version| *version > 0)
 }
 
-/// A key as file names write it: exactly 32 lowercase hex digits, so each
-/// key has one spelling.
-pub(crate) fn parse_hex_key(hex: &str) -> Option<u128> {
-    if hex.len() != 32
-        || !hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return None;
-    }
-    u128::from_str_radix(hex, 16).ok()
-}
-
 /// The key of a request's or a store's `v{version}`, `{level}` and
 /// `{x},{y}.{key}.zip` segments.
 pub fn parse_zip_request(version_seg: &str, level_seg: &str, file: &str) -> Option<ImposterKey> {
@@ -447,7 +435,7 @@ pub fn parse_zip_request(version_seg: &str, level_seg: &str, file: &str) -> Opti
         level,
         i32::try_from(x).ok()?,
         i32::try_from(y).ok()?,
-        parse_hex_key(hex)?,
+        parse_key(hex)?,
     )
 }
 

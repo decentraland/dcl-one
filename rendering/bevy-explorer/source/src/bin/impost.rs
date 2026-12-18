@@ -32,7 +32,7 @@ use common::{
 use dcl_deno_ipc::init_capture_runtime;
 use imposters::{
     bake_scene::{DegradedImposters, ImposterBakeList},
-    imposter_spec::{archive_name, STORE_VERSION},
+    imposter_spec::{parse_key, zip_path, STORE_VERSION},
     render::{RetryImposter, SceneImposter},
     DclImposterPlugin,
 };
@@ -127,7 +127,7 @@ impl FromStr for ExpectedKey {
             version: version.to_owned(),
             level: level.parse().map_err(|_| malformed())?,
             parcel: parse_parcel(parcel)?,
-            key: u128::from_str_radix(key, 16).map_err(|_| malformed())?,
+            key: parse_key(key).ok_or_else(malformed)?,
         };
         // such a tile is never baked, and the run would wait for it
         let side = u32::try_from(expected.level)
@@ -163,7 +163,7 @@ fn read_degraded(text: &str) -> Result<HashSet<(usize, IVec2, u128)>, String> {
         let archive = (
             level.parse().map_err(|_| malformed())?,
             parse_parcel(parcel)?,
-            u128::from_str_radix(key, 16).map_err(|_| malformed())?,
+            parse_key(key).ok_or_else(malformed)?,
         );
         if version == STORE_VERSION {
             archives.insert(archive);
@@ -272,11 +272,12 @@ fn main() -> AppExit {
             .as_ref()
             .zip(args.zip_output.as_ref())
             .map(|(expected, output)| {
-                output.join("imposters").join(archive_name(
-                    expected.level,
+                zip_path(
+                    Some(output.as_path()),
                     expected.parcel,
-                    expected.key,
-                ))
+                    expected.level,
+                    Some(expected.key),
+                )
             });
     app.insert_resource(DclImposterPlugin {
         zip_output: args.zip_output,
@@ -443,11 +444,12 @@ mod tests {
             Ok(HashSet::default())
         );
         for line in [
-            "v1/0/0,0.1",
+            "v1/0/0,0.00000000000000000000000000000001",
             "v1/0/0,0.zip",
-            "v1/x/0,0.1.zip",
-            "v1/0/0.1.zip",
-            "v1/0,0.1.zip",
+            "v1/0/0,0.1.zip",
+            "v1/x/0,0.00000000000000000000000000000001.zip",
+            "v1/0/0.00000000000000000000000000000001.zip",
+            "v1/0,0.00000000000000000000000000000001.zip",
         ] {
             assert!(read_degraded(line).is_err(), "{line}");
         }
@@ -460,7 +462,11 @@ mod tests {
         app.add_event::<AppExit>()
             .init_resource::<ScenePointers>()
             .init_resource::<CurrentRealm>()
-            .insert_resource("v1/5/32,32=1".parse::<ExpectedKey>().unwrap())
+            .insert_resource(
+                "v1/5/32,32=00000000000000000000000000000001"
+                    .parse::<ExpectedKey>()
+                    .unwrap(),
+            )
             .add_systems(Update, exit_when_stale);
         app.world_mut()
             .resource_mut::<ScenePointers>()
@@ -483,15 +489,16 @@ mod tests {
     fn expect_key_refuses_a_malformed_argument() {
         for arg in [
             "v1/3/-16,104",
-            "3/-16,104=1",
-            "v1/x/0,0=1",
-            "v1/3/0,0=-1",
-            "v1/3/0,0=xyz",
-            "v1/3/0=1",
-            "v1/3/-16,100=1",
-            "v1/31/0,0=1",
-            "v1/64/0,0=1",
-            "v1/3/0,0=0",
+            "3/-16,104=00000000000000000000000000000001",
+            "v1/x/0,0=00000000000000000000000000000001",
+            "v1/3/0,0=1",
+            "v1/3/0,0=0000000000000000000000000000000A",
+            "v1/3/0,0=000000000000000000000000000000001",
+            "v1/3/0=00000000000000000000000000000001",
+            "v1/3/-16,100=00000000000000000000000000000001",
+            "v1/31/0,0=00000000000000000000000000000001",
+            "v1/64/0,0=00000000000000000000000000000001",
+            "v1/3/0,0=00000000000000000000000000000000",
         ] {
             assert!(arg.parse::<ExpectedKey>().is_err(), "{arg}");
         }

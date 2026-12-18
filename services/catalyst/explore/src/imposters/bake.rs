@@ -80,9 +80,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::filecache::FileCache;
-use crate::imposters::key::{
-    ImposterKey, TileKey, parse_hex_key, parse_version, parse_zip_request,
-};
+use crate::imposters::key::{ImposterKey, TileKey, parse_version, parse_zip_request};
 use crate::imposters::quarantine::Quarantine;
 use crate::publication::{Outcome, PublishedStore};
 
@@ -532,7 +530,7 @@ fn parse_marker(name: &str) -> Option<ImposterKey> {
     let level = parts.next()?.parse().ok()?;
     let x = parts.next()?.parse().ok()?;
     let y = parts.next()?.parse().ok()?;
-    let key = parse_hex_key(parts.next()?)?;
+    let key = dcl_imposter_tiles::parse_key(parts.next()?)?;
     marker_realm(parts.next()?)?;
     if parts.next().is_some() {
         return None;
