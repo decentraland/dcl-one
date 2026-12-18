@@ -506,16 +506,28 @@ jobs:
           grep -Fx 'test debug_imposters::tests::debug_imposter_colors_render ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test floor_imposter::test::floor_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test bake_scene::test::text_bake_pipeline_compiles ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
-      - name: Test scene material emission
+      - name: Test scene material emission and LOD cross-fades
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
+          LOD_CAPTURE_GIF: ${{ runner.temp }}/lod-crossfade.gif
         run: |
           set -o pipefail
           python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl scene_material \
+            lod::gpu::textured_lod_crossfade lod::gpu::lod_blue_noise_coverage \
             test::blended_emission_takes_the_alpha_once -- --ignored --exact --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
           grep -Fx 'test test::blended_emission_takes_the_alpha_once ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::textured_lod_crossfade ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test lod::gpu::lod_blue_noise_coverage ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+      - name: Upload the LOD cross-fade on request
+        if: runner.os == 'Linux' && contains(github.event.pull_request.labels.*.name, 'ci:engine')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lod-crossfade
+          path: ${{ runner.temp }}/lod-crossfade.gif
+          if-no-files-found: error
+          retention-days: 14
       - name: Test particle shader pipelines
         if: runner.os == 'Linux'
         env:

@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
-use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
+use bevy::{
+    asset::io::embedded::EmbeddedAssetRegistry, prelude::*, render::storage::ShaderStorageBuffer,
+};
 
 include!(concat!(env!("OUT_DIR"), "/generated_asset_embedding.rs"));
 
 pub struct EmbedAssetsPlugin;
 
-pub const LOD_NOISE: Handle<Image> =
+pub const LOD_NOISE: Handle<ShaderStorageBuffer> =
     bevy::asset::weak_handle!("44de4ab1-21d0-4a3b-8820-2484bec100d6");
 
 impl Plugin for EmbedAssetsPlugin {
@@ -16,26 +18,20 @@ impl Plugin for EmbedAssetsPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        use bevy::{
-            asset::RenderAssetUsages,
-            render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-        };
-        let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() else {
+        use bevy::asset::RenderAssetUsages;
+        let Some(mut buffers) = app
+            .world_mut()
+            .get_resource_mut::<Assets<ShaderStorageBuffer>>()
+        else {
             return;
         };
+        // Four ranks per word keep the fragment stage within WebGPU's texture budget.
         // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
         // https://github.com/Calinou/free-blue-noise-textures
-        images.insert(
+        buffers.insert(
             LOD_NOISE.id(),
-            Image::new(
-                Extent3d {
-                    width: 64,
-                    height: 64,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                include_bytes!("lod_noise.r8").to_vec(),
-                TextureFormat::R8Unorm,
+            ShaderStorageBuffer::new(
+                include_bytes!("lod_noise.r8"),
                 RenderAssetUsages::RENDER_WORLD,
             ),
         );

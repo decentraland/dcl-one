@@ -202,8 +202,8 @@ pub struct SceneBound {
     #[texture(102)]
     #[sampler(103)]
     pub alpha_texture: Option<Handle<Image>>,
-    #[cfg_attr(not(feature = "webgl2"), texture(104, visibility(fragment)))]
-    pub lod_noise: Handle<Image>,
+    #[cfg_attr(not(feature = "webgl2"), storage(104, read_only, visibility(fragment)))]
+    pub lod_noise: Handle<ShaderStorageBuffer>,
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,

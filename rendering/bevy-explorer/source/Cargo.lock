@@ -11847,6 +11847,7 @@ dependencies = [
  "boimp",
  "common",
  "half",
+ "image",
  "naga_oil",
  "nonmax",
  "pipeline_test",

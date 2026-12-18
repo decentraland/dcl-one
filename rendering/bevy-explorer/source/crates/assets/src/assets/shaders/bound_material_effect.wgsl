@@ -27,7 +27,7 @@ fn reveal_discard(mesh_tag: u32, world_y: f32, instance_index: u32) -> bool {
 #endif
 
 #ifdef LOD_FADE_MASK
-@group(2) @binding(104) var lod_noise: texture_2d<f32>;
+@group(2) @binding(104) var<storage, read> lod_noise: array<u32>;
 
 // The same pixel and fade magnitude must choose the same side in every pass.
 fn lod_discard(tag: u32, pixel: vec2<f32>) -> bool {
@@ -35,11 +35,12 @@ fn lod_discard(tag: u32, pixel: vec2<f32>) -> bool {
     if packed == 0u {
         return false;
     }
-    let texel = vec2<u32>(pixel) % textureDimensions(lod_noise);
-    let d = textureLoad(lod_noise, vec2<i32>(texel), 0).r;
-    let fade = f32(packed) / 65535.0;
-    // URP's signed clip test leaves equality visible on both sides.
-    return select(fade < d, d < fade, (tag & #{LOD_COARSE}) != 0u);
+    let texel = vec2<u32>(pixel) % vec2<u32>(64u);
+    let word = lod_noise[texel.y * 16u + texel.x / 4u];
+    let rank = (word >> (8u * (texel.x % 4u))) & 255u;
+    // Compare at 16-bit precision. At equality both sides survive the clip.
+    let d = rank * 257u;
+    return select(packed < d, d < packed, (tag & #{LOD_COARSE}) != 0u);
 }
 #endif
 
