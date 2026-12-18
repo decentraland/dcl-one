@@ -1718,20 +1718,31 @@ async fn emotes_skip_the_ethereum_graph_before_the_first_mirror_pass() {
         matic_collections_subgraph_url: Some(serve_graph(matic_items).await),
         ..Settings::for_tests()
     };
-    let state = Arc::new(MarketplaceState::new(
-        db.pool.clone(),
-        crate::http::Outbound::for_tests(),
-        settings,
-    ));
-    state
-        .test_allow_loopback
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    let (status, body) = get(&state, "/lambdas/collections/emotes?textSearch=Dance").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["emotes"][0]["id"],
-        format!("urn:decentraland:matic:collections-v2:{COFFEE}:2")
-    );
+    for ethereum_owned in [false, true] {
+        if ethereum_owned {
+            super::catalogue::owning::own(&db.pool, "ethereum", 1, 100, 0).await;
+        }
+        // Start with empty page and subgraph caches for each ownership configuration.
+        let state = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.clone(),
+        ));
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (status, body) = get(&state, "/lambdas/collections/emotes?textSearch=Dance").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["emotes"][0]["id"],
+            format!("urn:decentraland:matic:collections-v2:{COFFEE}:2")
+        );
+        if ethereum_owned {
+            let (status, body) = get(&state, "/lambdas/collections/wearables?textSearch=hat").await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert_eq!(body["source"], "items-mirror");
+        }
+    }
     db.drop().await;
 }
 

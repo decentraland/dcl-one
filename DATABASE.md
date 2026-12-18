@@ -12227,8 +12227,8 @@ With no subgraph configured, a network an index owns answers. An unscoped
 priced read names the subgraph of the network without a source; a
 descriptive or authorizing read serves the passes the tables record. The
 lambdas catalogue falls back to asking the subgraphs only when the mirrors
-refused and no network is owned by the index or awaiting configured native
-ownership.
+refused and no network in scope is owned by the index or awaiting
+configured native ownership.
 
 A memo over catalogue rows is filed under what its read saw: each mirror's
 pass on each network it may take rows from, configured or not (the oldest
@@ -12640,8 +12640,8 @@ the Polygon subgraph. Wearables can read both networks. Both catalogues
 keep the lowercased URN cursor and fetch one extra row for pagination.
 
 The lambdas catalogue can read a configured collections subgraph when
-the local mirror gate refuses and the snapshot has no owned networks
-and the reader expects no native takeover in the request's scope. A
+the local mirror gate refuses and no network in the request's scope
+is owned by the index or awaiting native takeover. A
 reader whose ownership settings differ from the writer's can therefore
 lose this fallback before takeover or after hand-back. A failed database
 snapshot also prevents fallback.

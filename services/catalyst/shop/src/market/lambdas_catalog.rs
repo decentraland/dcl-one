@@ -3,8 +3,8 @@
 //! `/lambdas/outfits/{address}`. Base wearables and definitions come from
 //! synced content entities. On-chain URNs use the published collections
 //! projection or a complete mirror pass. While waiting for that pass,
-//! a node can query the configured subgraphs if no network belongs to
-//! the index and none in scope is awaiting its first publication.
+//! a node can query the configured subgraphs if no network in scope
+//! belongs to the index or is awaiting its first publication.
 //! Only Polygon supplies emotes. Wearables can come from either network.
 //!
 //! The wearables catalogue ignores `collectionType`, `category`, `rarity`,
@@ -574,7 +574,7 @@ impl UrnSource {
 }
 
 /// Where the URNs come from: the catalogue, read through its gate; the
-/// subgraphs only where the mirrors refused and no network belongs to the
+/// subgraphs only where the mirrors refused and no network in scope belongs to the
 /// collections index or is waiting for its first native publication.
 async fn urn_source(
     state: &MarketplaceState,
