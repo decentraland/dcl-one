@@ -184,6 +184,7 @@ pub async fn set_local(pool: &PgPool, wallet: &str, present: bool) -> sqlx::Resu
     .bind(present)
     .execute(pool)
     .await?;
+    crate::jobs::shared_cache::hint(pool, "explorer-denylist-reload");
     Ok(())
 }
 
@@ -192,6 +193,7 @@ pub async fn clear_local(pool: &PgPool, wallet: &str) -> sqlx::Result<()> {
         .bind(normalize_wallet(wallet))
         .execute(pool)
         .await?;
+    crate::jobs::shared_cache::hint(pool, "explorer-denylist-reload");
     Ok(())
 }
 
@@ -234,6 +236,7 @@ pub async fn replace_fenced(
         .await?;
     crate::mirror_state::check_fence(fence, &mut tx).await?;
     tx.commit().await?;
+    crate::jobs::notify(pool, "explorer-denylist-reload").await;
     Ok(())
 }
 

@@ -24,8 +24,7 @@
 //! Pruning is the operator's choice (`CONTENT_HISTORY_PRUNE_ENABLED`),
 //! independent of `CONTENT_WRITES_ENABLED`. Local scenes and the rows they
 //! superseded always stay; every other superseded version, local or peer,
-//! goes. Nothing needs those: the forwarder never sends a superseded row, a
-//! peer only needs the active entity, and only scenes can be unpublished.
+//! goes. Peers only need the active entity, and only scenes can be unpublished.
 //!
 //! Superseded at: a row has no such column; it is the later of the row's own
 //! `local_timestamp` (a late replay lands already superseded) and its

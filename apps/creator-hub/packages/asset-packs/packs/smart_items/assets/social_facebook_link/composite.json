@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::GltfContainer",
@@ -20,24 +20,7 @@
               {
                 "path": "{assetPath}/SocialLink.ts",
                 "priority": 0,
-                "layout": "{\"params\":{\"url\":{\"type\":\"string\",\"optional\":true,\"value\":\"https://facebook.com\",\"tooltip\":\"URL opened when the item is clicked.\"},\"hoverText\":{\"type\":\"string\",\"optional\":true,\"value\":\"Facebook Link\",\"tooltip\":\"Text shown when the player points at the item.\"}},\"actions\":[{\"methodName\":\"openLink\",\"description\":\"Opens the link in the player's browser\",\"params\":{}}]}"
-              }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "name": "asset-packs::Actions",
-      "data": {
-        "0": {
-          "json": {
-            "id": "{self}",
-            "value": [
-              {
-                "type": "call_script_method",
-                "name": "Open Link",
-                "jsonPayload": "{\"scriptPath\":\"{assetPath}/SocialLink.ts\",\"methodName\":\"openLink\",\"params\":{}}"
+                "layout": "{\"params\":{\"url\":{\"type\":\"string\",\"optional\":true,\"value\":\"https://facebook.com\",\"tooltip\":\"URL opened when the item is clicked.\"},\"hoverText\":{\"type\":\"string\",\"optional\":true,\"value\":\"Facebook Link\",\"tooltip\":\"Text shown when the player points at the item.\"}}}"
               }
             ]
           }

@@ -413,9 +413,10 @@ async fn read_inputs(
 /// state says, since nothing would ever move it; unless it reads content
 /// through from its peers on demand, which leaves it a part of their city
 /// for good.
-fn waiting_for_content(state: &Shared) -> Option<String> {
+async fn waiting_for_content(state: &Shared) -> Option<String> {
     let sync = &state.content.sync;
     if state.settings.content_sync_enabled {
+        sync.refresh().await;
         return (!sync.is_type_ready("scene")).then(|| {
             format!(
                 "content sync has not caught up on scenes (it reports {})",
@@ -487,7 +488,7 @@ impl Watcher {
         } else {
             Mode::Serve
         };
-        if let Some(why) = waiting_for_content(state) {
+        if let Some(why) = waiting_for_content(state).await {
             // Nothing was computed: the shrink hold starts again.
             self.shrink_since = None;
             self.steady = None;
@@ -731,6 +732,9 @@ impl Watcher {
             tx.commit()
                 .await
                 .context("removing explore.world_manifest")?;
+            if removed > 0 {
+                crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
+            }
             self.shrink_since = None;
             state.world_manifest.load(&state.pool, storage).await?;
             if removed == 0 {
@@ -794,6 +798,9 @@ impl Watcher {
         tx.commit()
             .await
             .context("storing explore.world_manifest")?;
+        if stored > 0 {
+            crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
+        }
         self.shrink_since = None;
         state.world_manifest.load(&state.pool, storage).await?;
         if stored == 0 {

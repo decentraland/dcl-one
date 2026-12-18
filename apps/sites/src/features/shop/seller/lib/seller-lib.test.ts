@@ -288,11 +288,9 @@ describe("listing import is restricted to eligible primary inventory", () => {
     it("when a wallet that pays its own gas declines", async () => {
       const wallet = fakeWallet({ chainId: 1 });
       const market = latestOffChainMarketplace(CHAIN.ETHEREUM);
-      const old = await createPrimaryUsdPeggedListing(
-        { review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY },
-      ).catch(() => null);
-      restore = fakeChain({ contracts: {} });
-      const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...(old ?? {}), id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address } } }) }]);
+      restore = fakeChain({ contracts: { [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
+      const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+      const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address } } }) }]);
       const { setShopClient } = await import("@shop/api/document-client");
       setShopClient(shop.client);
       wallet.failNext("eth_sendTransaction", no);
@@ -532,6 +530,22 @@ describe("creations and sale state", () => {
     const all = await fetchPublishableItems(BOOK.creator, builderInventoryReads({ signer, base: "https://node.test", fetchImpl, includeSoldOut: true }));
     expect(all).toHaveLength(2);
     expect(isPublishable(all[1]!)).toBe(false);
+  });
+
+  it("shows the approved thumbnail, which anyone can read, while the item has changes not sent to review", async () => {
+    const changed = { collection_id: "col-1", rarity: "legendary", total_supply: 0, is_published: true, is_approved: true, thumbnail: "thumbnail.png", contents: { "thumbnail.png": "bafunsent" }, unsent_changes: "visible" };
+    const fetchImpl = (async (url: string) =>
+      Response.json({
+        data: new URL(url).pathname.endsWith("/collections")
+          ? [{ id: "col-1", name: "Neon", eth_address: BOOK.creator, contract_address: BOOK.collection, is_published: true, is_approved: true }]
+          : [
+              { ...changed, id: "i1", blockchain_item_id: "0", name: "Jacket", approved_thumbnail: "bafapproved" },
+              { ...changed, id: "i2", blockchain_item_id: "1", name: "Never deployed" },
+            ],
+      })) as typeof fetch;
+    const signer = { address: BOOK.creator, sign: async () => ({}) };
+    const items = await fetchPublishableItems(BOOK.creator, builderInventoryReads({ signer, base: "https://node.test", fetchImpl }));
+    expect(items.map((i) => i.thumbnail)).toEqual(["https://node.test/builder-api/v1/storage/contents/bafapproved", ""]);
   });
 
   it("reads the node's on-chain item rows, which carry the contract and index but name the date and image differently", async () => {

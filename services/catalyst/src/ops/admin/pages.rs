@@ -1223,6 +1223,7 @@ fn controls(family: Option<&str>) -> String {
 
 async fn status(state: &SharedState) -> String {
     let sync = &state.content.sync;
+    sync.refresh().await;
     let sync_state = match sync.state() {
         SyncState::Bootstrapping => "Bootstrapping".to_string(),
         SyncState::PartiallySynced { .. } => "PartiallySynced".to_string(),

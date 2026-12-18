@@ -13,8 +13,7 @@
 //! upstream miss is remembered for a minute. Read-through accepts the four
 //! upload formats plus AVIF. The bytes determine the response and indexed
 //! media type even when the bucket sends an incorrect or generic header.
-//! The read-through runs where the old one did: when the events catalogue is
-//! mirrored (`EVENTS_MIRROR_UPSTREAM`), from `EVENTS_POSTER_UPSTREAM_URL`.
+//! Set `EVENTS_POSTER_UPSTREAM_URL` to enable this fallback independently of imports.
 //! Local uploads (`origin = 'local'`, the old `<sha256>.<ext>` names) are
 //! rows of the same index, written by the events write routes.
 

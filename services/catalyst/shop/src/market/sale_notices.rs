@@ -1,8 +1,9 @@
 //! The `item_sold` and `bid_accepted` producer. An off-chain `Traded` log
 //! (`shop.trade_event`) of a listing tells its seller (the signer) "Item
-//! Sold", of a bid tells its bidder (the signer) "Bid Accepted"; a legacy
-//! Polygon `OrderSuccessful` (`shop.nft_event`) tells its seller. One
-//! notification per log, so every use of a multi-use trade notifies. The
+//! Sold". A bid tells its signer "Bid Accepted". For a paid single-asset
+//! bid the acceptor also gets "Item Sold" in the inbox only. A legacy
+//! Polygon `OrderSuccessful` (`shop.nft_event`) tells its seller. Each
+//! execution of a multi-use trade has its own notices. The
 //! metadata is notifications-workers' parse of the old events:
 //! marketplace-server's accept events for trades (the `trade_events`
 //! builders), events-notifier's sales poller for legacy orders.
@@ -38,11 +39,14 @@ use uuid::Uuid;
 use super::MarketplaceState;
 use super::catalogue::{self, ItemWait, Waited};
 use super::chain_walk::{self, ChainNet, INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS};
+use super::listings;
 use super::notice_cursor;
 use super::trade_events::{self, AssetMeta, StoredTrade};
-use crate::shared::identity::Address;
+use crate::shared::identity::{Address, ZERO_ADDRESS};
 use crate::shared::notifications::format_mana;
-use crate::shared::notifications::{NewNotification, queue_notifications};
+use crate::shared::notifications::{
+    NewNotification, insert_in_app_notifications, queue_shop_notifications,
+};
 use crate::types::{
     ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
 };
@@ -184,6 +188,7 @@ const SALE_CONTENT: &str =
 pub fn notification_id(source: &str, network: &str, key: &str) -> Uuid {
     let prefix = match source {
         "traded" => "traded",
+        "traded_bid_sold" => "traded-bid-sold",
         "mint" => "mint-sold",
         "bid_accepted" => "bid-accepted",
         "bid_sold" => "bid-sold",
@@ -376,8 +381,38 @@ fn is_paid(price: Option<&str>) -> bool {
     })
 }
 
-/// One notification: recipient, kind, metadata and id.
-type Notice = (String, &'static str, Value, Uuid);
+enum Delivery {
+    Standard,
+    InAppOnly,
+}
+
+type Notice = (String, &'static str, Value, Uuid, Delivery);
+
+/// Only extend the inbox for the single-price, single-good bid shape Shop accepts.
+/// The original signer notification keeps its existing eligibility.
+fn paid_bid(
+    assets: &Value,
+    sent: &[(i32, String, String)],
+    chain: i64,
+    buyer: &str,
+    seller: &str,
+) -> bool {
+    let [(kind, contract, price)] = sent else {
+        return false;
+    };
+    assets["sent"].as_array().is_some_and(|a| a.len() == 1)
+        && assets["received"].as_array().is_some_and(|a| a.len() == 1)
+        && listings::is_mana_price(*kind, contract, chain)
+        && is_paid(Some(price))
+        && assets["sent"][0]["beneficiary"]
+            .as_str()
+            .is_some_and(|to| to == ZERO_ADDRESS || to.eq_ignore_ascii_case(seller))
+        && !buyer.eq_ignore_ascii_case(seller)
+        && buyer != ZERO_ADDRESS
+        && seller != ZERO_ADDRESS
+        && Address::parse(buyer).is_ok()
+        && Address::parse(seller).is_ok()
+}
 
 /// The notifications of one log; `None` when it names no single described asset.
 fn notices(
@@ -408,7 +443,13 @@ fn notices(
             };
             let key = format!("{}:{creator}", row.tx_hash.as_deref()?);
             let metadata = polygon_item_sold(links, &creator, &counterparty, &asset);
-            return Some(vec![(creator, KIND_ITEM_SOLD, metadata, id("mint", &key))]);
+            return Some(vec![(
+                creator,
+                KIND_ITEM_SOLD,
+                metadata,
+                id("mint", &key),
+                Delivery::Standard,
+            )]);
         }
         Source::BidAccepted => {
             let bidder = row.recipient.as_deref()?.to_ascii_lowercase();
@@ -438,6 +479,7 @@ fn notices(
                 KIND_BID_ACCEPTED,
                 project(&event, BID_ACCEPTED_FIELDS),
                 id("bid_accepted", &row.id_key),
+                Delivery::Standard,
             )];
             if is_paid(Some(&price)) {
                 out.push((
@@ -445,6 +487,7 @@ fn notices(
                     KIND_ITEM_SOLD,
                     polygon_item_sold(links, &counterparty, &bidder, &asset),
                     id("bid_sold", &row.id_key),
+                    Delivery::Standard,
                 ));
             }
             return Some(out);
@@ -457,6 +500,7 @@ fn notices(
                 KIND_ITEM_SOLD,
                 metadata,
                 id(source.db_name(), &row.id_key),
+                Delivery::Standard,
             )]);
         }
         Source::Traded => {}
@@ -471,12 +515,16 @@ fn notices(
         sent_amount: None,
         assets: Vec::new(),
     };
-    let sent = side(row.assets.as_ref()?, "sent");
+    let assets = row.assets.as_ref()?;
+    let sent = side(assets, "sent");
     let bid = !sent.iter().any(|a| is_good(a.0));
     trade.sent_amount = sent
         .iter()
         .find(|a| a.0 == ASSET_TYPE_ERC20 || a.0 == ASSET_TYPE_USD_PEGGED_MANA)
         .map(|a| a.2.clone());
+    // A collection item is minted by its creator. For an NFT the indexed
+    // owner may have changed again, so the transferor comes from the log.
+    let seller_matches = nft || asset.seller.eq_ignore_ascii_case(&counterparty);
     // The seller is who parted with the asset: the listing's signer, the bid's acceptor.
     let asset = AssetMeta {
         seller: if bid {
@@ -486,25 +534,46 @@ fn notices(
         },
         ..asset
     };
-    let id = id(source.db_name(), &row.id_key);
-    Some(vec![if bid {
-        let event = trade_events::bid_accepted_event(&trade, &asset, &links.marketplace);
-        (
-            recipient,
-            KIND_BID_ACCEPTED,
-            project(&event, BID_ACCEPTED_FIELDS),
-            id,
-        )
-    } else {
+    let signer_id = id(source.db_name(), &row.id_key);
+    if !bid {
         let event =
             trade_events::item_sold_event(&trade, &asset, &counterparty, &links.marketplace);
-        (
+        return Some(vec![(
             recipient,
             KIND_ITEM_SOLD,
             project(&event, ITEM_SOLD_FIELDS),
-            id,
+            signer_id,
+            Delivery::Standard,
+        )]);
+    }
+    let event = trade_events::bid_accepted_event(&trade, &asset, &links.marketplace);
+    let mut out = vec![(
+        recipient.clone(),
+        KIND_BID_ACCEPTED,
+        project(&event, BID_ACCEPTED_FIELDS),
+        signer_id,
+        Delivery::Standard,
+    )];
+    if seller_matches
+        && paid_bid(
+            assets,
+            &sent,
+            links.chain(source, net),
+            &recipient,
+            &counterparty,
         )
-    }])
+    {
+        trade.signer.clone_from(&counterparty);
+        let sale = trade_events::item_sold_event(&trade, &asset, &recipient, &links.marketplace);
+        out.push((
+            counterparty,
+            KIND_ITEM_SOLD,
+            project(&sale, ITEM_SOLD_FIELDS),
+            id("traded_bid_sold", &row.id_key),
+            Delivery::InAppOnly,
+        ));
+    }
+    Some(out)
 }
 
 /// Every published log of one (source, network) after its cursor, a page
@@ -553,6 +622,7 @@ async fn drain(
             (metas, wait)
         };
         let mut batch: Vec<NewNotification> = Vec::with_capacity(rows.len());
+        let mut inbox = Vec::new();
         let mut done: Option<(i64, i32)> = None;
         let mut held = false;
         for row in &rows {
@@ -580,9 +650,13 @@ async fn drain(
                     "sale without a single described, paid asset: no notification"
                 );
             }
-            for (recipient, kind, metadata, id) in found {
+            for (recipient, kind, metadata, id, delivery) in found {
                 let Ok(address) = Address::parse(&recipient) else {
                     continue;
+                };
+                let batch = match delivery {
+                    Delivery::Standard => &mut batch,
+                    Delivery::InAppOnly => &mut inbox,
                 };
                 // A mint's later item in the same transaction: the first wins.
                 if batch.iter().any(|n| n.id == id) {
@@ -604,8 +678,8 @@ async fn drain(
             notice_cursor::report_lag(producer, published, since_block);
             break;
         };
-        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
-        emitted += added;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
+        emitted += added + insert_in_app_notifications(&mut *txn, &inbox).await?;
         notice_cursor::advance(&mut txn, producer, None, done_block, done_log).await?;
         txn.commit().await?;
         if pending {
@@ -821,6 +895,34 @@ mod tests {
         json!({ "assetType": asset_type.to_string(), "contractAddress": contract, "value": value, "beneficiary": "0x0000000000000000000000000000000000000000" })
     }
 
+    #[test]
+    fn only_a_single_paid_bid_between_distinct_wallets_adds_a_sale() {
+        let eligible =
+            |assets: &Value, seller| paid_bid(assets, &side(assets, "sent"), 137, BUYER, seller);
+        let mana = listings::mana_token(137).unwrap();
+        let nft = asset(ASSET_TYPE_ERC721, COLLECTION, "7");
+        let bid = |contract, price| {
+            json!({
+                "sent": [asset(ASSET_TYPE_ERC20, contract, price)],
+                "received": [nft]
+            })
+        };
+        let mut valid = bid(mana, "1");
+        assert!(eligible(&valid, SELLER));
+        assert!(!eligible(&valid, BUYER));
+        assert!(!eligible(&valid, ZERO_ADDRESS));
+        assert!(!eligible(&valid, "invalid"));
+        assert!(!eligible(&bid(mana, "0"), SELLER));
+        assert!(!eligible(&bid(COLLECTION, "1"), SELLER));
+        valid["sent"][0]["beneficiary"] = json!(CREATOR);
+        assert!(!eligible(&valid, SELLER));
+        valid["sent"][0]["beneficiary"] = json!(SELLER);
+        valid["sent"][0]["assetType"] = json!(ASSET_TYPE_USD_PEGGED_MANA.to_string());
+        assert!(eligible(&valid, SELLER));
+        valid["received"] = json!([nft, nft]);
+        assert!(!eligible(&valid, SELLER));
+    }
+
     async fn traded(
         pool: &PgPool,
         block: i64,
@@ -953,7 +1055,7 @@ mod tests {
             items_mirror_enabled: true,
             trade_chains: (1, 137),
         };
-        let mana = "0x0000000000000000000000000000000000000ffa";
+        let mana = listings::mana_token(137).unwrap();
         let item = || json!([asset(ASSET_TYPE_COLLECTION_ITEM, COLLECTION, "0")]);
         let price = || json!([asset(ASSET_TYPE_ERC20, mana, "1500000000000000000")]);
 
@@ -984,6 +1086,14 @@ mod tests {
             "the first pass starts at the published block"
         );
 
+        sqlx::query(
+            "INSERT INTO social.subscriptions (address,email,details) VALUES ($1,'creator@example.org',$2)",
+        )
+        .bind(CREATOR)
+        .bind(json!({"message_type":{"item_sold":{"in_app":false,"email":true}}}))
+        .execute(&pool)
+        .await
+        .unwrap();
         // A listing of an item sold twice (multi-use), a bid on it, a legacy order.
         traded(&pool, 101, 0, CREATOR, BUYER, item(), price()).await;
         traded(&pool, 101, 1, CREATOR, SELLER, item(), price()).await;
@@ -1007,7 +1117,7 @@ mod tests {
 
         assert_eq!(
             run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
-            4
+            5
         );
         assert_eq!(
             run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
@@ -1016,7 +1126,26 @@ mod tests {
         );
 
         let sold = stored(&pool, KIND_ITEM_SOLD).await;
-        assert_eq!(sold.len(), 3);
+        assert_eq!(sold.len(), 4);
+        let (pending, skipped, hidden): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE d.state='pending'), count(*) FILTER (WHERE d.state='skipped'),
+                    count(*) FILTER (WHERE NOT n.in_app AND n.read AND n.read_at IS NOT NULL)
+             FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id
+             WHERE n.type='item_sold' AND n.address=$1 AND d.channel='email'",
+        )
+        .bind(CREATOR)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            hidden, 3,
+            "both listing sales honor the mute just like the inbox-only signed bid sale"
+        );
+        assert_eq!(
+            (pending, skipped),
+            (2, 1),
+            "only the two listings queue mail"
+        );
         let listing = sold
             .iter()
             .find(|(a, m)| a == CREATOR && m["network"] == "MATIC")
@@ -1089,6 +1218,23 @@ mod tests {
             1,
             "the moved transaction is not announced twice"
         );
+
+        // An acceptor other than the indexed creator cannot establish an item sale.
+        let sales_before = stored(&pool, KIND_ITEM_SOLD).await;
+        traded(&pool, 121, 0, BUYER, SELLER, price(), item()).await;
+        publish(&pool, INDEXER_TRADE_EVENTS, 121).await;
+        assert_eq!(
+            run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
+            1
+        );
+        assert_eq!(stored(&pool, KIND_ITEM_SOLD).await, sales_before);
+        assert!(
+            stored(&pool, KIND_BID_ACCEPTED)
+                .await
+                .iter()
+                .any(|(wallet, meta)| wallet == BUYER && meta["seller"] == SELLER)
+        );
+
         let names: Vec<String> =
             sqlx::query_scalar("SELECT producer FROM shop.notification_cursor")
                 .fetch_all(&pool)

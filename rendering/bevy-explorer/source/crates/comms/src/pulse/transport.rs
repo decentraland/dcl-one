@@ -3,9 +3,9 @@
 //! The driver knows nothing about protobuf, identity, the decoder, or the parcel grid. Its whole
 //! contract is: connect to `host:port`, then move bytes between two channels — outbound
 //! [`PulseFrame`]s (with a reliability tag the driver maps to ENet channel flags / WebTransport
-//! stream-vs-datagram, and a [`FrameKind`] it reads only to collapse queued inputs) and inbound raw
-//! `ServerMessage` bytes, stamped with the time it read them ([`PulseInbound`]) — and report
-//! [`PulseStatus`]. Because the seam is bytes, everything above
+//! stream-vs-datagram, and a [`FrameKind`] it reads only to supersede queued inputs and to hold
+//! frames back) and inbound raw `ServerMessage` bytes, stamped with the time it read them
+//! ([`PulseInbound`]) — and report [`PulseStatus`]. Because the seam is bytes, everything above
 //! it (handshake, decode, state, glue) is shared and written once, regardless of whether the driver
 //! is the native ENet thread or the wasm WebTransport task.
 
@@ -33,8 +33,10 @@ pub enum PulseReliability {
 /// and pacing (teleports, emotes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameKind {
-    /// A `PlayerStateInput`. A newer one supersedes the input queued right before it; an input
-    /// with another frame between them is kept.
+    /// A `PlayerStateInput`, carrying the player's whole state, so a newer one can supersede one
+    /// still queued. The native driver drops an input queued right before a newer one and keeps one
+    /// with another frame between them, unless its uplink gate holds both; the web driver keeps
+    /// only the newest. A teleport that goes drops an input queued before it in both.
     Input,
     /// A `TeleportRequest`.
     Teleport,
@@ -57,7 +59,8 @@ pub struct PulseFrame {
 
 /// In each run of consecutive `Input` frames only the newest survives, since each carries the
 /// player's whole state; every other frame keeps its place.
-pub fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
     let mut collapsed: Vec<PulseFrame> = Vec::with_capacity(frames.len());
     for frame in frames {
         // An input replaces the input right before it, so each run shrinks to its newest.
@@ -215,13 +218,15 @@ pub struct PulseTransportConfig {
     pub cert_hash: Option<Vec<u8>>,
 }
 
-/// What the native driver's uplink gate holds back, as of its last pass, for the debug panel and
-/// the Pulse state reply.
+/// What the driver holds back, as of its last pass, for the debug panel and the Pulse state reply.
+/// The native driver fills every field from its uplink gate. The web driver has no
+/// acknowledgements to gate on and fills only `unacknowledged_reliable` and `held_input`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UplinkSnapshot {
     /// Reliable traffic has gone unacknowledged long enough that inputs are held.
     pub stalled: bool,
-    /// Reliable messages unacknowledged; teleports and emotes wait at 8.
+    /// Reliable messages unacknowledged; teleports and emotes wait at 8. On the web: reliable
+    /// writes queued behind the network, which close the session past its cap.
     pub unacknowledged_reliable: usize,
     pub held_teleport: bool,
     pub held_emote: bool,
@@ -242,7 +247,7 @@ pub struct UplinkSnapshot {
     pub longest_input_hold: Duration,
 }
 
-/// The driver's latest [`UplinkSnapshot`]; `None` from a driver without a gate (WebTransport).
+/// The driver's latest [`UplinkSnapshot`]; `None` until it reports.
 pub type UplinkReport = Arc<Mutex<Option<UplinkSnapshot>>>;
 
 /// Protocol-layer end of the boundary (held by the Bevy plugin). `Send + Sync`, so it lives in a

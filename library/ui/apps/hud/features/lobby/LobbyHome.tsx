@@ -270,9 +270,14 @@ export function LobbyHome({
   const busyRef = useRef(busy)
   busyRef.current = busy
   // moves on with every pick, lookup, modal or page opened over the lobby and on unmount: a
-  // lookup answering later neither travels nor reports a failure
+  // lookup answering later neither travels nor reports a failure, and the notifications close,
+  // as anything else the lobby opens takes their place
   const travels = useRef(0)
-  const moveOn = (): void => void travels.current++
+  const closeNotifications = session.notifications.close
+  const moveOn = (): void => {
+    travels.current++
+    closeNotifications()
+  }
   useEffect(() => () => void travels.current++, [])
   const covered = session.lobbyData.covered
   const wasCovered = useRef(covered)
@@ -403,6 +408,7 @@ export function LobbyHome({
     shareEvent: (e, anchor) => {
       const box = anchor.getBoundingClientRect()
       const p = toCanvas(box.left + box.width / 2, box.top + box.height / 2)
+      closeNotifications()
       setShare({ event: e, x: p.x, y: p.y })
     },
     openFriend: (f: Friend) => {
@@ -660,13 +666,22 @@ export function LobbyHome({
           aria-expanded={session.notifications.open}
           onClick={() => {
             clickButton('NOTIFICATIONS', 'LOBBY')
-            moveOn()
+            travels.current++
+            setMenuOpen(false)
             session.notifications.toggle()
           }}
         >
           <img src={session.notifications.open ? notificationsOn : notificationsOff} alt="" width={32} height={32} />
         </BarButton>
-        <BarButton className={styles.profile} aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+        <BarButton
+          className={styles.profile}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => {
+            if (!menuOpen) closeNotifications()
+            setMenuOpen((o) => !o)
+          }}
+        >
           <LobbyPicture name={profile?.name || 'Guest'} color={nameColor} picture={profile?.picture} size={32} className={styles.profilePicture} />
           <span className={styles.profileName}>{profile?.name || 'Guest'}</span>
         </BarButton>

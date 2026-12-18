@@ -11,8 +11,6 @@ import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { Button, CheckboxLabel, EmptyState, GeneralGrid, GeneralMapPin, GeneralSearch, SearchBar, SegmentedSwitchIcon, ShopCardSkeleton, ShopFilterBar, ShopLandFilters } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
-import { reasonText } from "@shop/payment/copy";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import {
   fetchLandNfts,
@@ -27,7 +25,6 @@ import {
   type NftResult,
   type LandFilters,
 } from "@shop/land/api";
-import { landChainId } from "@/data/lib/shop/land-chain";
 import LandCard from "./LandCard";
 import { LAND_CHIP_RESET, landChips } from "./landChips";
 import { daysByPeriod, PERIOD_LABEL, PERIOD_OPTIONS } from "@shop/land/rentalTerms";
@@ -47,31 +44,6 @@ export type LandsPageProps = {
   client?: ShopClient;
   loadTiles?: (signal: AbortSignal) => Promise<TilesResult>;
 };
-
-export function LandWalletNotice() {
-  const { session, host } = useShopWallet();
-  if (session.kind === "web3") return null;
-  const chainId = landChainId();
-  return (
-    <div className="shop-land-note shop-land-note--warn shop-lb-note" role="note">
-      <p>
-        {reasonText("landOrRental")} Buying or renting LAND needs a web3 wallet holding MANA on {chainLabel(chainId)}, and some{" "}
-        {gasTokenSymbol(chainId)} there to pay the network fee.
-      </p>
-      {session.kind === "signedOut" ? (
-        host?.onSignIn ? (
-          <Button size="sm" onClick={() => host.onSignIn?.()}>
-            Sign in with a wallet
-          </Button>
-        ) : null
-      ) : host?.onConnectWallet ? (
-        <Button size="sm" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
-        </Button>
-      ) : null}
-    </div>
-  );
-}
 
 const landsListingKey = (listKey: string) => ["land-nfts", listKey] as const;
 
@@ -135,19 +107,6 @@ function landsListingFilters(f: LandFilters, owner: string | null, page = 1): La
   return { ...f, owner, page, minEstateSize: f.minEstateSize || (f.category === "parcel" ? "" : "1") };
 }
 
-function useWide(query = "(min-width: 901px)"): boolean {
-  const [wide, setWide] = useState(false);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const m = window.matchMedia(query);
-    const on = () => setWide(m.matches);
-    on();
-    m.addEventListener?.("change", on);
-    return () => m.removeEventListener?.("change", on);
-  }, [query]);
-  return wide;
-}
-
 function Sentinel({ onVisible, active }: { onVisible(): void; active: boolean }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const cb = useRef(onVisible);
@@ -173,7 +132,6 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   const showOwned = !!account && (isMap ? params.get("owned") !== "false" : params.get("owned") === "true");
   const [searchDraft, setSearchDraft] = useState(filters.search);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const wide = useWide();
 
   useEffect(() => {
     setSearchDraft(filters.search);
@@ -364,7 +322,6 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
             </p>
           ) : null}
         </section>
-        <LandWalletNotice />
       </div>
     );
   }
@@ -382,7 +339,6 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
             </Button>
           </div>
           <ShopLandFilters filters={filters} onChange={(patch, how) => update(patch, {}, how)} rentalPeriods={RENTAL_PERIODS} />
-          {wide ? <LandWalletNotice /> : null}
         </div>
         <section className="shop-lb__main" aria-label="LAND results" aria-busy={listing.status === "loading"}>
           <LandManaNotice className="shop-lb-mananote" />
@@ -423,7 +379,6 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
               </div>
             }
           />
-          {wide ? null : <LandWalletNotice />}
           {listing.status === "loading" && !listing.data ? (
             <ul className="shop-lb-grid" aria-hidden="true">
               {Array.from({ length: 12 }, (_, i) => (

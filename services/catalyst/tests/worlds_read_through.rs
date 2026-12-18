@@ -407,9 +407,7 @@ impl Node {
             MAX_CONCURRENT_DOWNLOADS,
             Arc::new(ByteBudget::new(1024 * 1024 * 1024)),
         );
-        let settings = MirrorSettings::for_tests(source)
-            .read_through_only()
-            .trusting_upstream_grants(true);
+        let settings = MirrorSettings::for_tests(source).trusting_upstream_grants(true);
         Self::with_settings(pool, settings, source, tag, Some(downloads)).await
     }
 
@@ -420,7 +418,7 @@ impl Node {
         downloads: Option<Downloads>,
     ) -> Self {
         // The read-through alone, as a node without WORLDS_CONTENT_MIRROR_ENABLED runs it.
-        let settings = MirrorSettings::for_tests(source).read_through_only();
+        let settings = MirrorSettings::for_tests(source);
         Self::with_settings(pool, settings, source, tag, downloads).await
     }
 
@@ -536,7 +534,7 @@ async fn public_only_read_through_checks_access_and_about_independently_of_sched
         return;
     };
     let (fake, base) = start_fake().await;
-    let mut settings = MirrorSettings::for_tests(&base).read_through_only();
+    let mut settings = MirrorSettings::for_tests(&base);
     settings.public_only = true;
     settings.scheduled_names = vec!["scheduled.dcl.eth".to_owned()];
     let downloads = Downloads::new(

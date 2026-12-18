@@ -78,7 +78,9 @@ export function useOfferedEstate(target: { contractAddress: string; chainId: num
     fingerprint: async () => {
       if (!estate) return undefined;
       if (empty) throw new Error(`${empty} Nothing was sent.`);
-      const held = await readEstateAsShown(rpcReader(chainId), contractAddress, tokenId, shown ?? [], closed.current!.signal).catch(() => {
+      if (!shown) throw new Error("This Estate's parcels are still being read. Nothing was sent; try again in a moment.");
+      const read = async () => readEstateAsShown(rpcReader(chainId), contractAddress, tokenId, shown, closed.current!.signal);
+      const held = await read().catch(() => {
         throw new Error("We couldn't read this Estate's parcels. Nothing was sent; try again in a moment.");
       });
       if (!held.asShown) throw new Error("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. Nothing was sent.");
