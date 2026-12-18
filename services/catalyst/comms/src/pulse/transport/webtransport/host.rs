@@ -237,11 +237,12 @@ impl WtHost {
                     quic,
                     config,
                     events_tx,
-                    outbound_rx,
-                    thread_metrics,
+                    &outbound_rx,
+                    thread_metrics.clone(),
                     thread_rtt,
                     thread_application,
-                )
+                );
+                discard_queued(&outbound_rx, &thread_metrics);
             })?;
 
         Ok((
@@ -366,11 +367,20 @@ struct WtSession {
     deduper: DatagramDeduper,
 }
 
+/// Drops the commands left in the queue once the thread has stopped and takes them off the outbound
+/// depth, so the gauge does not keep reporting commands that will never run.
+fn discard_queued(outbound_rx: &StdReceiver<Outbound>, metrics: &WtMetrics) {
+    let left = outbound_rx.try_iter().count();
+    metrics
+        .outbound_depth
+        .fetch_sub(i64::try_from(left).unwrap_or(i64::MAX), Ordering::Relaxed);
+}
+
 fn run_loop(
     mut quic: QuicHost,
     config: WtConfig,
     events_tx: UnboundedSender<Event>,
-    outbound_rx: StdReceiver<Outbound>,
+    outbound_rx: &StdReceiver<Outbound>,
     metrics: Arc<WtMetrics>,
     rtt: Arc<RttBoard>,
     application: Arc<ApplicationSenders>,
@@ -780,6 +790,18 @@ mod tests {
         drop(commands);
         host.disconnect(3, 0);
         assert_eq!(depth(&host), 3);
+    }
+
+    #[test]
+    fn commands_left_when_the_thread_stops_leave_the_depth() {
+        let (host, commands) = undrained();
+        host.disconnect(1, 0);
+        host.refuse_connection(7, 0);
+        assert_eq!(depth(&host), 2);
+
+        discard_queued(&commands, host.counters());
+        assert_eq!(depth(&host), 0);
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]
