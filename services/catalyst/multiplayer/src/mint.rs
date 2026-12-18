@@ -110,6 +110,8 @@ pub struct MintRequest {
     pub want: Vec<Kind>,
     pub engine_address: Option<String>,
     pub engine_start: i32,
+    #[serde(default)]
+    pub shutdown_budget: bool,
 }
 
 /// A refusal: the contract's status and code.
@@ -398,13 +400,7 @@ impl Minter {
         Ok((one(POD_NAME_KEY)?, one(POD_UID_KEY)?))
     }
 
-    /// Every check on the pod object; the scene comes from it alone.
-    pub fn authorize(
-        &self,
-        pod: Option<&Pod>,
-        uid: &str,
-        engine_start: i32,
-    ) -> Result<Assignment, Refusal> {
+    fn managed_pod<'a>(&self, pod: Option<&'a Pod>, uid: &str) -> Result<&'a Pod, Refusal> {
         let pod = pod.ok_or(Refusal::NotAssigned)?;
         let managed = pod
             .metadata
@@ -418,6 +414,10 @@ impl Minter {
         {
             return Err(Refusal::NotAssigned);
         }
+        Ok(pod)
+    }
+
+    fn allowed_assignment(&self, pod: &Pod) -> Result<Assignment, Refusal> {
         let assignment = pods::assignment_of(pod).ok_or(Refusal::NotAssigned)?;
         if self.realms.check(&assignment.location()).is_err() {
             return Err(Refusal::NotAssigned);
@@ -433,6 +433,18 @@ impl Minter {
         if canonical.as_deref() != Some(assignment.room.as_str()) {
             return Err(Refusal::NotAssigned);
         }
+        Ok(assignment)
+    }
+
+    /// Every check on the pod object; the scene comes from it alone.
+    pub fn authorize(
+        &self,
+        pod: Option<&Pod>,
+        uid: &str,
+        engine_start: i32,
+    ) -> Result<Assignment, Refusal> {
+        let pod = self.managed_pod(pod, uid)?;
+        let assignment = self.allowed_assignment(pod)?;
         if pod.metadata.deletion_timestamp.is_some() || pods::failed_at(pod).is_some() {
             return Err(Refusal::Terminating);
         }
@@ -519,6 +531,13 @@ impl Minter {
             tracing::warn!(%error, "reading the caller's pod");
             Refusal::Upstream
         })?;
+        if request.shutdown_budget {
+            // An engine event cannot authorize shutdown. Only the authenticated
+            // pod's own deletion timestamp can, even across pod name reuse.
+            let pod = self.managed_pod(pod.as_ref(), &uid)?;
+            let long = shutdown_budget(pod, Utc::now())? && self.allowed_assignment(pod).is_ok();
+            return Ok(json!({"v":1,"longShutdown":long}));
+        }
         let assignment = self.authorize(pod.as_ref(), &uid, request.engine_start)?;
         let scope = DelegationScope {
             world: assignment.location(),
@@ -701,6 +720,13 @@ pub fn images_as_recorded(pod: &Pod) -> bool {
         && pods::container_image(pod, SUPERVISOR) == Some(supervisor)
 }
 
+fn shutdown_budget(pod: &Pod, now: DateTime<Utc>) -> Result<bool, Refusal> {
+    let budget = pods::deletion_budget_ms(pod, now).ok_or(Refusal::NotAssigned)?;
+    // The command write, drain, EOF wait and telemetry flush can take about 73 seconds.
+    const REQUIRED_MS: i64 = 75_000;
+    Ok(pods::failed_at(pod).is_none() && budget >= REQUIRED_MS)
+}
+
 /// The request body, or `bad-request`.
 pub fn parse_request(body: &[u8]) -> Result<MintRequest, Refusal> {
     if body.len() > MAX_REQUEST_BYTES {
@@ -709,7 +735,7 @@ pub fn parse_request(body: &[u8]) -> Result<MintRequest, Refusal> {
     let request: MintRequest = serde_json::from_slice(body).map_err(|_| Refusal::BadRequest)?;
     let mut seen = std::collections::HashSet::new();
     if request.v != 1
-        || request.want.is_empty()
+        || request.want.is_empty() != request.shutdown_budget
         || !request.want.iter().all(|k| seen.insert(*k))
         || request.engine_start < 0
     {
@@ -776,12 +802,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_deleting_pod_can_confirm_a_full_shutdown_window() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let mut pod = Pod::default();
+        assert_eq!(shutdown_budget(&pod, now), Err(Refusal::NotAssigned));
+        pod.metadata.deletion_timestamp =
+            Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                k8s_openapi::jiff::Timestamp::from_second(now.timestamp() + 75).unwrap(),
+            ));
+        assert_eq!(shutdown_budget(&pod, now), Ok(false));
+        pod.metadata.deletion_grace_period_seconds = Some(75);
+        assert_eq!(shutdown_budget(&pod, now), Ok(true));
+        assert_eq!(
+            shutdown_budget(&pod, now + chrono::Duration::milliseconds(1)),
+            Ok(false)
+        );
+        pod.metadata.deletion_grace_period_seconds = Some(74);
+        assert_eq!(shutdown_budget(&pod, now), Ok(false));
+    }
+
+    #[test]
     fn requests_parse_strictly() {
         let ok = parse_request(
             br#"{"v":1,"want":["room-adapter","pulse-grant"],"engineAddress":"0x0000000000000000000000000000000000000001","engineStart":0}"#,
         )
         .unwrap();
         assert_eq!(ok.want, [Kind::RoomAdapter, Kind::PulseGrant]);
+        assert!(
+            parse_request(br#"{"v":1,"shutdownBudget":true,"want":[],"engineStart":0}"#)
+                .unwrap()
+                .shutdown_budget
+        );
+        assert!(
+            parse_request(
+                br#"{"v":1,"shutdownBudget":true,"want":["room-adapter"],"engineStart":0}"#
+            )
+            .is_err()
+        );
         for bad in [
             &br#"{"v":2,"want":["room-adapter"],"engineStart":0}"#[..],
             br#"{"v":1,"want":[],"engineStart":0}"#,

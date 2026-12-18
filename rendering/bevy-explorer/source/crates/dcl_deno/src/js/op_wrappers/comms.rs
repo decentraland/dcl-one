@@ -1,4 +1,5 @@
-use crate::js::errors::OpError;
+use crate::js::{errors::OpError, plain::JsPlain};
+use dcl_component::proto_components::kernel::apis::ServerClosing;
 use deno_core::{op2, JsBuffer, OpDecl, OpState};
 use std::{cell::RefCell, rc::Rc};
 
@@ -9,7 +10,13 @@ pub fn ops() -> Vec<OpDecl> {
         op_comms_send_binary_single(),
         op_comms_drop_binary(),
         op_comms_recv_binary(),
+        op_server_closing(),
     ]
+}
+
+#[op2]
+fn op_server_closing(state: &mut OpState) -> JsPlain<Option<ServerClosing>> {
+    JsPlain(state.try_borrow::<ServerClosing>().cloned())
 }
 
 #[op2]

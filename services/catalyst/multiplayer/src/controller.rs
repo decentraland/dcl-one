@@ -32,6 +32,7 @@ use crate::guards::{Guards, Refusal};
 use crate::metrics;
 use crate::pods::{self, Created, Health, PodTemplate, Pods};
 
+const SHORT_GRACE_SECONDS: u32 = 15;
 const PENDING_MAX: usize = 10_000;
 
 /// Knobs of the reconciliation pass.
@@ -52,10 +53,18 @@ impl Default for Tuning {
     }
 }
 
+fn can_shorten(pod: &k8s_openapi::api::core::v1::Pod, now: DateTime<Utc>) -> bool {
+    pods::deletion_budget_ms(pod, now).is_some_and(|ms| ms > i64::from(SHORT_GRACE_SECONDS) * 1000)
+}
+
 /// What one pod's reconciliation decided.
 #[derive(Debug)]
 enum Decision {
     Nothing,
+    /// Revoke an ongoing drain without reporting a second stop.
+    Shorten {
+        reason: &'static str,
+    },
     /// A status-based stop: the pod's own state, not the roster.
     Stop {
         reason: &'static str,
@@ -631,6 +640,39 @@ impl Controller {
             }
             match decision {
                 Decision::Nothing => {}
+                Decision::Shorten { reason } => {
+                    // Recheck the clock after waiting for the other pods. The UID and
+                    // resource version preconditions guard against a stale snapshot.
+                    if let (Some(uid), Some(rv)) = (uid, rv)
+                        && can_shorten(pod, Utc::now())
+                    {
+                        match self
+                            .pods
+                            .delete_with_grace(name, Some(uid), Some(rv), Some(SHORT_GRACE_SECONDS))
+                            .await
+                        {
+                            Ok(true) => tracing::info!(
+                                pod = name,
+                                uid,
+                                reason,
+                                grace_seconds = SHORT_GRACE_SECONDS,
+                                "shortened a scene drain"
+                            ),
+                            Ok(false) => {}
+                            Err(kube::Error::Api(e)) if e.code == 409 => {
+                                tracing::debug!(
+                                    pod = name,
+                                    uid,
+                                    reason,
+                                    "scene pod changed or stopped elsewhere"
+                                );
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, pod = name, uid, reason, "shortening a scene drain")
+                            }
+                        }
+                    }
+                }
                 Decision::Stop { reason } => {
                     if self.stop(name, uid, rv, reason, Some(pod)).await {
                         live.remove(name);
@@ -838,6 +880,17 @@ impl Controller {
             };
         };
         if pod.metadata.deletion_timestamp.is_some() {
+            // A node drain can start before a realm is revoked or a failure is stamped.
+            if can_shorten(pod, now) {
+                if let Err(refusal) = self.guards.realm(&assignment.location()) {
+                    return Decision::Shorten {
+                        reason: refusal.label(),
+                    };
+                }
+                if pods::failed_at(pod).is_some() {
+                    return Decision::Shorten { reason: "failed" };
+                }
+            }
             return Decision::Nothing;
         }
         let target = Target {
@@ -1024,7 +1077,14 @@ impl Controller {
     ) -> bool {
         // A snapshot delete must match the resource version. Only the first replica
         // to begin graceful deletion may report the stop, even while the UID survives.
-        match self.pods.delete(name, uid, resource_version).await {
+        // Only a redeployment can use the full notice window. Bound revocation,
+        // recovery and cleanup even when players remain in the room.
+        let grace = (reason != "superseded").then_some(SHORT_GRACE_SECONDS);
+        match self
+            .pods
+            .delete_with_grace(name, uid, resource_version, grace)
+            .await
+        {
             Err(kube::Error::Api(e)) if e.code == 409 && resource_version.is_some() => {
                 tracing::debug!(pod = name, "scene pod changed or stopped elsewhere");
                 // A join may instead have cleared the empty stamp. Keep that live pod.

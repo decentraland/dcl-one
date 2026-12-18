@@ -34,6 +34,7 @@ pub fn classify(line: &str) -> Line<'_> {
 /// A control event the supervisor acts on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    ShutdownRequested,
     /// `starting`; `address` is absent on engines without the contract's addition.
     Starting {
         address: Option<String>,
@@ -46,6 +47,9 @@ pub enum Event {
         no_new_privs: bool,
     },
     SceneLive {
+        scene: String,
+    },
+    SceneRemoved {
         scene: String,
     },
     SceneBroken {
@@ -90,6 +94,7 @@ impl Event {
         let text = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
         let scene = || text("scene");
         Some(match kind {
+            "shutdown-requested" => Event::ShutdownRequested,
             "starting" => Event::Starting {
                 address: text("address").and_then(|a| normalize_address(&a)),
             },
@@ -115,6 +120,7 @@ impl Event {
                 }
             }
             "scene-live" => Event::SceneLive { scene: scene()? },
+            "scene-removed" => Event::SceneRemoved { scene: scene()? },
             "scene-broken" => Event::SceneBroken { scene: scene()? },
             "scene-failed" => Event::SceneFailed {
                 scene: scene()?,
@@ -217,7 +223,11 @@ pub enum Command {
         pulse_grant: Option<Grant>,
     },
     #[serde(rename_all = "camelCase")]
-    RemoveScene { scene_id: String },
+    RemoveScene {
+        scene_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
+    },
     #[serde(rename_all = "camelCase")]
     StorageDelegationResponse {
         scene_id: String,

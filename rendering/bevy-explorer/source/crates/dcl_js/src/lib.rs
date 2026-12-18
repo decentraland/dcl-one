@@ -813,6 +813,7 @@ mod scene_log_budget_tests {
                         died: Default::default(),
                     },
                     dt,
+                    None,
                 ))
                 .unwrap();
             futures_lite::future::block_on(super::engine::op_crdt_recv_from_renderer(
