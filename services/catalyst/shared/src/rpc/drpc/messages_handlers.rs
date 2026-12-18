@@ -443,7 +443,6 @@ impl<T: Transport + ?Sized + 'static> ClientMessagesHandler<T> {
                                     }
                                 } else {
                                     self.streams_handler
-                                        .clone()
                                         .message_acknowledged_by_peer(message_number, data)
                                 }
                             }
@@ -958,45 +957,44 @@ impl StreamsHandler {
     }
 
     /// Releases the sender in [`send_stream`](#method.send_stream) to send the next message.
-    pub fn message_acknowledged_by_peer(self: Arc<Self>, message_number: u32, payload: Vec<u8>) {
-        tokio::spawn(async move {
-            match parse_protocol_message::<StreamMessage>(&payload) {
-                Ok((_, _, stream_message)) => {
-                    let listener = {
-                        let mut lock = self.ack_listeners.lock();
-                        lock.remove(&ack_key(
-                            stream_message.port_id,
-                            message_number,
-                            stream_message.sequence_id,
-                        ))
-                    };
-                    match listener {
-                        Some(sender) => {
-                            if sender.send(payload).is_err() {
-                                error!(
-                                    "> Streams Handler > message_acknowledged_by_peer > Error while sending through the ack listener, seems to be dropped"
-                                )
-                            }
-                        }
-                        None => {
-                            debug!(
-                                "> Streams Handler > message_acknowledged_by_peer > ack listener not found"
+    /// Parse inline and drop the listener lock before waking the sender.
+    pub fn message_acknowledged_by_peer(&self, message_number: u32, payload: Vec<u8>) {
+        match parse_protocol_message::<StreamMessage>(&payload) {
+            Ok((_, _, stream_message)) => {
+                let listener = {
+                    let mut lock = self.ack_listeners.lock();
+                    lock.remove(&ack_key(
+                        stream_message.port_id,
+                        message_number,
+                        stream_message.sequence_id,
+                    ))
+                };
+                match listener {
+                    Some(sender) => {
+                        if sender.send(payload).is_err() {
+                            error!(
+                                "> Streams Handler > message_acknowledged_by_peer > Error while sending through the ack listener, seems to be dropped"
                             )
                         }
                     }
-                }
-                Err(ParseErrors::IsARemoteError((_, remote_error))) => {
-                    error!(
-                        "> Streams Handler > message_acknowledged_by_peer > Remote Error: {remote_error:?}"
-                    )
-                }
-                Err(err) => {
-                    error!(
-                        "> Streams Handler > message_acknowledged_by_peer > Error on parsing: {err:?}"
-                    );
+                    None => {
+                        debug!(
+                            "> Streams Handler > message_acknowledged_by_peer > ack listener not found"
+                        )
+                    }
                 }
             }
-        });
+            Err(ParseErrors::IsARemoteError((_, remote_error))) => {
+                error!(
+                    "> Streams Handler > message_acknowledged_by_peer > Remote Error: {remote_error:?}"
+                )
+            }
+            Err(err) => {
+                error!(
+                    "> Streams Handler > message_acknowledged_by_peer > Error on parsing: {err:?}"
+                );
+            }
+        }
     }
 }
 
@@ -1016,6 +1014,41 @@ async fn send_remote_error<T: Transport + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acknowledgements_are_inline_and_ignore_unmatched_or_cancelled_listeners() {
+        let handler = StreamsHandler::new();
+        let ack = |sequence_id| {
+            StreamMessage {
+                message_identifier: build_message_identifier(RpcMessageTypes::StreamAck as u32, 7),
+                port_id: 1,
+                sequence_id,
+                ack: true,
+                ..Default::default()
+            }
+            .encode_to_vec()
+        };
+        let (first, mut first_rx) = oneshot_channel();
+        let (second, mut second_rx) = oneshot_channel();
+        let (cancelled, cancelled_rx) = oneshot_channel();
+        drop(cancelled_rx);
+        handler.ack_listeners.lock().extend([
+            (ack_key(1, 7, 1), first),
+            (ack_key(1, 7, 2), second),
+            (ack_key(1, 7, 3), cancelled),
+        ]);
+        handler.message_acknowledged_by_peer(7, vec![255]);
+        handler.message_acknowledged_by_peer(8, ack(1));
+        assert_eq!(handler.pending_ack_count(), 3);
+        handler.message_acknowledged_by_peer(7, ack(2));
+        assert_eq!(second_rx.try_recv().unwrap(), ack(2));
+        handler.message_acknowledged_by_peer(7, ack(2));
+        handler.message_acknowledged_by_peer(7, ack(3));
+        assert_eq!(handler.pending_ack_count(), 1);
+        handler.message_acknowledged_by_peer(7, ack(1));
+        assert_eq!(first_rx.try_recv().unwrap(), ack(1));
+        assert_eq!(handler.pending_ack_count(), 0);
+    }
 
     #[test]
     fn ack_listeners_are_keyed_by_port_message_and_sequence() {

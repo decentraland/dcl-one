@@ -2931,13 +2931,21 @@ each lookup.
 
 ## Durable webhook receipts
 
-Every serve samples the shared PostgreSQL budget after its independent webhook
-cleanup pass, scheduled every five seconds after the preceding pass.
+Scraping `/metrics` requests a sample of the shared PostgreSQL budget at most
+once every five seconds per serve replica. Only the first scrape waits for
+the initial sample. Later scrapes can return the previous values while a
+refresh runs. The query has a 500 ms deadline. A timeout counts as a failed
+sample. Cleanup continues independently of scrapes.
 `comms_webhook_receipts` counts retained receipts and
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
-Both describe one database and are duplicated by replicas: do not sum replica
-samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
-or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+These values exclude PostgreSQL table, index and WAL overhead and process memory.
+`comms_webhook_pending_receipts` counts all unfinished receipts, including active
+claims and delayed retries. `comms_webhook_oldest_pending_age_seconds` measures
+elapsed time since the oldest unfinished receipt was created. It reads zero
+when none are pending. Retries do not reset the age.
+
+Each replica reports the same database. Do not sum these gauges across replicas.
+`comms_webhook_budget_sample_ok` is one after a successful
 sample and zero after a failed sample; failure retains the previous gauge values,
 which must not be treated as a fresh observation.
 
@@ -3702,3 +3710,9 @@ The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and
 **What to read after the deploy.**
 - Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
 - Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
+
+## Connector and index observations
+
+The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.
+
+The index exporter reads durable progress on scrape. `catalyst_index_head_age_seconds{source,network}` measures time since a verified height request. A successful database sample updates `catalyst_index_sample_timestamp_seconds` even if a height is unavailable. Lag becomes unknown when its observation expires. See the [alert and rollout guide](infra/monitoring/README.md#index-alerts).

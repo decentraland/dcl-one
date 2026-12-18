@@ -4,6 +4,16 @@
 The ownership boundary is the [root AGENTS.md "Ownership → comms" bullet](../../../../AGENTS.md#ownership);
 this file adds modules, interfaces and channel contracts. Decisions, findings and acceptance evidence live in the task report; use the [record workflow](README.md).
 
+The serve exporter calls `comms::metrics::ServeSample` on each metrics scrape once the connector is ready.
+Each replica refreshes connector diagnostics, population gauges and the shared LiveKit webhook
+budget at most once every five seconds. `dcl_connector_start_time_seconds` records the Unix start
+time. `dcl_connector_uptime_seconds` still reports elapsed time from the monotonic clock.
+The scrape reads existing feed and socket counters. It skips the HTTP diagnostics endpoint’s
+parcel aggregation. The reader counts islands with a center while validating the topology
+and publishes that count only for accepted snapshots and island changes. The first scrape waits for the initial budget query, bounded to 500 ms.
+Later queries run in the background. Check the last completed sample’s success before interpreting counts.
+Recovery and compaction continue if scraping stops.
+
 For the C# responsibility map and Rust ownership/threading migration instructions, read the
 [Pulse to Rust migration guide](pulse-rust-migration.md). Its proposed worker structure is
 separate from the current runtime described here.
@@ -71,7 +81,6 @@ The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It m
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
 | signed `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}`, strict ([gatekeeper-scene-rooms.md](gatekeeper-scene-rooms.md)) | the `multiplayer` controller |
@@ -272,6 +281,33 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
 - The recovery setting accepts numeric prefixes, truncates fractional milliseconds and maps values below 1 or above 2,147,483,647 to 1 ms. An empty or nonnumeric value fails startup.
 - `PULSE_FLAGS_URL` (HTTPS or numeric-loopback HTTP, polled every 60 s) may set only the four `PULSE_IP_LIMITER_*` values (`ENABLED` false, `MAX_CONCURRENCY` 10, `SCENE_LISTENER_MAX_CONCURRENCY` 2, `WHITELIST` empty by default).
 
+## Local deadlines and ownership checks
+
+- The NATS broker sleeps until its earliest pending reply expires. Admission
+  also clears cancelled callers, and link invalidation fails stale requests.
+  Probes still run every five seconds, even when no requests are pending.
+- Pulse delivers initial assignment hints on change. A pending takeover arms
+  one-second retries until an empty ledger scan disarms them. The signal
+  survives reconnects, including when the original wallet has departed.
+  A full outbox leaves retries armed. Completion messages remain live while
+  the retry loop sleeps.
+- Each Cast presentation observes the bot’s participant updates alongside
+  its command loop. Five uninterrupted minutes without an audience ends
+  the presentation. The bot event reader records the start of an empty period
+  so a short visit between two observations resets the deadline. The room
+  and bot belong to the local session.
+- Only a legacy registration with a configured control audience creates a
+  realm check timer. It checks immediately, then two seconds after each
+  attempt. Compare `dcl_connector_legacy_fenced_sockets` with the rate of
+  `dcl_connector_legacy_assignment_attempts_total`. The rate of
+  `dcl_connector_legacy_assignment_reads_total` counts successful reads
+  including missing rows. A gap between those rates can include failures,
+  timeouts or in-flight queries. These series exclude stamp verification.
+- Pulse fetches its optional full flags URL independently. The shared
+  publisher uses a site audience and stores parsed JSON. Pulse depends on
+  input order, duplicate detection and its process-local limiter defaults.
+  No shared source with matching request and parsing semantics is configured.
+
 ## Message router
 
 `catalyst-message-router` ports Decentraland's `comms-message-sfu` (revision
@@ -446,9 +482,13 @@ state the view is in, 0 for the other two), `comms_population_known` (1 when the
 applied update; unset before the first), `comms_population_members{realm_class}` (`genesis`,
 `world`, `other` for a stated realm that is neither, `none` for a member that stated no realm yet), `comms_population_gap_total` (gaps opened, once each) and
 `comms_population_rebuild_seconds` (histogram: a full index rebuild from a complete snapshot; a
-checkpoint that moved no one rebuilds only the wallet table and is not recorded). Gauges refresh
-every second. While the view is `Unavailable` the member gauges read 0, and the state series
-says the answer is unknown.
+checkpoint that moved no one rebuilds only the wallet table and is not recorded).
+On scrape, an `Unavailable` view reports zero members and marks the answer unknown.
+The reader logs changes in whether the count is known independently of scrapes. It sleeps
+until the earliest partial transfer expires (15 seconds after its first frame) or the
+population ages beyond the 30-second stale window. A new earlier deadline wakes it.
+With no pending transfer or known count the reader has no timer. Wire validation, the
+last complete snapshot and the age checks used by HTTP readers remain independent of scraping.
 
 The realm answers read one state of the view: `/about` (`comms.usersCount`; the realm-provider
 `/about` also fills `bff.userCount`, and the content `/about` keeps a fixed 0 there), `/realms`
@@ -459,7 +499,7 @@ stays true until the view's last update is older than 90 seconds (false before a
 and after that age), `acceptingUsers` follows it, and the `MAX_USERS` gate does not
 refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is false.
 
-Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics every 15 seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
+Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics on scrape at most once every five seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 
 ## Bus messages
 

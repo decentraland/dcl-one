@@ -1546,11 +1546,14 @@ async fn spawn_server_with(
     settings: Settings,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
 ) -> Server {
-    let pool = pool.unwrap_or_else(closed_pool);
-    let ctx = test_ctx(
-        Db::new(pool.clone()),
-        Arc::new(FakeVoiceRooms::new(pool.clone())),
-    );
+    // Transport-only fixtures have no database for voice membership.
+    let ctx = match pool {
+        Some(pool) => test_ctx(Db::new(pool.clone()), Arc::new(FakeVoiceRooms::new(pool))),
+        None => test_ctx(
+            Db::new(closed_pool()),
+            Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
+        ),
+    };
     spawn_server_with_context(settings, ctx, eip1654).await
 }
 
