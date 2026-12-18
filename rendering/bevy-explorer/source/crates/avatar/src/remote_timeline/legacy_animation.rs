@@ -48,7 +48,7 @@ pub(crate) struct Locomotion {
     pub(crate) take_off: Option<f64>,
     /// The sender's `movement_blend` (0 idle, 1 walk, 2 jog, 3 run) at the playhead, between the
     /// two points around it; held at its value on leaving the ground while airborne. `None`
-    /// where the points carry none (the far tier).
+    /// where the points carry none (the far tier sends none).
     pub(crate) movement_blend: Option<f32>,
 }
 

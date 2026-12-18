@@ -814,6 +814,8 @@ struct ChangePose {
     position: Vec3,
     velocity: Vec3,
     rotation_y: f32,
+    /// Whether `velocity` is the change's own ([`PulseReceipt::carries_motion`]).
+    carries_motion: bool,
 }
 
 impl ChangePose {
@@ -824,6 +826,7 @@ impl ChangePose {
             position: state.position,
             velocity: state.velocity,
             rotation_y: state.rotation_y,
+            carries_motion: state.carries_motion,
         }
     }
 
@@ -844,6 +847,9 @@ impl ChangePose {
                 change.velocity_z_dequantized().unwrap_or(state.velocity.z),
             ),
             rotation_y: change.rotation_y_dequantized().unwrap_or(state.rotation_y),
+            carries_motion: change.velocity_x.is_some()
+                || change.velocity_y.is_some()
+                || change.velocity_z.is_some(),
         })
     }
 }
@@ -1726,8 +1732,14 @@ impl PulseDecoder {
                 realm: realm.clone(),
                 teleport: false,
                 timestamp: self.tick_secs(tick),
-                // A change's pose brings no gait blend: the newest state's rides it.
-                receipt: self.receipt(PulseSampleKind::Change, seq, self.received_at, false),
+                // Playback reads a change's gait blend from the state before it, whatever
+                // the movement says.
+                receipt: self.receipt(
+                    PulseSampleKind::Change,
+                    seq,
+                    self.received_at,
+                    pose.carries_motion,
+                ),
             });
         }
         let rider = rest

@@ -15,9 +15,9 @@
 //! 6. [`silence_probe::probe_silent_avatars`] asks Pulse for the state of an avatar whose newest
 //!    state moves and that has heard nothing since: the delta that stopped it may be lost.
 //!
-//! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne. On
-//! the far tier, which sends no blend, it comes from that velocity: the path's derivative at the
-//! playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
+//! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne.
+//! Where the states carry none of their own (the far tier sends none), it comes from that
+//! velocity: the path's derivative at the playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
 //! A scene's clip that came with a Pulse state plays when the playhead reaches that state
 //! ([`PendingSceneAnim`]). One from the standalone packet, which carries no server time, is still
 //! applied from the newest received state, not from the playhead.
@@ -87,7 +87,8 @@ const CADENCE_GAPS: usize = 6;
 /// one 200 ms gap among 100 ms ones. A delta is stamped when its input reached the server, up to a
 /// sender's interval before the tick that sends it, so a far pair can be under 140 ms apart too.
 /// So the far tier is taken only once each of the last [`CADENCE_GAPS`] gaps is over the first
-/// bound, and a nearer one once each is under the second.
+/// bound, and a nearer one once each is under the second, or on a delta that carries a velocity
+/// or a gait blend.
 const FAR_CADENCE_ABOVE_SECS: f64 = 0.17;
 const NEAR_CADENCE_BELOW_SECS: f64 = 0.14;
 
@@ -383,8 +384,8 @@ struct PulseClock {
 }
 
 /// The gait blend a remote avatar's sender sends, read at the playhead
-/// ([`Locomotion::movement_blend`]). `None` where the server sends none (the far tier): the
-/// animation then reads the gait from the drawn speed.
+/// ([`Locomotion::movement_blend`]). `None` where the states carry none of their own (the far
+/// tier sends none): the animation then reads the gait from the drawn speed.
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
 pub struct RemoteGait(pub(crate) Option<f32>);
 
@@ -561,11 +562,12 @@ impl RemoteTimeline {
         let theta = clock.theta_for(&sample);
 
         let tier = self.cadence.tier();
-        self.cadence.observe(&sample, received.carries_motion);
+        self.cadence
+            .observe(&sample, received.carries_motion == Some(true));
         if self.cadence.tier() != tier {
             self.buffer.set_tier(self.cadence.tier());
         }
-        if !received.carries_motion && !self.cadence.nearer() {
+        if received.carries_motion == Some(false) && !self.cadence.nearer() {
             // The state brought no velocity or gait blend of its own, and nothing shows a nearer
             // tier, which sends both whenever they change: what the decoder holds may be from
             // before the far tier, which sends neither.
@@ -645,10 +647,10 @@ struct Received {
     teleport: bool,
     /// The Pulse sequence of the state; 0 for a state without a receipt.
     seq: u32,
-    /// The velocity and gait blend are the state's own
-    /// ([`comms::pulse::PulseReceipt::carries_motion`]), as they always are in a state without a
-    /// receipt.
-    carries_motion: bool,
+    /// Whether the velocity and gait blend are the Pulse state's own
+    /// ([`comms::pulse::PulseReceipt::carries_motion`]). `None` for a state without a receipt:
+    /// they always are its own, and say nothing of a Pulse tier.
+    carries_motion: Option<bool>,
 }
 
 impl Received {
@@ -671,14 +673,14 @@ impl Received {
                 receipt.received_secs(real),
                 receipt.clock_epoch,
                 receipt.seq,
-                receipt.carries_motion,
+                Some(receipt.carries_motion),
             ),
             None => (
                 SampleKind::Delta,
                 real.elapsed_secs_f64(),
                 SENDER_CLOCK_EPOCH,
                 0,
-                true,
+                None,
             ),
         };
         let yaw = transform
@@ -769,8 +771,9 @@ enum ShownTier {
 }
 
 impl Cadence {
-    /// Takes in a state, `carries_motion` telling whether it brought a velocity or a gait blend
-    /// of its own ([`Received::carries_motion`]). Only regular deltas show the tier.
+    /// Takes in a state, `carries_motion` telling whether it is a Pulse state that brought a
+    /// velocity or a gait blend of its own ([`Received::carries_motion`]). Only regular deltas
+    /// show the tier.
     fn observe(&mut self, sample: &Sample, carries_motion: bool) {
         if sample.kind != SampleKind::Delta {
             return;
@@ -2272,14 +2275,14 @@ mod tests {
             velocity,
             teleport: false,
             seq: 0,
-            carries_motion: true,
+            carries_motion: Some(true),
         }
     }
 
     /// [`received`] as the far tier sends it: without a velocity or a gait blend of its own.
     fn received_far(s: f64) -> Received {
         Received {
-            carries_motion: false,
+            carries_motion: Some(false),
             ..received(s, Vec3::X)
         }
     }
