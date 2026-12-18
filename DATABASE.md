@@ -8813,11 +8813,17 @@ row per finalised upload, written in the transaction that sets
 statement that changes it. `payload` is the upstream body `{type: "camera",
 subType, key, timestamp, metadata}`. Writes follow the upload rate.
 
-The Credits photo-goal worker reads committed `photo-taken` rows lacking a
+Unless an upload recorded an inline trial receipt, a successful upload signals
+`photo_taken` on `catalyst_jobs` after commit. The `credits-photo-goals`
+handler in `notification-dispatch`
+batches signals and scans every five seconds to cover missed signals,
+older uploaders and repairs. It reads committed `photo-taken` rows lacking a
 receipt in `credits.photo_goal_receipts`. Receipt and effects commit together;
 the outbox holds no consumer state. This anti-join also sees transactions
 that commit after a higher event ID has already been processed. A sequence
-ID alone is not a safe consumer watermark. The community photo counts are
+ID alone is not a safe consumer watermark. Each new pass revisits the last
+100 IDs for recent late commits. Older gaps use the periodic reconciliation.
+The community photo counts are
 applied directly in the upload's finalising transaction and do not read the
 outbox.
 
@@ -8846,10 +8852,10 @@ WHERE e.kind = 'photo-taken' AND NOT EXISTS (
 
 An empty snapshot cannot rule out a later commit by an old writer. Keep the
 scan in mixed fleets. At startup a backlog, read error or three-second timeout
-keeps the scan running until the next restart. Check that `credits-photo-goals`
-is absent after a clean cutover. Before rolling a writer back, restore the
-scan on a trial writer and verify registration. Outside trials the switch
-has no effect.
+keeps the scan running until the next restart. Check the delivery handlers
+for the absence of `credits-photo-goals` after a clean cutover. Before rolling
+a writer back, restore the scan on a trial writer and verify registration.
+Outside trials the switch has no effect.
 
 Invariants: rows are never updated; the leased
 `camera-photo-events-retention` handler deletes rows older than 30 days, 1000 per
@@ -8924,8 +8930,11 @@ preserves existing challenges and establishes their solve-time baseline.
 
 On an Ops-writing node, the verified LiveKit join and leave facts for an
 enrolled wallet go to `credits.goal_room_events` before webhook
-acknowledgement. The event ID deduplicates redelivery. A leased worker reads
-up to 100 pending facts and up to 100 due timers per pass. An indexed
+acknowledgement. The event ID deduplicates redelivery. Only a new fact
+schedules a `credits-room-event` hint after commit. The leased
+`credits-room-goals` handler in `notification-dispatch` reads up to 100
+pending facts and up to 100 due timers per pass. The five-second recovery
+pass also runs in quiet rooms and after missed hints. An indexed
 30-day retention sweep removes old room facts in bounded batches. Goal
 progress, fact acknowledgement, signed grants and completion notices
 commit together under the same wallet lock used by opt-out and claims.
@@ -8934,7 +8943,7 @@ commit together under the same wallet lock used by opt-out and claims.
 week. Enrollment commits the date as pending with the signed enrollment.
 Processing it separately lets flags or signing recover without rejecting
 enrollment. A new login step and its grant and notice clear the pending date
-in one transaction. The room worker retries up to 100 pending dates per
+in one transaction. The room handler retries up to 100 pending dates per
 pass through the partial pending index. Reads include the counted dates
 from the same read-only snapshot as progress and balance. A join in the
 scheduled world completes that week's location goal.
@@ -8945,7 +8954,7 @@ started at or after the join. A missing deployment or an uncovered mirror
 keeps event resolution pending while other goals can advance. A matching
 leave or a fresh, complete LiveKit roster for the exact participant session
 supplies the time within the pinned occurrence and assignment window. The
-worker unions overlapping intervals for each event and completes one step
+handler unions overlapping intervals for each event and completes one step
 per distinct event with five minutes of confirmed time. It awards room goals
 while the corresponding season and week are still claimable.
 `credits.goal_event_visits` holds those intervals and the pending timers

@@ -184,7 +184,7 @@ pub async fn set_local(pool: &PgPool, wallet: &str, present: bool) -> sqlx::Resu
     .bind(present)
     .execute(pool)
     .await?;
-    crate::jobs::shared_cache::hint(pool, "explorer-denylist-reload");
+    crate::jobs::hint(pool, "explorer-denylist-reload");
     Ok(())
 }
 
@@ -193,7 +193,7 @@ pub async fn clear_local(pool: &PgPool, wallet: &str) -> sqlx::Result<()> {
         .bind(normalize_wallet(wallet))
         .execute(pool)
         .await?;
-    crate::jobs::shared_cache::hint(pool, "explorer-denylist-reload");
+    crate::jobs::hint(pool, "explorer-denylist-reload");
     Ok(())
 }
 
