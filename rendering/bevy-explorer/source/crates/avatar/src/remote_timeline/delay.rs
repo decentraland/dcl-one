@@ -26,8 +26,11 @@ const HITCH_FRAME_SECS: f64 = 0.100;
 const DELAY_DEVIATIONS: f64 = 0.0;
 /// What the delay adds to the mean need, seconds. The wait for the server's tick spreads the
 /// needs of a sender that drifts against it over the tick's length, so their mean sits half a
-/// tick under the longest: 25 ms on the near tier's 50 ms tick, 50 ms on the middle tier's.
-const DELAY_MARGIN_SECS: f64 = 0.050;
+/// tick under the longest: 25 ms on the near tier's 50 ms tick, 50 ms on the middle tier's. The
+/// other 50 ms hide a state the link holds up: in the replication rig, 100 ms rather than 50 ms
+/// halved the visible velocity steps a minute on a link losing one state in ten, for 50 ms more
+/// of delay.
+const DELAY_MARGIN_SECS: f64 = 0.100;
 
 /// How an avatar's delay follows from its needs: the shipped values are the constants above, and
 /// the remote playback settings change them at run time for every remote avatar at once.
@@ -635,12 +638,12 @@ mod tests {
     }
 
     /// A sender whose states drift against the server's tick has needs that cycle over the tick's
-    /// length. On a 50 ms tick the delay covers the top of the cycle with 20 to 40 ms to spare;
-    /// on a 100 ms tick it sits within 15 ms of the top. A sender locked to the tick plays at its
-    /// need plus the margin.
+    /// length. On a 50 ms tick the delay covers the top of the cycle with 70 to 90 ms to spare;
+    /// on a 100 ms tick with 35 to 65 ms. A sender locked to the tick plays at its need plus the
+    /// margin.
     #[test]
     fn the_delay_reaches_the_top_of_a_senders_cycle() {
-        for (tick, spare) in [(0.05, 0.020..0.040), (0.1, -0.015..0.015)] {
+        for (tick, spare) in [(0.05, 0.070..0.090), (0.1, 0.035..0.065)] {
             let mut delay = DelayController::default();
             // The wait for the tick walks through its length every seven states.
             let wait = |k: usize| tick * (k % 7) as f64 / 7.0;
@@ -687,12 +690,16 @@ mod tests {
         // The walk's second state arrives 150 ms after the first's stamp, and measures.
         delay.observe(&delta(11.1, 11.15 + THETA, Some(WALK)), Some(THETA), FRAME);
         let measured = delay.target_delay();
-        assert!(measured < DELAY_SECS, "{measured} s");
+        assert!((measured - DELAY_SECS).abs() > 1e-3, "{measured} s");
         for _ in 0..90 {
             now += FRAME;
             let step = delay.advance(now, THETA, FRAME);
             assert!(!step.hard_reset, "the first need jumped the playhead");
-            assert!((1.0..=RATE_MAX).contains(&step.rate), "rate {}", step.rate);
+            assert!(
+                (RATE_MIN..=RATE_MAX).contains(&step.rate),
+                "rate {}",
+                step.rate
+            );
         }
         let landed = delay.advance(now + FRAME, THETA, FRAME).t_play;
         let goal = now + FRAME - THETA - measured;

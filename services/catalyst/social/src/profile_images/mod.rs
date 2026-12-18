@@ -322,6 +322,7 @@ impl ProfileImagesState {
     /// finds fewer, so a backlog of any size is gone within the hour or the
     /// next.
     pub fn spawn_jobs(&self, jobs: &crate::jobs::Jobs) {
+        self.producer.attach_shutdown(jobs.root_token());
         let pool = self.pool.clone();
         jobs.spawn_periodic_leased(
             "profile-image-jobs-retention",

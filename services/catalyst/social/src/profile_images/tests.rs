@@ -1223,7 +1223,7 @@ async fn a_warmed_face_is_stored_before_it_is_asked_for() {
         }
     })
     .await
-    .expect("the warm worker finished");
+    .expect("the warm request finished");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     state.warm([entity.clone()]);
     let (status, _, _, bytes) = get_image(&app, &format!("/entities/{entity}/face.png")).await;
@@ -1462,4 +1462,140 @@ async fn a_replaced_profile_is_no_image_for_a_reader_and_queues_nothing() {
         "its deployment's job is left as it was, not raised to a reader's"
     );
     assert!(f.stub.runs.lock().is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_or_duplicate_warm_list_owns_no_idle_state() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (addr, calls) = scripted_origin(vec![], std::time::Duration::ZERO).await;
+    let (app, state) = app_state(
+        pool,
+        scratch.storage("warm-drop").await,
+        origin_settings(&scratch, addr, 10),
+    );
+    drop(app);
+    let weak = Arc::downgrade(&state);
+    state.warm([]);
+    state.warm(["bad-id".to_string()]);
+    assert_eq!(state.producer.warm_status(), (false, 0));
+    for expected in 1..=2 {
+        let entity = fake_cid();
+        state.warm([entity.clone(), entity.clone()]);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while state.producer.warm_status().0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        state.warm([entity]);
+        assert_eq!(state.producer.warm_status(), (false, 0));
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
+    }
+    drop(state);
+    assert!(weak.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn a_full_warm_drain_accepts_late_hints_and_refills_every_slot() {
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (release, held) = tokio::sync::watch::channel(false);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let addr = spawn_origin(get(move || {
+        let (seen, mut held) = (seen.clone(), held.clone());
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = held.wait_for(|released| *released).await;
+            (StatusCode::OK, Bytes::from_static(PNG))
+        }
+    }))
+    .await;
+    let (_app, state) = app_state(
+        pool,
+        scratch.storage("warm-refill").await,
+        origin_settings(&scratch, addr, 20),
+    );
+    state.warm((0..4).map(|_| fake_cid()));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while calls.load(Ordering::SeqCst) < 4 {
+            tokio::task::yield_now().await;
+        }
+        state.warm((0..7).map(|_| fake_cid()));
+        assert_eq!(state.producer.warm_status(), (true, 7));
+        release.send(true).unwrap();
+        while state.producer.warm_status().0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 11);
+    assert_eq!(state.producer.warm_status(), (false, 0));
+}
+
+#[tokio::test]
+async fn shutdown_discards_the_bounded_warm_queue_but_preserves_an_attached_reader() {
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (release, held) = tokio::sync::watch::channel(false);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let addr = spawn_origin(get(move || {
+        let (seen, mut held) = (seen.clone(), held.clone());
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = held.wait_for(|released| *released).await;
+            (StatusCode::OK, Bytes::from_static(PNG))
+        }
+    }))
+    .await;
+    let (app, state) = app_state(
+        pool,
+        scratch.storage("warm-stop").await,
+        origin_settings(&scratch, addr, 20),
+    );
+    let cancel = CancellationToken::new();
+    state.producer.attach_shutdown(cancel.clone());
+    let first = fake_cid();
+    state.warm([first.clone()]);
+    // Fill the remaining slots while the first origin request is blocked.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    state.warm((0..1100).map(|_| fake_cid()));
+    assert_eq!(state.producer.warm_status(), (true, 1024));
+    let path = format!("/entities/{first}/face.png");
+    let ((status, _, _, bytes), ()) = tokio::join!(get_image(&app, &path), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while calls.load(Ordering::SeqCst) < 4 || count(&state.producer.counters.joined) == 0 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+            cancel.cancel();
+            while state.producer.warm_status().0 {
+                tokio::task::yield_now().await;
+            }
+            state.warm([fake_cid()]);
+            assert_eq!(state.producer.warm_status(), (false, 0));
+            release.send(true).unwrap();
+        })
+        .await
+        .unwrap();
+    });
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes.as_ref(), PNG);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
 }

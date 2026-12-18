@@ -278,7 +278,7 @@ pub(crate) fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Resu
 /// the shipped playback; `<key> <value>` sets one and replies as `show`. The keys:
 /// `measured-delay` (off: every avatar plays `delay-ms` behind the server's clock), `delay-ms` (0
 /// to 2000, 200), `delay-deviations` (0 to 10, 0: how many mean deviations of an avatar's
-/// measured needs its delay stays above their mean), `delay-margin-ms` (0 to 500, 50: added on
+/// measured needs its delay stays above their mean), `delay-margin-ms` (0 to 500, 100: added on
 /// top), `dilation`
 /// (off: the playhead plays at rate 1), `rate-min` (0.5 to 1, 0.75) and `rate-max` (1 to 2, 1.25),
 /// the rate's bounds, `rate-change` (0.05 to 5, 0.5: the most the rate changes in a second),
@@ -292,8 +292,9 @@ pub(crate) fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Resu
 /// correction past it snaps in view), `offscreen-snap` (off: a correction past 4 m out of view
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
 /// of the sender's speed), `closing-floor` (0.5 to 50, 5: m/s, for a sender that stands),
-/// `catch-up` (1 to 3, 1.7: the avatar is drawn across the ground no faster than this many times
-/// the sender's speed), `accel-limit` (0 to 500, 0: m/s², the most a correction's velocity
+/// `catch-up` (1 to 3, 1.3: the avatar is drawn across the ground no faster than this many times
+/// the sender's speed; it alone sets that cap, so `closing-share` past `catch-up` − 1 no longer
+/// raises it), `accel-limit` (0 to 500, 0: m/s², the most a correction's velocity
 /// across the ground changes in a second; above 0, with the spring on, a correction closes by
 /// velocity on top of the path's and never draws the avatar back along a path that moves forward)
 /// and `run-on` (`decay`, the
@@ -620,12 +621,12 @@ mod tests {
             shipped.json(),
             json!({
                 "measuredDelay": true, "delayMs": 200.0, "delayDeviations": 0.0,
-                "delayMarginMs": 50.0,
+                "delayMarginMs": 100.0,
                 "dilation": true, "rateMin": 0.75, "rateMax": 1.25, "rateChange": 0.5,
                 "landing": 2.0, "jumpAheadMs": 700.0, "edges": "two-piece", "spring": true,
                 "extrapolation": true, "extrapolationMs": 200.0, "snapM": 100.0,
                 "offscreenSnap": true, "closingShare": 0.7, "closingFloor": 5.0,
-                "catchUp": 1.7, "accelLimit": 0.0, "runOn": "decay",
+                "catchUp": 1.3, "accelLimit": 0.0, "runOn": "decay",
             })
         );
     }
@@ -660,7 +661,7 @@ mod tests {
             ("offscreen-snap", "off", "offscreenSnap", json!(false)),
             ("closing-share", "1.2", "closingShare", json!(1.2)),
             ("closing-floor", "3", "closingFloor", json!(3.0)),
-            ("catch-up", "1.3", "catchUp", json!(1.3)),
+            ("catch-up", "1.7", "catchUp", json!(1.7)),
             ("accel-limit", "40", "accelLimit", json!(40.0)),
             ("run-on", "constant", "runOn", json!("constant")),
         ] {
@@ -684,7 +685,7 @@ mod tests {
         );
         assert_eq!(set.pace.landing, 4.0);
         assert_eq!(set.shaping.edge, EdgeMode::Straight);
-        assert_eq!(set.shaping.catch_up, 1.3);
+        assert_eq!(set.shaping.catch_up, 1.7);
         assert_eq!(set.shaping.accel_limit, 40.0);
         assert_eq!(set.shaping.run_on, RunOnMode::Constant);
 

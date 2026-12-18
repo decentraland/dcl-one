@@ -944,6 +944,7 @@ pub fn cache_put<T>(cache: &TtlCache<T>, key: String, value: T, ttl: Duration) {
 /// convention as the individual projection reader below.
 pub const CONTENT_DENYLIST_REVISION: &str =
     "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='content-denylist'),0)";
+pub const CONTENT_REMOTE_DENYLIST_REVISION: &str = "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='content-denylist-remote'),0)";
 pub const SATELLITE_REVISION: &str =
     "COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='satellite'),0)";
 pub const EXPLORER_DENYLIST_REVISION: &str =

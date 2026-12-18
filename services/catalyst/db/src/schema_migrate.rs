@@ -3956,6 +3956,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rental_ownership_objects_upgrade_and_replay() {
+        let Some(pool) = crate::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "DROP INDEX signatures.rentals_open_token_idx;
+             DROP TABLE signatures.rental_recheck;
+             DROP FUNCTION signatures.check_rental_asset() CASCADE;
+             DROP FUNCTION signatures.request_rental_check() CASCADE;
+             DROP FUNCTION signatures.offer_updated;
+             DROP FUNCTION signatures.offer_status;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        let installed: bool = sqlx::query_scalar(
+            "SELECT to_regclass('signatures.rental_recheck_due') IS NOT NULL
+             AND to_regclass('signatures.rentals_open_token_idx') IS NOT NULL
+             AND signatures.offer_status('open', timestamp '2001-01-01')='cancelled'
+             AND (SELECT count(*) FROM pg_trigger WHERE tgfoid IN
+             ('signatures.check_rental_asset()'::regprocedure,
+              'signatures.request_rental_check()'::regprocedure))=5",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(installed);
+        let replay = migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        assert!(replay.created.is_empty());
+    }
+
+    #[tokio::test]
     async fn schema_migrate_installs_the_pulse_world_avatar_admission_objects() {
         let Some(pool) = crate::scratch::isolated_pool(2).await else {
             return;

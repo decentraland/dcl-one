@@ -197,6 +197,15 @@ CREATE TABLE social.private_voice_chats (
 -- The expiry sweep and the admin "active calls" read.
 CREATE INDEX private_voice_chats_created_idx ON social.private_voice_chats (created_at);
 
+-- One token per authenticated Social connection on a voice-capable server.
+CREATE TABLE social.voice_socket (
+    token uuid PRIMARY KEY,
+    address text NOT NULL,
+    valid_until timestamp without time zone NOT NULL
+) WITH (fillfactor=45);
+CREATE INDEX voice_socket_address ON social.voice_socket (address);
+
+
 -- Presence in the call room (the old comms voice_chat_users); follows the
 -- transport's lifecycle and the call row's.
 CREATE TABLE social.private_voice_chat_participants (
@@ -977,6 +986,17 @@ CREATE TABLE social.community_voice_chat_users (
     CONSTRAINT community_voice_chat_users_status_check
         CHECK (status IN ('connected', 'connection_interrupted', 'disconnected', 'not_connected'))
 );
+
+-- The expiry statement saves the provider obligation before forgetting the room.
+CREATE TABLE social.voice_room_cleanup (
+    community boolean NOT NULL,
+    room_id uuid NOT NULL,
+    revision uuid NOT NULL DEFAULT gen_random_uuid(),
+    due_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    PRIMARY KEY (community, room_id)
+);
+CREATE INDEX voice_room_cleanup_due ON social.voice_room_cleanup (community, due_at, room_id);
+
 
 -- The sweep and the active-rooms/moderator-count aggregates.
 CREATE INDEX community_voice_chat_users_status_idx
@@ -2970,4 +2990,16 @@ CREATE TABLE social.world_lobby_members (
     enabled boolean NOT NULL,
     explicit_at timestamp without time zone,
     PRIMARY KEY (room_name, field, address)
+);
+
+-- One shared, validated response per source URL digest and acceptance policy.
+-- A fixed 45-second claim covers up to 40 seconds of refresh work and never holds a database connection during HTTP.
+CREATE TABLE social.disposable_email_domains (
+    source text PRIMARY KEY,
+    body bytea,
+    fetched_at timestamptz,
+    owner uuid,
+    retry_at timestamptz NOT NULL,
+    CHECK ((body IS NULL) = (fetched_at IS NULL)),
+    CHECK (octet_length(body) <= 4194304)
 );
