@@ -123,6 +123,12 @@ across workers:
   each a frame however many meshes the avatar has. Stock bevy computes and uploads a
   finished matrix per skin and joint from the CPU each frame, and still does where skins use
   uniform buffers.
+- GPU mesh preprocessing alternates two sets of phase buffers. To avoid rebuilding
+  three bind groups per phase every frame, each phase keeps one model-only group
+  and two skinned groups for each set. Reuse requires the
+  same model buffer, current and previous skin buffers, and three layouts.
+  Replacing any of them rebuilds that set. CPU preprocessing, morph targets
+  and lightmaps continue to prepare their groups separately.
 - **Throwaway**: `RenderMeshInstances` and `RenderMaterialInstances` mirrored into render-entity
   components with component-first lookups (`MeshInstanceLookup`, `MaterialInstanceLookup`,
   `validate_instance_mirror` feature); upstream #22966 removes the need.
