@@ -14,7 +14,6 @@ import {
   Photo,
   PrivatePhotosNotice,
   GeneralGallery,
-  GeneralImage,
   GeneralLock,
   GeneralPublic,
   Button,
@@ -203,7 +202,7 @@ export function ProfilePhotosScreen({ profile, own }: ProfilePhotosScreenProps) 
             <EmptyState
               size="lg"
               iconWash
-              icon={<GeneralImage size={48} />}
+              icon={<GeneralGallery size={48} />}
               title="No photos yet"
               titleAnnouncedSeparately
               subtitle="Jump in and start collecting memories! Press 'C' to open the Camera and 'Space bar' to snap a photo."

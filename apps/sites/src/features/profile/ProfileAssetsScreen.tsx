@@ -11,7 +11,6 @@ import {
   AssetCard,
   NameActions,
   EmptyState,
-  BackpackUpperBody,
   GeneralGrid,
   GeneralMapPin,
   GeneralSecondaryBarEmotes,
@@ -129,7 +128,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
               <EmptyState
                 size="lg"
                 iconWash
-                icon={<BackpackUpperBody size={48} />}
+                icon={<GeneralSecondaryBarWearables size={48} />}
                 title="No assets yet"
                 titleAnnouncedSeparately
                 subtitle="Go to the Shop and start creating your unique look"

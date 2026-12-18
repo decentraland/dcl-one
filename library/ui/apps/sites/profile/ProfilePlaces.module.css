@@ -71,6 +71,14 @@
   }
 }
 
+/* From the desktop breakpoint the card keeps Figma's width: five 345.6px cards fill the 1792px content of a 1920px
+   window (3003:3942); a narrower window takes fewer, wider columns. */
+@media (min-width: 1024px) {
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  }
+}
+
 /* The empty state sits 48px under the filters (design review, 2026-12-08). The shared EmptyState keeps no top padding
    of its own at `lg`, so the panel places it. */
 .empty {

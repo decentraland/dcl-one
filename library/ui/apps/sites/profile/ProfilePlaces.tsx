@@ -3,6 +3,7 @@ import { Button, EmptyState, PlaceCard, Tabs, TabsBar, type PlaceCardProps } fro
 import {
   GeneralFavorites,
   GeneralMapPin,
+  GeneralSecondaryBarMyPlaces,
   GeneralPublic,
   GeneralVerifiedOutline
 } from '../../../foundations/icons'
@@ -39,7 +40,7 @@ export function PlacesOwnerEmpty({
     <EmptyState
       size="lg"
       iconWash
-      icon={<GeneralMapPin size={48} />}
+      icon={<GeneralSecondaryBarMyPlaces size={48} />}
       title={OWNER_EMPTY_TITLE}
       titleAnnouncedSeparately
       subtitle="My Places shows the spaces you own or manage in Decentraland. You already have a NAME: publish a World on it and it will appear here."
@@ -53,7 +54,7 @@ export function PlacesOwnerEmpty({
     <EmptyState
       size="lg"
       iconWash
-      icon={<GeneralMapPin size={48} />}
+      icon={<GeneralSecondaryBarMyPlaces size={48} />}
       title={OWNER_EMPTY_TITLE}
       titleAnnouncedSeparately
       subtitle="My Places shows the spaces you own or manage in Decentraland. The easiest way to start is with a NAME, which unlocks your own World."
