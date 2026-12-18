@@ -11400,8 +11400,10 @@ correctly indexed view of the same Polygon deployment.
   collection walk's owner, chain, epoch and height on every cache hit. A handoff,
   rewind or missing cursor invalidates the cached counts. The response
   includes `computedAt`, `ageSeconds` and `stale`. Missing evidence or a
-  failed read returns unknown counts (null) and `stale` set. A failed read
-  is reused for five seconds. One two-second deadline includes waiting for
+  failed read returns unknown counts (null) and `stale` set. After a failed
+  recount, retries wait five seconds. Repeated failures double this delay
+  up to 30 seconds. A successful snapshot resets the delay.
+  One two-second deadline includes waiting for
   a read, acquiring a connection and all statements. PostgreSQL statement
   and lock timeouts use the remaining budget.
 

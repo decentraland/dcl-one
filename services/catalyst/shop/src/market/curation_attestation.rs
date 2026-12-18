@@ -2862,8 +2862,7 @@ const STATUS_FOR: Duration = Duration::from_secs(30);
 /// One deadline covers the slot, pool acquisition and all SQL.
 const STATUS_WITHIN: Duration = Duration::from_secs(2);
 
-/// How long a status read that failed (unknown counts) serves: a brief
-/// stall is not reported for the whole [`STATUS_FOR`].
+/// First retry delay. Persistent failures back off to [`STATUS_FOR`].
 #[cfg(not(test))]
 const STATUS_FAILED_FOR: Duration = Duration::from_secs(5);
 #[cfg(test)]
@@ -2879,7 +2878,25 @@ struct Snapshot {
 #[derive(Default)]
 struct StatusCache {
     last: Option<Snapshot>,
-    failed: Option<Instant>,
+    failure: Option<FailedRecount>,
+}
+
+struct FailedRecount {
+    retry_at: Instant,
+    delay: Duration,
+}
+
+impl StatusCache {
+    fn record_failure(&mut self) {
+        let delay = self.failure.as_ref().map_or(STATUS_FAILED_FOR, |last| {
+            last.delay.saturating_mul(2).min(STATUS_FOR)
+        });
+        self.failure = Some(FailedRecount {
+            retry_at: Instant::now() + delay,
+            delay,
+        });
+        self.last = None;
+    }
 }
 
 type StatusSlot = std::sync::Arc<tokio::sync::RwLock<StatusCache>>;
@@ -2929,8 +2946,9 @@ async fn status_at(pool: &PgPool, deadline: Instant, slot: &StatusSlot) -> Value
             return unknown_status();
         };
         if cache
-            .failed
-            .is_some_and(|at| at.elapsed() < STATUS_FAILED_FOR)
+            .failure
+            .as_ref()
+            .is_some_and(|failure| Instant::now() < failure.retry_at)
         {
             return unknown_status();
         }
@@ -3014,12 +3032,14 @@ async fn read_status_or_unknown(
     cache: &mut StatusCache,
 ) -> Value {
     match tokio::time::timeout_at(deadline, status_snapshot(pool, deadline, cache)).await {
-        Ok(Ok(value)) => return value,
+        Ok(Ok(value)) => {
+            cache.failure = None;
+            return value;
+        }
         Ok(Err(e)) => tracing::warn!(error = %e, "curation status unavailable"),
         Err(_) => tracing::warn!("curation status timed out"),
     }
-    cache.failed = Some(Instant::now());
-    cache.last = None;
+    cache.record_failure();
     unknown_status()
 }
 
@@ -3043,8 +3063,10 @@ async fn status_cursor<'e>(
         r#"SELECT c.owner_generation, COALESCE(w.epoch, 0), c.last_block, c.chain_id,
              to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
            FROM shop.chain_cursor c LEFT JOIN shop.collection_walk w ON w.network=c.network
-           WHERE c.indexer='collections' AND c.network='matic'"#,
+           WHERE c.indexer=$1 AND c.network=$2"#,
     )
+    .bind(super::chain_walk::INDEXER_COLLECTIONS)
+    .bind(ChainNet::Matic.db_name())
     .fetch_optional(executor)
     .await
 }
@@ -3193,7 +3215,7 @@ const PROJECTION_WITHIN: Duration = Duration::from_secs(10);
 /// requests diagnostics. Readers replay dirty collections on any failure.
 pub(super) async fn publish_debt(pool: &PgPool) -> anyhow::Result<()> {
     let deadline = Instant::now() + PROJECTION_WITHIN;
-    tokio::time::timeout_at(deadline, async {
+    let result = tokio::time::timeout_at(deadline, async {
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
@@ -3205,8 +3227,19 @@ pub(super) async fn publish_debt(pool: &PgPool) -> anyhow::Result<()> {
             .await?;
         tx.commit().await
     })
-    .await??;
-    Ok(())
+    .await?;
+    match result {
+        Err(error)
+            if matches!(
+                error.as_database_error().and_then(|e| e.code()).as_deref(),
+                Some("40001" | "40P01")
+            ) =>
+        {
+            tracing::debug!(%error, "curation repair publication conflicted with another writer");
+            Ok(())
+        }
+        other => Ok(other?),
+    }
 }
 
 /// Whether a node must warn at startup that nothing repairs pre-upgrade
@@ -3923,6 +3956,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_recounts_back_off_up_to_the_snapshot_lifetime() {
+        let mut cache = StatusCache::default();
+        let mut delay = STATUS_FAILED_FOR;
+        for _ in 0..8 {
+            cache.record_failure();
+            assert_eq!(
+                cache.failure.as_ref().unwrap().retry_at,
+                Instant::now() + delay
+            );
+            tokio::time::advance(delay).await;
+            delay = (delay * 2).min(STATUS_FOR);
+        }
+        assert_eq!(delay, STATUS_FOR);
     }
 
     /// A status slot is keyed by the database a pool's connections reach.

@@ -11010,16 +11010,23 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("DROP TABLE shop.curation_status")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.curation_status(network, walk_owner, walk_epoch, computed_at, through, rowless)
+             VALUES ('matic', -1, -1, timezone('UTC', now()), 97895000, 999)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         // More cold readers than connections must converge on one snapshot.
         let answers = futures::future::join_all((0..24).map(|_| status(&pool))).await;
         for answer in &answers {
             assert_eq!(answer["computedAt"], answers[0]["computedAt"]);
             assert_eq!(answer["rowless"], json!(3));
         }
+        sqlx::query("DROP TABLE shop.curation_status")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE shop.chain_cursor SET last_block = 1 WHERE indexer='collections'")
             .execute(&pool)
             .await

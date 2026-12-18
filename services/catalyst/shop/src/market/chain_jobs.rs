@@ -1392,7 +1392,10 @@ struct RepairPublication {
 }
 
 impl RepairPublication {
-    fn schedule(&mut self, work: impl Future<Output = ()> + Send + 'static) {
+    fn schedule(&mut self, mainnet: bool, work: impl Future<Output = ()> + Send + 'static) {
+        if !mainnet {
+            return;
+        }
         if let Some(Err(error)) = self.task.try_join_next() {
             tracing::warn!(%error, "curation repair publication task failed");
         }
@@ -1573,15 +1576,17 @@ fn visit_projections(
                 let (state, url) = (state.clone(), url.clone());
                 let publication = publication.clone();
                 async move {
-                    if mainnet {
-                        let pool = state.pool.clone();
-                        publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .schedule(async move {
-                                if let Err(error) = super::curation_attestation::publish_debt(&pool).await {
-                                    tracing::warn!(%error, "curation repair projection refresh failed");
-                                }
-                            });
-                    }
+                    let pool = state.pool.clone();
+                    publication
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .schedule(mainnet, async move {
+                            if let Err(error) =
+                                super::curation_attestation::publish_debt(&pool).await
+                            {
+                                tracing::warn!(%error, "curation repair projection refresh failed");
+                            }
+                        });
                     let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                     let graph = state
@@ -1975,19 +1980,34 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn only_mainnet_publishes_repairs_at_most_once_per_thirty_seconds() {
+        let mut publication = RepairPublication::default();
+        publication.schedule(false, async {});
+        assert!(publication.task.is_empty());
+        publication.schedule(true, async {});
+        publication.task.join_next().await.unwrap().unwrap();
+        tokio::time::advance(Duration::from_secs(29)).await;
+        publication.schedule(true, async {});
+        assert!(publication.task.is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        publication.schedule(true, async {});
+        assert_eq!(publication.task.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn stalled_repair_is_single_flight_and_cancelled_with_the_gate() {
         let mut publication = RepairPublication::default();
         let (started, ready) = tokio::sync::oneshot::channel();
         let (cancelled, stopped) = tokio::sync::oneshot::channel::<()>();
-        publication.schedule(async move {
+        publication.schedule(true, async move {
             let _ = started.send(());
             std::future::pending::<()>().await;
             drop(cancelled);
         });
         ready.await.unwrap();
-        publication.next = None;
-        publication.schedule(async {});
+        tokio::time::advance(Duration::from_secs(30)).await;
+        publication.schedule(true, async {});
         assert_eq!(publication.task.len(), 1);
         drop(publication);
         assert!(stopped.await.is_err());

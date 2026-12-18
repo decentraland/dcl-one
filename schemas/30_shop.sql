@@ -19824,8 +19824,7 @@ CREATE TABLE shop.curation_disagreement (
         REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
 );
 
--- Compatibility with older API and index replicas during rolling upgrades.
--- Current /v1/indexes reads the repair counts directly from PostgreSQL.
+-- Unused summary table with no writer. /v1/indexes reads repair counts directly.
 CREATE TABLE shop.curation_status (
     network text PRIMARY KEY,
     walk_owner bigint NOT NULL,
