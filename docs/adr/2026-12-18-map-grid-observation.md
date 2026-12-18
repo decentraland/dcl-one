@@ -11,7 +11,11 @@ The SQL observation is only a hint. Each process compares it with the
 installed revision, check time and missing-source reason. A discrepancy
 triggers the normal independent read. A changed grid always receives a
 higher stamp. A failed decode keeps the previously installed grid, so the
-next observation can retry the same revision. A confirmation can advance
+next eligible observation can retry the same revision. After a failed
+download or decode, wait at least two seconds before another attempt for
+that stamp. Double the delay up to one minute. A newer stamp bypasses
+that wait. Replicas stagger downloads by up to 255 ms, including on
+publish hints. A confirmation can advance
 freshness without loading the grid again.
 
 The independent ten-second timer is retired. The new probe checks two

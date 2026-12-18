@@ -1053,24 +1053,51 @@ pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration)
     );
 }
 
+/// None suppresses an early hint for the same broken revision. Otherwise
+/// return the delay to record if the next attempt also fails.
+fn grid_retry_delay(
+    previous: Option<(i64, Instant, Duration)>,
+    stamp: i64,
+    now: Instant,
+) -> Option<Duration> {
+    match previous {
+        Some((failed, retry, _)) if failed == stamp && now < retry => None,
+        Some((failed, _, delay)) if failed == stamp => {
+            Some((delay * 2).min(Duration::from_secs(60)))
+        }
+        _ => Some(Duration::from_secs(2)),
+    }
+}
+
+#[test]
+fn map_grid_backoff_suppresses_repeated_hints_but_allows_new_revisions() {
+    let mut previous = None;
+    let mut now = Instant::now();
+    for seconds in [2, 4, 8, 16, 32, 60, 60] {
+        let delay = grid_retry_delay(previous, 42, now).unwrap();
+        assert_eq!(delay, Duration::from_secs(seconds));
+        previous = Some((42, now + delay, delay));
+        assert_eq!(grid_retry_delay(previous, 42, now), None);
+        assert_eq!(
+            grid_retry_delay(previous, 43, now),
+            Some(Duration::from_secs(2))
+        );
+        now += delay;
+    }
+}
+
 /// The follower retries corrupt or unavailable bodies on a bounded backoff.
 /// New revisions bypass an older failure. Stagger body downloads across replicas.
 async fn reload_observed(state: &Shared, stamp: i64) -> anyhow::Result<()> {
     let previous = *state.map.reload_failure.lock();
-    let prior = previous.filter(|(failed, _, _)| *failed == stamp);
-    if prior.is_some_and(|(_, retry, _)| Instant::now() < retry) {
+    let Some(delay) = grid_retry_delay(previous, stamp, Instant::now()) else {
         anyhow::bail!("map grid revision {stamp} waiting to retry after a failed load");
-    }
+    };
     tokio::time::sleep(Duration::from_millis(u64::from(rand::random::<u8>()))).await;
     let result = reload_past(state, Some(stamp)).await;
-    *state.map.reload_failure.lock() = if result.is_err() {
-        let delay = prior.map_or(Duration::from_secs(2), |(_, _, delay)| {
-            (delay * 2).min(Duration::from_secs(60))
-        });
-        Some((stamp, Instant::now() + delay, delay))
-    } else {
-        None
-    };
+    *state.map.reload_failure.lock() = result
+        .is_err()
+        .then(|| (stamp, Instant::now() + delay, delay));
     result.map(|_| ())
 }
 
