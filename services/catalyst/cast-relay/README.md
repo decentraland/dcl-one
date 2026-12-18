@@ -22,8 +22,9 @@ The supervisor writes one JSON line to the child's stdin with the signaling URL,
 reader and publisher tokens, the source room, the place, the stream access ID and the
 verified ingress identity. It sends `renew` lines while checks pass. The child exits on
 EOF, termination, disconnection or 15 seconds without renewal. Tokens stay out of logs,
-arguments and the environment. A failed launch or abnormal exit delays another attempt
-on that replica by 30 seconds.
+arguments and the environment. A failed launch, registration timeout or abnormal
+exit delays another attempt on that replica by 30 seconds. The supervisor releases
+the startup lock and capacity before waiting.
 
 Monitor `dcl_cast_relays_active`, `dcl_cast_relay_spawns_total` and
 `dcl_cast_relay_exits_total`. The `dcl_cast_relay_saturation_total` counter records scans that
@@ -31,6 +32,11 @@ find additional audience rooms while all local slots are occupied.
 `dcl_cast_relay_probe_saturation_total` counts scans that defer candidates because
 all startup probes are busy even though local relay capacity remains. Check capacity
 across replicas since another node may already serve those rooms.
+
+Check `dcl_cast_relay_track_failures_total` by operation when audio or video is
+missing despite a healthy heartbeat. The supervisor counts subscription, track
+creation, publication and write failures. It logs at most one warning per relay
+every 30 seconds and discards unrecognized child output.
 
 In staging, check OBS and browser playback, reconnects,
 moderation and a public-to-private transition. Measure CPU, bandwidth and the cost of
