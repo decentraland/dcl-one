@@ -405,6 +405,7 @@ fn bake_scene_imposters(
                             .map(|s| HashMap::from_iter([(*parcel, s)]))
                             .unwrap_or_default(),
                         crc: scene_crc,
+                        ..Default::default()
                     };
                     write_imposter(ipfas.ipfs_cache_path(), realm, *parcel, 0, &single);
                     if let Some(output_path) = plugin.zip_output.clone() {

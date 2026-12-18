@@ -35,8 +35,12 @@ pub struct ImposterSpec {
     pub overhang: f32,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct BakedScene {
+    /// The bake version that wrote it: the unpacked cache keeps one spec of a tile, so this tells
+    /// one of an earlier version, with the same key, from this build's. 0 before it was written.
+    #[serde(default)]
+    pub(crate) version: u16,
     #[serde(serialize_with = "imposter_serialize")]
     #[serde(deserialize_with = "imposter_deserialize")]
     pub imposters: HashMap<IVec2, ImposterSpec>,
@@ -71,7 +75,22 @@ where
         .collect()
 }
 
-impl BakedScene {}
+impl Default for BakedScene {
+    fn default() -> Self {
+        Self {
+            version: BAKE_VERSION,
+            imposters: Default::default(),
+            crc: 0,
+        }
+    }
+}
+
+impl BakedScene {
+    /// Whether this build draws it for `required_crc` (any key without one).
+    fn is_current(&self, required_crc: Option<u128>) -> bool {
+        self.version == BAKE_VERSION && required_crc.is_none_or(|crc| crc == self.crc)
+    }
+}
 
 fn file_root(cache_path: Option<&Path>, as_ipfs_path: bool, id: &str, level: usize) -> PathBuf {
     let mut path = cache_path.map(ToOwned::to_owned).unwrap_or_default();
@@ -312,13 +331,12 @@ pub async fn load_imposter_local(
         if file.read_to_end(&mut buf).await.is_ok() {
             match serde_json::from_slice::<BakedScene>(&buf) {
                 Ok(baked_scene) => {
-                    if required_crc.is_none_or(|crc| crc == baked_scene.crc) {
+                    if baked_scene.is_current(required_crc) {
                         return Some(baked_scene);
                     } else {
                         debug!(
-                            "mismatched hash for {path:?} (expected {}, found {})",
-                            required_crc.unwrap(),
-                            baked_scene.crc
+                            "outdated {path:?} (expected v{BAKE_VERSION} of {required_crc:032x?}, found v{} of {:032x})",
+                            baked_scene.version, baked_scene.crc
                         );
                     }
                 }
@@ -367,7 +385,23 @@ mod tests {
     fn a_cached_spec_of_an_older_key_still_reads() {
         // and then mismatches the key asked for, so the tile is fetched or baked again
         let spec = serde_json::from_str::<BakedScene>(r#"{"imposters":{},"crc":4294967295}"#);
-        assert_eq!(spec.unwrap().crc, u128::from(u32::MAX));
+        let spec = spec.unwrap();
+        assert_eq!(spec.crc, u128::from(u32::MAX));
+        assert!(!spec.is_current(Some(spec.crc)), "nor is it this version's");
+    }
+
+    #[test]
+    fn a_cached_spec_is_drawn_only_in_this_builds_version_and_for_its_key() {
+        let written = serde_json::to_string(&BakedScene {
+            crc: 7,
+            ..default()
+        })
+        .unwrap();
+        let mut spec = serde_json::from_str::<BakedScene>(&written).unwrap();
+        assert!(spec.is_current(Some(7)) && spec.is_current(None));
+        assert!(!spec.is_current(Some(8)));
+        spec.version = BAKE_VERSION + 1;
+        assert!(!spec.is_current(Some(7)) && !spec.is_current(None));
     }
 
     #[test]

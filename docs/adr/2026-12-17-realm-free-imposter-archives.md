@@ -33,7 +33,8 @@ and spellings that said which directory a request read.
   new version, and every tile is baked again under it. A node queues bakes
   only in the version its own renderer writes, and serves the archives it
   holds in any: after a bump an older client keeps those it had and gets no
-  new ones.
+  new ones. The Explorer's unpacked cache keeps one tile of each place, whose
+  spec names its version, so one of another version is fetched again.
 - **What an archive holds.** The tile's spec, which names its key, and its two
   textures. The node serves and publishes none that holds another file: the
   Explorer unpacks an archive among the realm's other tiles of the level.
