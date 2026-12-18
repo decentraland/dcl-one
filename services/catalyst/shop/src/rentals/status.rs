@@ -841,13 +841,37 @@ mod tests {
         let pool = &db.pool;
         let id = listing(pool, LAND_REGISTRY_MAINNET, "23", 1).await;
         let other = listing(pool, LAND_REGISTRY_MAINNET, "24", 2).await;
+        let mut last = id.max(other);
+        for token in 1000..1300 {
+            let offer = seed_listing(
+                pool,
+                LAND_REGISTRY_MAINNET,
+                &token.to_string(),
+                ["0", "0", "0"],
+                &format!("0x{token:0130x}"),
+                LESSOR,
+                RENTALS,
+            )
+            .await;
+            last = last.max(offer);
+        }
         publish_land_index(pool, 1).await;
-        assert_eq!(
-            cancel_moved(pool, LAND_MAINNET, true, Utc::now())
-                .await
-                .unwrap(),
-            Some(0)
-        );
+        // Existing listings may predate the queue. Publication must seed
+        // them once, then consume only changes raised by the triggers.
+        sqlx::query("DELETE FROM signatures.rental_recheck")
+            .execute(pool)
+            .await
+            .unwrap();
+        let checks = OwnershipChecks::new(Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings::for_tests(),
+        )));
+        checks.drain().await.unwrap();
+        let seed = checks.seed.lock().await;
+        assert!(seed.complete);
+        assert_eq!(seed.after, Some(last));
+        drop(seed);
         let queued = || {
             sqlx::query_scalar::<_, Uuid>("SELECT listing_id FROM signatures.rental_recheck")
                 .fetch_all(pool)
@@ -857,23 +881,13 @@ mod tests {
             .bind(LAND_REGISTRY_MAINNET).bind(OTHER).execute(pool).await.unwrap();
         assert_eq!(queued().await.unwrap(), [id]);
         // The ownership row is ahead of the published snapshot.
-        assert_eq!(
-            cancel_moved(pool, LAND_MAINNET, true, Utc::now())
-                .await
-                .unwrap(),
-            Some(0)
-        );
+        checks.drain().await.unwrap();
         assert_eq!(queued().await.unwrap(), [id]);
         sqlx::query("INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account)
           VALUES (2,0,$1,$2,'transfer',23,$3)")
             .bind(Utc::now().timestamp()+10).bind(LAND_REGISTRY_MAINNET).bind(OTHER).execute(pool).await.unwrap();
         publish_land_index(pool, 2).await;
-        assert_eq!(
-            cancel_moved(pool, LAND_MAINNET, true, Utc::now())
-                .await
-                .unwrap(),
-            Some(1)
-        );
+        checks.drain().await.unwrap();
         assert_eq!(state_of(pool, id).await, cancelled(REASON_TRANSFERRED));
         assert_eq!(state_of(pool, other).await, open());
         assert!(queued().await.unwrap().is_empty());
