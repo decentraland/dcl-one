@@ -333,7 +333,9 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<boo
     let Some(Value::Object(mut raw)) = raw else {
         return Ok(false);
     };
-    let before = raw.get("recurrent_dates").cloned().unwrap_or(Value::Null);
+    // The date array is output only. Keep the old allocation for comparison
+    // without cloning up to 1,000 strings while holding the row lock.
+    let before = raw.remove("recurrent_dates");
     let changed = if estimate_past_iterations(&raw, now) > MAX_RECURRENT_PAST_ITERATIONS {
         tracing::warn!(event = %id, "recurrence rule walks too many past steps; series kept as stored");
         false
@@ -341,7 +343,7 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<boo
         tracing::warn!(event = %id, "stored recurrence rule does not expand; series kept as stored");
         false
     } else {
-        raw.get("recurrent_dates") != Some(&before)
+        raw.get("recurrent_dates") != before.as_ref()
     };
     if !changed {
         // Rotate the skipped row behind untouched series, including after a restart.
