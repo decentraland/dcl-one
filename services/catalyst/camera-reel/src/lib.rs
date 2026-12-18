@@ -39,8 +39,8 @@
 //! of the change it reports. The community photo counts that
 //! social-service-ea derived from `photo-taken` are applied directly in the
 //! upload's finalising transaction (`social::communities::ranking::record_photo`);
-//! no consumer currently reads the outbox. `photo-privacy-changed` has no
-//! consumer.
+//! Credits can consume `photo-taken` from the outbox. `photo-privacy-changed`
+//! has no consumer.
 //!
 //! Authorization: an upload's `metadata.userAddress`
 //! must be the signer (and the row's CHECK holds the pair together);
@@ -198,8 +198,8 @@ pub struct State {
     /// `/api/images/{hash}` included.
     pub denylist: Arc<Denylist>,
     eip1654: Option<Arc<dyn Eip1654Validator>>,
-    /// Keep a committed camera verdict and its shared in-memory projection in
-    /// the same order across upload finalization, deletion and moderation.
+    /// Serialize local verdict callbacks. Upload takes this after commit and
+    /// refreshes from current SQL so a delayed release cannot undo a rejection.
     blob_verdict: tokio::sync::Mutex<()>,
     withheld_revision: std::sync::atomic::AtomicI64,
 }

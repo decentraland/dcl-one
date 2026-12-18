@@ -1,6 +1,7 @@
 import type { Entity } from '@dcl/ecs';
 import type { Vector3, Quaternion } from '@dcl/ecs-math';
 
+import type { SelectionMode } from '../sdk/operations/update-selected-entities';
 import type { GizmoType } from '../utils/gizmo';
 
 /**
@@ -93,6 +94,13 @@ export type RendererEvents = {
    * ECS selection itself.
    */
   pick: { target: PickTarget; modifiers: PickModifiers };
+
+  /**
+   * The user dragged a rectangle over the viewport. Carries every entity it touches,
+   * including ones the inspector may refuse to select (locked, hidden, made by the
+   * scene's code). Only the Bevy renderer emits it.
+   */
+  areaSelect: { entities: Entity[]; mode: SelectionMode };
 
   /**
    * A gizmo drag committed (drag-end). Carries the *final* transform per
@@ -504,6 +512,8 @@ export interface IRenderer {
   readonly audio?: RendererAudio;
   /** Present when the renderer can report pointer/play activity for the session recorder. */
   readonly activity?: RendererActivityTracking;
+  /** Whether dragging over the viewport selects items by area (it emits `areaSelect`). */
+  readonly areaSelect?: boolean;
 
   /** Set the editor selection by entity ID (the renderer draws it however it likes). */
   setSelection(entities: Entity[]): void;

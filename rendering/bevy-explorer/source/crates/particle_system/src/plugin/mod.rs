@@ -12,7 +12,7 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
-        mesh::{Indices, MeshTag, PrimitiveTopology},
+        mesh::{Indices, MeshTag, PrimitiveTopology, RenderZeroScaleMesh},
         primitives::Aabb,
         render_asset::RenderAssetUsages,
         render_resource::BufferUsages,
@@ -305,6 +305,8 @@ fn sync_emitters(
                     Mesh3d(particle_meshes.get(mesh_quads(0, capacity), &mut meshes)),
                     MeshMaterial3d(material.clone()),
                     MeshTag(0),
+                    // the shader sizes particles without the emitter's scale
+                    RenderZeroScaleMesh,
                 ));
                 apply_bounds(&mut child, &config);
                 child.insert(ParticleEmitter {
@@ -473,8 +475,8 @@ mod tests {
         sdk::components::pb_particle_system::{self, Shape, SimulationSpace},
     };
     use pipeline_test::{
-        compile_pipelines, fragment_pipelines, gpu_errors, headless_app, render_target,
-        spawn_prepass_cameras, web_limited_app,
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, gpu_errors, headless_app,
+        render_target, spawn_prepass_cameras, web_limited_app,
     };
 
     use super::*;
@@ -793,6 +795,7 @@ mod tests {
         }
 
         compile_pipelines(&mut app);
+        assert_web_binding_budget::<ParticleMaterial>(&app);
         for _ in 0..3 {
             app.update();
         }

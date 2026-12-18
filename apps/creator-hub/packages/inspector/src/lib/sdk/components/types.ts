@@ -49,6 +49,7 @@ export const EditorComponentNames = {
   Ground: getLatestVersionName('inspector::Ground'),
   Tile: getLatestVersionName('inspector::Tile'),
   CustomAsset: getLatestVersionName('inspector::CustomAsset'),
+  SmartItem: getLatestVersionName('inspector::SmartItem'),
   AdminTools: ComponentName.ADMIN_TOOLS,
   Rewards: ComponentName.REWARDS,
   VideoScreen: ComponentName.VIDEO_SCREEN,

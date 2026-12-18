@@ -87,10 +87,14 @@ export type TagProps = TagCommon &
          * Figma's secondary tone on a brand surface, regular text in text/secondary-on-brand.
          */
         emphasis?: 'primary' | 'secondary' | 'secondaryOnBrand'
-        /** Figma's icon on: a decorative mark before the text, 18px (16px below 1024px), in the text's colour. */
+        /** Figma's icon on: a decorative mark before the text, 18px (16px below 1024px; 14px at `xs`), in the text's colour. */
         icon?: ReactNode
-        /** `sm` is Figma's size sm: 24px at every width, radius/xs and a 20px line (a community's role in a list). */
-        size?: 'sm'
+        /**
+         * `md` (default) is the 26px tag (24px below 1024px) with body/sm text. `sm` is Figma's size sm: 24px at every
+         * width, radius/xs and a 20px line (a community's role in a list). `xs` is Figma's size xs, read with
+         * `container="none"`: 22px high, body/xs text, a 14px icon and no space at its ends.
+         */
+        size?: 'md' | 'sm' | 'xs'
         tone?: never
         viewport?: never
       }
@@ -190,7 +194,7 @@ function mark(variant: TagVariant, large = false): ReactNode {
     case 'online':
       return <span className={styles.dot} aria-hidden="true" />
     case 'streaming':
-      return <StreamMark size={18} />
+      return <StreamMark size={16} />
     case 'voiceStream':
       return (
         <span className={styles.halo} aria-hidden="true">
@@ -247,9 +251,10 @@ export function Tag({
       data-variant={variant}
       data-appearance={appearance}
       {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
-      {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary', 'data-size': size } : null)}
+      {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
       {...(variant === 'item' ? { 'data-viewport': viewport ?? 'desktop' } : null)}
       {...((variant === 'public' || variant === 'private') && size === 'lg' ? { 'data-size': 'lg' } : null)}
+      {...(variant === 'label' && (size === 'sm' || size === 'xs') ? { 'data-size': size } : null)}
     >
       {variant === 'item' || variant === 'label' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant, size === 'lg')}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}

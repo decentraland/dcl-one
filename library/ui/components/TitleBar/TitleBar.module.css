@@ -99,6 +99,9 @@
   .root[data-variant='events'] .controls {
     gap: 20px;
   }
+  .root[data-variant='communities'] .controls {
+    gap: var(--dcl-space-16);
+  }
   .slot {
     position: relative;
     box-sizing: border-box;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -18,26 +18,36 @@ const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
 let restoreChain: (() => void) | null = null;
 const originalFetch = globalThis.fetch;
 let relayOk = true;
+/** What the relay answers while `relayOk` is off: it sent nothing, unless a test says otherwise. */
+let refusal: () => Response | Promise<Response>;
 let relayed: Hex[] = [];
 
 beforeEach(() => {
   relayOk = true;
+  refusal = () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_disabled", not_sent: true }), { status: 503 });
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (String(url).endsWith("/transactions")) {
       relayed.push((JSON.parse(String(init?.body)) as { transactionData: { params: [string, Hex] } }).transactionData.params[1]);
-      return relayOk ? new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` })) : new Response(JSON.stringify({ ok: false, message: "relay down", code: "UNKNOWN" }), { status: 503 });
+      return relayOk ? new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` })) : refusal();
     }
     throw new Error(`unexpected fetch ${String(url)}`);
   }) as typeof fetch;
+  setChain();
+});
+
+/** The chain of this file, with `over` for what the network does. */
+function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}) {
+  restoreChain?.();
   restoreChain = fakeChain({
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? true : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
+    ...over,
   });
-});
+}
 
 afterEach(() => {
   restoreChain?.();
@@ -116,59 +126,148 @@ describe("List a token for sale: a resale, MANA only", () => {
 });
 
 describe("Remove from sale", () => {
-  it("asks before paying gas when the free cancellation fails, then cancels from that click", async () => {
-    const wallet = fakeWallet();
+  const page = (tokenId: string) => `/shop/token/${BOOK.collection}/${tokenId}/cancel`;
+  const listing = async (wallet: ReturnType<typeof fakeWallet>) => {
     const old = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 1n, expiresAtMs: Date.now() + 1000 });
-    relayOk = false;
-    mountShop({
-      path: `/shop/token/${BOOK.collection}/105312/cancel`,
-      who: "web3",
-      wallet,
-      routes: [
-        nfts(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, onSale: { price: MANA(1), tradeId: "old-1" } })),
-        { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: MARKET } } }) },
-      ],
-    });
-    const confirm = await screen.findByRole("button", { name: "Confirm" });
-    expect(confirm).toHaveAttribute("data-variant", "primary");
-    expect(confirm).toHaveAttribute("data-tone", "danger");
-    fireEvent.click(confirm);
-    const failed = await screen.findByTestId("shop-gasless-failed");
-    expect(failed).toHaveAttribute("role", "alert");
-    expect(failed).toHaveTextContent("The free cancellation did not go through.");
+    return [
+      nfts(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, onSale: { price: MANA(1), tradeId: "old-1" } })),
+      { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: MARKET } } }) },
+    ];
+  };
+  // The token's page is under the dialog, with alerts and retries of its own.
+  const dialog = () => within(screen.getByTestId("shop-remove"));
+  const remove = async () => fireEvent.click(within(await screen.findByTestId("shop-remove-confirm")).getByRole("button", { name: "Remove listing" }));
+
+  it("takes a Polygon listing off sale with no network fee, over the token's page", async () => {
+    const wallet = fakeWallet();
+    const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await listing(wallet) });
+    expect(await screen.findByRole("dialog", { name: /^Remove listing/ })).toBeInTheDocument();
+    const confirm = await screen.findByTestId("shop-remove-confirm");
+    expect(confirm).toHaveTextContent("Neon Jacket stops being for sale. You can list it again anytime.");
+    expect(confirm).not.toHaveTextContent(/network fee/);
+    await remove();
+    const done = await screen.findByTestId("shop-remove-done");
+    expect(done).toHaveTextContent("Neon Jacket is no longer for sale.");
     expect(wallet.sent).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel and pay the gas" }));
+    expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! }).args![1] as Hex }).functionName).toBe("cancelSignature");
+    fireEvent.click(within(done).getByRole("button", { name: "Go to my items" }));
+    await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/my-items"));
+  });
+
+  it("says that it waits for the wallet, and then that the listing is being removed", async () => {
+    const wallet = fakeWallet();
+    const routes = await listing(wallet);
+    let sign: (() => void) | null = null;
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (request: { method: string; params?: unknown }) => {
+      if (request.method === "eth_signTypedData_v4") await new Promise<void>((done) => (sign = done));
+      return ask(request as never);
+    };
+    let relay: (() => void) | null = null;
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST" && String(url).includes("transactions")) await new Promise<void>((done) => (relay = done));
+      return answer(url, init);
+    }) as typeof fetch;
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    expect(dialog().getByRole("progressbar", { name: "Confirm the cancellation in your wallet…" })).toBeInTheDocument();
+    await waitFor(() => expect(sign).not.toBeNull());
+    sign!();
+    expect(await dialog().findByRole("progressbar", { name: "Removing the listing…" })).toBeInTheDocument();
+    await waitFor(() => expect(relay).not.toBeNull());
+    relay!();
+    expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+  });
+
+  it("asks before paying the network fee when the free cancellation fails, then cancels from that click", async () => {
+    const wallet = fakeWallet();
+    const routes = await listing(wallet);
+    relayOk = false;
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    const failed = await screen.findByTestId("shop-gasless-failed");
+    expect(within(failed).getByRole("alert")).toHaveTextContent("The cancellation with no network fee wasn't confirmed.");
+    expect(wallet.sent).toHaveLength(0);
+    fireEvent.click(within(failed).getByRole("button", { name: "Pay the fee and remove" }));
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data }).functionName).toBe("cancelSignature");
   });
 
-  it("offers destructive confirmation for a legacy sale and reports a removed order without sending a transaction", async () => {
+  it.each<[string, () => Response | Promise<Response>]>([
+    ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a refusal that reads as the owner's", () => new Response(JSON.stringify({ ok: false, message: "User rejected the request.", error: "relay_unknown" }), { status: 503 })],
+    ["a refusal that doesn't say that nothing was sent", () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_unknown" }), { status: 503 })],
+  ])("after %s from the relay it can't tell whether the cancellation went out: nothing more to press than Close", async (_what, answer) => {
     const wallet = fakeWallet();
-    const token = nftRow({ tokenId: "105313", name: "Cyber Boots", owner: wallet.address, onSale: { price: MANA(1) } });
-    token.order!.tradeId = null;
-    mountShop({
-      path: `/shop/token/${BOOK.collection}/105313/cancel`,
-      who: "web3",
-      wallet,
-      routes: [nfts(token), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [], total: 0 } }) }],
-    });
-    const confirm = await screen.findByRole("button", { name: "Confirm" });
-    expect(confirm).toHaveAttribute("data-tone", "danger");
-    expect(confirm).toHaveAttribute("data-variant", "primary");
-    fireEvent.click(confirm);
-    expect(screen.getByRole("button", { name: "Removing…" })).toBeDisabled();
-    expect(await screen.findByRole("alert")).toHaveTextContent("This listing is already gone.");
+    const routes = await listing(wallet);
+    relayOk = false;
+    refusal = answer;
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    const unknown = await screen.findByTestId("shop-remove-unknown");
+    expect(within(unknown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
     expect(wallet.sent).toHaveLength(0);
   });
 
-  it("a token that is not on sale says so, and Confirm stays disabled", async () => {
+  it("never offers to pay for a cancellation that the network rejected: the listing may be gone already", async () => {
     const wallet = fakeWallet();
-    mountShop({ path: `/shop/token/${BOOK.collection}/105313/cancel`, who: "web3", wallet, routes: [nfts(nftRow({ tokenId: "105313", name: "x", owner: wallet.address }))] });
-    expect(await screen.findByTestId("shop-not-on-sale")).toHaveTextContent("There are no active listings for x.");
-    const confirm = screen.getByRole("button", { name: "Confirm" });
-    expect(confirm).toBeDisabled();
-    expect(confirm).toHaveAttribute("data-variant", "primary");
-    expect(confirm).toHaveAttribute("data-tone", "danger");
+    const routes = await listing(wallet);
+    setChain({ reverted: { has: () => true } as unknown as Set<string> });
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The network rejected it. Neon Jacket may have been sold or taken off sale already.");
+    expect(dialog().queryByRole("button", { name: /fee/i })).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("a wallet that declines leaves the item for sale, and can be asked again", async () => {
+    const wallet = fakeWallet();
+    const routes = await listing(wallet);
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+    await remove();
+    expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Neon Jacket is still for sale.");
+    fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+    await remove();
+    expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
+  });
+
+  const legacy = (wallet: ReturnType<typeof fakeWallet>) => {
+    const token = nftRow({ tokenId: "105313", name: "Cyber Boots", owner: wallet.address, onSale: { price: MANA(1) } });
+    token.order!.tradeId = null;
+    return token;
+  };
+  const order = (wallet: ReturnType<typeof fakeWallet>) => ({ id: "o1", contractAddress: BOOK.collection, tokenId: "105313", chainId: CHAIN.POLYGON, owner: wallet.address, marketplaceAddress: `0x${"5e".repeat(20)}`, price: MANA(1) });
+
+  it("a legacy sale says what it costs, and one that is already gone sends nothing and offers no retry", async () => {
+    const wallet = fakeWallet();
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [nfts(legacy(wallet)), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [], total: 0 } }) }] });
+    expect(await screen.findByTestId("shop-remove-confirm")).toHaveTextContent("Your wallet pays the network fee on Polygon.");
+    await remove();
+    expect(await dialog().findByRole("alert")).toHaveTextContent("This listing is already gone.");
+    expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["is lost", new Error("The message port closed before a response was received.")],
+    ["is that it disconnected", Object.assign(new Error("Disconnected"), { code: 4900 })],
+  ])("a wallet whose answer %s may have sent it: no retry", async (_what, answer) => {
+    const wallet = fakeWallet();
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [nfts(legacy(wallet)), { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [order(wallet)], total: 1 } }) }] });
+    wallet.failNext("eth_sendTransaction", answer);
+    await remove();
+    expect(await screen.findByTestId("shop-remove-unknown")).toHaveTextContent("We couldn't tell whether the cancellation of Cyber Boots went out.");
+    expect(dialog().queryByRole("button", { name: /try again|remove/i })).toBeNull();
+  });
+
+  it("a token that isn't for sale says so, with nothing to press but Close", async () => {
+    const wallet = fakeWallet();
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [nfts(nftRow({ tokenId: "105313", name: "x", owner: wallet.address }))] });
+    const blocked = await screen.findByTestId("shop-remove-blocked");
+    expect(blocked).toHaveTextContent("x isn't for sale.");
+    expect(within(blocked).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
   });
 
   it("signed out, sell and cancel are not drawn: a visitor without a web3 session goes to the overview", async () => {

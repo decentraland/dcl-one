@@ -1,15 +1,180 @@
-/* The link's host, read first. */
-.host {
-  font-weight: var(--fw-bold);
-  overflow-wrap: anywhere;
+/* The design system's Explorer modal (no title bar, two buttons), at the 1920x1080 reference size that PopupHost
+   scales with the HUD. Where the design draws no such part (the destination, the link, the place's picture), the
+   part keeps unity-explorer's look; the trust box is the design system's small filled checkbox. */
+
+/* The overlay: black at 80 %, unblurred. */
+.backdrop {
+  background: var(--prompt-scrim);
+  backdrop-filter: none;
 }
 
-/* A long link wraps inside the dialog instead of widening it. */
-.url {
-  overflow-wrap: anywhere;
+/* At least 346 tall, hugging its content: 48px above and below, 64px at the sides, 32px between the groups;
+   Brand/Purple Dark under the Modal Glow, 24px corners, no close button. Content shorter than the minimum is
+   centred (the design draws no such case). It is the shared ModalCard (its dialog role, its width, which the
+   prompt passes, and click containment) without that card's border, shadow and height cap. */
+.card {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dcl-space-32);
+  min-height: 346px;
+  padding: var(--dcl-space-48) var(--dcl-space-64);
+  max-height: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--dcl-radius-xl);
+  box-shadow: none;
+  background:
+    radial-gradient(62% 45% at 92% -12%, var(--shop-modal-glow-top) 0%, transparent 100%),
+    radial-gradient(85% 30% at 50% 112%, var(--shop-modal-glow-bottom) 0%, transparent 100%),
+    var(--dcl-brand-purple-dark);
+  color: var(--dcl-text-primary);
+  font-family: var(--font-family);
+  text-align: center;
+}
+:where(.card) :is(h2, p) {
+  margin: 0;
 }
 
-/* A link that is not https says so. */
+/* heading/3 */
+.title {
+  width: 100%;
+  font-size: var(--type-22);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.header,
+.body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-16);
+  width: 100%;
+}
+/* body/md */
+.description {
+  font-size: var(--type-16);
+  font-weight: var(--fw-regular);
+  line-height: 1.5;
+  color: var(--dcl-text-secondary-on-brand);
+}
+
+/* ---- the actions: two buttons of one width, 24px apart, 10px under the content above ---- */
+.actions {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--dcl-space-24);
+  width: 100%;
+  padding-top: 10px;
+}
+.confirm,
+.cancel {
+  width: 100%;
+  min-width: 0;
+}
+/* ---- unity-explorer's parts the design does not draw ---- */
+/* The World: SemiBold 18, light blue, 390 wide. A long name shrinks to 10px, then is cut. */
+.realm {
+  --autosize-min: var(--type-10);
+  --autosize-max: var(--type-18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 390px;
+  max-width: 100%;
+  height: 30px;
+  overflow: hidden;
+  font-size: var(--type-18);
+  font-weight: var(--fw-semibold);
+  line-height: 1.21;
+  color: var(--prompt-destination);
+  overflow-wrap: anywhere;
+}
+/* Not drawn by Unity either: a link that is not https says so. */
 .insecure {
+  font-size: var(--type-14);
+  font-weight: var(--fw-semibold);
   color: var(--error-text);
+}
+/* The link: SemiBold 16, light blue, wrapping. It is never clamped by lines: the prompt cuts only its end, past
+   the scheme and host, so the host always shows whole. */
+.url {
+  width: 100%;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 1.21;
+  color: var(--prompt-destination);
+  overflow-wrap: anywhere;
+}
+/* ---- the teleport prompt: the design's place card, at Unity's width. Its picture is 16:9 with all four corners
+   round, as are its loading skeletons; the surface, type and buttons are the design's ---- */
+.teleportCard {
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  text-align: start;
+}
+.teleportPlace {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+.teleportImage {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--dcl-radius-xl);
+  object-fit: cover;
+}
+.teleportInfo {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-8);
+  width: 100%;
+  min-width: 0;
+  padding: var(--dcl-space-24) var(--dcl-space-24) 0;
+}
+.teleportNameSkeleton {
+  width: 72px;
+  height: 24px;
+  border-radius: var(--dcl-radius-full);
+}
+.teleportCreatorSkeleton {
+  width: 160px;
+  height: 16px;
+  border-radius: var(--dcl-radius-full);
+}
+.teleportBody {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--dcl-space-24);
+}
+.teleportName,
+.teleportCreator {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.teleportName {
+  font-size: var(--type-22);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+}
+.teleportCreator {
+  font-size: var(--type-16);
+  font-weight: var(--fw-regular);
+  line-height: 1.5;
+  color: var(--dcl-text-secondary-on-brand);
+}
+.teleportCreator b {
+  font-weight: var(--fw-bold);
+  color: var(--dcl-text-primary);
 }

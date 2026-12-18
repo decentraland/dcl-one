@@ -233,7 +233,11 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
     {
       id: "from",
       header: "From",
-      cell: (bid) => <AccountCell address={bid.bidder} you={isMine(bid)} testId="shop-token-bid" />,
+      cell: (bid) => (
+        <span className="shop-bids__from">
+          <AccountCell address={bid.bidder} you={isMine(bid)} testId="shop-token-bid" />
+        </span>
+      ),
       rowHeader: true,
     },
     // A phone keeps who offers and how much.

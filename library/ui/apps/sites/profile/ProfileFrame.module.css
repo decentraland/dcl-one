@@ -10,6 +10,11 @@
   color: var(--dcl-text-primary);
 }
 
+.root[data-dialog] {
+  --site-header-h: 0px;
+  min-height: 100%;
+}
+
 /* Paint behind the translucent navbar while the Sites layout reserves its height. */
 .root::before {
   content: '';
