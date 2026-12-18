@@ -108,8 +108,6 @@ pub struct BakeConfig {
     pub confined: Option<Arc<crate::shared::generator_work::GeneratorWorkVolume>>,
     /// `BVIMPOSTERS_IMPOST_BIN`.
     pub bin: String,
-    /// `BVIMPOSTERS_IMPOST_CONTENT_SERVER`; empty omits `--content-server`.
-    pub content_server: String,
     /// This node's `/bvimposters` (under `PUBLIC_URL`), which the renderer
     /// downloads the tiles it already holds from; empty bakes them all
     /// (`--no-download`).
@@ -923,10 +921,6 @@ pub fn bake_args(
     let extent = 1i32 << tile.level;
     let half = extent / 2;
     let mut args = vec!["--server".to_string(), server.to_string()];
-    if !cfg.content_server.is_empty() {
-        args.push("--content-server".to_string());
-        args.push(cfg.content_server.clone());
-    }
     if cfg.imposter_source.is_empty() {
         args.push("--no-download".to_string());
     } else {
@@ -1413,7 +1407,6 @@ mod tests {
             // ETXTBSY while a sibling test's forked child still holds its write fd.
             wrapper: "/bin/sh".to_string(),
             bin: bin.to_string(),
-            content_server: "http://localhost:5141".to_string(),
             imposter_source: String::new(),
             timeout: Duration::from_secs(30),
             queue_depth: 1,
@@ -1481,8 +1474,6 @@ mod tests {
             vec![
                 "--server",
                 "https://catalyst.example",
-                "--content-server",
-                "http://localhost:5141",
                 "--no-download",
                 "--expect-key",
                 "v1/0/7,-3=00000000000003090000000000000309",
@@ -1502,20 +1493,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn empty_content_server_is_omitted() {
-        let mut cfg = test_cfg("/bin/impost");
-        cfg.content_server = String::new();
-        let args = bake_args(
-            &asked(TileKey::new(0, 7, -3).unwrap()),
-            TEST_REALM,
-            &cfg,
-            Path::new("/s/j1"),
-        );
-        assert!(!args.contains(&"--content-server".to_string()));
-        assert_eq!(args[2], "--no-download");
-    }
-
     /// With this node's store named, the renderer downloads what it holds
     /// and bakes only the rest.
     #[test]
@@ -1529,7 +1506,7 @@ mod tests {
             Path::new("/s/j1"),
         );
         assert_eq!(
-            args[4..6],
+            args[2..4],
             ["--imposter-source", "https://node.example/bvimposters"]
         );
         assert!(!args.contains(&"--no-download".to_string()));
@@ -1540,10 +1517,10 @@ mod tests {
         let cfg = test_cfg("/bin/impost");
         let archive = asked(TileKey::new(2, -64, -128).unwrap());
         let args = bake_args(&archive, TEST_REALM, &cfg, Path::new("/s/j2"));
-        assert_eq!(args[6], "v1/2/-64,-128=00000000000003090000000000000309");
-        assert_eq!(args[8], "-62,-126");
+        assert_eq!(args[4], "v1/2/-64,-128=00000000000003090000000000000309");
+        assert_eq!(args[6], "-62,-126");
+        assert_eq!(args[8], "2");
         assert_eq!(args[10], "2");
-        assert_eq!(args[12], "2");
     }
 
     #[cfg(unix)]

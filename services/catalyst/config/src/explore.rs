@@ -430,11 +430,6 @@ pub struct ImpostersConfig {
     #[arg(long, env = "BVIMPOSTERS_IMPOST_BIN")]
     pub bvimposters_impost_bin: Option<String>,
 
-    /// The catalyst root the renderer reads content from (the engine appends
-    /// `/content/`); unset, the realm's own.
-    #[arg(long, env = "BVIMPOSTERS_IMPOST_CONTENT_SERVER")]
-    pub bvimposters_impost_content_server: Option<String>,
-
     /// The bake queue's depth, clamped to 1..=2. With `IMPOSTERS_DIR` it is
     /// the tiles queued or baking across the fleet (`ops.imposter_bakes`),
     /// read by every replica with `IMPOSTERS_DIR`: the same on each.

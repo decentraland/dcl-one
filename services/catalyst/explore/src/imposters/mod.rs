@@ -130,7 +130,6 @@ pub struct RawBakeSettings {
     pub confine: Option<Vec<PathBuf>>,
     pub wrapper: Option<String>,
     pub impost_bin: Option<String>,
-    pub impost_content_server: Option<String>,
     pub queue_depth: Option<u64>,
     pub timeout_secs: Option<u64>,
     pub max_failures: Option<u64>,
@@ -256,7 +255,6 @@ impl Settings {
                 confined,
                 wrapper: non_empty(&raw.bake.wrapper).unwrap_or_default(),
                 bin: non_empty(&raw.bake.impost_bin).unwrap_or_else(|| "impost".to_string()),
-                content_server: non_empty(&raw.bake.impost_content_server).unwrap_or_default(),
                 imposter_source: non_empty(&raw.public_url)
                     .map(|url| format!("{}/bvimposters", url.trim_end_matches('/')))
                     .unwrap_or_default(),
@@ -1133,7 +1131,6 @@ mod tests {
             // ETXTBSY while a sibling test's forked child still holds its write fd.
             wrapper: "/bin/sh".into(),
             bin,
-            content_server: String::new(),
             imposter_source: String::new(),
             timeout: Duration::from_secs(20),
             queue_depth: 1,
@@ -1830,7 +1827,6 @@ mod tests {
             confined: None,
             wrapper: String::new(),
             bin: "impost".to_string(),
-            content_server: String::new(),
             imposter_source: String::new(),
             timeout: Duration::from_secs(30),
             queue_depth: 8,

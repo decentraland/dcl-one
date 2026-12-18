@@ -1738,7 +1738,6 @@ fn baking(rows: Arc<FlakyRows>) -> (crate::filecache::tests::TempDir, Arc<RowBak
         wrapper: String::new(),
         confined: None,
         bin: "/nonexistent/impost".to_string(),
-        content_server: String::new(),
         imposter_source: String::new(),
         timeout: Duration::from_secs(30),
         queue_depth: 2,

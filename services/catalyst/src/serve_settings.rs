@@ -11,7 +11,6 @@ pub(super) fn imposters_bake_settings(config: &Config) -> explore::imposters::Ra
         confine: generator_confinement(config),
         wrapper: non_empty(&config.imposters.bvimposters_bake_wrapper),
         impost_bin: non_empty(&config.imposters.bvimposters_impost_bin),
-        impost_content_server: non_empty(&config.imposters.bvimposters_impost_content_server),
         queue_depth: Some(config.imposters.bvimposters_bake_queue_depth),
         timeout_secs: Some(config.imposters.bvimposters_bake_timeout_secs),
         max_failures: Some(config.imposters.bvimposters_bake_max_failures),
