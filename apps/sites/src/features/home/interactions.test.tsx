@@ -473,14 +473,11 @@ describe("carousel pointer lifecycle", () => {
     ["narrower than 991px", false],
     ["991px or wider", true],
   ])("when the screen is %s", (_, isWide) => {
-    // NavArrow, the pill's arrow, has an appearance and no Button variant; the desktop hover arrows are Buttons.
-    const isNavArrow = (button: HTMLElement) =>
-      button.hasAttribute("data-appearance") && !button.hasAttribute("data-variant");
-    const pillArrow = (name: string) => {
-      const arrows = screen.getAllByRole("button", { name });
-      expect(arrows).toHaveLength(1);
-      expect(isNavArrow(arrows[0]!)).toBe(true);
-      return arrows[0] as HTMLButtonElement;
+    const sideArrow = (name: string) => {
+      const arrow = screen.getByRole("button", { name });
+      expect(arrow.getAttribute("data-appearance")).toBe("filled");
+      expect(arrow.closest('[aria-hidden="true"]')).toBeNull();
+      return arrow as HTMLButtonElement;
     };
     const slideHref = (name: string) =>
       screen.getByRole("group", { name }).querySelector("a")?.getAttribute("href");
@@ -504,9 +501,9 @@ describe("carousel pointer lifecycle", () => {
       );
     }
 
-    it("should move to the next slide with the pill's next arrow", () => {
+    it("should move to the next slide with the next side arrow", () => {
       renderThree();
-      fireEvent.click(pillArrow("Next"));
+      fireEvent.click(sideArrow("Next"));
       expect(slideHref("2 of 3")).toBe("/two");
       expect(
         screen.getByRole("button", { name: "Slide 2" }).getAttribute("aria-current"),
@@ -515,7 +512,7 @@ describe("carousel pointer lifecycle", () => {
 
     it("should keep the previous arrow on at the first slide and wrap to the last", () => {
       renderThree();
-      const previous = pillArrow("Previous");
+      const previous = sideArrow("Previous");
       expect(previous.disabled).toBe(false);
       fireEvent.click(previous);
       expect(slideHref("3 of 3")).toBe("/three");
@@ -527,23 +524,25 @@ describe("carousel pointer lifecycle", () => {
       expect(slideHref("2 of 2")).toBe("/two");
     });
 
-    it("should draw the page dots as Figma's pill dots, not decentraland.org's plain white ones", () => {
+    it("should keep both arrows beside the slides and outside the dots", () => {
       renderThree();
       const dots = screen.getByRole("button", { name: "Slide 1" }).parentElement!;
-      expect(dots.getAttribute("data-appearance")).toBe("lobby");
-      // The dots sit in the pill beside its arrows: PaginationDots, inside the pill's dots slot, inside the pill.
-      expect(dots.parentElement?.parentElement?.contains(pillArrow("Next"))).toBe(true);
+      expect(dots.getAttribute("data-appearance")).toBe("default");
+      const stage = sideArrow("Next").parentElement!;
+      expect(stage.contains(sideArrow("Previous"))).toBe(true);
+      expect(stage.contains(screen.getByRole("group", { name: "1 of 3" }))).toBe(true);
+      expect(stage.contains(dots)).toBe(false);
     });
 
-    it("should page Catch the Vibe's clips with the dots, without the pill's arrows", () => {
+    it("should page Catch the Vibe with dots separate from the side arrows", () => {
       clips = [...clips, { ...clips[0]!, id: "b", creator: { name: "B" } }];
       renderVibe();
-      expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+      expect(sideArrow("Next").parentElement?.contains(screen.getByRole("button", { name: "Slide 2" }))).toBe(false);
       fireEvent.click(screen.getByRole("button", { name: "Slide 2" }));
       expect(screen.getByRole("group", { name: "2 of 2" })).toBeTruthy();
     });
 
-    it("should draw no pill for a single slide", () => {
+    it("should draw no controls for a single slide", () => {
       render(
         <Carousel
           labelledBy="rituals"
@@ -555,20 +554,6 @@ describe("carousel pointer lifecycle", () => {
       );
       expect(screen.queryByRole("button", { name: "Previous" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Slide 1" })).toBeNull();
-    });
-
-    it("should keep the hover arrows out of the tab order and the accessibility tree, and working for the pointer", () => {
-      const { container } = renderThree();
-      const hover = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
-        (button) => !isNavArrow(button) && button.getAttribute("aria-label") === "Next",
-      );
-      expect(hover).toHaveLength(1);
-      expect(hover[0]!.tabIndex).toBe(-1);
-      expect(hover[0]!.closest('[aria-hidden="true"]')).not.toBeNull();
-      // Pressing it takes no focus, which would rest inside aria-hidden.
-      expect(fireEvent.mouseDown(hover[0]!)).toBe(false);
-      fireEvent.click(hover[0]!);
-      expect(slideHref("2 of 3")).toBe("/two");
     });
   });
 

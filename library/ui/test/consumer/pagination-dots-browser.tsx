@@ -35,6 +35,13 @@ const cards = ['First', 'Second', 'Third'].map((title) => ({
   mobileImage: image
 }))
 
+const labels = {
+  previous: 'Previous slide',
+  next: 'Next slide',
+  goTo: (page: number) => `Go to slide ${page}`,
+  position: (page: number, total: number) => `Slide ${page} of ${total}`
+}
+
 createRoot(document.getElementById('root')!).render(
   <main style={{ background: '#161518' }}>
     <Row id="default" appearance="default" />
@@ -43,16 +50,10 @@ createRoot(document.getElementById('root')!).render(
     <Row id="plain" appearance="plain" />
     <Row id="wide" appearance="plain" spacing="wide" />
     <div id="weekly-rituals">
-      <WeeklyRituals
-        title="Your Weekly Rituals"
-        cards={cards}
-        labels={{
-          previous: 'Previous slide',
-          next: 'Next slide',
-          goTo: (page) => `Go to slide ${page}`,
-          position: (page, total) => `Slide ${page} of ${total}`
-        }}
-      />
+      <WeeklyRituals title="Your Weekly Rituals" cards={cards} labels={labels} />
+    </div>
+    <div id="single-ritual">
+      <WeeklyRituals title="Single ritual" cards={cards.slice(0, 1)} labels={labels} />
     </div>
   </main>
 )

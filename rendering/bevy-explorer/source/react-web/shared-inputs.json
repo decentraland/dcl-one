@@ -21667,7 +21667,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "sha256": "a7a6561c4c98fdf5d8b8c260ee52a7b5ed7e1001251aa0821c042d2842157618"
+      "sha256": "d9a14c100da18c55f0e07bbd7557807165add89bef6936a13076dc1e26bb8890"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
@@ -21691,7 +21691,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.tsx",
-      "sha256": "37b092b2e89b1eecb1f5ac12c453ebfaacee03c7fe83380c620455dc2cde7958"
+      "sha256": "d2b16228f7c793ae744159401a05945e8f33dfbad4edf6d0521ee7930d662a1c"
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.module.css",
@@ -21959,11 +21959,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "864dc03dd6005874e0c70e8215eb36effe16efad6a4bad7b481ce7557f777f51"
+      "sha256": "5681d77a597617e905caa6593e0138a7617cc2719e2057d0a4a2ab1593c51b11"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "07bdc3a299305a8d44b0b9457dedcd94cb9bbbc416b408b3d9abc7aaaa5563fd"
+      "sha256": "6516e5deb5f360bcc75c99f2105af1f0c63be7c1fad4e1946c803530b080dbe1"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -85648,32 +85648,17 @@
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PagedRail/PagedRail.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PagedRail/PagedRail.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -85689,21 +85674,6 @@
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
