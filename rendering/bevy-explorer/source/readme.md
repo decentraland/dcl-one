@@ -457,9 +457,11 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   paths, each one unbroken line that shows teleports and snaps as steps;
   `/self_replica trail-width <px>` (1 to 32, 4 by default) and `trail-secs <s>` (0 to 600,
   3 by default; `0` or `all` keeps the whole run until `stop` or `trails off`) set their width
-  and length. A trail keeps at most 16 384 points, none while its avatar stands; past that its
-  older half is thinned, so a long run stays whole with its oldest stretch coarser. `/self_replica gizmos on|off` draws the ghost's
-  received states, the path its playback draws through them and its playhead.
+  and length; an `offset` change starts the ghost's afresh, where it is drawn from then on. A
+  trail keeps a point a frame, none while its avatar stands, and at most 16 384 points: a full
+  trail drops every other point and from then on keeps every other frame, so a long run stays
+  whole and evenly spaced, coarser the longer it is. `/self_replica gizmos on|off` draws the
+  ghost's received states, the path its playback draws through them and its playhead.
   `/self_replica animations off` stands the player's avatar and the ghost in the first frame of
   their idle while they move, to judge their paths without the clips; their roots move as
   before, and `on` (the default, and again on `stop`) animates them.

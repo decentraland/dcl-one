@@ -5,10 +5,11 @@
 //! apart from the ghost's trajectory under `gizmos`. Each is one unbroken line, a debug line: a
 //! teleport, a snap or a correction shows as the step it is, never hidden by a cut.
 //!
-//! A trail keeps a point a frame, except where its avatar stood within [`MIN_STEP_M`] of the
-//! point before (the newest point follows it there), and at most [`MAX_POINTS`]: past that its
-//! older half is thinned to every other point, so a trail kept over the whole run stays whole,
-//! its oldest stretch coarser, in bounded memory and drawing.
+//! A trail keeps a point a frame, none while its avatar stands within [`MIN_STEP_M`] of the
+//! newest, and at most [`MAX_POINTS`]: a full trail drops every other point and from then on keeps
+//! every other frame, its newest point following the avatar between them. Each fill doubles the
+//! stride again, so a trail kept over the whole run stays whole and evenly spaced, coarser the
+//! longer the run, in bounded memory and drawing.
 
 use std::{collections::VecDeque, ops::RangeInclusive};
 
@@ -31,11 +32,11 @@ pub(super) const SECS: RangeInclusive<f64> = 0.0..=600.0;
 /// The length that keeps the whole run, until `stop` or `trails off`.
 const WHOLE_RUN: f64 = 0.0;
 /// The most points a trail keeps: 16 384, a little under five minutes of frames at 60 a second
-/// in motion before its older half is first thinned. Some 400 KB a trail, and as many points
-/// drawn a frame at most.
+/// in motion before it is first thinned. Some 400 KB a trail, and as many points drawn a frame at
+/// most. Ten minutes in motion at 60 frames a second keep a point every fourth frame.
 const MAX_POINTS: usize = 16_384;
-/// How far an avatar moves from the trail's last kept point before the trail keeps one more,
-/// metres: a walk moves several centimetres a frame, and a standing avatar adds none.
+/// How far an avatar moves from the trail's newest point before the trail takes it in, metres: a
+/// walk moves several centimetres a frame, and a standing avatar adds none.
 const MIN_STEP_M: f32 = 0.01;
 
 /// The trails' gizmos, whose line width is the trails' alone.
@@ -84,7 +85,7 @@ pub(super) fn secs(value: &str) -> Result<f64, String> {
     if value == "all" {
         return Ok(WHOLE_RUN);
     }
-    number("trail-secs", value, SECS)
+    number("trail-secs", value, SECS).map_err(|error| format!("{error}, or all: the whole run"))
 }
 
 /// One place an avatar was, at body height.
@@ -96,56 +97,85 @@ struct Sample {
 }
 
 /// Where an avatar was, each with the real time it was there at, oldest first, at body height.
-#[derive(Debug, Default)]
-pub(super) struct Trail(VecDeque<Sample>);
+#[derive(Debug)]
+pub(super) struct Trail {
+    samples: VecDeque<Sample>,
+    /// Every how many moves a point is kept: 1, doubled each time the trail fills.
+    stride: u32,
+    /// Moves the newest point followed since it was kept.
+    followed: u32,
+}
+
+impl Default for Trail {
+    fn default() -> Self {
+        Self {
+            samples: VecDeque::new(),
+            stride: 1,
+            followed: 0,
+        }
+    }
+}
 
 impl Trail {
     /// Take in the avatar's root at `now` (real seconds), and forget what is older than `secs`
-    /// (none with 0, the whole run). The newest point follows the avatar until it is
-    /// [`MIN_STEP_M`] from the one before; a trail full at [`MAX_POINTS`] first thins its older
-    /// half to every other point.
+    /// (none with 0, the whole run). Within [`MIN_STEP_M`] of the newest point the avatar stands:
+    /// that point stays, as of `now`. A move is a new point once every `stride` moves, and moves
+    /// the newest point in between; a trail full at [`MAX_POINTS`] first thins.
     pub(super) fn sample(&mut self, now: f64, root: Vec3, secs: f64) {
         let sample = Sample {
             now,
             at: root + Vec3::Y * BODY_CENTRE_M,
         };
-        let len = self.0.len();
-        // the newest point is not yet a step from the one before: it moves on with the avatar
-        let follows = len >= 2 && self.0[len - 2].at.distance(self.0[len - 1].at) < MIN_STEP_M;
-        if follows {
-            self.0[len - 1] = sample;
-        } else {
-            if len == MAX_POINTS {
-                self.thin();
+        let len = self.samples.len();
+        match self.samples.back_mut() {
+            Some(newest) if newest.at.distance(sample.at) < MIN_STEP_M => newest.now = now,
+            Some(newest) if len >= 2 && self.followed + 1 < self.stride => {
+                *newest = sample;
+                self.followed += 1;
             }
-            self.0.push_back(sample);
+            _ => {
+                if len == MAX_POINTS {
+                    self.thin();
+                }
+                self.samples.push_back(sample);
+                self.followed = 0;
+            }
         }
         if secs != WHOLE_RUN {
-            while self.0.front().is_some_and(|sample| sample.now < now - secs) {
-                self.0.pop_front();
+            while self
+                .samples
+                .front()
+                .is_some_and(|sample| sample.now < now - secs)
+            {
+                self.samples.pop_front();
+            }
+            // a shorter length, or a trail trimmed short: finer again
+            if self.stride > 1 && self.samples.len() < MAX_POINTS / 4 {
+                self.stride /= 2;
             }
         }
     }
 
-    /// Drop every other point of the older half, its first kept: a quarter of the points, once
-    /// every quarter of [`MAX_POINTS`] kept.
+    /// Drop every other point, the first and the newest kept, and keep every other move from
+    /// now on: half the points, once per fill.
     fn thin(&mut self) {
-        let older = self.0.len() / 2;
+        let newest = self.samples.len().saturating_sub(1);
         let mut i = 0_usize;
-        self.0.retain(|_| {
-            let keep = i >= older || i.is_multiple_of(2);
+        self.samples.retain(|_| {
+            let keep = i.is_multiple_of(2) || i == newest;
             i += 1;
             keep
         });
+        self.stride *= 2;
     }
 
     /// The trail's points, oldest first, drawn as one line.
     pub(super) fn points(&self) -> impl Iterator<Item = Vec3> + '_ {
-        self.0.iter().map(|sample| sample.at)
+        self.samples.iter().map(|sample| sample.at)
     }
 
     pub(super) fn clear(&mut self) {
-        self.0.clear();
+        *self = Self::default();
     }
 }
 
@@ -265,8 +295,8 @@ mod tests {
         assert_eq!(xs, vec![0.0, 1.0, 40.0, 41.0]);
     }
 
-    /// an avatar standing adds no point: the newest follows it until it is a step from the one
-    /// before, and is kept from there
+    /// an avatar standing adds no point, and its trail keeps the place it stands at while it
+    /// stands, under a length too
     #[test]
     fn a_standing_avatar_adds_no_point() {
         let mut trail = Trail::default();
@@ -276,31 +306,50 @@ mod tests {
             trail.sample(0.2 + f64::from(i), Vec3::X * 1.001, WHOLE_RUN);
         }
         let xs: Vec<f32> = trail.points().map(|at| at.x).collect();
-        assert_eq!(xs, vec![0.0, 1.0, 1.001]);
+        assert_eq!(xs, vec![0.0, 1.0]);
         trail.sample(200.0, Vec3::X * 2.0, WHOLE_RUN);
         let xs: Vec<f32> = trail.points().map(|at| at.x).collect();
         assert_eq!(xs, vec![0.0, 1.0, 2.0]);
         trail.sample(201.0, Vec3::X * 3.0, WHOLE_RUN);
         let xs: Vec<f32> = trail.points().map(|at| at.x).collect();
         assert_eq!(xs, vec![0.0, 1.0, 2.0, 3.0]);
+        for i in 0..100 {
+            trail.sample(202.0 + f64::from(i), Vec3::X * 3.0, 1.0);
+        }
+        assert_eq!(trail.points().map(|at| at.x).collect::<Vec<_>>(), vec![3.0]);
     }
 
-    /// a full trail thins its older half and keeps its first point and its newest ones a frame
-    /// apart: the whole run stays, within [`MAX_POINTS`]
+    /// a full trail drops every other point and keeps every other move from then on: the whole
+    /// run stays within [`MAX_POINTS`], evenly spaced and its newest point where the avatar is; a
+    /// trail trimmed short is fine again
     #[test]
-    fn a_full_trail_thins_its_older_half() {
+    fn a_full_trail_keeps_the_whole_run_evenly() {
         let mut trail = Trail::default();
         let total = MAX_POINTS * 3;
         for i in 0..total {
             trail.sample(i as f64, Vec3::X * i as f32, WHOLE_RUN);
-            assert!(trail.0.len() <= MAX_POINTS);
+            assert!(trail.samples.len() <= MAX_POINTS);
         }
+        assert_eq!(trail.stride, 4);
         let xs: Vec<f32> = trail.points().map(|at| at.x).collect();
+        assert!(xs.len() > MAX_POINTS / 2, "{}", xs.len());
         assert_eq!(xs[0], 0.0);
         assert_eq!(*xs.last().unwrap(), (total - 1) as f32);
-        assert!(xs.windows(2).all(|w| w[0] < w[1]));
-        let newest = &xs[xs.len() - MAX_POINTS / 4..];
-        assert!(newest.windows(2).all(|w| w[1] - w[0] == 1.0));
+        let gaps: Vec<f32> = xs.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.iter().all(|&gap| gap > 0.0 && gap <= 4.0), "{gaps:?}");
+
+        // a length of a few seconds: a point a move again
+        let now = total as f64;
+        for i in 0..20 {
+            let at = now + f64::from(i);
+            trail.sample(at, Vec3::X * at as f32, 10.0);
+        }
+        assert_eq!(trail.stride, 1);
+        let xs: Vec<f32> = trail.points().map(|at| at.x).collect();
+        let newest = &xs[xs.len() - 8..];
+        assert!(newest.windows(2).all(|w| w[1] - w[0] == 1.0), "{xs:?}");
+        trail.clear();
+        assert_eq!((trail.stride, trail.points().count()), (1, 0));
     }
 
     /// a width or a length out of its range, or not a number, is refused; `all` is 0, the whole
@@ -319,7 +368,7 @@ mod tests {
         assert_eq!(secs("0"), Ok(WHOLE_RUN));
         assert_eq!(secs("all"), Ok(WHOLE_RUN));
         for refused in ["-1", "601", "NaN", "inf", "long"] {
-            assert!(secs(refused).is_err(), "{refused}");
+            assert!(secs(refused).unwrap_err().contains("or all"), "{refused}");
         }
     }
 }
