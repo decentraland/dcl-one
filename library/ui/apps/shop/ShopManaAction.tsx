@@ -2,7 +2,7 @@
 // "Offer ◈ 50 MANA". Goes inside a `Button`. An amount that doesn't fit there (`fitsManaAction`) is spelled out over the
 // buttons instead, and the button says the action alone.
 
-import { ShopManaMark } from './ShopManaMark'
+import { ManaAmount } from '../../components/ManaAmount/ManaAmount'
 import styles from './ShopManaAction.module.css'
 
 /** The longest amount that fits beside an action, at a dialog's narrowest. */
@@ -22,7 +22,8 @@ export type ShopManaActionProps = {
 export function ShopManaAction({ action, amount, network }: ShopManaActionProps) {
   return (
     <span className={styles.root}>
-      {action} <ShopManaMark network={network} size={18} tip={false} /> {amount} MANA
+      {action}{' '}
+      <ManaAmount amount={amount} network={network} iconSize={18} unit="visible" tip={false} unitClassName={styles.unit} />
     </span>
   )
 }

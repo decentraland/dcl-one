@@ -22,6 +22,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
+import { assertReviewLive } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import {
@@ -44,7 +45,7 @@ import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useShopProvid
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { markListingCancelled } from "../../market/lib/dead-listings";
+import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { cancelTrade, createManaListing, ensureApproval } from "../../market/lib/trades";
@@ -142,15 +143,17 @@ function useSellBlock(token: TokenRecord, sendsItself: boolean): Block | null {
   return signer;
 }
 
-function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
+function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; now?: () => number }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
   const provider = useShopProvider();
   const rate = useManaRate().data;
   // The listing this sale replaces, as it was when the dialog opened: another one is never taken down for it.
+  // A listing this page saw cancelled is down, whatever the index still says of it.
+  const dead = (tradeId: string) => !liveTradeId(qc, tradeId);
   const [current] = useState(() => {
-    const listing = listingOf(token);
+    const listing = listingOf(token, dead);
     return listing === null ? null : { ...listing, price: token.listing?.price?.kind === "mana" ? token.listing.price.wei : null };
   });
   const [price, setPrice] = useState(() => (current?.price ? formatMana(current.price) : ""));
@@ -162,7 +165,7 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
   /** Whether `live` has another listing than the one on screen. A list that still shows the one taken down here isn't another. */
   const isAnother = (live: ListingRef | null, down: boolean) => !sameListing(live, current) && !(down && live === null);
   const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "pays";
-  const changed = phase.kind === "changed" || (editing && isAnother(listingOf(token), removed));
+  const changed = phase.kind === "changed" || (editing && isAnother(listingOf(token, dead), removed));
   const moved = useKeptScreen(keep, !editing);
   const attempts = useReviewAttempts(changed || moved);
   const chainId = token.chainId as ChainId;
@@ -183,6 +186,8 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
   /** `paid`: the wallet sends the cancellation of the current listing, for its fee. */
   async function list({ paid = false }: { paid?: boolean } = {}) {
     if (!provider || !account || !ready || amount === null || busy) return;
+    // The date was checked as the form drew: a dialog left open past it lists nothing.
+    if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
     const review = attempts.begin();
     let step = "approve" as Step;
     let down = removed;
@@ -191,14 +196,17 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
       setPhase({ kind: "working", step: next });
     };
     try {
-      go(replaces ? "cancel" : "approve");
+      go("approve");
       // The token as it is now, whatever this page last read.
       const live = await fetchToken(shopClient(), token.contractAddress, token.tokenId);
-      if (!live || !sameToken(live, token) || !sameAddress(live.owner, account) || isAnother(listingOf(live), down)) {
+      if (!live || !sameToken(live, token) || !sameAddress(live.owner, account) || isAnother(listingOf(live, dead), down)) {
         if (live) qc.setQueryData(["token", token.contractAddress, token.tokenId], live);
         throw new ListingChangedError();
       }
+      // The Marketplace's permission comes first: a step that fails here leaves the current listing as it is.
+      await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait }));
       if (replaces) {
+        go("cancel");
         if (current.kind === "trade") {
           const old = await fetchOwnTrade(current.id, account, token);
           if (!old) throw new ListingChangedError();
@@ -212,8 +220,6 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
           setRemoved((down = true));
         }
       }
-      go("approve");
-      await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait }));
       go("sign");
       // The listing as confirmed here: this token, this price to this account, until this date.
       const confirmed = confirmIntent({
@@ -233,14 +239,17 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
         priceWei: amount,
         expiresAtMs,
       });
+      // A review that ended while the wallet signed sends nothing, and says so as a failure of signing.
+      assertReviewLive(review);
       go("publish");
       const created = await postListingWithRetry(trade, { review });
       patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
-      // Taken down in this attempt: the pages read the token again, whatever came after.
-      if (down) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
+      // the token again.
+      if (down || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       setPhase(sellFailure(error, step, current !== null && down, token));
     }
   }
@@ -348,7 +357,7 @@ function SellItem({ token, keep, onClose, wait, now = Date.now }: { token: Token
             <div>
               <dt className={styles.label}>{replaces ? "New price" : "Price"}</dt>
               <dd className={styles.price} data-testid="shop-sell-price">
-                <ManaAmount wei={amount} network={network} />
+                <ManaAmount wei={amount} network={network} valueClassName={styles.priceValue} />
                 {manaInUsd(amount, rate) ? <span className={styles.usd}>{manaInUsd(amount, rate)}</span> : null}
               </dd>
             </div>

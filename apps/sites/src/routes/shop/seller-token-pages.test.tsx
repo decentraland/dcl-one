@@ -208,24 +208,44 @@ describe("List a token for sale: a resale, MANA only", () => {
     it.each<[string, () => Response | Promise<Response>]>([
       ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
       ["a refusal that may have landed", () => new Response(JSON.stringify({ ok: false, error: "relay_unknown" }), { status: 504 })],
-    ])("after %s to the approval it stops, and keeps saying that the earlier listing is down", async (_what, answer) => {
+    ])("after %s to the approval it stops before the current listing is touched", async (_what, answer) => {
       const wallet = fakeWallet();
       const posted: unknown[] = [];
       const routes = await repriced(wallet, [publish(posted)]);
-      // The cancellation goes through; the approval's answer doesn't.
-      let posts = 0;
+      // The approval is the first call to the relay; its answer doesn't come.
       const before = globalThis.fetch;
-      globalThis.fetch = (async (url: string, init?: RequestInit) => (String(url).endsWith("/transactions") && ++posts === 2 ? answer() : before(url, init))) as typeof fetch;
+      globalThis.fetch = (async (url: string, init?: RequestInit) => (String(url).endsWith("/transactions") ? answer() : before(url, init))) as typeof fetch;
       mountShop({ path: page("105312"), who: "web3", wallet, routes });
       await sell("3");
       const unknown = await screen.findByTestId("shop-sell-unknown");
       expect(unknown).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so Neon Jacket wasn't listed.");
-      expect(unknown).toHaveTextContent("The earlier listing was taken down, so it isn't for sale now.");
+      expect(unknown).not.toHaveTextContent("taken down");
       expect(dialog().queryByRole("button", { name: /try again|sell/i })).toBeNull();
-      expect([wallet.sent.length, posted.length]).toEqual([0, 0]);
+      expect([wallet.sent.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction"], 0]);
     });
 
-    it("reads a decline of the approval as one, after a cancellation that the wallet sent itself", async () => {
+    it("a relay that refuses the approval leaves the current listing on sale, and a retry asks for the approval again", async () => {
+      const wallet = fakeWallet();
+      const posted: unknown[] = [];
+      const routes = await repriced(wallet, [publish(posted)]);
+      relayOk = false;
+      mountShop({ path: page("105312"), who: "web3", wallet, routes });
+      await sell("3");
+      const alert = await dialog().findByRole("alert");
+      expect(alert).toHaveTextContent("Nothing was listed.");
+      expect(alert).not.toHaveTextContent("taken down");
+      // Only the approval went to the relay: the listing wasn't cancelled.
+      const inner = relayed.map((call) => decodeFunctionData({ abi: COLLECTION_V2_ABI, data: call }).args![1] as Hex);
+      expect(inner.map((data) => decodeFunctionData({ abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], data }).functionName)).toEqual(["setApprovalForAll"]);
+      expect([wallet.sent.length, posted.length]).toEqual([0, 0]);
+      relayOk = true;
+      fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      await sell("3");
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect(posted).toHaveLength(1);
+    });
+
+    it("reads a decline of the approval as one, before the classic order is touched", async () => {
       const wallet = fakeWallet();
       const legacy = { id: "order-105312", contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, owner: wallet.address, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address, price: MANA(1) };
       const row = jacket(wallet, null);
@@ -236,12 +256,39 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(await screen.findByTestId("shop-sell-warning")).toHaveTextContent("Your wallet pays the network fee on Polygon.");
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       fireEvent.click(dialog().getByRole("button", { name: "Sell for 3 MANA" }));
-      expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. The earlier listing was taken down, so Neon Jacket isn't for sale now.");
+      expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Nothing was listed.");
+      expect(wallet.sent).toHaveLength(0);
       fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
       await sell("3");
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(1);
     });
+  });
+
+  it("a listing that is gone from the node by the time it is taken down asks for a fresh look", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    const gone: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ status: 404, body: { ok: false, message: "Trade not found" } }) };
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: [nfts(jacket(wallet)), gone, publish(posted)] });
+    await sell("3");
+    expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing.");
+    expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
+  });
+
+  it("a date that passed while the dialog stayed open lists nothing and takes nothing down", async () => {
+    const wallet = fakeWallet();
+    const posted: unknown[] = [];
+    mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish(posted)]) });
+    await price("3");
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    const confirm = await screen.findByTestId("shop-sell-confirm");
+    // A year later, on the same screen.
+    const later = Date.now() + 365 * 24 * 60 * 60 * 1000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    onTestFinished(() => void vi.restoreAllMocks());
+    fireEvent.click(within(confirm).getByRole("button", { name: "Sell for 3 MANA" }));
+    expect(await dialog().findByText("Choose a date after today.")).toBeInTheDocument();
+    expect([relayed.length, wallet.sent.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0, 0]);
   });
 
   it("never takes down another listing than the one it opened on, even at the same price", async () => {

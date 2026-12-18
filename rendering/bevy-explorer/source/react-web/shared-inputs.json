@@ -20178,11 +20178,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopManaAction.module.css",
-      "sha256": "1bf68e883ff11c1062c6848b8055a63c44c986cb17e880dd9b94ba209a8a8f91"
+      "sha256": "8df0686297dd2fa19c086c86af4cd776879311ac44cf0eb5c2125386baf193e4"
     },
     {
       "path": "library/ui/apps/shop/ShopManaAction.tsx",
-      "sha256": "66adcaff83c08433e30aff399f07b1d6d28a1e26d724206e0ce2b72034eb26b6"
+      "sha256": "a61d59062fb4df5d9d77a454e3b78f546cefe366ecdc0cf6558a8bcf671d8c30"
     },
     {
       "path": "library/ui/apps/shop/ShopManaGuidance.module.css",
@@ -22630,7 +22630,7 @@
     },
     {
       "path": "library/ui/components/ManaAmount/ManaAmount.tsx",
-      "sha256": "97959fa622111fa59064880f18c64739be650081df49e1ff4b3c1cce7a8603ae"
+      "sha256": "86097ffe600cbe4acedb16d073cdc7cfd4837cd31f23df8a6808c600199ead64"
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
@@ -72364,17 +72364,17 @@
     },
     {
       "from": "library/ui/apps/shop/ShopManaAction.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopManaAction.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopManaAction.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "test:runtime"
     },
     {

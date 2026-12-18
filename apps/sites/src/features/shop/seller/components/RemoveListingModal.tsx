@@ -36,7 +36,7 @@ import { listingLabel } from "../../market/components/AssetTile";
 import { EnsureQueryClient, useShopProvider } from "../../market/components/kit";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { markListingCancelled } from "../../market/lib/dead-listings";
+import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { cancelTrade, TradeNotFoundError, type CancelMode } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
@@ -100,8 +100,9 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const moved = useKeptScreen(keep, phase.kind !== "review" && phase.kind !== "pays");
   // The listing as it was when the dialog opened: no other one is taken down for it, here or after the fee is asked for.
-  const [listing] = useState(() => listingOf(token));
-  const changed = !sameListing(listingOf(token), listing);
+  const dead = (tradeId: string) => !liveTradeId(qc, tradeId);
+  const [listing] = useState(() => listingOf(token, dead));
+  const changed = !sameListing(listingOf(token, dead), listing);
   const attempts = useReviewAttempts(moved || changed);
   const relayed = listing?.kind === "trade" && isPolygon(token.chainId);
   const block = useRemoveBlock(token, changed, !relayed || phase.kind === "pays");
