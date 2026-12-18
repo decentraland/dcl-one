@@ -7,7 +7,7 @@
 import { InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
@@ -23,7 +23,6 @@ import { formatMana, parseTypedMana, typedManaProblem } from "@shop/model/money"
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
-import { hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { acceptablePrice, acceptBid, isBidTrade, OfferClosedError, OfferMismatchError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
@@ -80,19 +79,13 @@ function offerContract(bid: Bid): { name: string; address: string } | null {
 
 /**
  * What a signed offer asks its owner first when its marketplace may not move the collection's tokens yet: a permission that
- * covers the whole collection and outlives the sale. Said only while it is missing.
+ * covers the whole collection and outlives the sale. Said for every signed offer, whether or not the permission is held.
  */
-function ApprovalNotice({ bid, owner }: { bid: Bid; owner: string | null }) {
+function ApprovalNotice({ bid }: { bid: Bid }) {
   const contract = isBidTrade(bid) ? (bid.tradeContractAddress ?? null) : null;
   const version = contract && marketplaceVersion({ contract, chainId: bid.chainId });
-  const approved = useQuery({
-    queryKey: ["offer-approval", bid.chainId, bid.contractAddress.toLowerCase(), contract?.toLowerCase(), owner],
-    queryFn: () => hasApproval({ contractAddress: bid.contractAddress, chainId: bid.chainId as ChainId, owner: owner!, operator: contract! }),
-    enabled: !!contract && !!owner,
-    retry: false,
-  });
-  // Unread, it is said as well: a missing permission is never hidden.
-  if (!contract || !version || approved.data === true) return null;
+  // Acceptance reads the permission again after the confirmation and may ask for it then, so what it covers is said first.
+  if (!contract || !version) return null;
   const name = `Decentraland Marketplace ${version}`;
   const explorer = explorerAddressUrl(bid.chainId, contract);
   return (
@@ -252,7 +245,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
           />
           {token.isOnSale ? <DialogHint>Your open listing for this item stops working once it is sold.</DialogHint> : null}
           {token.openRentalId ? <DialogHint>This LAND has an open rental listing, and accepting ends it.</DialogHint> : null}
-          <ApprovalNotice bid={bid} owner={openedAs} />
+          <ApprovalNotice bid={bid} />
           <InputWebCreatorTools
             label="Enter the offer amount to confirm"
             inputMode="decimal"

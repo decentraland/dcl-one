@@ -3,6 +3,7 @@
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -205,6 +206,51 @@ describe("AcceptOfferDialog", () => {
       await accept();
       expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet.");
       expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    });
+  });
+
+  describe("the permission its marketplace may ask for", () => {
+    /** The notice on screen now, naming the marketplace's version, its contract and how long the permission lasts. */
+    const notice = () => {
+      const said = screen.getByTestId("shop-accept-approval");
+      expect(said).toHaveTextContent(/This offer uses Decentraland Marketplace V\d+ on Polygon\./);
+      expect(said).toHaveTextContent("you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.");
+      expect(within(said).getByRole("link").getAttribute("href")?.toLowerCase()).toContain(MARKET.toLowerCase());
+      return said;
+    };
+
+    /** Types the amount the way the owner does, which gives the review time to learn whatever it reads, and returns the notice at that moment. */
+    const typeTheAmount = async () => {
+      await userEvent.type(await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" }), "8");
+      return notice();
+    };
+
+    it("should be said while the marketplace holds it, and then only the acceptance is sent", async () => {
+      const { wallet } = await review();
+      await typeTheAmount();
+      await userEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      expect([posts, wallet.sent.length]).toEqual([0, 1]);
+      expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("accept");
+    });
+
+    it("should still be said when the permission is gone by the time the owner confirms, and is then asked for", async () => {
+      const { wallet } = await review();
+      await typeTheAmount();
+      approved = false;
+      await userEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      // The permission went through the relay, and then the acceptance from the wallet.
+      expect([posts, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    it("should not be said of a legacy offer, whose token goes to the Bid contract", async () => {
+      const wallet = fakeWallet();
+      const bid = { ...LEGACY_BID_ROW, seller: wallet.address, expiresAt: Date.now() + 86_400_000 };
+      const row = nftRow({ tokenId: bid.tokenId!, itemId: "7", name: "Neon Jacket", owner: wallet.address });
+      mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onAccepted={vi.fn()} onClose={vi.fn()} wait={noWait} />);
+      expect(await screen.findByTestId("shop-accept-contract")).toHaveTextContent(LEGACY_BID[CHAIN.POLYGON]!.name);
+      expect(screen.queryByTestId("shop-accept-approval")).toBeNull();
     });
   });
 
