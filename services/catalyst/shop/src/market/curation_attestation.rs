@@ -3958,6 +3958,49 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn status_skips_recounts_during_backoff_and_clears_failure_after_recovery() {
+        use futures::FutureExt;
+
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id)
+             VALUES ('collections', 'matic', 0, 42, true, 137)
+             ON CONFLICT (indexer, network) DO UPDATE SET last_block = 42, chain_id = 137",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let slot = StatusSlot::default();
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.chain_cursor IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        assert_eq!(status_at(&pool, deadline, &slot).await, unknown_status());
+        assert!(slot.read().await.failure.is_some());
+
+        // A suppressed read completes in one poll even with the table locked.
+        // Pause only between database calls so SQLx can still drive real I/O.
+        tokio::time::pause();
+        let deadline = Instant::now() + STATUS_WITHIN;
+        assert_eq!(
+            status_at(&pool, deadline, &slot).now_or_never(),
+            Some(unknown_status())
+        );
+        tokio::time::advance(STATUS_FAILED_FOR).await;
+        tokio::time::resume();
+        blocker.rollback().await.unwrap();
+
+        let live = status_at(&pool, Instant::now() + STATUS_WITHIN, &slot).await;
+        assert_eq!(live["through"], 42);
+        assert_eq!(live["rowless"], 0);
+        assert!(slot.read().await.failure.is_none());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn failed_recounts_back_off_up_to_the_snapshot_lifetime() {
         let mut cache = StatusCache::default();

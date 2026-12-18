@@ -11010,13 +11010,16 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
+        let seeded = sqlx::query(
             "INSERT INTO shop.curation_status(network, walk_owner, walk_epoch, computed_at, through, rowless)
-             VALUES ('matic', -1, -1, timezone('UTC', now()), 97895000, 999)",
+             SELECT c.network, c.owner_generation, COALESCE(w.epoch, 0), timezone('UTC', now()), c.last_block, 999
+             FROM shop.chain_cursor c LEFT JOIN shop.collection_walk w ON w.network = c.network
+             WHERE c.indexer = 'collections' AND c.network = 'matic'",
         )
         .execute(&pool)
         .await
         .unwrap();
+        assert_eq!(seeded.rows_affected(), 1);
         // More cold readers than connections must converge on one snapshot.
         let answers = futures::future::join_all((0..24).map(|_| status(&pool))).await;
         for answer in &answers {
