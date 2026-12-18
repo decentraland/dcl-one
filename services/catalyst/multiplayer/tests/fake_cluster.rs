@@ -841,6 +841,81 @@ async fn long_shutdown_requires_a_current_assignment_without_a_failure_stamp() {
     assert_eq!(h.mint(&token, request).await.0, StatusCode::FORBIDDEN);
 }
 
+fn draining(h: &Harness, grace: i64, remaining: i64) {
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["deletionTimestamp"] =
+            json!((chrono::Utc::now() + chrono::Duration::seconds(remaining)).to_rfc3339());
+        pod["metadata"]["deletionGracePeriodSeconds"] = json!(grace);
+    });
+}
+
+#[tokio::test]
+async fn realm_revocation_shortens_an_existing_drain_without_extending_or_repeating_it() {
+    let mut h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    draining(&h, 90, 85);
+    assert_eq!(
+        h.mint(
+            &h.token_for(SCENE_A),
+            json!({"v":1,"engineStart":0,"want":[],"shutdownBudget":true})
+        )
+        .await
+        .1["longShutdown"],
+        true
+    );
+    h.controller.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_some());
+    h.controller.guards = Guards::new(
+        "boedo.dcl.eth",
+        "",
+        6,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    for (grace, remaining) in [(90, 10), (15, 20)] {
+        draining(&h, grace, remaining);
+        h.controller.reconcile().await.unwrap();
+        assert!(h.world.lock().delete_grace.is_none());
+        assert!(h.pod(SCENE_A).is_some());
+    }
+    draining(&h, 90, 80);
+    h.controller.reconcile().await.unwrap();
+    assert_eq!(h.world.lock().delete_grace, Some(15));
+    assert!(h.pod(SCENE_A).is_none());
+}
+
+#[tokio::test]
+async fn shortening_a_failed_drain_guards_the_uid_and_resource_version() {
+    let h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    draining(&h, 90, 85);
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_FAILED_AT] = json!("invalid");
+    });
+    let request = json!({"v":1,"engineStart":0,"want":[],"shutdownBudget":true});
+    assert_eq!(
+        h.mint(&h.token_for(SCENE_A), request).await.1["longShutdown"],
+        true
+    );
+    h.controller.reconcile().await.unwrap();
+    assert!(h.world.lock().delete_grace.is_none());
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][assignment::ANNOTATION_FAILED_AT] =
+            json!(chrono::Utc::now().to_rfc3339());
+    });
+    for (index, field) in ["uid", "resourceVersion"].into_iter().enumerate() {
+        h.world.lock().before_delete = Some(Box::new(move |w| {
+            w.pods.get_mut(&name_of(SCENE_A)).unwrap()["metadata"][field] = json!("changed");
+        }));
+        h.controller.reconcile().await.unwrap();
+        assert!(h.pod(SCENE_A).is_some());
+        assert_eq!(h.world.lock().delete_conflicts, index + 1);
+    }
+    h.controller.reconcile().await.unwrap();
+    assert_eq!(h.world.lock().delete_grace, Some(15));
+    assert!(h.pod(SCENE_A).is_none());
+}
+
 #[tokio::test]
 async fn unpinned_terminating_and_superseded_pods_are_refused() {
     let h = harness().await;
@@ -1738,7 +1813,7 @@ async fn a_stale_snapshot_never_deletes_or_patches_the_pod() {
     h.edit_pod(SCENE_A, |_| {});
     let pods = &h.controller.pods;
     assert!(
-        pods.delete(&name_of(SCENE_A), Some(&uid), Some(&rv))
+        pods.delete_with_grace(&name_of(SCENE_A), Some(&uid), Some(&rv), None)
             .await
             .is_err()
     );
@@ -1748,12 +1823,12 @@ async fn a_stale_snapshot_never_deletes_or_patches_the_pod() {
             .is_err()
     );
     assert!(
-        pods.delete(&name_of(SCENE_A), Some("uid-other"), None)
+        pods.delete_with_grace(&name_of(SCENE_A), Some("uid-other"), None, None)
             .await
             .is_err()
     );
     assert!(h.pod(SCENE_A).is_some());
-    pods.delete(&name_of(SCENE_A), Some(&uid), None)
+    pods.delete_with_grace(&name_of(SCENE_A), Some(&uid), None, None)
         .await
         .unwrap();
     assert!(h.pod(SCENE_A).is_none());

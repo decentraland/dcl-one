@@ -620,17 +620,7 @@ impl Pods {
     /// Idempotent: a pod already gone returns `Ok(false)`. `uid` (and `resource_version`, when the
     /// decision was made on a snapshot of the pod) must still match, so a recreated or changed
     /// pod is never deleted on a stale reading.
-    pub async fn delete(
-        &self,
-        name: &str,
-        uid: Option<&str>,
-        resource_version: Option<&str>,
-    ) -> kube::Result<bool> {
-        self.delete_with_grace(name, uid, resource_version, None)
-            .await
-    }
-
-    pub(crate) async fn delete_with_grace(
+    pub async fn delete_with_grace(
         &self,
         name: &str,
         uid: Option<&str>,

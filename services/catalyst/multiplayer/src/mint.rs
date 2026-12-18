@@ -52,9 +52,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::assignment::{
-    ANNOTATION_FAILED_AT, Assignment, GenesisRoomRealm, LABEL_MANAGED_BY, MANAGED_BY,
-};
+use crate::assignment::{Assignment, GenesisRoomRealm, LABEL_MANAGED_BY, MANAGED_BY};
 use crate::config::pinned_image;
 use crate::content::{Activity, ContentClient};
 use crate::controller::Target;
@@ -728,12 +726,9 @@ fn shutdown_budget(pod: &Pod, now: DateTime<Utc>) -> Result<bool, Refusal> {
         .deletion_timestamp
         .as_ref()
         .ok_or(Refusal::NotAssigned)?;
-    // The command write, drain, EOF wait and telemetry flush can take 72.5 seconds.
+    // The command write, drain, EOF wait and telemetry flush can take about 73 seconds.
     const REQUIRED_SECONDS: i64 = 75;
-    Ok(!meta
-        .annotations
-        .as_ref()
-        .is_some_and(|a| a.contains_key(ANNOTATION_FAILED_AT))
+    Ok(pods::failed_at(pod).is_none()
         && meta
             .deletion_grace_period_seconds
             .is_some_and(|seconds| seconds >= REQUIRED_SECONDS)

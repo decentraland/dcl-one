@@ -32,6 +32,7 @@ use crate::guards::{Guards, Refusal};
 use crate::metrics;
 use crate::pods::{self, Created, Health, PodTemplate, Pods};
 
+const SHORT_GRACE_SECONDS: u32 = 15;
 const PENDING_MAX: usize = 10_000;
 
 /// Knobs of the reconciliation pass.
@@ -52,10 +53,22 @@ impl Default for Tuning {
     }
 }
 
+fn can_shorten(pod: &k8s_openapi::api::core::v1::Pod, now: DateTime<Utc>) -> bool {
+    let meta = &pod.metadata;
+    meta.deletion_grace_period_seconds
+        .is_some_and(|grace| grace > i64::from(SHORT_GRACE_SECONDS))
+        && meta.deletion_timestamp.as_ref().is_some_and(|deadline| {
+            deadline.0.as_millisecond() - now.timestamp_millis()
+                > i64::from(SHORT_GRACE_SECONDS) * 1000
+        })
+}
+
 /// What one pod's reconciliation decided.
 #[derive(Debug)]
 enum Decision {
     Nothing,
+    /// Revoke an ongoing drain without reporting a second stop.
+    Shorten,
     /// A status-based stop: the pod's own state, not the roster.
     Stop {
         reason: &'static str,
@@ -631,6 +644,18 @@ impl Controller {
             }
             match decision {
                 Decision::Nothing => {}
+                Decision::Shorten => {
+                    // The snapshot may have changed while the other pods were checked.
+                    if let (Some(uid), Some(rv)) = (uid, rv)
+                        && can_shorten(pod, Utc::now())
+                        && let Err(error) = self
+                            .pods
+                            .delete_with_grace(name, Some(uid), Some(rv), Some(SHORT_GRACE_SECONDS))
+                            .await
+                    {
+                        tracing::warn!(%error, pod = name, "shortening a revoked scene drain");
+                    }
+                }
                 Decision::Stop { reason } => {
                     if self.stop(name, uid, rv, reason, Some(pod)).await {
                         live.remove(name);
@@ -838,6 +863,13 @@ impl Controller {
             };
         };
         if pod.metadata.deletion_timestamp.is_some() {
+            // A node drain can start before a realm is revoked or a failure is stamped.
+            if can_shorten(pod, now)
+                && (self.guards.realm(&assignment.location()).is_err()
+                    || pods::failed_at(pod).is_some())
+            {
+                return Decision::Shorten;
+            }
             return Decision::Nothing;
         }
         let target = Target {
@@ -1026,7 +1058,7 @@ impl Controller {
         // to begin graceful deletion may report the stop, even while the UID survives.
         // Only a redeployment can use the full notice window. Bound revocation,
         // recovery and cleanup even when players remain in the room.
-        let grace = (reason != "superseded").then_some(15);
+        let grace = (reason != "superseded").then_some(SHORT_GRACE_SECONDS);
         match self
             .pods
             .delete_with_grace(name, uid, resource_version, grace)
