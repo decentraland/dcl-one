@@ -467,6 +467,7 @@ impl Jobs {
     }
 
     pub(super) fn reader_report(&self, name: &'static str) -> ReaderLifetime {
+        self.record_report_name(name);
         let report = Arc::new(Mutex::new(JobReport {
             name: name.to_owned(),
             state: JobState::Running,
