@@ -1,7 +1,7 @@
 //! Animated LOD selection for prebuilt SceneMaterial renderer sets.
 mod debug;
 pub(crate) mod fades;
-use fades::Fades;
+use fades::{FadeSlot, Fades};
 
 use crate::{SceneMaterial, LOD_COARSE as COARSE, LOD_FADE_MASK as FADE, LOD_FADE_SHIFT as SHIFT};
 use bevy::{
@@ -36,14 +36,18 @@ impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(not(feature = "webgl2"))]
         fades::install(app);
-        app.init_resource::<Fades>();
+        app.register_required_components::<LodGroup, BoundRenderers>()
+            .register_required_components::<LodGroup, FadeSlot>()
+            .register_required_components::<LodGroup, Selection>()
+            .add_observer(detach)
+            .init_resource::<Fades>();
         app.init_resource::<LodSettings>()
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
             .register_type::<LodState>()
             .add_systems(
                 PostUpdate,
-                (bind, select, apply)
+                (bind, select, fades::update_slots, apply)
                     .chain()
                     .after(TransformSystem::TransformPropagate)
                     .before(VisibilitySystems::VisibilityPropagate),
@@ -62,53 +66,75 @@ struct Member {
     levels: Vec<usize>,
     original: Visibility,
     last_written: Option<Visibility>,
+    last_bits: u32,
 }
 
-// Rebuild membership only on authoring changes. A renderer shared across levels
-// gets a single decision. Reject ownership conflicts rather than racing writes.
+/// Keep ownership on the group so streaming another group never scans this one.
+#[derive(Component, Default)]
+struct BoundRenderers(Vec<Entity>);
+
+fn clear(owner: Entity, bound: &mut BoundRenderers, members: &mut Query<&mut Member>) {
+    for entity in bound.0.drain(..) {
+        if let Ok(mut m) = members.get_mut(entity) {
+            if m.owner == owner {
+                m.levels.clear();
+            }
+        }
+    }
+}
+
+// OnRemove runs before the group's components disappear, including on despawn.
+fn detach(
+    trigger: Trigger<OnRemove, LodGroup>,
+    mut groups: Query<(&mut BoundRenderers, &mut FadeSlot, &mut LodState)>,
+    mut members: Query<&mut Member>,
+    mut fades: ResMut<Fades>,
+) {
+    let owner = trigger.target();
+    if let Ok((mut bound, mut slot, mut state)) = groups.get_mut(owner) {
+        clear(owner, &mut bound, &mut members);
+        fades.release(&mut slot);
+        *state = LodState::Inactive;
+    }
+}
+
 fn bind(
     mut commands: Commands,
-    groups: Query<(Entity, &LodGroup)>,
-    changed: Query<(), Changed<LodGroup>>,
-    mut removed: RemovedComponents<LodGroup>,
+    mut changed: Query<(Entity, &LodGroup, &mut BoundRenderers), Changed<LodGroup>>,
     renderers: Query<(Option<&Visibility>, Has<MeshMaterial3d<SceneMaterial>>)>,
-    mut members: Query<(Entity, &mut Member)>,
+    mut members: Query<&mut Member>,
 ) {
-    if removed.read().count() == 0 && changed.is_empty() {
-        return;
-    }
-
-    let mut membership = HashMap::<Entity, (Entity, Vec<usize>)>::default();
-    for (owner, group) in &groups {
+    // Release the old claims first so a renderer can move between groups in one frame.
+    let mut claims = HashMap::<Entity, (Entity, Vec<usize>)>::default();
+    for (owner, group, mut bound) in &mut changed {
+        clear(owner, &mut bound, &mut members);
         if !group.enabled {
             continue;
         }
         for (i, level) in group.levels.iter().enumerate() {
             for &entity in &level.renderers {
-                let (claimed, levels) = membership
-                    .entry(entity)
-                    .or_insert_with(|| (owner, Vec::new()));
-                if *claimed != owner {
+                let (claimed, levels) = claims.entry(entity).or_insert_with(|| {
+                    bound.0.push(entity);
+                    (owner, Vec::new())
+                });
+                if *claimed == owner {
+                    levels.push(i);
+                } else {
                     warn!("LOD renderer {entity:?} belongs to multiple groups");
-                    *claimed = Entity::PLACEHOLDER;
                 }
-                levels.push(i);
             }
         }
     }
-    // Check conflicts across all groups, but leave unrelated change ticks alone.
-    for (entity, mut member) in &mut members {
-        if let Some((owner, levels)) = membership.remove(&entity) {
-            if member.owner != owner || member.levels != levels {
-                member.owner = owner;
-                member.levels = levels;
+    for (entity, (owner, levels)) in claims {
+        if let Ok(mut m) = members.get_mut(entity) {
+            if !m.levels.is_empty() && m.owner != owner {
+                warn!("LOD renderer {entity:?} is already bound to {:?}", m.owner);
+                continue;
             }
-        } else {
-            // Keep original visibility until apply restores the draw.
-            member.levels.clear();
+            m.owner = owner;
+            m.levels = levels;
+            continue;
         }
-    }
-    for (entity, (owner, levels)) in membership {
         let Ok((visibility, material)) = renderers.get(entity) else {
             warn!("LOD group {owner:?} refers to missing renderer {entity:?}");
             continue;
@@ -121,26 +147,37 @@ fn bind(
             levels,
             original: visibility.copied().unwrap_or_default(),
             last_written: None,
+            last_bits: 0,
         });
     }
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum View {
+    #[default]
+    Missing,
+    Perspective(f32),
+    Orthographic(f32),
+}
+
+#[derive(Component, Default)]
+struct Selection {
+    view: View,
+    origin: Vec3,
+    radius_squared: f32,
+    target: usize,
 }
 
 fn select(
     settings: Res<LodSettings>,
     time: Res<Time<Real>>,
     primary: Query<Entity, With<PrimaryCamera>>,
-    mut last_primary: Local<Option<Entity>>,
-    mut removed_cameras: RemovedComponents<Camera3d>,
-    mut removed_layers: RemovedComponents<RenderLayers>,
-    mut removed_view: RemovedComponents<Camera>,
-    mut removed_projection: RemovedComponents<Projection>,
     cameras: Query<
         (
-            Ref<Camera>,
-            Ref<Projection>,
-            Ref<GlobalTransform>,
-            Option<Ref<RenderLayers>>,
-            Ref<Camera3d>,
+            &Camera,
+            &Projection,
+            &GlobalTransform,
+            Option<&RenderLayers>,
         ),
         With<Camera3d>,
     >,
@@ -148,84 +185,87 @@ fn select(
         Entity,
         Ref<LodGroup>,
         Ref<GlobalTransform>,
-        Option<Ref<RenderLayers>>,
+        Option<&RenderLayers>,
+        &mut Selection,
         &mut LodState,
     )>,
 ) {
     let primary = primary.single().ok();
-    let lost_view = removed_cameras.read().count()
-        + removed_layers.read().count()
-        + removed_view.read().count()
-        + removed_projection.read().count()
-        != 0;
-    let changed = |id| {
-        cameras.get(id).is_ok_and(|(c, p, t, layers, marker)| {
-            c.is_changed()
-                || p.is_changed()
-                || t.is_changed()
-                || marker.is_added()
-                || layers.is_some_and(|l| l.is_changed())
-        })
-    };
-    let refresh = settings.is_changed()
-        || lost_view
-        || primary != *last_primary
-        || primary.is_some_and(changed);
-    *last_primary = primary;
-    for (entity, group, root, layers, mut state) in &mut groups {
-        if !refresh
-            && !group.is_changed()
-            && !root.is_changed()
-            && !state.is_added()
-            && !matches!(*state, LodState::Fading { .. })
-            && !layers.as_ref().is_some_and(|l| l.is_changed())
-            && !group.camera.is_some_and(changed)
-        {
-            continue;
-        }
+    for (entity, group, root, layers, mut cache, mut state) in &mut groups {
         if !group.enabled {
             state.set_if_neq(LodState::Inactive);
             continue;
         }
-        if !group.valid(&settings) {
-            if group.is_changed() || settings.is_changed() {
-                warn!("Invalid LOD settings on {entity:?}, showing the first level");
-            }
-            state.set_if_neq(LodState::Showing(0));
-            continue;
-        }
-        let view = |id| {
-            let (camera, projection, transform, mask, _) = cameras.get(id).ok()?;
+        let camera = |id| {
+            let (camera, projection, transform, mask) = cameras.get(id).ok()?;
             if !camera.is_active
                 || !layers
-                    .as_deref()
                     .unwrap_or_default()
-                    .intersects(mask.as_deref().unwrap_or_default())
+                    .intersects(mask.unwrap_or_default())
             {
                 return None;
             }
-            group.relative_height(&root, &transform, &projection, &settings)
+            let view = match projection {
+                Projection::Perspective(p) if transform.translation().is_finite() => {
+                    View::Perspective(group.reference_fov.unwrap_or(p.fov))
+                }
+                Projection::Orthographic(p) if p.area.height() > 0. => {
+                    View::Orthographic(p.area.height())
+                }
+                _ => return None,
+            };
+            Some((view, transform, projection))
         };
-        let height = group
+        let active = group
             .camera
-            .and_then(view)
-            .or_else(|| primary.and_then(view))
-            .unwrap_or(f32::MAX);
-        let target = group.select(height);
+            .and_then(camera)
+            .or_else(|| primary.and_then(camera));
+        let (view, position) = active
+            .map(|(view, t, _)| (view, t.translation()))
+            .unwrap_or_default();
+        if group.is_changed()
+            || root.is_changed()
+            || settings.is_changed()
+            || state.is_added()
+            || view != cache.view
+            || (position != cache.origin
+                && position.distance_squared(cache.origin) >= cache.radius_squared)
+        {
+            if !group.valid(&settings) {
+                if group.is_changed() || settings.is_changed() {
+                    warn!("Invalid LOD settings on {entity:?}, showing the first level");
+                }
+                state.set_if_neq(LodState::Showing(0));
+                continue;
+            }
+            let (height, radius) = active
+                .and_then(|(_, transform, projection)| {
+                    group.measure(&root, transform, projection, &settings)
+                })
+                .unwrap_or((f32::MAX, f32::INFINITY));
+            *cache = Selection {
+                view,
+                origin: position,
+                radius_squared: radius * radius,
+                target: group.select(height),
+            };
+        } else if !matches!(*state, LodState::Fading { .. }) {
+            continue;
+        }
         let duration = group
             .fade_seconds
             .unwrap_or(settings.cross_fade_animation_duration);
         let next = if group.forced_level.is_some() || duration == 0. {
-            LodState::Showing(target)
+            LodState::Showing(cache.target)
         } else {
-            state.advance(target, time.delta_secs() / duration)
+            state.advance(cache.target, time.delta_secs() / duration)
         };
         state.set_if_neq(next);
     }
 }
 
 impl Member {
-    fn draw(&self, state: LodState, fades: &Fades) -> (Visibility, u32) {
+    fn draw(&self, state: LodState, slot: &FadeSlot) -> (Visibility, u32) {
         let has = |level| self.levels.contains(&level);
         match state {
             LodState::Inactive => (self.original, 0),
@@ -236,7 +276,7 @@ impl Member {
                 (false, false) => (Visibility::Hidden, 0),
                 (a, _) => (
                     self.original,
-                    fades.bits(self.owner, fine_weight) | if a { 0 } else { COARSE },
+                    slot.bits(fine_weight) | if a { 0 } else { COARSE },
                 ),
             },
         }
@@ -247,10 +287,8 @@ impl Member {
 // events. Keep the original visibility separate from our last override.
 fn apply(
     mut commands: Commands,
-    changed: Query<(Entity, &LodGroup, &LodState), Or<(Changed<LodState>, Added<LodGroup>)>>,
-    mut dropped: RemovedComponents<LodGroup>,
-    mut fades: ResMut<Fades>,
-    groups: Query<&LodState, With<LodGroup>>,
+    changed: Query<(&LodGroup, Ref<FadeSlot>), Or<(Changed<LodState>, Changed<FadeSlot>)>>,
+    groups: Query<(&LodState, &FadeSlot), With<LodGroup>>,
     mut removed: RemovedComponents<MeshMaterial3d<SceneMaterial>>,
     mut dirty: Local<HashSet<Entity>>,
     mut draws: ParamSet<(
@@ -278,11 +316,8 @@ fn apply(
 ) {
     dirty.extend(draws.p0().iter());
     dirty.extend(removed.read());
-    for owner in dropped.read() {
-        fades.release(owner);
-    }
-    for (owner, group, state) in &changed {
-        if !fades.update(owner, *state) {
+    for (group, slot) in &changed {
+        if !slot.inline() && !slot.is_changed() {
             continue;
         }
         for level in &group.levels {
@@ -308,13 +343,23 @@ fn apply(
             member.original = *visibility;
         }
         // A placeholder can be hidden before it has a scene material.
-        let (visible, bits) = member.draw(state.copied().unwrap_or_default(), &fades);
-        let bits = if mesh.is_some() { bits } else { 0 };
+        let (visible, bits) = state.map_or((member.original, 0), |(state, slot)| {
+            member.draw(*state, slot)
+        });
+        let bits = if material && mesh.is_some() { bits } else { 0 };
         visibility.set_if_neq(visible);
         if member.last_written != Some(visible) {
             member.last_written = Some(visible);
         }
-        if let Some(mut tag) = tag.filter(|_| material) {
+        if let Some(mut tag) = tag {
+            // A replacement material can use these bits for something else.
+            // Clear only a fade we wrote and that is still present.
+            if !material && (member.last_bits == 0 || tag.0 & (FADE | COARSE) != member.last_bits) {
+                continue;
+            }
+            if member.last_bits != bits {
+                member.last_bits = bits;
+            }
             let next = (tag.0 & !(FADE | COARSE)) | bits;
             if tag.set_if_neq(MeshTag(next)) {
                 // Mesh extraction tracks Mesh3d changes.
@@ -388,6 +433,57 @@ mod tests {
     }
 
     #[test]
+    fn movement_filter_preserves_crossings_and_removal_resets_the_group() {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let w = app.world_mut();
+        let camera = w
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Transform::from_xyz(0., 0., 1.),
+            ))
+            .id();
+        let group = LodGroup::new(1., [Lod::new(0.5, []), Lod::new(0., [])]);
+        let root = w.spawn(group.clone()).id();
+        let other = w.spawn(RenderLayers::layer(4)).id();
+        app.update();
+        let move_to = |app: &mut App, z| {
+            app.world_mut()
+                .get_mut::<Transform>(camera)
+                .unwrap()
+                .translation
+                .z = z;
+            app.update();
+        };
+        let origin = |app: &App| app.world().get::<Selection>(root).unwrap().origin.z;
+        app.world_mut().entity_mut(other).remove::<RenderLayers>();
+        move_to(&mut app, 1.5);
+        assert_eq!(origin(&app), 1.);
+        move_to(&mut app, 1.733);
+        assert_eq!(origin(&app), 1.733);
+        assert!(matches!(
+            app.world().get::<LodState>(root),
+            Some(LodState::Fading { .. })
+        ));
+        app.world_mut().entity_mut(root).remove::<LodGroup>();
+        assert_eq!(app.world().get::<LodState>(root), Some(&LodState::Inactive));
+        assert!(app.world().get::<FadeSlot>(root).unwrap().inline());
+        app.world_mut().entity_mut(root).insert(group);
+        app.update();
+        assert_eq!(
+            app.world().get::<LodState>(root),
+            Some(&LodState::Showing(1))
+        );
+        move_to(&mut app, 1.732);
+        assert!(matches!(
+            app.world().get::<LodState>(root),
+            Some(LodState::Fading { .. })
+        ));
+    }
+
+    #[test]
     fn adding_another_group_keeps_existing_members_unchanged() {
         let mut app = App::new();
         app.add_plugins((TransformPlugin, LodPlugin))
@@ -415,7 +511,7 @@ mod tests {
     #[test]
     fn despawn_can_win_the_same_command_flush() {
         let mut world = World::new();
-        world.init_resource::<Fades>();
+        world.register_required_components::<LodGroup, BoundRenderers>();
         let old = world
             .spawn((
                 Visibility::Hidden,
@@ -424,6 +520,7 @@ mod tests {
                     levels: vec![0],
                     original: Visibility::Visible,
                     last_written: Some(Visibility::Hidden),
+                    last_bits: 0,
                 },
             ))
             .id();
@@ -671,7 +768,7 @@ mod tests {
             .z = 3.;
         app.update();
         app.update();
-        let bits = app.world().resource::<Fades>().bits(group, 0.75);
+        let bits = app.world().get::<FadeSlot>(group).unwrap().bits(0.75);
         assert_eq!(draw(&app, a).1, tag | bits);
         assert_eq!(draw(&app, b).1, tag | bits | COARSE);
         assert_eq!(draw(&app, shared), (Visibility::Inherited, tag));
@@ -709,6 +806,9 @@ mod tests {
             .z = 6.;
         app.update();
         assert_ne!(draw(&app, c).1, tag);
+        app.world_mut()
+            .entity_mut(c)
+            .remove::<MeshMaterial3d<SceneMaterial>>();
         app.world_mut().entity_mut(group).remove::<LodGroup>();
         app.update();
         for e in [a, b, c, shared] {

@@ -636,6 +636,7 @@ impl Plugin for SceneBoundPlugin {
         app.add_plugins((
             MaterialExtPlugin::<SceneMaterial>::default(),
             HighlightPlugin,
+            lod::LodPlugin,
         ));
 
         app.init_resource::<InvertedMaterials>();

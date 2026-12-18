@@ -2,6 +2,8 @@
 use crate::structs::PLAYER_CAMERA_FOV;
 use bevy::prelude::*;
 
+/// Middle of the reference quality presets (0.75, 1, 1.25). Measuring with
+/// the player reference FOV cancels the effect of zoom on switch distances.
 pub const DEFAULT_LOD_BIAS: f32 = 1.0;
 
 /// Apparent height at unit distance. Divide by distance for the screen fraction,
@@ -11,10 +13,14 @@ pub fn projected_size(size: f32, fov: f32, bias: f32) -> f32 {
 }
 
 pub fn screen_height(size: f32, distance: f32, fov: f32, bias: f32) -> f32 {
+    height_at(projected_size(size, fov, bias), distance)
+}
+
+fn height_at(projected: f32, distance: f32) -> f32 {
     if distance == 0. {
         f32::MAX
     } else {
-        projected_size(size, fov, bias) / distance
+        projected / distance
     }
 }
 
@@ -119,31 +125,47 @@ impl LodGroup {
             })
     }
 
-    pub fn relative_height(
+    /// Screen fraction and a conservative camera travel distance before the
+    /// next possible level change. Motion in any direction can change the
+    /// distance to the object by at most the distance the camera moved.
+    pub fn measure(
         &self,
         root: &GlobalTransform,
         camera: &GlobalTransform,
         projection: &Projection,
         settings: &LodSettings,
-    ) -> Option<f32> {
+    ) -> Option<(f32, f32)> {
         let size = self.size * root.scale().abs().max_element();
         let bias = self.bias.unwrap_or(settings.bias);
         if !size.is_finite() {
             return None;
         }
-        let height = match projection {
+        let (height, radius) = match projection {
             Projection::Perspective(p) => {
-                let point = root.transform_point(self.local_reference_point);
-                let distance = camera.translation().distance(point);
+                let distance = camera
+                    .translation()
+                    .distance(root.transform_point(self.local_reference_point));
                 if !distance.is_finite() {
                     return None;
                 }
-                screen_height(size, distance, self.reference_fov.unwrap_or(p.fov), bias)
+                let projected = projected_size(size, self.reference_fov.unwrap_or(p.fov), bias);
+                let height = height_at(projected, distance);
+                let gap = self
+                    .levels
+                    .iter()
+                    .map(|l| l.screen_relative_transition_height)
+                    .filter(|cut| *cut > 0.)
+                    .map(|cut| (distance - projected / cut).abs())
+                    .fold(f32::INFINITY, f32::min);
+                // Allow for rounding at the boundary. At equality any movement matters.
+                (height, (gap - 4. * distance * f32::EPSILON).max(0.))
             }
-            Projection::Orthographic(p) if p.area.height() > 0. => size * bias / p.area.height(),
+            Projection::Orthographic(p) if p.area.height() > 0. => {
+                (size * bias / p.area.height(), f32::INFINITY)
+            }
             _ => return None,
         };
-        height.is_finite().then_some(height)
+        height.is_finite().then_some((height, radius))
     }
 
     pub fn select(&self, height: f32) -> usize {
@@ -158,8 +180,7 @@ impl LodGroup {
     }
 }
 
-/// Neighbours share the finer level's weight. The renderer marks the coarse
-/// side in bit 30 of the mesh tag. At threshold equality both draws survive.
+/// Neighbours share the finer level's weight, including when the camera reverses.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component)]
 pub enum LodState {
@@ -174,8 +195,8 @@ pub enum LodState {
 }
 
 impl LodState {
-    /// Only adjacent levels share a transition. Start with the old coverage
-    /// for the crossing frame and advance linearly on subsequent frames.
+    /// Adjacent levels start at the previous weight and advance linearly.
+    /// The shader keeps both endpoints just inside the fade on the crossing frame.
     pub fn advance(self, target: usize, step: f32) -> Self {
         match self {
             Self::Showing(old) if old.abs_diff(target) == 1 => Self::Fading {
@@ -213,10 +234,10 @@ mod tests {
             fov: std::f32::consts::FRAC_PI_2,
             ..default()
         });
-        let fixed = group.relative_height(&root, &camera, &projection, &settings);
+        let fixed = group.measure(&root, &camera, &projection, &settings);
         assert_eq!(
             fixed,
-            group.relative_height(
+            group.measure(
                 &root,
                 &camera,
                 &Projection::Perspective(default()),
@@ -224,8 +245,8 @@ mod tests {
             )
         );
         group.reference_fov = None;
-        let height = group
-            .relative_height(&root, &camera, &projection, &settings)
+        let (height, _) = group
+            .measure(&root, &camera, &projection, &settings)
             .unwrap();
         assert!((height - 0.5).abs() < 1e-5);
         assert_eq!(group.select(0.5001), 0);
@@ -238,8 +259,8 @@ mod tests {
             ..OrthographicProjection::default_3d()
         });
         assert_eq!(
-            group.relative_height(&root, &camera, &ortho, &settings),
-            Some(1.)
+            group.measure(&root, &camera, &ortho, &settings),
+            Some((1., f32::INFINITY))
         );
         assert!(group.valid(&settings));
         group.levels[1].screen_relative_transition_height = 0.5;

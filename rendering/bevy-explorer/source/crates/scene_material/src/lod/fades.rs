@@ -9,9 +9,24 @@ pub(crate) const SLOT_COUNT: usize = 4096;
 
 #[derive(Default, Resource)]
 pub(super) struct Fades {
-    slots: HashMap<Entity, (usize, usize)>, // word index, finer level
     free: Vec<usize>,
     bytes: Vec<u8>,
+}
+
+#[derive(Component, Default, PartialEq, Eq)]
+pub(super) struct FadeSlot(Option<(usize, usize)>); // word index, finer level
+
+pub(super) fn update_slots(
+    mut fades: ResMut<Fades>,
+    mut groups: Query<(&LodState, &mut FadeSlot), Changed<LodState>>,
+) {
+    for (state, mut slot) in &mut groups {
+        if let LodState::Fading { fine, fine_weight } = *state {
+            fades.update(&mut slot, fine, fine_weight);
+        } else {
+            fades.release(&mut slot);
+        }
+    }
 }
 
 fn threshold(weight: f32) -> u32 {
@@ -19,46 +34,42 @@ fn threshold(weight: f32) -> u32 {
 }
 
 impl Fades {
-    pub(super) fn release(&mut self, owner: Entity) {
-        if let Some((slot, _)) = self.slots.remove(&owner) {
-            self.free.push(slot);
+    pub(super) fn release(&mut self, slot: &mut FadeSlot) {
+        if let Some((index, _)) = slot.0.take() {
+            self.free.push(index);
         }
     }
 
-    /// Returns true when draw visibility or tags need updating. A weight-only
-    /// change goes straight to the GPU without marking the meshes changed.
-    pub(super) fn update(&mut self, owner: Entity, state: LodState) -> bool {
-        let LodState::Fading { fine, fine_weight } = state else {
-            self.release(owner);
-            return true;
-        };
+    fn update(&mut self, slot: &mut Mut<FadeSlot>, fine: usize, weight: f32) {
         if cfg!(feature = "webgl2") {
-            return true;
+            return;
         }
-        let (slot, redraw) = if let Some((slot, previous)) = self.slots.get_mut(&owner) {
-            (*slot, std::mem::replace(previous, fine) != fine)
+        let index = if let Some((index, _)) = slot.0 {
+            index
+        } else if let Some(index) = self.free.pop() {
+            index
         } else {
-            let slot = if let Some(slot) = self.free.pop() {
-                slot
-            } else {
-                let slot = self.bytes.len() / 4;
-                if slot == SLOT_COUNT {
-                    return true;
-                }
-                self.bytes.extend([0; 4]);
-                slot
-            };
-            self.slots.insert(owner, (slot, fine));
-            (slot, true)
+            let index = self.bytes.len() / 4;
+            if index == SLOT_COUNT {
+                warn_once!("LOD slot buffer full, using inline thresholds");
+                return;
+            }
+            self.bytes.extend([0; 4]);
+            index
         };
-        self.bytes[slot * 4..slot * 4 + 4].copy_from_slice(&threshold(fine_weight).to_le_bytes());
-        redraw
+        slot.set_if_neq(FadeSlot(Some((index, fine))));
+        self.bytes[index * 4..index * 4 + 4].copy_from_slice(&threshold(weight).to_le_bytes());
     }
+}
 
-    pub(super) fn bits(&self, owner: Entity, weight: f32) -> u32 {
+impl FadeSlot {
+    pub(super) fn inline(&self) -> bool {
+        self.0.is_none()
+    }
+    pub(super) fn bits(&self, weight: f32) -> u32 {
         let packed = if cfg!(feature = "webgl2") {
             threshold(weight)
-        } else if let Some(&(slot, _)) = self.slots.get(&owner) {
+        } else if let Some((slot, _)) = self.0 {
             FIRST_SLOT + slot as u32
         } else {
             // Overflow keeps exactly the same blue-noise comparisons, even
@@ -85,7 +96,7 @@ pub(super) fn install(app: &mut App) {
     impl ExtractResource for Upload {
         type Source = Fades;
         fn extract_resource(fades: &Fades) -> Self {
-            Self(if fades.slots.is_empty() {
+            Self(if fades.free.len() == fades.bytes.len() / 4 {
                 Vec::new()
             } else {
                 fades.bytes.clone()
@@ -113,25 +124,23 @@ pub(super) fn install(app: &mut App) {
 #[cfg(all(test, not(feature = "webgl2")))]
 #[test]
 fn overflow_preserves_rank_ties_and_released_slots_are_reused() {
-    let mut fades = Fades::default();
-    let state = LodState::Fading {
-        fine: 0,
-        fine_weight: 0.5,
+    let mut world = World::new();
+    let owner = world.spawn(FadeSlot::default()).id();
+    let mut slot = world.get_mut::<FadeSlot>(owner).unwrap();
+    let mut fades = Fades {
+        free: Vec::new(),
+        bytes: vec![0; SLOT_COUNT * 4],
     };
-    for i in 0..SLOT_COUNT {
-        assert!(fades.update(Entity::from_raw(i as u32), state));
-    }
-    let overflow = Entity::from_raw(SLOT_COUNT as u32);
-    assert!(fades.update(overflow, state));
+    fades.update(&mut slot, 0, 0.5);
+    assert!(slot.inline());
     for rank in 1..255 {
         for delta in [-1, 0, 1] {
             let weight = ((rank * 257 + delta) as f32 + 0.25) / 65535.;
-            let code = fades.bits(overflow, weight) >> SHIFT;
+            let code = slot.bits(weight) >> SHIFT;
             assert_eq!(code, (rank * 2 + delta) as u32);
         }
     }
-    fades.release(Entity::from_raw(0));
-    assert!(fades.update(overflow, state));
-    assert_eq!(fades.bits(overflow, 0.5), FIRST_SLOT << SHIFT);
-    assert!(!fades.update(overflow, state));
+    fades.release(&mut FadeSlot(Some((0, 0))));
+    fades.update(&mut slot, 0, 0.5);
+    assert_eq!(slot.bits(0.5), FIRST_SLOT << SHIFT);
 }

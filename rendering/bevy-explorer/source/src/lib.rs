@@ -842,7 +842,6 @@ impl DecentralandApp {
             .add_plugins(ConsolePlugin {
                 add_bevy_console: true,
             })
-            .add_plugins(scene_material::lod::LodPlugin)
             .add_plugins(VisualsPlugin)
             .add_plugins(WalletPlugin)
             .add_plugins(CommsPlugin)
