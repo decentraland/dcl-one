@@ -7,8 +7,8 @@
 //! - `dissolved`: an estate without parcels;
 //! - `expired`: an open listing past its `expiration`.
 //!
-//! The leased `rental-listing-status` job runs [`run_pass`] every minute:
-//! expiry on the database clock it is given, ownership and dissolution from
+//! Reads evaluate offer deadlines. After LAND publication we drain changed
+//! listing IDs and decide ownership and dissolution from
 //! the land-authz index (`land_authz.token_right`, `estate_land`,
 //! `authz_event`) only while that index is published. The refresh route
 //! ([`sync_listing`]) applies the same rules to one listing from the asset
@@ -19,7 +19,7 @@
 //! the listing's creation leave it open. So does a token in the Rentals
 //! contract whose rent the rentals index has not reached: the latest indexed rent names who the
 //! contract holds the token for only when it is no older than the token's
-//! arrival there (the job compares blocks, the refresh route the rent's
+//! arrival there (the index compares blocks, the refresh route the rent's
 //! block time with the latest transfer time). Every write is guarded by
 //! `status = 'open'`, so a rent the fold recorded meanwhile wins.
 
@@ -32,15 +32,13 @@ use uuid::Uuid;
 
 use super::index;
 use super::nft::LandNft;
-use crate::jobs::{Jobs, PeriodicCfg};
+
 use crate::land_authz::LandNetwork;
 use crate::market::MarketplaceState;
 
 pub const REASON_TRANSFERRED: &str = "transferred";
 pub const REASON_DISSOLVED: &str = "dissolved";
 pub const REASON_EXPIRED: &str = "expired";
-
-const POLL_SECS: u64 = 60;
 
 /// Why an open listing must close, or `None` to keep it open.
 ///
@@ -128,19 +126,6 @@ async fn cancel_on(
     .rows_affected())
 }
 
-/// Closes every open listing past its expiration.
-pub async fn cancel_expired(pool: &PgPool, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
-    let now = now.naive_utc();
-    Ok(sqlx::query(
-        "UPDATE signatures.rentals SET status = 'cancelled', cancel_reason = 'expired', updated_at = $1 \
-         WHERE status = 'open' AND expiration < $1",
-    )
-    .bind(now)
-    .execute(pool)
-    .await?
-    .rows_affected())
-}
-
 /// Every open listing of the index's registries whose asset the index
 /// holds, with what decides it. `$1`/`$2` the LAND and Estate registries,
 /// `$3` the folded block, `$4` the published Rentals height from the same snapshot.
@@ -155,6 +140,8 @@ pub async fn cancel_expired(pool: &PgPool, now: DateTime<Utc>) -> Result<u64, sq
 const OWNERSHIP_SQL: &str = concat!(
     "
 SELECT r.id, l.lessor, r.rental_contract_address, t.owner,
+       (t.updated_block > $3 OR (r.contract_address=$2 AND
+          (to_timestamp($5) AT TIME ZONE 'UTC' <= r.created_at OR a.membership_block > $3))) AS waiting,
        COALESCE(to_timestamp(lt.block_time) AT TIME ZONE 'UTC' > r.created_at, false) AS moved,
        COALESCE(
            $4::bigint >= lt.block_number
@@ -172,6 +159,7 @@ SELECT r.id, l.lessor, r.rental_contract_address, t.owner,
        ren.signer AS custody_lessor
 FROM signatures.rentals r
 JOIN signatures.rental_listings l ON l.id = r.id
+JOIN signatures.rental_assets a USING (contract_address,token_id)
 JOIN land_authz.token_right t ON t.token_address = r.contract_address AND t.token_id = r.token_id
 LEFT JOIN LATERAL (
     SELECT e.block_number, e.log_index, e.block_time FROM land_authz.authz_event e
@@ -188,7 +176,8 @@ LEFT JOIN LATERAL (",
         "$6"
     ),
     ") ren ON (ren.block_number,ren.log_index) > (lt.block_number,lt.log_index) AND ren.block_number <= $4::bigint AND r.chain_id=$7
-WHERE r.status = 'open' AND r.contract_address IN ($1, $2) AND r.chain_id=$7"
+WHERE r.status = 'open' AND r.contract_address IN ($1, $2) AND r.chain_id=$7
+  AND r.id=ANY($8) AND r.expiration >= $9"
 );
 
 /// Closes the open listings whose asset changed owner or whose estate was
@@ -206,6 +195,22 @@ pub async fn cancel_moved(
     let Some(folded) = snapshot.cursor.folded_block else {
         return Ok(None);
     };
+    let Some(chain) = index::RentalsChain::from_land_network(land.network) else {
+        return Ok(None);
+    };
+    // Read revisions in the same snapshot as the evidence. A later
+    // publication can safely replace a revision while this batch runs.
+    let keys: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT listing_id,revision FROM signatures.rental_recheck WHERE chain_id=$1
+         ORDER BY queued_at,listing_id LIMIT 256",
+    )
+    .bind(chain.id())
+    .fetch_all(&mut *snapshot.tx)
+    .await?;
+    if keys.is_empty() {
+        return Ok(Some(0));
+    }
+    let (ids, revisions): (Vec<_>, Vec<_>) = keys.into_iter().unzip();
     let head_time: Option<i64> = sqlx::query_scalar(
         "SELECT block_time FROM land_authz.authz_event WHERE block_number <= $1 \
          ORDER BY block_number DESC, log_index DESC LIMIT 1",
@@ -213,9 +218,6 @@ pub async fn cancel_moved(
     .bind(folded)
     .fetch_optional(&mut *snapshot.tx)
     .await?;
-    let Some(chain) = index::RentalsChain::from_land_network(land.network) else {
-        return Ok(None);
-    };
     // LAND establishes a third-party transfer or an empty estate independently.
     let rentals_cursor = if indexed_custody {
         crate::market::chain_walk::cursor(
@@ -241,10 +243,13 @@ pub async fn cancel_moved(
         .bind(epoch_f64(head_time.unwrap_or(0)))
         .bind(chain.event_network())
         .bind(chain.id())
+        .bind(&ids)
+        .bind(now.naive_utc())
         .fetch_all(&mut *snapshot.tx)
         .await?;
     let mut land_cancels = Vec::new();
     let mut custody_cancels = Vec::new();
+    let mut deferred: Vec<Uuid> = Vec::new();
     for row in rows {
         let lessor: &str = row.get("lessor");
         let venue: &str = row.get("rental_contract_address");
@@ -257,14 +262,20 @@ pub async fn cancel_moved(
             row.get::<Option<&str>, _>("custody_lessor")
                 .unwrap_or_default()
         });
-        if let Some(reason) = cancel_reason(
-            false,
-            row.get("dissolved"),
-            owner.as_deref(),
-            lessor,
-            venue,
-            custody,
-        ) {
+        let dissolved = row.get::<bool, _>("dissolved");
+        if row.get::<bool, _>("waiting")
+            || (!dissolved
+                && custody.is_none()
+                && owner
+                    .as_deref()
+                    .is_some_and(|o| o.eq_ignore_ascii_case(venue)))
+        {
+            deferred.push(row.get("id"));
+            continue;
+        }
+        if let Some(reason) =
+            cancel_reason(false, dissolved, owner.as_deref(), lessor, venue, custody)
+        {
             let verdict = (row.get("id"), reason);
             if reason == REASON_TRANSFERRED
                 && owner
@@ -278,9 +289,6 @@ pub async fn cancel_moved(
         }
     }
     snapshot.tx.rollback().await?;
-    if land_cancels.is_empty() && custody_cancels.is_empty() {
-        return Ok(Some(0));
-    }
 
     // Fence each decision against the publications it used through commit.
     let mut tx = pool.begin().await?;
@@ -294,37 +302,28 @@ pub async fn cancel_moved(
                 && crate::market::chain_walk::fresh_fold_on(cursor, chain.id(), now).is_some()
         }) {
             land_cancels.append(&mut custody_cancels);
-        } else if land_cancels.is_empty() {
+        } else {
             return Ok(None);
         }
     }
     let membership = head_time.map(|time| (folded, time));
     let written = cancel_on(&mut tx, &land_cancels, membership, now.naive_utc()).await?;
+    // Rotate undecidable custody behind other work. Delete only revisions
+    // consumed here, in the transaction that records their decisions.
+    sqlx::query(
+        "WITH batch AS (SELECT * FROM unnest($1::uuid[],$2::uuid[]) b(id,rev)),
+        deferred AS (UPDATE signatures.rental_recheck q SET queued_at=clock_timestamp()
+          FROM batch b WHERE q.listing_id=b.id AND q.revision=b.rev AND b.id=ANY($3))
+        DELETE FROM signatures.rental_recheck q USING batch b
+        WHERE q.listing_id=b.id AND q.revision=b.rev AND NOT (b.id=ANY($3))",
+    )
+    .bind(ids)
+    .bind(revisions)
+    .bind(deferred)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Some(written))
-}
-
-/// What one pass did.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Pass {
-    pub expired: u64,
-    /// `None` while the land-authz index is not published.
-    pub moved: Option<u64>,
-}
-
-/// One pass: expiry, then transfers and dissolved estates.
-pub async fn run_pass(
-    pool: &PgPool,
-    land: Option<LandNetwork>,
-    indexed_custody: bool,
-    now: DateTime<Utc>,
-) -> Result<Pass, sqlx::Error> {
-    let expired = cancel_expired(pool, now).await?;
-    let moved = match land {
-        Some(land) => cancel_moved(pool, land, indexed_custody, now).await?,
-        None => None,
-    };
-    Ok(Pass { expired, moved })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -512,37 +511,59 @@ async fn lock_land_publication(
         .map(|observation| observation.cursor))
 }
 
-/// Attaches the leased `rental-listing-status` job: [`run_pass`] every
-/// minute over the land-authz index of `ETH_NETWORK`.
-pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
-    let pool = state.pool.clone();
-    let land = state.land_network();
-    let indexed_custody = land
-        .is_some_and(|net| net.network == crate::land_authz::LAND_MAINNET.network)
-        || crate::market::owned_items::walks_here(state);
-    jobs.spawn_periodic_leased(
-        "rental-listing-status",
-        PeriodicCfg::every(Duration::from_secs(POLL_SECS))
-            .with_jitter(Duration::from_secs(10))
-            .with_error_backoff(Duration::from_secs(600)),
-        move |ctx| {
-            let pool = pool.clone();
-            async move {
-                let pass = run_pass(&pool, land, indexed_custody, Utc::now()).await?;
-                if pass.expired > 0 || pass.moved.unwrap_or(0) > 0 {
-                    tracing::info!(expired = pass.expired, moved = ?pass.moved, "rental listings cancelled");
-                }
-                ctx.progress(match pass.moved {
-                    Some(m) => format!("{} expired, {m} transferred or dissolved cancelled", pass.expired),
-                    None => format!(
-                        "{} expired cancelled; ownership decisions wait for a current published snapshot",
-                        pass.expired
-                    ),
-                });
-                Ok(())
-            }
-        },
-    );
+/// One consumer per LAND index owner. The queue survives handoff. Seed
+/// pre-upgrade offers on first use, including when an older writer rolls back.
+pub struct OwnershipChecks {
+    state: Arc<MarketplaceState>,
+    seeded: tokio::sync::OnceCell<()>,
+}
+
+impl OwnershipChecks {
+    pub fn new(state: Arc<MarketplaceState>) -> Self {
+        Self {
+            state,
+            seeded: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    pub async fn after_publication(&self) {
+        match tokio::time::timeout(Duration::from_secs(2), self.drain()).await {
+            Ok(Ok(())) => (),
+            Ok(Err(error)) => tracing::warn!(%error,"rental ownership reconciliation failed"),
+            Err(_) => tracing::warn!("rental ownership reconciliation timed out"),
+        }
+    }
+
+    async fn drain(&self) -> sqlx::Result<()> {
+        let Some(land) = self.state.land_network() else {
+            return Ok(());
+        };
+        let Some(chain) = index::RentalsChain::from_land_network(land.network) else {
+            return Ok(());
+        };
+        let pool = &self.state.pool;
+        self.seeded
+            .get_or_try_init(|| async {
+                sqlx::query(
+                    "INSERT INTO signatures.rental_recheck(listing_id,chain_id)
+                SELECT id,chain_id FROM signatures.rentals WHERE status='open' AND chain_id=$1
+                AND expiration >= timezone('UTC',now()) ORDER BY id ON CONFLICT DO NOTHING",
+                )
+                .bind(chain.id())
+                .execute(pool)
+                .await?;
+                Ok::<_, sqlx::Error>(())
+            })
+            .await?;
+        let indexed = land.network == crate::land_authz::LAND_MAINNET.network
+            || crate::market::owned_items::walks_here(&self.state);
+        if let Some(count) = cancel_moved(pool, land, indexed, Utc::now()).await?
+            && count > 0
+        {
+            tracing::info!(count, "rental offers cancelled after LAND publication");
+        }
+        Ok(())
+    }
 }
 
 /// Block seconds as the `double precision` the SQL takes.
@@ -666,7 +687,7 @@ mod tests {
 
     /// Expiry needs no index; an unexpired listing stays open.
     #[tokio::test]
-    async fn the_pass_cancels_expired_open_listings() {
+    async fn reads_expire_only_due_open_listings_without_writes() {
         let Some(db) = OwnedDatabase::new("rental_expiry", Schema::Full, 2).await else {
             return;
         };
@@ -674,16 +695,105 @@ mod tests {
         let expired = listing(pool, LAND_REGISTRY_MAINNET, "1", 1).await;
         let live = listing(pool, LAND_REGISTRY_MAINNET, "2", 2).await;
         expire(pool, expired).await;
-        let pass = run_pass(pool, None, false, Utc::now()).await.unwrap();
+        let db_reader = super::super::db::Database::new(pool.clone());
+        for (id, expected) in [(expired, "cancelled"), (live, "open")] {
+            assert_eq!(
+                db_reader
+                    .get_listing_by_id(&id.to_string())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                expected
+            );
+            assert_eq!(state_of(pool, id).await, open());
+        }
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_drained_listing_is_checked_again_only_after_an_asset_change() {
+        let Some(db) = OwnedDatabase::new("rental_changes", Schema::Full, 3).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let id = listing(pool, LAND_REGISTRY_MAINNET, "23", 1).await;
+        let other = listing(pool, LAND_REGISTRY_MAINNET, "24", 2).await;
+        publish_land_index(pool, 1).await;
         assert_eq!(
-            pass,
-            Pass {
-                expired: 1,
-                moved: None
-            }
+            cancel_moved(pool, LAND_MAINNET, true, Utc::now())
+                .await
+                .unwrap(),
+            Some(0)
         );
-        assert_eq!(state_of(pool, expired).await, cancelled(REASON_EXPIRED));
-        assert_eq!(state_of(pool, live).await, open());
+        let queued = || {
+            sqlx::query_scalar::<_, Uuid>("SELECT listing_id FROM signatures.rental_recheck")
+                .fetch_all(pool)
+        };
+        assert!(queued().await.unwrap().is_empty());
+        sqlx::query("INSERT INTO land_authz.token_right(token_address,token_id,owner,updated_block,updated_log) VALUES ($1,23,$2,2,0)")
+            .bind(LAND_REGISTRY_MAINNET).bind(OTHER).execute(pool).await.unwrap();
+        assert_eq!(queued().await.unwrap(), [id]);
+        // The ownership row is ahead of the published snapshot.
+        assert_eq!(
+            cancel_moved(pool, LAND_MAINNET, true, Utc::now())
+                .await
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(queued().await.unwrap(), [id]);
+        sqlx::query("INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account)
+          VALUES (2,0,$1,$2,'transfer',23,$3)")
+            .bind(Utc::now().timestamp()+10).bind(LAND_REGISTRY_MAINNET).bind(OTHER).execute(pool).await.unwrap();
+        publish_land_index(pool, 2).await;
+        assert_eq!(
+            cancel_moved(pool, LAND_MAINNET, true, Utc::now())
+                .await
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(state_of(pool, id).await, cancelled(REASON_TRANSFERRED));
+        assert_eq!(state_of(pool, other).await, open());
+        assert!(queued().await.unwrap().is_empty());
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn acknowledging_a_snapshot_preserves_a_newer_listing_revision() {
+        let Some(db) = OwnedDatabase::new("rental_recheck_overlap", Schema::Full, 3).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let id = listing(pool, LAND_REGISTRY_MAINNET, "29", 1).await;
+        publish_land_index(pool, 1).await;
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM land_authz.index_cursor WHERE network=$1 FOR UPDATE")
+            .bind(LAND_MAINNET.network)
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let reader = pool.clone();
+        let pass =
+            tokio::spawn(
+                async move { cancel_moved(&reader, LAND_MAINNET, true, Utc::now()).await },
+            );
+        wait_for_land_cursor_lock(pool).await;
+        sqlx::query("UPDATE signatures.rentals SET status='open' WHERE id=$1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        lock.commit().await.unwrap();
+        assert_eq!(pass.await.unwrap().unwrap(), Some(0));
+        let pending = || {
+            sqlx::query_scalar::<_, Uuid>("SELECT listing_id FROM signatures.rental_recheck")
+                .fetch_all(pool)
+        };
+        assert_eq!(pending().await.unwrap(), [id]);
+        cancel_moved(pool, LAND_MAINNET, true, Utc::now())
+            .await
+            .unwrap();
+        assert!(pending().await.unwrap().is_empty());
         db.drop().await;
     }
 
@@ -721,10 +831,10 @@ mod tests {
         .unwrap();
 
         publish_rentals_index(pool).await;
-        let pass = run_pass(pool, Some(LAND_MAINNET), true, Utc::now())
+        let pass = cancel_moved(pool, LAND_MAINNET, true, Utc::now())
             .await
             .unwrap();
-        assert_eq!(pass.moved, None, "no published land-authz cursor");
+        assert_eq!(pass, None, "no published land-authz cursor");
         assert_eq!(state_of(pool, transferred).await, open());
         assert_eq!(state_of(pool, dissolved).await, open());
         assert_eq!(state_of(pool, custody).await, open());
@@ -745,10 +855,10 @@ mod tests {
         .await
         .unwrap();
 
-        let pass = run_pass(pool, Some(LAND_MAINNET), true, Utc::now())
+        let pass = cancel_moved(pool, LAND_MAINNET, true, Utc::now())
             .await
             .unwrap();
-        assert_eq!(pass.moved, Some(2));
+        assert_eq!(pass, Some(2));
         assert_eq!(
             state_of(pool, transferred).await,
             cancelled(REASON_TRANSFERRED)
@@ -1392,7 +1502,7 @@ mod tests {
         .unwrap();
     }
 
-    /// The job's custody leg: a token in the Rentals contract stays unknown
+    /// Custody evidence: a token in the Rentals contract stays unknown
     /// until the Rentals cursor reaches its arrival. Once published, a
     /// covering rent keeps the listing only when it names this lessor; no
     /// covering rent means nobody holds custody and cancels it.
@@ -1428,10 +1538,10 @@ mod tests {
         index_rent(pool, 2, OTHER, 41, later).await;
         index_rent(pool, 3, OTHER, 10, 1_600_000_000).await;
 
-        let pass = run_pass(pool, Some(LAND_MAINNET), true, Utc::now())
+        let pass = cancel_moved(pool, LAND_MAINNET, true, Utc::now())
             .await
             .unwrap();
-        assert_eq!(pass.moved, Some(0), "no published custody evidence");
+        assert_eq!(pass, Some(0), "no published custody evidence");
         assert_eq!(state_of(pool, rented_by_other).await, open());
 
         publish_rentals_index(pool).await;
@@ -1441,10 +1551,10 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
-        let withheld = run_pass(pool, Some(LAND_MAINNET), true, Utc::now())
+        let withheld = cancel_moved(pool, LAND_MAINNET, true, Utc::now())
             .await
             .unwrap();
-        assert_eq!(withheld.moved, Some(2));
+        assert_eq!(withheld, Some(2));
         assert_eq!(
             state_of(pool, rented_by_other).await,
             open(),
@@ -1466,10 +1576,10 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
-        let pass = run_pass(pool, Some(LAND_MAINNET), true, Utc::now())
+        let pass = cancel_moved(pool, LAND_MAINNET, true, Utc::now())
             .await
             .unwrap();
-        assert_eq!(pass.moved, Some(2));
+        assert_eq!(pass, Some(2));
         assert_eq!(
             state_of(pool, rented_by_other).await,
             cancelled(REASON_TRANSFERRED),
@@ -1524,10 +1634,10 @@ mod tests {
 
         publish_land_index(pool, 2).await;
         publish_rentals_index(pool).await;
-        let pass = run_pass(pool, Some(LAND_MAINNET), true, Utc::now())
+        let pass = cancel_moved(pool, LAND_MAINNET, true, Utc::now())
             .await
             .unwrap();
-        assert_eq!(pass.moved, Some(0));
+        assert_eq!(pass, Some(0));
         assert_eq!(
             state_of(pool, burned).await,
             open(),
@@ -1545,10 +1655,10 @@ mod tests {
         );
 
         publish_land_index(pool, 5).await;
-        let pass = run_pass(pool, Some(LAND_MAINNET), true, Utc::now())
+        let pass = cancel_moved(pool, LAND_MAINNET, true, Utc::now())
             .await
             .unwrap();
-        assert_eq!(pass.moved, Some(3));
+        assert_eq!(pass, Some(3));
         assert_eq!(state_of(pool, burned).await, cancelled(REASON_TRANSFERRED));
         assert_eq!(state_of(pool, empty).await, cancelled(REASON_DISSOLVED));
         assert_eq!(
@@ -1614,12 +1724,10 @@ mod tests {
         assert_eq!(state_of(pool, held).await, open(), "held for the lessor");
         db.drop().await;
     }
-    /// The fold reads its verdicts before it writes them. A listing the job
-    /// cancels in between keeps the job's reason against the fold's nonce
-    /// cancellation, which a rebuild could reopen; a rent of it still
-    /// executes it.
+    /// Expiration wins over an invalidated nonce even if the deadline
+    /// passes after reading the verdict. A matching rent still wins.
     #[tokio::test]
-    async fn the_fold_keeps_the_reason_of_a_listing_the_job_cancelled() {
+    async fn the_fold_keeps_the_reason_of_an_expired_listing() {
         let Some(db) = OwnedDatabase::new("rental_fold_guard", Schema::Full, 2).await else {
             return;
         };
@@ -1652,12 +1760,16 @@ mod tests {
         );
 
         expire(pool, id).await;
-        run_pass(pool, None, false, Utc::now()).await.unwrap();
-        assert_eq!(state_of(pool, id).await, cancelled(REASON_EXPIRED));
         let written = index::apply_verdicts(&mut conn, &verdicts, Utc::now().naive_utc())
             .await
             .unwrap();
-        assert_eq!(written, 0);
+        assert_eq!(written, 1);
+        assert_eq!(
+            index::apply_verdicts(&mut conn, &verdicts, Utc::now().naive_utc())
+                .await
+                .unwrap(),
+            0
+        );
         assert_eq!(state_of(pool, id).await, cancelled(REASON_EXPIRED));
 
         let rent = decoded(index::tests::rented_log(

@@ -8551,13 +8551,11 @@ clients to the wallet rental endpoint.
 The `rentals` index fold (`shop/src/rentals/index.rs`, run by `catalyst index`
 after each pass over `shop.rental_event`) moves listings to `executed`,
 `claimed`, `cancelled` with `cancel_reason = 'nonce'`, or back to `open` on a
-rebuild. The leased `rental-listing-status` job (`shop/src/rentals/status.rs`,
-every minute on the fleet-jobs process) cancels open listings for three
-reasons. It writes `expired` when `expiration` is past the bound clock. It
-writes `transferred` when the land-authz index shows that the owner has
-changed since the listing was created. It writes `dissolved` for an estate
-without parcels once the index head is newer than the listing. The index
-reads run only on a published land-authz snapshot. The refresh route
+rebuild. Shop computes expired offer status and update time on read with
+`signatures.offer_status` and `signatures.offer_updated`. An expired offer
+can remain stored as open until replacement or reconciliation. Relisting
+and rewind close expired blockers transactionally. After a successful LAND
+pass, Shop checks changed listings for transfers and empty estates. The refresh route
 (`PATCH /v1/rentals-listings/{id}`) applies the fold and the same cancellation
 rules to one listing. A third-party transfer must postdate listing creation.
 Dissolution requires a membership observation after listing creation whose
@@ -8594,18 +8592,18 @@ reads the LAND and NFT publications in a single snapshot, probes the token,
 its document and its first and latest transfers, and reads parcel proximity.
 For an estate it also scans its member parcels to compute size and proximity.
 
-Workload: mainnet holds thousands of listings, of which hundreds are open
-(an estimate, not a measurement). Each pass does the following:
-
-- One `UPDATE` over the open rows. The partial `rentals_open_asset_key`
-  enumerates them, so no new index is needed.
-- One snapshot select over the open rows of the LAND and Estate registries,
-  with one primary-key probe into `land_authz.token_right` per row, one
-  `authz_event_ownership_idx` probe for the latest transfer, one
-  `estate_land_estate_idx` probe per estate and, while the chain-matched
-  Rentals index is published, one `rental_event_asset_idx` probe for the
-  asset's latest rent.
-- One batched `UPDATE` by id, guarded by `status = 'open'`.
+The additive schema pass installs the functions, triggers and
+`signatures.rental_recheck` table. Each listing ID has one pending revision.
+Opening an offer, changing ownership, repairing a transfer time, removing
+estate membership or changing rental evidence requests a check. A new
+index owner seeds existing open offers once. Each pass reads up to 256 keys
+by chain and queue time through `rental_recheck_due`. An empty batch skips
+the ownership joins. A pending key probes published LAND ownership, the
+latest transfer, estate membership and any indexed custody evidence. The
+consumer rotates incomplete evidence behind other work. It acknowledges
+only consumed revisions in the same transaction as its guarded updates.
+A two-second budget bounds the additional work on the LAND pass. Subsequent
+passes retry after timeouts or publication changes.
 
 Invariants:
 
@@ -13492,8 +13490,8 @@ builds it from its own indexes.
   shows no price, while the atlas still prices it until it expires: 19 of
   the 412 tiles the atlas priced by a legacy order on 2026-11-24. Bids do
   not move `updatedAt`. Rental listings are this node's own, and a listing
-  is not checked against the token's current owner: the
-  `rental-listing-status` job cancels one whose asset left its lessor.
+  is not checked against the token's current owner: Shop
+  cancels a transferred offer after LAND publication.
   While a source is not ready, the held grid keeps its prices and listings,
   including ones that expire meanwhile, until a pass builds again.
 - **Volume and cost:** mainnet holds 92,598 LAND, 65,086 of them in about

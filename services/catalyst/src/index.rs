@@ -66,7 +66,11 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         http,
         land_settings(&config)?,
     ));
-    land.spawn_jobs(&jobs);
+    let rentals = Arc::new(shop::rentals::status::OwnershipChecks::new(market.clone()));
+    land.spawn_jobs_with(&jobs, move || {
+        let rentals = rentals.clone();
+        async move { rentals.after_publication().await }
+    });
     metrics::spawn(
         &jobs,
         &market,

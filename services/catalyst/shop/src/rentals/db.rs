@@ -115,8 +115,8 @@ fn millis_to_naive(ms: i64, fallback: NaiveDateTime) -> NaiveDateTime {
 /// aggregate, grouped by the rental. `{DISTINCT}` is `DISTINCT ON (asset)`
 /// for the current-listing-per-asset view, empty for the history.
 const LISTING_INNER_SELECT: &str = "SELECT {DISTINCT} r.id, r.contract_address, r.token_id, r.network, r.chain_id, r.expiration, \
-     r.nonces, r.signature, r.rental_contract_address, r.status, r.target, r.rented_days, r.period_chosen, \
-     r.created_at, r.updated_at, r.started_at, l.lessor, l.tenant, \
+     r.nonces, r.signature, r.rental_contract_address, signatures.offer_status(r.status,r.expiration) AS status, r.target, r.rented_days, r.period_chosen, \
+     r.created_at, signatures.offer_updated(r.status,r.expiration,r.updated_at) AS updated_at, r.started_at, l.lessor, l.tenant, \
      jsonb_agg(jsonb_build_array(p.min_days::text, p.max_days::text, p.price_per_day::text) ORDER BY p.min_days) AS periods, \
      min(p.price_per_day) AS min_price_per_day, max(p.price_per_day) AS max_price_per_day \
      FROM signatures.rentals r \
@@ -167,8 +167,8 @@ impl Database {
         lessor: &str,
         now: NaiveDateTime,
     ) -> Result<RentalListing, sqlx::Error> {
-        let mut conn = self.pool.acquire().await?;
-        Self::insert_listing_on(
+        let mut conn = self.pool.begin().await?;
+        let listing = Self::insert_listing_on(
             &mut conn,
             nft_id,
             metadata,
@@ -177,11 +177,13 @@ impl Database {
             lessor,
             now,
         )
-        .await
+        .await?;
+        conn.commit().await?;
+        Ok(listing)
     }
 
     pub(super) async fn insert_listing_on(
-        conn: &mut sqlx::PgConnection,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         nft_id: &str,
         metadata: &ListingMetadata<'_>,
         nft_created_at: NaiveDateTime,
@@ -189,6 +191,7 @@ impl Database {
         lessor: &str,
         now: NaiveDateTime,
     ) -> Result<RentalListing, sqlx::Error> {
+        let conn = &mut **tx;
         let expiration = millis_to_naive(rental.expiration, now);
         let column = |v: i64, field: &str| {
             i32::try_from(v).map_err(|_| {
@@ -212,6 +215,14 @@ impl Database {
             .map(|p| p.price_per_day.clone())
             .collect();
 
+        // The partial unique index uses stored status. Serialize replacements
+        // on the same asset as the ownership check, inside the insert transaction.
+        sqlx::query("SELECT 1 FROM signatures.rental_assets WHERE contract_address=lower($1) AND token_id=$2::numeric FOR UPDATE")
+            .bind(&rental.contract_address).bind(&rental.token_id).execute(&mut *conn).await?;
+        sqlx::query("UPDATE signatures.rentals SET status='cancelled', cancel_reason='expired',
+                     updated_at=greatest(updated_at,expiration)
+                     WHERE contract_address=lower($1) AND token_id=$2::numeric AND status='open' AND expiration < $3")
+            .bind(&rental.contract_address).bind(&rental.token_id).bind(now).execute(&mut *conn).await?;
         let row = sqlx::query(INSERT_LISTING_SQL)
             .bind(rental.contract_address.to_lowercase())
             .bind(&rental.token_id)
@@ -248,7 +259,7 @@ impl Database {
     ) -> Result<Option<Conflict>, sqlx::Error> {
         let signature: Option<String> = sqlx::query_scalar(
             "SELECT signature FROM signatures.rentals WHERE contract_address=lower($1) \
-             AND token_id=$2::numeric AND chain_id=$3 AND status='open'",
+             AND token_id=$2::numeric AND chain_id=$3 AND status='open' AND expiration >= timezone('UTC',statement_timestamp())",
         )
         .bind(&listing.contract_address)
         .bind(&listing.token_id)
@@ -364,7 +375,7 @@ impl Database {
             qb.push("AND rental_days_periods.rental_id = r.id ");
         }
         if !f.status.is_empty() {
-            qb.push("AND r.status = ANY(")
+            qb.push("AND signatures.offer_status(r.status,r.expiration) = ANY(")
                 .push_bind(f.status.clone())
                 .push("::signatures.rental_status[]) ");
         }
@@ -375,7 +386,9 @@ impl Database {
         }
         if let Some(ua) = f.updated_after {
             let dt = millis_to_naive(ua, Utc::now().naive_utc());
-            qb.push("AND r.updated_at > ").push_bind(dt).push(" ");
+            qb.push("AND signatures.offer_updated(r.status,r.expiration,r.updated_at) > ")
+                .push_bind(dt)
+                .push(" ");
         }
         if let Some(t) = &f.token_id {
             qb.push("AND r.token_id = ")
@@ -517,7 +530,9 @@ impl Database {
         if !f.rental_days.is_empty() {
             push_rental_days(&mut qb, &f.rental_days);
         }
-        qb.push("WHERE r.status = 'open' ");
+        qb.push(
+            "WHERE r.status = 'open' AND r.expiration >= timezone('UTC',statement_timestamp()) ",
+        );
         if !f.rental_days.is_empty() {
             qb.push("AND rental_days_periods.rental_id = r.id ");
         }
@@ -567,7 +582,7 @@ SELECT rentals.id, rentals.contract_address, rentals.token_id::text AS token_id,
        a.nft_id, a.category, a.search_text, a.nft_created_at AS metadata_created_at \
 FROM signatures.rental_assets a JOIN \
   (SELECT r.id, r.contract_address, r.token_id, r.network, r.chain_id, r.expiration, r.nonces, r.signature, \
-          r.rental_contract_address, r.status, r.target, r.rented_days, r.created_at, r.updated_at, r.started_at, \
+          r.rental_contract_address, signatures.offer_status(r.status,r.expiration) AS status, r.target, r.rented_days, r.created_at, signatures.offer_updated(r.status,r.expiration,r.updated_at) AS updated_at, r.started_at, \
           l.lessor, l.tenant, \
           jsonb_agg(jsonb_build_array(p.min_days::text, p.max_days::text, p.price_per_day::text) ORDER BY p.min_days) AS periods \
    FROM signatures.rentals r \
@@ -614,7 +629,7 @@ WITH a AS ( \
 ) \
 SELECT r.id, r.contract_address, r.token_id::text AS token_id, r.network, r.chain_id, r.expiration, r.nonces, \
        r.signature, r.rental_contract_address, r.status::text AS status, r.target, r.rented_days, \
-       r.created_at, r.updated_at, r.started_at, l.lessor, l.tenant, \
+       r.created_at, signatures.offer_updated(r.status,r.expiration,r.updated_at) AS updated_at, r.started_at, l.lessor, l.tenant, \
        a.nft_id, a.category, a.search_text, a.nft_created_at AS metadata_created_at, \
        (SELECT jsonb_agg(jsonb_build_array(p.min_days::text, p.max_days::text, p.price_per_day::text) ORDER BY p.min_days) FROM p) AS periods \
 FROM r, l, a";
@@ -637,7 +652,7 @@ SELECT rentals.id, rentals.contract_address, rentals.token_id::text AS token_id,
        upd.nft_id, upd.category, upd.search_text, upd.nft_created_at AS metadata_created_at \
 FROM upd JOIN \
   (SELECT r.id, r.contract_address, r.token_id, r.network, r.chain_id, r.expiration, r.nonces, r.signature, \
-          r.rental_contract_address, r.status, r.target, r.rented_days, r.created_at, r.updated_at, r.started_at, \
+          r.rental_contract_address, signatures.offer_status(r.status,r.expiration) AS status, r.target, r.rented_days, r.created_at, signatures.offer_updated(r.status,r.expiration,r.updated_at) AS updated_at, r.started_at, \
           l.lessor, l.tenant, \
           jsonb_agg(jsonb_build_array(p.min_days::text, p.max_days::text, p.price_per_day::text) ORDER BY p.min_days) AS periods \
    FROM signatures.rentals r \

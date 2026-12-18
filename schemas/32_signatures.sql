@@ -10,8 +10,8 @@
 -- configured marketplace subgraph on non-walking nodes at create/refresh time.
 -- `metadata_block` versions that source; `fetched_at` records the refresh.
 -- Status comes from the `rentals` chain index (shop.rental_event) and from the
--- `rental-listing-status` pass (transfer, dissolution, expiry); no sync row
--- exists. Writes are local authority behind DATA_WRITES_ENABLED.
+-- published LAND rights. Readers also evaluate open offer deadlines.
+-- API writes are local authority behind DATA_WRITES_ENABLED.
 
 CREATE SCHEMA signatures;
 
@@ -72,6 +72,8 @@ CREATE TABLE signatures.rentals (
 
 -- One open listing per asset: the 409 of the create route.
 CREATE UNIQUE INDEX rentals_open_asset_key ON signatures.rentals (contract_address, token_id) WHERE status = 'open';
+-- Estate membership removals identify the token without its registry.
+CREATE INDEX rentals_open_token_idx ON signatures.rentals (token_id, contract_address) WHERE status = 'open';
 -- The per-asset history and the DISTINCT ON (asset) of the listing.
 CREATE INDEX rentals_asset_idx ON signatures.rentals (contract_address, token_id, created_at DESC);
 -- The market reader's newest-N leg (`shop::market::rentals::newest_listings`:
@@ -105,3 +107,17 @@ CREATE TABLE signatures.rental_periods (
 
 -- The periods aggregate of every listing row and the DISTINCT rental_id sub-select of the day filters.
 CREATE INDEX rental_periods_rental_idx ON signatures.rental_periods (rental_id);
+
+-- A signed offer has a deadline even when there are no new chain events.
+-- Keep all filters and projections on the same statement clock.
+CREATE FUNCTION signatures.offer_status(stored signatures.rental_status, deadline timestamp)
+RETURNS signatures.rental_status LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT CASE WHEN stored = 'open' AND deadline < timezone('UTC', statement_timestamp())
+                THEN 'cancelled'::signatures.rental_status ELSE stored END
+$$;
+
+CREATE FUNCTION signatures.offer_updated(stored signatures.rental_status, deadline timestamp, changed timestamp)
+RETURNS timestamp LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT CASE WHEN signatures.offer_status(stored, deadline) <> stored
+                THEN greatest(changed, deadline) ELSE changed END
+$$;

@@ -305,10 +305,10 @@ worlds = [
 "explore_api.denylist_users_local" = ["meta.advance_projection_revision"]
 "explore_api.feature_flags" = ["meta.advance_projection_revision"]
 "explore_api.feature_flags_local" = ["meta.advance_projection_revision"]
-"land_authz.authz_event" = ["shop.account_listing_capture_authz_event", "shop.account_listing_guard_reset"]
-"land_authz.estate_land" = ["shop.account_listing_guard_reset"]
+"land_authz.authz_event" = ["shop.account_listing_capture_authz_event", "shop.account_listing_guard_reset", "signatures.check_rental_asset"]
+"land_authz.estate_land" = ["shop.account_listing_guard_reset", "signatures.check_rental_asset"]
 "land_authz.index_cursor" = ["shop.account_listing_guard_reset"]
-"land_authz.token_right" = ["shop.account_listing_capture_token_right", "shop.account_listing_guard_reset"]
+"land_authz.token_right" = ["shop.account_listing_capture_token_right", "shop.account_listing_guard_reset", "signatures.check_rental_asset"]
 "shop.land_data" = [
   "land_authz.lock_name_rank_writer",
   "land_authz.order_long_names",
