@@ -169,6 +169,15 @@ struct Disposable {
     stored_age: Duration,
 }
 
+/// A lost publication hint must still leave room for takeover and a
+/// 40-second publication within the follower's 90-second budget.
+/// Use a random byte from a v4 UUID to spread followers across half the window.
+fn follower_delay(warm: bool, attempt: u32, jitter: u8) -> Duration {
+    let initial_ms = if warm { 2_000 } else { 250 };
+    let ceiling = (initial_ms << attempt.min(4)).min(4_000_u64);
+    Duration::from_millis(ceiling / 2 + ceiling / 2 * u64::from(jitter) / 255)
+}
+
 impl EmailSender {
     pub fn new(cfg: EmailConfig, http: Outbound) -> Self {
         Self {
@@ -350,12 +359,14 @@ impl EmailSender {
                 // Only the detached task waits for the owner. Warm requests
                 // already have the installed snapshot. Keep the local guard
                 // until publication so a burst cannot start competing claims.
+                let mut attempt = 0_u32;
                 while source.downloading().await? {
-                    let interval = if self.usable_for(MAX_AGE) {
-                        Duration::from_secs(2)
-                    } else {
-                        Duration::from_millis(250)
-                    };
+                    let interval = follower_delay(
+                        self.usable_for(MAX_AGE),
+                        attempt,
+                        Uuid::new_v4().as_bytes()[0],
+                    );
+                    attempt = attempt.saturating_add(1);
                     if let Some(signal) = self.hint.get() {
                         let _ = tokio::time::timeout(interval, signal.notified()).await;
                     } else {
@@ -1304,6 +1315,23 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await });
         format!("http://{addr}/list.conf")
+    }
+
+    #[test]
+    fn follower_polling_spreads_retries_and_caps_takeover_delay() {
+        for (warm, first) in [(false, 250), (true, 2_000)] {
+            for attempt in [0, 1, 2, 3, 4, u32::MAX] {
+                let max = (first * 2_u64.pow(attempt.min(4))).min(4_000);
+                assert_eq!(
+                    follower_delay(warm, attempt, 0),
+                    Duration::from_millis(max / 2)
+                );
+                assert_eq!(
+                    follower_delay(warm, attempt, 255),
+                    Duration::from_millis(max)
+                );
+            }
+        }
     }
 
     #[tokio::test]
