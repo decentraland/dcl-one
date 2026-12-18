@@ -322,6 +322,26 @@ mod wallet_flags_tests {
     }
 }
 
+/// Read-only deployment checks shared by serve and the schema rollout command.
+/// These precede any backfill, storage initialization or background work.
+pub async fn check_database(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    if db::sessions_read_only(pool)
+        .await
+        .context("reading whether DATABASE_URL is writable")?
+    {
+        anyhow::bail!(
+            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
+             default_transaction_read_only set): serve writes blob pins, job leases and other \
+             rows, so it needs a writable primary"
+        );
+    }
+    db::bootstrap(pool).await?;
+    worlds::rooms::ensure_world_scene_ban_release(pool).await?;
+    worlds::rooms::ensure_scene_admin_place_release(pool).await?;
+    worlds::rooms::ensure_genesis_scene_ban_release(pool).await?;
+    Ok(())
+}
+
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
@@ -351,23 +371,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await
     .context("connecting to DATABASE_URL")?;
-    if db::sessions_read_only(&pool)
-        .await
-        .context("reading whether DATABASE_URL is writable")?
-    {
-        anyhow::bail!(
-            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
-             default_transaction_read_only set): serve writes blob pins, job leases and other \
-             rows, so it needs a writable primary"
-        );
-    }
-    db::bootstrap(&pool).await?;
+    check_database(&pool).await?;
     crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
-    worlds::rooms::ensure_world_scene_ban_release(&pool).await?;
-    worlds::rooms::ensure_scene_admin_place_release(&pool).await?;
-    worlds::rooms::ensure_genesis_scene_ban_release(&pool).await?;
     if config.writes.social_writes_enabled {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
