@@ -18,15 +18,18 @@ export const TIME_TO_PHASE: readonly (readonly [number, number])[] = [
 
 // The tint at each phase, sRGB, fitted to frames of the reference client in the test scene (sdk7-test-scenes, parcel
 // 20,40) at 00:00, 06:30, 12:00 and 18:30, each on its phase's key: per channel, the tint that brings the p50 colour of
-// a lump's body here, a footstep's, a jump's and a landing's puff, to the reference's at that hour. The ring takes the
-// same tint: its own fit differs by at most 0.05 on a channel. A channel stops at 1, as the engine clamps a particle's
-// colour there, so at sunrise and sunset the lumps stay less red than the reference's (decisions.md).
+// a lump's body here, a footstep's, a jump's and a landing's puff, to the reference's at that hour. At night the
+// reference's lumps are almost flat, their p90 luma a few levels over their p50, where ours keep the highlight and the
+// rim baked into the sheet: the night key brings the p90 of a footstep's, a landing's and the ring's lumps to the
+// reference's instead, and leaves their p50 about a fifth darker than the reference's (decisions.md). The ring takes
+// the same tint: its own fit differs by at most 0.05 on a channel. A channel stops at 1, as the engine clamps a
+// particle's colour there, so at sunrise and sunset the lumps stay less red than the reference's (decisions.md).
 export const TINT_BY_PHASE: readonly (readonly [number, readonly [number, number, number]])[] = [
-  [0, [0.86, 0.87, 0.97]], // night: a little darker, bluish
+  [0, [0.73, 0.74, 0.82]], // night: darker, bluish
   [0.25, [1, 0.92, 0.7]], // sunrise: warm
   [0.5, [1, 1, 1]], // day: the light the sheets are baked for
   [0.75, [1, 0.83, 0.81]], // sunset: warm, pinkish
-  [1, [0.86, 0.87, 0.97]],
+  [1, [0.73, 0.74, 0.82]],
 ];
 
 // Linear between the keys `[at, value]`, sorted by `at`, clamped outside them.

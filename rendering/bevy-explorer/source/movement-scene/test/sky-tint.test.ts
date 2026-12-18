@@ -33,7 +33,7 @@ test('the sky phases by the time of day as the engine keys its sky preset', () =
 })
 
 test('at the hours it is fitted at, the tint is the fitted one, and noon is white', () => {
-  near(skyTint(0), [0.86, 0.87, 0.97], '00:00')
+  near(skyTint(0), [0.73, 0.74, 0.82], '00:00')
   near(skyTint(6.5 * HOUR), [1, 0.92, 0.7], '06:30')
   near(skyTint(12 * HOUR), [1, 1, 1], '12:00')
   near(skyTint(18.5 * HOUR), [1, 0.83, 0.81], '18:30')
@@ -41,11 +41,11 @@ test('at the hours it is fitted at, the tint is the fitted one, and noon is whit
   assert.deepEqual(skyTint(36 * HOUR), skyTint(12 * HOUR))
 })
 
-test('night is a little darker than day and bluer; sunrise and sunset are warmer than noon; no channel is above 1', () => {
+test('night is about three quarters as bright as day and bluer; sunrise and sunset are warmer than noon; no channel is above 1', () => {
   const darkestDay = Math.min(...hours(10, 14).map((h) => luma(skyTint(h * HOUR))))
   for (const h of [...hours(21, 24), ...hours(0, 3)]) {
     const c = skyTint(h * HOUR)
-    assert.ok(luma(c) < 0.9 * darkestDay && luma(c) > 0.8 * darkestDay, `${h} h: ${luma(c).toFixed(2)} against day ${darkestDay.toFixed(2)}`)
+    assert.ok(luma(c) < 0.8 * darkestDay && luma(c) > 0.7 * darkestDay, `${h} h: ${luma(c).toFixed(2)} against day ${darkestDay.toFixed(2)}`)
     assert.ok(c.b > c.r && c.b > c.g, `${h} h is bluish`)
   }
   const noon = skyTint(12 * HOUR)

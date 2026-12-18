@@ -138,8 +138,11 @@ player's clock, the fixed time of the scene the player stands in, or a time forc
 scene a time, and logs a read that fails. The tint at each of the sky's phases (night, sunrise, day,
 sunset) is fitted to frames of the reference client in the test scene (sdk7-test-scenes, parcel
 20,40) at 00:00, 06:30, 12:00 and 18:30: per channel, the tint that brings the p50 colour of the
-lumps' bodies in footstep, jump and landing puffs to the reference's at that hour. Noon is white,
-night a little darker and bluish, sunrise and sunset warm; between the phases the tint is linear, as
+lumps' bodies in footstep, jump and landing puffs to the reference's at that hour. At night the
+reference's lumps are almost flat, where ours keep the highlight and the rim baked into the sheet,
+so the night tint brings the p90 of the footstep, landing and ring lumps to the reference's instead,
+and their p50 sits about a fifth darker than the reference's. Noon is white, night darker and
+bluish, sunrise and sunset warm; between the phases the tint is linear, as
 the engine's light ramps are, and the ring takes the same tint. A channel stops at 1, where the
 engine clamps a particle's colour, so at sunrise and sunset the lumps stay less red than the
 reference's. From 04:00 to 04:30 and from 20:30 to 21:00 the sky's direct light is near zero and the
