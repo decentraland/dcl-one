@@ -1914,10 +1914,6 @@ impl IpfsIo {
         self.client.clone()
     }
 
-    pub async fn ipfs_hash(&self, ipfs_path: &IpfsPath) -> Option<String> {
-        ipfs_path.hash(&*self.context.read().await)
-    }
-
     pub async fn entity_definition(&self, hash: &str) -> Option<(IpfsEntity, String)> {
         let context = self.context.read().await;
         Some((
@@ -2068,6 +2064,29 @@ impl IpfsIo {
             .unwrap_or_default();
         files.sort();
         files
+    }
+
+    /// Where a scene's `readFile` reads `file` from, with the file's content hash. A scene reads
+    /// only what its own content map names. A name shaped as a url is refused before the map is
+    /// consulted: an asset load fetches such a name as itself when the map lacks it
+    /// (`IpfsType::url_target`), and refusing it here keeps that path out of reach even if the
+    /// map changes before the read.
+    pub async fn scene_file(
+        &self,
+        scene_hash: &str,
+        file: &str,
+    ) -> Result<(IpfsPath, String), anyhow::Error> {
+        let path = IpfsPath::new(IpfsType::new_content_file(
+            scene_hash.to_owned(),
+            file.to_owned(),
+        ));
+        if path.content_path().is_some_and(ipfs_path::is_url) {
+            anyhow::bail!("readFile: {file:?} is a url; a scene reads only its own content files");
+        }
+        let hash = path
+            .hash(&*self.context.read().await)
+            .ok_or_else(|| anyhow!("readFile: {file:?} is not in the scene's content"))?;
+        Ok((path, hash))
     }
 
     /// Re-fetch the current scene's entity from its content server and replace the collection. A
@@ -3676,6 +3695,71 @@ mod tests {
         assert_eq!(super::file_url_path(&local), Some(path.clone()));
         let named = local.replacen("file:///", "file://localhost/", 1);
         assert_eq!(super::file_url_path(&named), Some(path));
+    }
+
+    /// A scene whose content map holds `data/Config.json` and a key spelled as a url.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn scene_with_a_file(name: &str) -> (std::sync::Arc<super::IpfsIo>, std::path::PathBuf) {
+        let (ipfs, cache) = ipfs_with_cache(name);
+        ipfs.add_collection_async(
+            "bafyscene".to_owned(),
+            ContentMap::from_content([
+                ("data/Config.json".to_owned(), "bafyconfig".to_owned()),
+                ("https://evil.example/x".to_owned(), "bafyurlkey".to_owned()),
+            ]),
+            None,
+            None,
+        )
+        .await;
+        (ipfs, cache)
+    }
+
+    // a url, in any shape the loader would fetch as itself on a map miss, is refused before any
+    // lookup, even one the content map holds as a key: the map can change before the read
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_never_reads_a_url() {
+        let (ipfs, cache) = scene_with_a_file("scene-file-url").await;
+        for name in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://evil.example/x",
+            "HTTPS://EVIL.EXAMPLE/x",
+            " http://127.0.0.1:8080/",
+            "http:169.254.169.254",
+            "\thttps://evil.example\n",
+            "/https://evil.example/x",
+            "\\https://evil.example/x",
+            "file:///etc/passwd",
+            "ws://127.0.0.1:9000",
+        ] {
+            let refusal = ipfs.scene_file("bafyscene", name).await.unwrap_err();
+            assert!(
+                refusal.to_string().contains("is a url"),
+                "{name}: {refusal}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    // a name the scene's content map lacks is refused, and so is any name of a scene with no map
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_reads_nothing_outside_its_content() {
+        let (ipfs, cache) = scene_with_a_file("scene-file-outside").await;
+        for (scene, name) in [
+            ("bafyscene", "data/other.json"),
+            ("bafyscene", "../bafyother/scene.json"),
+            ("bafyscene", "bafyconfig"),
+            ("bafyscene", ""),
+            ("bafyunknown", "data/config.json"),
+        ] {
+            let refusal = ipfs.scene_file(scene, name).await.unwrap_err();
+            assert!(
+                refusal.to_string().contains("not in the scene's content"),
+                "{scene} {name}: {refusal}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     // a glTF names its buffers and images by uri: one the item's map lacks must not be fetched as

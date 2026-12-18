@@ -199,6 +199,14 @@ Check the addresses each Rust transport actually dials, including addresses sele
 redirect where supported. Keep link-local and metadata addresses blocked. State the scope of each
 transport and platform in the [running guide](running.md).
 
+A scene's `readFile` is not a network capability. On desktop, on the web and on the authoritative
+server it reads only the files the calling scene's own content map names
+([`IpfsIo::scene_file`](../../source/crates/ipfs/src/lib.rs)). It refuses a name the map lacks,
+and any name that parses as a URL before the map is consulted. Asset loads may still fetch a URL
+named in place of a missing content file, for example a remote LOD mesh. readFile never reaches
+that path, so it cannot fetch an address without the Fetch permission and the address checks.
+A refusal reaches the scene as a rejected promise.
+
 Scene connections may reach `198.18.0.0/15`, because fake-IP proxies (Clash, sing-box, Surge)
 resolve every hostname into it. On a machine running one, the proxy resolves and dials the real
 target itself, so the address check covers only IP literals there. Scenes block the local-use NAT64 prefix

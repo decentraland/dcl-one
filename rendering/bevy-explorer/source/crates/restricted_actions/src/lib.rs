@@ -63,8 +63,8 @@ use dcl_component::proto_components::kernel::comms::rfc4;
 use explorer_ui::recent_user_gesture;
 use http::Uri;
 use ipfs::{
-    ipfs_path::{IpfsPath, IpfsType},
-    ChangeRealmEvent, EntityDefinition, IpfsAssetServer, IpfsIo, RealmInitialLocation, ServerAbout,
+    ipfs_path::IpfsPath, ChangeRealmEvent, EntityDefinition, IpfsAssetServer, IpfsIo,
+    RealmInitialLocation, ServerAbout,
 };
 use nft::asset_source::Nft;
 use portables::StopPortable;
@@ -2819,31 +2819,6 @@ fn handle_sign_request(
     })
 }
 
-/// True when a readFile target parses as an absolute URL of ANY scheme — the form
-/// `IpfsType::url_target` can treat as a directly-fetchable URL rather than a scene
-/// content file. Used to block that fallthrough on the authoritative server.
-///
-/// `Url::parse` succeeds only for absolute URLs (a relative content path yields
-/// `RelativeUrlWithoutBase`), and it applies WHATWG normalisation, so it catches shapes a
-/// raw `://` scan missed: leading whitespace (` http://169.254.169.254`) and the slash-less
-/// `http:169.254.169.254` (normalised to `http://169.254.169.254/`).
-fn filename_looks_like_url(filename: &str) -> bool {
-    url::Url::parse(filename.trim()).is_ok()
-}
-
-/// True when a readFile target is an absolute URL on a local realm's own origin. On web that
-/// origin is the page's, where the editor keeps every previewed project's unpublished files, and
-/// any scene there (a portable, a smart wearable) is told the realm's url.
-fn reads_local_realm_origin(filename: &str, realm: &CurrentRealm) -> bool {
-    // as the loader will see it: `/https://..` becomes a url there
-    let filename = ipfs::ipfs_path::content_file_path(filename);
-    realm.is_local()
-        && url::Url::parse(filename.trim())
-            .ok()
-            .zip(url::Url::parse(&realm.about_url).ok())
-            .is_some_and(|(target, realm)| target.origin() == realm.origin())
-}
-
 fn handle_read_file(
     mut events: EventReader<RpcCallEvent>,
     mut tasks: Local<
@@ -2853,7 +2828,6 @@ fn handle_read_file(
         )>,
     >,
     ipfs: IpfsAssetServer,
-    realm: Res<CurrentRealm>,
 ) {
     for ev in events.read() {
         if let (
@@ -2863,39 +2837,18 @@ fn handle_read_file(
             RpcCall::ReadFile { filename, response },
         ) = (&ev.origin, &ev.call)
         {
-            // SSRF guard — SERVER MODE ONLY. readFile must serve only the scene's own
-            // content files. When a filename is missing from the content map,
-            // IpfsType::url_target falls through to fetching it as a raw URL with an
-            // unguarded, redirect-following client, so a scene could
-            // readFile("http://169.254.169.254/…") and read cloud metadata / loopback /
-            // RFC1918 on the shared task. Refuse any scheme://-shaped filename on the
-            // authoritative server; desktop and web keep their existing behaviour (own
-            // machine / browser sandbox).
-            if server_mode() && filename_looks_like_url(filename) {
-                response.send(Err(format!(
-                    "readFile: absolute URLs are not permitted on the authoritative server ({filename})"
-                )));
-                continue;
-            }
-            if reads_local_realm_origin(filename, &realm) {
-                response.send(Err(format!(
-                    "readFile: the local realm's origin is not readable by url ({filename})"
-                )));
-                continue;
-            }
-            let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
-                scene_hash.to_string(),
-                filename.to_owned(),
-            ));
-            let ipfs_pathbuf = PathBuf::from(&ipfs_path);
+            // `scene_file` refuses a url, on every platform: a scene may fetch one only through
+            // `fetch`, which asks for the permission and checks the address
+            let scene_hash = scene_hash.clone();
+            let filename = filename.to_owned();
             let ipfs = ipfs.ipfs().clone();
 
             let future = async move {
+                let (ipfs_path, hash) = ipfs.scene_file(&scene_hash, &filename).await?;
+                let ipfs_pathbuf = PathBuf::from(&ipfs_path);
                 let mut reader = ipfs.read(&ipfs_pathbuf).await.map_err(|e| anyhow!(e))?;
                 let mut content = Vec::default();
                 reader.read_to_end(&mut content).await?;
-
-                let hash = ipfs.ipfs_hash(&ipfs_path).await.unwrap_or_default();
 
                 Ok(ReadFileResponse { content, hash })
             };
@@ -3625,76 +3578,120 @@ mod portable_urn_tests {
     }
 }
 
-#[cfg(test)]
-mod readfile_url_guard_tests {
-    use super::{filename_looks_like_url, reads_local_realm_origin};
-    use common::structs::CurrentRealm;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod read_file_tests {
+    use super::*;
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use ipfs::{ContentMap, EndpointConfig, IpfsResource};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
 
-    #[test]
-    fn a_local_realms_own_origin_is_not_readable_by_url() {
-        let mut realm = CurrentRealm {
-            about_url: "https://play.example/bevy-web/preview/my-scene/about".to_owned(),
-            ..Default::default()
-        };
-        realm.config.local_scene_parcels = Some(vec!["0,0".to_owned()]);
-        for own in [
-            "https://play.example/bevy-web/preview/my-scene/content/contents/b64-x",
-            "https://play.example/bevy-web/preview/other/scene.json",
-            " https://play.example/bevy-web/editor-scene/bafkrei/about",
-            // content paths the loader turns into these urls
-            "/https://play.example/bevy-web/preview/my-scene/scene.json",
-            "\\https://play.example/bevy-web/preview/my-scene/scene.json",
-        ] {
-            assert!(reads_local_realm_origin(own, &realm), "{own}");
-        }
-        for other in ["https://api.example/data.json", "models/scene.glb"] {
-            assert!(!reads_local_realm_origin(other, &realm), "{other}");
-        }
-        realm.config.local_scene_parcels = None;
-        assert!(!reads_local_realm_origin(
-            "https://play.example/x.json",
-            &realm
-        ));
+    /// A content server on loopback that answers every request with `served`, and the paths it
+    /// was asked for.
+    fn content_server() -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                let path = request.split(' ').nth(1).unwrap().to_owned();
+                log.lock().unwrap().push(path);
+                while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nserved",
+                    )
+                    .unwrap();
+            }
+        });
+        (address, asked)
     }
 
-    #[test]
-    fn absolute_urls_of_any_scheme_are_url_shaped() {
-        for s in [
-            "http://169.254.169.254/latest/meta-data/",
-            "https://evil.example/x",
-            "ws://127.0.0.1:9000",
-            "file:///etc/passwd",
-            "ipfs+http://host/x",
-        ] {
-            assert!(
-                filename_looks_like_url(s),
-                "{s} must be refused on a server"
-            );
+    /// An app that answers readFile for the scene `scene`, whose content on `server` is
+    /// `data/config.json`.
+    fn app(server: &str) -> App {
+        let ipfs = IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        ipfs.set_realm_about(ServerAbout {
+            content: Some(EndpointConfig {
+                healthy: true,
+                public_url: server.to_owned(),
+            }),
+            ..default()
+        });
+        ipfs.add_collection(
+            "scene".to_owned(),
+            ContentMap::new_single("data/config.json".to_owned(), "config".to_owned()),
+            None,
+            None,
+        );
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(IpfsResource {
+                inner: Arc::new(ipfs),
+            })
+            .add_event::<RpcCallEvent>()
+            .add_systems(Update, handle_read_file);
+        app
+    }
+
+    fn read_file(app: &mut App, filename: &str) -> Result<ReadFileResponse, String> {
+        let (response, mut answer) = RpcResultSender::channel();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Scene {
+                entity: Entity::PLACEHOLDER,
+                hash: "scene".into(),
+            },
+            call: RpcCall::ReadFile {
+                filename: filename.to_owned(),
+                response,
+            },
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.update();
+            if let Ok(answer) = answer.try_recv() {
+                return answer;
+            }
+            assert!(Instant::now() < deadline, "{filename}: no answer");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
+    // the refused addresses are on the server the scene's own file then comes from, so a request
+    // for one would show in what the server was asked
     #[test]
-    fn the_shapes_a_substring_scan_missed_are_caught() {
-        assert!(filename_looks_like_url(" http://169.254.169.254"));
-        assert!(filename_looks_like_url("http:169.254.169.254"));
-        assert!(filename_looks_like_url("\thttps://evil.example\n"));
-    }
-
-    #[test]
-    fn ordinary_scene_content_paths_are_not_url_shaped() {
-        for s in [
-            "models/scene.glb",
-            "a/b://c",
-            "://nohost",
-            "plain.txt",
-            "./nested/thing.json",
-            "",
+    fn a_scene_reads_its_own_file_and_requests_nothing_else() {
+        let (server, asked) = content_server();
+        let mut app = app(&server);
+        for name in [
+            format!("{server}/private"),
+            format!("/{server}/private"),
+            format!(" {server}/private"),
+            "data/missing.json".to_owned(),
         ] {
-            assert!(
-                !filename_looks_like_url(s),
-                "{s} is scene content and must still be readable"
-            );
+            assert!(read_file(&mut app, &name).is_err(), "{name} was read");
         }
+        let file = read_file(&mut app, "data/Config.json").unwrap();
+        assert_eq!(file.content, b"served");
+        assert_eq!(file.hash, "config");
+        assert_eq!(*asked.lock().unwrap(), ["/contents/config"]);
     }
 }
 
