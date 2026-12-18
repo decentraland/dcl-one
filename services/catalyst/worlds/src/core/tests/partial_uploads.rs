@@ -706,7 +706,8 @@ async fn cleanup_records_failure_without_advancing_the_last_success() {
     .execute(&f.pool)
     .await
     .unwrap();
-    let jobs = crate::jobs::Jobs::new();
+    // Observe the failure independently of the randomized first-pass delay.
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
     f.state.spawn_jobs(&jobs);
     crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
     let failed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
