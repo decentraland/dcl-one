@@ -21,3 +21,6 @@ wasm-bindgen = { workspace = true }
 
 [build-dependencies]
 bevy_platform = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true }

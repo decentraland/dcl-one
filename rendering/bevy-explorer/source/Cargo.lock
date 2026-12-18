@@ -1106,6 +1106,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bevy_platform",
+ "image",
  "wasm-bindgen",
 ]
 
@@ -11858,6 +11859,7 @@ dependencies = [
  "alloy-core",
  "analytics",
  "anyhow",
+ "assets",
  "async-std",
  "base64 0.22.1",
  "bevy",

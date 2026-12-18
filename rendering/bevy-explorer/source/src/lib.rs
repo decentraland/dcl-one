@@ -847,7 +847,7 @@ impl DecentralandApp {
             .add_plugins(CommsPlugin)
             .add_plugins(SocialPlugin)
             .add_plugins(BanBlockPlugin)
-            .add_plugins(ImageProcessingPlugin)
+            .add_plugins((ImageProcessingPlugin, assets::ImageCleanupPlugin))
             .add_plugins(NftShapePlugin)
             .add_plugins(TweenPlugin)
             .add_plugins(CollectiblesPlugin)
