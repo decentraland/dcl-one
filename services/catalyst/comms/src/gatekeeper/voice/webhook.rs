@@ -138,9 +138,9 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
     if reason == Some(DisconnectReason::DuplicateIdentity) {
         return Ok(());
     }
-    let community = crate::rooms::community_id_from_room_name(&p.room);
+    let community = crate::rooms::community_room_parts(&p.room);
     let private = crate::rooms::private_call_id_from_room_name(&p.room);
-    let Some(target) = community.map(|id| id.as_uuid()).or(private) else {
+    let Some(target) = community.map(|(id, _)| id.as_uuid()).or(private) else {
         return Ok(());
     };
     let mut deletion_rooms = Vec::new();
@@ -156,28 +156,52 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         delete_rooms: Vec::new(),
         at: event.at,
     };
-    if let Some(community) = community {
-        // The provider can deliver events from an expired room after the same
-        // people have rejoined. Check the full physical name before taking a
-        // membership snapshot or mutating the new room's presence.
+    if let Some((community, event_generation)) = community {
         if event.joined() {
-            // Joins update one existing row. Only departure snapshots must
-            // exclude concurrent KEY SHARE admissions across the roster.
-            sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR NO KEY UPDATE")
+            // An UPDATE rechecks its predicate after a concurrent row change.
+            // A join needs just this member, never the community or the first
+            // member of the room. Legacy names must still match exactly.
+            if event_generation.is_none() && crate::rooms::community_room(community, None) != p.room
+            {
+                return Ok(());
+            }
+            let joined = sqlx::query(
+                "UPDATE social.community_voice_chat_users
+                 SET status='connected',sid=$3,status_updated_at=$4
+                 WHERE community_id=$1 AND address=$2
+                   AND room_generation IS NOT DISTINCT FROM $5",
+            )
+            .bind(community)
+            .bind(&p.voice_address)
+            .bind(&p.sid)
+            .bind(now_utc())
+            .bind(event_generation)
+            .execute(&mut *conn)
+            .await?;
+            if joined.rows_affected() == 0
+                && let Some(generation) = event_generation
+            {
+                // A kick can remove one member while the room remains live.
+                // Only an absent generation can be retired. UUIDs are never reused.
+                let occupied: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM social.community_voice_chat_users
+                     WHERE community_id=$1 AND room_generation=$2)",
+                )
                 .bind(community)
-                .execute(&mut *conn)
+                .bind(generation)
+                .fetch_one(&mut *conn)
                 .await?;
-        } else {
-            lock_scopes(conn, true, &[target]).await?;
+                if !occupied {
+                    return retire_stale_generation(conn, true, target, &p.room, reason).await;
+                }
+            }
+            return Ok(());
         }
+        // Departures can close the entire room and require a stable roster.
+        lock_scopes(conn, true, &[target]).await?;
         let generation = db::locked_generation(conn, community).await?;
         if generation.is_none_or(|id| crate::rooms::community_room(community, id) != p.room) {
             return retire_stale_generation(conn, true, target, &p.room, reason).await;
-        }
-        if event.joined() {
-            sqlx::query("UPDATE social.community_voice_chat_users SET status='connected',sid=$3,status_updated_at=$4 WHERE community_id=$1 AND address=$2")
-                .bind(community).bind(&p.voice_address).bind(&p.sid).bind(now_utc()).execute(&mut *conn).await?;
-            return Ok(());
         }
         let mut rows = Vec::new();
         {

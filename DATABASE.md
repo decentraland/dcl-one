@@ -5869,6 +5869,13 @@ admitted obligations consume reserved space without competing for new capacity.
 Completed receipt cleanup releases the reservation. Long-running provider or
 consumer failure can fill that budget and cause visible unavailability.
 
+On scrape, each replica samples the budget and backlog in one statement at
+most once every five seconds. The aggregate counts unfinished receipts and
+reads their minimum `created_at`, including claims and delayed retries.
+It can visit up to the full receipt budget when all work is pending.
+The sampler keeps the previous values and marks the sample failed if the
+500 ms deadline expires.
+
 Completed receipts expire only after their greatest observed authentication
 deadline; pending work never does. The cleanup batch and workload must sustain
 terminal event arrival at deployment scale. For example, a five-minute receipt
@@ -5937,7 +5944,7 @@ removes the voice rows. Explicit end reserves a minute for immediate
 delivery before the dispatcher retries. The key is `(community, room_id)`. A due index
 orders each kind by `due_at` then room ID. A bounded page claimed with
 `SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
-Step `0141_voice_room_generations` adds the nullable generation and scope columns
+Step `0142_voice_room_generations` adds the nullable generation and scope columns
 to existing tables and updates the admission trigger. It rejects a legacy insert
 into a generated roster because a writer that sends a legacy grant cannot use
 a generated room. Existing calls and queued deletions retain their legacy names.
@@ -5971,7 +5978,9 @@ atomically. Only pending creation commits a call without participants. It
 normalizes and sorts both wallets, acquires their transaction advisory locks,
 and probes pending rows in a fresh statement under explicit `READ COMMITTED`,
 including when the role default is stronger. Those locks enforce one pending
-per wallet across both roles. Pending expiry, rejection and disconnect delete
+per wallet across both roles. A disconnect must release its own live
+[authenticated socket](#authenticated-social-socket-membership) and see
+no other active membership. Pending expiry, rejection and verified disconnect delete
 whole pending calls; media cleanup deletes whole media calls and cascades their
 participants. No path removes the last participant while retaining its call.
 
@@ -6372,7 +6381,7 @@ Settings serializes claims to an explicit realm override with a transaction advi
 
 Gatekeeper keeps successful password admissions in `social.pulse_world_password_admissions`. The additive object pass creates the table and its expiry index. The key is `(world_name, wallet, session)` where the session is the final login delegate verified by both signed fetch and Pulse. A successful World mint writes `authorized_at`, the stamp from before policy evaluation, and `expires_at`, the earliest expiry on that login chain. An earlier response cannot replace a later one. The scheduled secret sweep drains expired proofs in bounded batches after pruning throttle windows. A password proof belongs to the lifetime of the World row. Deleting that row immediately invalidates the proofs, including when the same name is later deployed again.
 
-An admission read first checks the same Worlds policy as a token mint. A password admission additionally requires a live row for the exact World and session whose `authorized_at` is later than the retained `social.world_access_rechecks.changed_at`. Gatekeeper never stores the password in the proof. Wallet and community admission evaluates current policy on each renewal. Pulse limits checks to 32 concurrent requests per process, waits outside the packet loop, and stops routing World avatars when a lease expires. A Gatekeeper replica keeps a complete alias snapshot and refreshes it in a background task on demand, at most once every two seconds. Only one query per replica can refresh it at a time. A snapshot can supply aliases for up to six seconds from the start of its query. Once it ages out, admission renewals wait for a usable snapshot under their original lease deadline.
+An admission read first checks the same Worlds policy as a token mint. A password admission additionally requires a live row for the exact World and session whose `authorized_at` is later than the retained `social.world_access_rechecks.changed_at`. Gatekeeper never stores the password in the proof. Wallet and community admission evaluates current policy on each renewal. Pulse limits checks to 32 concurrent requests per process, waits outside the packet loop, and stops routing World avatars when a lease expires. A Gatekeeper replica keeps a complete alias snapshot and refreshes it in a background task on demand, at most once every two seconds. Only one query per replica can refresh it at a time. A snapshot can supply aliases for up to six seconds from the start of its query. When the snapshot is absent or expired, requests wait for the shared refresh within Gatekeeper’s 850 ms admission deadline. If a refresh fails, Gatekeeper can still use the previous snapshot while it is less than six seconds old. Without a fresh snapshot, admission remains unavailable. A request timing out leaves the background refresh running. Pulse keeps the original lease deadline.
 
 ### Durable world admission edits and stable bans
 
@@ -12245,8 +12254,8 @@ With no subgraph configured, a network an index owns answers. An unscoped
 priced read names the subgraph of the network without a source; a
 descriptive or authorizing read serves the passes the tables record. The
 lambdas catalogue falls back to asking the subgraphs only when the mirrors
-refused and no network is owned by the index or awaiting configured native
-ownership.
+refused and no network in scope is owned by the index or awaiting
+configured native ownership.
 
 A memo over catalogue rows is filed under what its read saw: each mirror's
 pass on each network it may take rows from, configured or not (the oldest
@@ -12652,9 +12661,14 @@ its mirrors and serves their last complete passes until then: descriptive
 reads at any age, priced reads only while the items pass is fresh. Warm the
 index first, as the runbook below describes.
 
+The Lambdas emote catalogue scopes the publication check and the
+`shop.items` read to Polygon (`network = 'matic'`). Its fallback reads only
+the Polygon subgraph. Wearables can read both networks. Both catalogues
+keep the lowercased URN cursor and fetch one extra row for pagination.
+
 The lambdas catalogue can read a configured collections subgraph when
-the local mirror gate refuses and the snapshot has no owned networks
-and the reader expects no native takeover in the request's scope. A
+the local mirror gate refuses and no network in the request's scope
+is owned by the index or awaiting native takeover. A
 reader whose ownership settings differ from the writer's can therefore
 lose this fallback before takeover or after hand-back. A failed database
 snapshot also prevents fallback.
@@ -13160,6 +13174,31 @@ write is by primary key. Only `auth_request_relays` references another row
 database gains them from the object pass, so no step exists. A restart of
 every replica keeps the relay's state.
 
+## Authenticated Social socket membership
+
+Voice-enabled Social replicas insert a random token, lowercase address and
+two-minute UTC deadline into `social.voice_socket` for each admitted
+connection. Every 30 seconds one batched update by token renews the active
+set. The address index checks for peers during disconnect. At 20,000 sockets a
+replica updates about 667 rows per second on average. The mutable deadline
+is unindexed and heap fillfactor is 45 to leave room for a full
+generation of heap-only updates on the same pages. A PostgreSQL 18 probe
+with 10,000 sockets generated a median of 797,468 WAL bytes per renewal
+over five warm updates. This projects to 2.30 GB each day at steady load
+before commits, checkpoints and connection churn. The extra heap space
+also increases the number of pages scanned for cleanup.
+The existing unanswered-call sweep scans the table for up to 1,024 stale
+registrations per pass. A cancelled upgrade can leave a temporary row.
+Expired rows neither count as peers nor authorize cancellation. The
+database transaction clock bounds the disconnect cutoff. During an outage
+replicas retry after three seconds and close only sockets whose confirmation
+is at least 110 seconds old. The private-voice
+transaction lock serializes starts, admission and final removal per wallet.
+
+Migrate first and drain old socket owners during cutover. Older builds can
+still act on a local disconnect and do not register tokens. Use consistent
+voice configuration and one writable database on all Social replicas.
+
 ## Estate data documents workload
 
 `land_authz.estate_data_event` (`schemas/33_land_authz.sql`) holds the
@@ -13458,10 +13497,15 @@ builds it from its own indexes.
   only with a newer position or a raised counter, as the marks above rely
   on (with their one edge, an estate repair's refold after a crash), and an order's expiry is the build's to apply, so no order is read
   for the clock alone. The trades and rentals are read whole every pass. The trades: the open `public_nft_order` trades that sell a token of
-  either registry, priced in MANA: received
-  as an ERC-20 (asset type 1) whose token is the chain's MANA
-  (`listings::mana_token`); another token or a USD-pegged price is not a
-  MANA amount. While the LAND offers' gate passes on the snapshot at its
+  either registry. The map takes direct MANA (ERC-20 of the chain's MANA token)
+  and USD-pegged MANA (type 2). It converts the latter from USD wei to MANA
+  wei at Shop's display rate before rounding to whole MANA. Only a served pegged
+  trade makes the rate part of the marks. A build records the same quote
+  it used for pricing, including an unavailable quote. Independent polls
+  sample the current rate, so a feed change during a build moves the marks. A missing
+  rate suppresses only pegged prices. With no configured feed, the poll and
+  read use the newest fresh spot on their existing connection, one indexed
+  lookup per pass or poll. While the LAND offers' gate passes on the snapshot at its
   clock and the grid's chain and registries are the offers' (below, "The
   LAND on-sale offers"), they are the served offers the map prices
   (`land_listing::map_offers_sql`, `map_mana`), which on such a snapshot
@@ -16331,7 +16375,7 @@ The LAND page's on-sale reads verified every open LAND listing per request: its 
 - `legacy`: the owner's open `nft_order` of an owned LAND or Estate token, one per token.
 - `v3`: one row per candidate (trade, sent leg, received leg) of an open NFT trade the owner signed. Keyed by both legs' ids, so two payment legs of one trade stay two offers.
 - Each row also holds the token's category, its estate size, the clock inputs (expiry, `effective_since`, `mirrored_from`, `mirrored_at`), the verdict's height (`verdict_block`) and the trade's chain.
-- `map_mana` (v3, from version 2): the explorer map prices the offer, received as an ERC-20 of the served Ethereum chain's MANA token. It is part of the row, so a refresh that finds it changed (a received leg's token or type edited in place, which journals the leg) publishes a new generation.
+- `map_mana` (v3, from version 2): the explorer map prices the offer. Version 5 includes USD-pegged MANA and records that unit in `map_usd`. It is part of the row, so a refresh that finds it changed (a received leg's token or type edited in place, which journals the leg) publishes a new generation.
 - Each row holds its token's geography, computed once per token as the live read computes it from `shop.land_proximity`. A parcel takes its own cell (`distance_to_plaza` -1 and `adjacent_to_road` false without one). An estate takes its parcels' least non-negative distance (-1 when none has one) and whether any of them touches a road. Both columns are offer columns, so a token whose geography moves is rewritten at a new generation.
 - Each row holds its token's mint time (`minted_at`): the `block_time` of its first `transfer` in `land_authz.authz_event` by block and log index, 0 without one, computed once per token as the live read's `created_at`. It is an offer column too. The LAND gate clauses cover it: an append past the stamp fails `land_events`, and every other change to the log (a rewind, a replay, the block-time repair) raises the cursor's `rewrites` in its statement, which fails `land_cursor` until a refresh rebuilds.
 - The state names the decision's version, the LAND registries and served Ethereum chain, the LAND cursor's `rewrites` and published `folded_block` (`land_stamp`), and `cutoff`: offers expired at or before it were left out. `refreshed_at` is the last recorded pass of that version's refresh: a pass that publishes records itself, and an idle pass only once `refreshed_at` is a minute old (`trade_listing::HEARTBEAT_EVERY`, well under the 10-minute stand-down that reads it). The version is 4: version 2 added `map_mana`, version 3 the geography, version 4 the mint time. Steps `0123_shop_land_listing_geography` and `0125_shop_land_listing_minted_at` give existing rows the defaults, and readers read live until the version-4 refresh rebuilds them.
@@ -16405,6 +16449,8 @@ A failure rolls everything back, the consumed entries included.
 Version 2 adds `map_mana`: step `0121_shop_land_listing_map_mana` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS`, nullable, no backfill; a database that predates the table gets it from the object pass), then the four map indexes in the object pass. The first version-2 refresh rebuilds every row; until then the LAND page and the map read live. A version-1 binary still running during a rollout leaves `map_mana` NULL and writes its version on the state, so version-2 readers read live again until a version-2 refresh publishes.
 
 Version 3 adds the geography: step `0123_shop_land_listing_geography` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS`, `NOT NULL` with the constant defaults -1 and false, so no rewrite; a database that predates the table gets it from the object pass), then the `shop.land_proximity` triggers in the object pass. The rows keep the defaults until the first version-3 refresh, which rewrites every token whose geography differs from them; until then the LAND page and the map read live. A version-2 binary still running during a rollout writes rows without geography and its version on the state, so version-3 readers read live again until a version-3 refresh publishes; a version-3 refresh within 10 minutes makes the older one stand down.
+
+Version 5 adds `map_usd` in step `0141_shop_land_listing_map_usd`, a nullable column without a default or backfill. A reader falls back to live trades until the version-5 writer republishes. The object pass adds the partial index `land_listing_map_usd_idx` on `expires_at` for v3 rows with both `map_mana` and `map_usd`. A poll checks for a served pegged offer through that index or the live trade rows used for the digest. Changing only the price unit moves the publication generation. Changing the exchange rate leaves the signed amount and the publication untouched.
 
 Version 4 adds the mint time: step `0125_shop_land_listing_minted_at` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS minted_at bigint NOT NULL DEFAULT 0`, no rewrite; a database that predates the table gets it from the object pass). Readers read live until the first version-4 refresh, which rewrites every token whose mint time differs from the default, and an older binary's refresh stands down while a version-4 refresh is fresh.
 

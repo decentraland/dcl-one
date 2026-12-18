@@ -36,8 +36,11 @@ kicks and endings use the stored value. The credential writer mints locally
 before commit. A mint failure rolls back the admission. Existing legacy rooms
 keep their names through the transition.
 
-Webhook admission compares the complete physical name while the target rows
-are locked. A delayed event for another generation cannot update presence.
+Community join webhooks compare the generation in the membership update.
+The matching participant is the only row locked for presence. If it is absent,
+check whether another member still occupies the generation before scheduling
+cleanup. Departures can end the whole conversation and lock the roster.
+A delayed event for another generation cannot update presence.
 A stale generated join or leave queues deletion of the old physical room,
 except when LiveKit already confirms room deletion. This covers an old grant
 recreating a retired room. Revision tracking in `social.livekit_webhook_rooms`

@@ -2257,4 +2257,9 @@ const MAIN_STEP_LOCKS: &str = r#"
 0139 credits.usage_settlements constraint usage_settlements_kind_check
 0139 credits.usage_settlements ACCESS EXCLUSIVE
 0140 builder.items ACCESS EXCLUSIVE
+0141 shop.land_listing ACCESS EXCLUSIVE
+0142 social.private_voice_chats ACCESS EXCLUSIVE
+0142 social.community_voice_chat_users ACCESS EXCLUSIVE
+0142 social.voice_room_cleanup ACCESS EXCLUSIVE
+0142 -
 "#;

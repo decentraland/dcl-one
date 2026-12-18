@@ -27,11 +27,13 @@ draining replica and its replacement. Paths below start at `services/catalyst`.
    flush. Test two starts, one blocked export and a process stop. This
    could remove two timer tasks per enabled supervisor. It removes zero
    named Catalyst jobs.
-4. **Remove redundant observation work where reads suffice.** Try collecting
-   social subscriber counts at scrape time. Keep a deadline for expiring
-   incomplete population transfers even when nobody scrapes. Verify empty
-   and idle servers and check that collection does not hold a socket lock
-   across I/O. This can remove one internal timer on each RPC server.
+4. **Verify subscriber counts under churn.** The exporter reads counters
+   updated on wallet and stream lifecycle transitions. Compare with a
+   quiescent full scan after concurrent opens and drops. Active voice
+   membership still needs renewal even on a server without scrapes.
+   `social/src/rpc/socket_presence.rs#maintain_voice_presence` renews
+   active tokens in batches. Monitor `social_voice_presence_renewal_failures_total`
+   and `social_voice_presence_closes_total`.
 5. **Make remaining process tasks drainable before combining them.** Count
    starts, completions, cancellations, panics and running tasks by fixed
    role. Record queue age, full-queue drops and shutdown duration. Compare
@@ -83,9 +85,12 @@ trace callers through wrappers, or inspect dependencies outside Catalyst.
 It can include inactive branches and miss custom runtime APIs, streams using
 only `.next()`, timeout-only work or loops with no matching primitive.
 Function names are lexical hints, including nested functions. Use the line
-for review. The tables cover all measured interval constructors and selected
+for review. The tables cover the reviewed interval constructors and selected
 other sites. They are not a runtime trace or a replacement for job registration
 and lease reports.
+
+In `comms/src/archipelago/ws/legacy_fence.rs#new`, only legacy sockets
+with a control audience allocate a fence timer.
 
 ## Recurring work and internal clocks
 
@@ -98,19 +103,19 @@ by one fleet leader when it holds local users, queues or sockets.
 | `scene-supervisor/src/telemetry/mod.rs#start` | process | Log flush, metric flush and limiter sweep run on three timers while telemetry is enabled. | Combine scheduling and add explicit stop as described above. |
 | `scene-supervisor/src/supervisor.rs#run` | process | The heartbeat advances inside the supervisor loop until termination or shutdown. | Keep it independent of exporter stalls. |
 | `cast-bot/src/main.rs#publish_video` | bot | A detached 500 ms heartbeat recaptures the current frame. The closure holds the source and frame until runtime exit. | Preserve the one-publication guard. Cancel on teardown if a bot ever hosts multiple tracks. |
-| `comms/src/cast_presenter/session.rs#spawn_reaper` | process | Every 60 seconds a weak reference checks idle presentations. It exits when the presenter disappears. | A local expiry handler could share scheduling if it preserves local ownership. Idle sessions need cleanup without requests. |
+| `comms/src/cast_presenter/session.rs#expire_when_idle` | connection | An empty presentation arms a five-minute deadline in the session task. | Preserve intervening visits when notifications coalesce. |
 | `comms/src/pulse/flags.rs#start` | process | Fetch IP limiter options at startup and every 60 seconds. Retain last good values and stop on receiver closure. | Share published values only after verifying the same source and fallback rules across Pulse deployments. |
 | `comms/src/pulse/bans.rs#spawn` | process | Poll moderation snapshots with ETags every 30 seconds by default while receivers exist. | Keep authenticated inputs and stale-state handling separate from public flags. Preserve local enforcement. |
 | `src/pulse_generation.rs#keepalive` | lease | Keep the generation lease alive until loss. | Preserve fencing and the configured cadence during handoff. |
 | `comms/src/pulse/server/mod.rs#run_inspected` | process | Server, cluster and membership ticks share the main loop. | Keep three deadlines. Combining them would couple transport latency to membership updates. |
 | `comms/src/pulse/cluster/nats.rs#publish_statistics_with` | link | Emit cluster statistics every five seconds for the active feed. | Preserve periodic freshness even with no traffic. |
-| `comms/src/pulse/cluster/nats.rs#serve_completions` | link | Retry completion work on a one-second interval. | Wake on work and retain a retry deadline across transient failure. |
+| `comms/src/pulse/cluster/nats.rs#retry_takeovers` | link | A pending takeover arms a one-second retry. | Keep the retry state across reconnects. |
 | `comms/src/pulse/cluster/nats.rs#drain` | link | Discovery ticks share the cluster drain with outbound events. | Keep discovery scoped to the connected feed. |
-| `comms/src/gatekeeper/bus/broker.rs#run` | link | A 100 ms request expiry tick and a probe run on the broker connection. | Consider the next pending request deadline for expiry. Preserve independent recovery probes. |
+| `comms/src/gatekeeper/bus/broker.rs#run` | link | A request deadline runs alongside a periodic readiness probe. | Keep the probe independent of caller activity. |
 | `comms/src/archipelago/feed.rs#run_legacy_producer` | registered | The archipelago feed publishes legacy positions every 500 ms. | Retire only after the last consumer migrates. This is inside the feed job. |
 | `comms/src/archipelago/feed.rs#run` | registered | Readiness polling and reconciliation share the feed with outbox delivery. | Use link changes for fast recovery while retaining reconciliation after missed signals. |
-| `comms/src/archipelago/ws.rs#handle_socket` | connection | Each socket checks legacy ownership so stale connections can close. | Measure checks per active socket. Keep a safety deadline even with push revocation. |
-| `social/src/rpc/mod.rs#spawn_jobs` | registered | A 30-second subscriber metrics timer runs inside the social RPC server until stop. | Move counts to scrape after validating locking and idle behavior. |
+| `comms/src/archipelago/ws.rs#handle_socket` | connection | Legacy ownership checks close stale connections. | Compare eligible sockets and read rates before batching checks. Keep a safety deadline even with push revocation. |
+| `social/src/rpc/mod.rs#spawn_jobs` | process | Each RPC server maintains local socket state while serving connections. | Measure the cost per active socket and keep lifecycle work independent of metrics scrapes. |
 | `worlds/src/scene_state/mod.rs#spawn_jobs` | registered | The scene authority job combines wakes with a one-second recheck. | Retain recovery on lost signals and stop with the local scene host. |
 | `multiplayer/src/main.rs#main` | process | The controller reconciles rooms periodically alongside a reconnecting event consumer. Shutdown aborts the consumer and drains lifecycle work. | Keep reconciliation for missed events and idempotent overlap. |
 | `src/abgen.rs#work` | registered | The conversion worker ticks while listening for work. | Keep recovery for pending conversions. Do not count its ticker as a second worker. |

@@ -361,9 +361,9 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
     catalyst_db::apply_schema(pool).await.unwrap();
     sqlx::raw_sql(
         "DROP INDEX shop.land_listing_map_expires_idx, shop.land_listing_map_effective_idx,
-             shop.land_listing_map_mirrored_idx, shop.land_listing_map_verdict_idx;
-        ALTER TABLE shop.land_listing DROP COLUMN map_mana;
-        DELETE FROM meta.schema_steps WHERE step='0121_shop_land_listing_map_mana';
+             shop.land_listing_map_mirrored_idx, shop.land_listing_map_verdict_idx, shop.land_listing_map_usd_idx;
+        ALTER TABLE shop.land_listing DROP COLUMN map_mana, DROP COLUMN map_usd;
+        DELETE FROM meta.schema_steps WHERE step IN ('0121_shop_land_listing_map_mana', '0141_shop_land_listing_map_usd');
         INSERT INTO shop.land_listing (kind, token_address, token_id, category, owner, order_id, legacy_expires_at, generation)
         VALUES ('legacy', '0x01', 1, 'parcel', '0x02', 'o1', 1, 1);",
     )
@@ -373,17 +373,23 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
     let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
         .await
         .unwrap();
-    assert_eq!(changes.steps, ["0121_shop_land_listing_map_mana"]);
+    assert_eq!(
+        changes.steps,
+        [
+            "0121_shop_land_listing_map_mana",
+            "0141_shop_land_listing_map_usd"
+        ]
+    );
     let (rows, column, indexes): (i64, bool, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM shop.land_listing),
-                EXISTS (SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'shop' AND table_name = 'land_listing' AND column_name = 'map_mana'),
+                (SELECT count(*) = 2 FROM information_schema.columns
+                        WHERE table_schema = 'shop' AND table_name = 'land_listing' AND column_name IN ('map_mana','map_usd')),
                 (SELECT count(*) FROM pg_indexes WHERE schemaname = 'shop' AND indexname LIKE 'land_listing_map_%')",
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!((rows, column, indexes), (1, true, 4));
+    assert_eq!((rows, column, indexes), (1, true, 5));
     assert!(
         schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
             .await
@@ -921,7 +927,8 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0138_shared_feature_flags",
             "0139_credits_spent_elsewhere",
             "0140_builder_item_sent_files",
-            "0141_voice_room_generations",
+            "0141_shop_land_listing_map_usd",
+            "0142_voice_room_generations",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

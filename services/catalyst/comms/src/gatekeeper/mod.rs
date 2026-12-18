@@ -480,7 +480,7 @@ impl Settings {
     }
 }
 
-// One inventory pass leaves at least two slots for due repairs.
+// Allow four concurrent repairs and two additional background room operations.
 const ROOM_PASS_CONCURRENCY: usize = 4;
 const BACKGROUND_ROOM_SLOTS: usize = ROOM_PASS_CONCURRENCY + 2;
 

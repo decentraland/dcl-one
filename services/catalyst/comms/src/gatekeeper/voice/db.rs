@@ -217,8 +217,6 @@ pub struct StartOutcome {
 #[derive(Debug, Clone)]
 pub enum PendingPrivateCall {
     Id(Uuid),
-    /// The latest pending call of a disconnecting address.
-    Address(String),
     /// Rejected: only by its callee (upstream `voice.ts:156-157`).
     Rejected {
         id: Uuid,
@@ -381,10 +379,6 @@ impl VoiceDb {
     ) -> Result<Option<PrivateVoiceChatRow>, sqlx::Error> {
         let mut txn = self.pool.begin().await?;
         match &call {
-            PendingPrivateCall::Address(address) => {
-                let _: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM social.private_voice_chats WHERE caller_address=$1 OR callee_address=$1 ORDER BY id FOR UPDATE")
-                    .bind(address.to_lowercase()).fetch_all(&mut *txn).await?;
-            }
             PendingPrivateCall::Id(id)
             | PendingPrivateCall::Rejected { id, .. }
             | PendingPrivateCall::Ended { id, .. } => {
@@ -412,14 +406,6 @@ impl VoiceDb {
                    AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id = private_voice_chats.id) \
                  RETURNING id, caller_address, callee_address",
             ).bind(id).bind(party.to_lowercase()).fetch_optional(&mut *txn).await?,
-            PendingPrivateCall::Address(address) => sqlx::query(
-                "DELETE FROM social.private_voice_chats WHERE id = ( \
-                   SELECT id FROM social.private_voice_chats \
-                   WHERE (caller_address = $1 OR callee_address = $1) \
-                     AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id = private_voice_chats.id) \
-                   ORDER BY created_at DESC LIMIT 1 \
-                 ) RETURNING id, caller_address, callee_address",
-            ).bind(address.to_lowercase()).fetch_optional(&mut *txn).await?,
         };
         txn.commit().await?;
         Ok(row.as_ref().map(voice_row))
@@ -1928,7 +1914,7 @@ mod tests {
         assert_ne!(a.started.is_some(), b.started.is_some());
         let id = a.started.or(b.started).unwrap();
         let ended = db
-            .finish_pending_private_call(PendingPrivateCall::Address(callee.clone()))
+            .finish_pending_private_call(PendingPrivateCall::Id(id))
             .await
             .unwrap()
             .unwrap();

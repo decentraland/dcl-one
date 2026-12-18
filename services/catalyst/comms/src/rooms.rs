@@ -191,13 +191,18 @@ pub(crate) fn community_room(community: CommunityId, generation: Option<uuid::Uu
 
 /// The community id carried by its room name.
 pub fn community_id_from_room_name(room_name: &str) -> Option<CommunityId> {
+    community_room_parts(room_name).map(|(id, _)| id)
+}
+
+pub(crate) fn community_room_parts(room_name: &str) -> Option<(CommunityId, Option<uuid::Uuid>)> {
     let suffix = room_name.strip_prefix(COMMUNITY_VOICE_CHAT_ROOM_PREFIX)?;
     if let Some((community, generation)) = suffix.split_once(':') {
         let id = CommunityId::parse(community).ok()?;
         let generation = uuid::Uuid::parse_str(generation).ok()?;
-        return (community_room(id, Some(generation)) == room_name).then_some(id);
+        return (community_room(id, Some(generation)) == room_name)
+            .then_some((id, Some(generation)));
     }
-    CommunityId::parse(suffix).ok()
+    CommunityId::parse(suffix).ok().map(|id| (id, None))
 }
 
 /// The room a Pulse cluster is published as; no other room shape here starts
