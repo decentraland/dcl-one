@@ -17,6 +17,11 @@ import { PNG_ENCODE } from './textures';
 
 const QUALITY = 90;
 
+// The dialog sends textures a model carries, which can be of any size; one far larger than any
+// texture a scene could use is refused before it is decoded, so it cannot take the worker's memory.
+const MAX_INPUT_PIXELS = 8192 * 8192;
+const decode = (input: Buffer) => sharp(input, { limitInputPixels: MAX_INPUT_PIXELS });
+
 type Raw = { data: Buffer; width: number; height: number; channels: 1 | 2 | 3 | 4 };
 
 /** Resizes raw channels, answering as many channels as it was given. */
@@ -44,7 +49,7 @@ function pick(data: Buffer, channels: number, first: number, count: number): Buf
 }
 
 async function resizeChannelsApart(input: Buffer, width: number, height: number) {
-  const { data, info } = await sharp(input)
+  const { data, info } = await decode(input)
     .raw({ depth: 'uchar' })
     .toBuffer({ resolveWithObject: true });
   const colours = (info.channels - 1) as 1 | 3;
@@ -71,19 +76,16 @@ export async function resizeTexture(
   height: number,
   alpha: TextureAlpha,
 ): Promise<Buffer> {
-  const metadata = await sharp(input).metadata();
+  const metadata = await decode(input).metadata();
+  // The dialog reads the size of PNG and JPEG textures only, so nothing else is asked for.
+  if (metadata.format !== 'png' && metadata.format !== 'jpeg') {
+    throw new Error(`Cannot resize a texture in the ${metadata.format} format`);
+  }
   const apart = alpha === 'data' && metadata.hasAlpha;
   const resized = apart
     ? await resizeChannelsApart(input, width, height)
-    : sharp(input).resize(width, height, { fit: 'fill' });
-  switch (metadata.format) {
-    case 'png':
-      return resized.png(PNG_ENCODE).toBuffer();
-    case 'jpeg':
-      return resized.jpeg({ quality: QUALITY }).toBuffer();
-    case 'webp':
-      return resized.webp({ quality: QUALITY }).toBuffer();
-    default:
-      throw new Error(`Cannot resize a texture in the ${metadata.format} format`);
-  }
+    : decode(input).resize(width, height, { fit: 'fill' });
+  return metadata.format === 'png'
+    ? resized.png(PNG_ENCODE).toBuffer()
+    : resized.jpeg({ quality: QUALITY }).toBuffer();
 }

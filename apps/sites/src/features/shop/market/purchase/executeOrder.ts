@@ -17,7 +17,11 @@ import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, TRADE_ASSET, type Trade } from "../lib/trades";
 import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 
-export type OrderPhase = "approving" | "confirming" | "pending";
+/** `clearing`: an earlier MANA allowance that falls short goes to zero first, on Ethereum alone. */
+export type OrderPhase = "clearing" | "approving" | "confirming" | "pending";
+
+/** The phase of each thing an approval asks of the wallet. */
+const APPROVAL_PHASE = { clear: "clearing", approve: "approving" } as const;
 
 /**
  * How much MANA the marketplace may take for a trade: the MANA leg exactly, or for a USD-pegged order the
@@ -76,6 +80,7 @@ export async function buyTradeWithMana(opts: {
     amount: manaAllowanceFor(opts.trade, opts.manaQuote ?? null),
     wait: opts.wait,
     owner: buyer,
+    onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
   });
   opts.onPhase?.("confirming");
   try {
@@ -120,7 +125,7 @@ export async function executeLegacyOrder(opts: {
   const price = BigInt(opts.order.price);
   const buyer = await buyerOf(opts.provider, opts.wait);
   opts.onPhase?.("approving");
-  const approval = await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId, spender: venue, amount: price, wait: opts.wait, owner: buyer });
+  const approval = await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId, spender: venue, amount: price, wait: opts.wait, owner: buyer, onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]) });
   opts.onPhase?.("confirming");
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.

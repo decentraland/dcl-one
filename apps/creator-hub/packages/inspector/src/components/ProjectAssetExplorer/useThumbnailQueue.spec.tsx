@@ -4,7 +4,7 @@ import { configureStore } from '@reduxjs/toolkit';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import appReducer, { requestThumbnail } from '../../redux/app';
+import appReducer, { modelImported, modelImportStarted } from '../../redux/app';
 import { useThumbnailQueue } from './useThumbnailQueue';
 
 const ROCK = 'assets/Models/rock/rock.glb';
@@ -22,10 +22,13 @@ describe('useThumbnailQueue', () => {
       wrapper: ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>,
     });
   type Queue = ReturnType<typeof renderQueue>['result'];
-  const process = (result: Queue, path: string) => act(() => result.current.handleProcessed(path));
-  const importAgain = (path: string) =>
+  const versionOf = (result: Queue, path: string) => result.current.versions[path] ?? 0;
+  const process = (result: Queue, path: string, version = versionOf(result, path)) =>
+    act(() => result.current.handleProcessed(path, true, version));
+  const importAgain = (path: string, drawThumbnail = true) =>
     act(() => {
-      store.dispatch(requestThumbnail(path));
+      store.dispatch(modelImportStarted(path));
+      store.dispatch(modelImported({ path, drawThumbnail }));
     });
 
   beforeEach(() => {
@@ -69,6 +72,47 @@ describe('useThumbnailQueue', () => {
 
       process(result, ROCK);
       expect(result.current.queue).toEqual([]);
+    });
+  });
+
+  describe('when a model is imported again while its earlier file is being drawn', () => {
+    const saved = new Map([
+      [ROCK, 1],
+      [TREE, 1],
+    ]);
+
+    it('should keep the new request when the earlier drawing ends', () => {
+      const { result } = renderQueue(saved);
+      importAgain(ROCK);
+      const earlier = versionOf(result, ROCK);
+
+      importAgain(ROCK);
+      process(result, ROCK, earlier);
+      expect(result.current.queue).toEqual([ROCK]);
+
+      process(result, ROCK);
+      expect(result.current.queue).toEqual([]);
+    });
+
+    it('should drop the earlier request when the new import came with a picture', () => {
+      const { result } = renderQueue(saved);
+      importAgain(ROCK);
+      importAgain(ROCK, false);
+
+      expect(result.current.queue).toEqual([]);
+    });
+  });
+
+  describe('when an import starts', () => {
+    it('should give the model a new version at once, so drawings of its old file stop counting', () => {
+      const { result } = renderQueue(new Map());
+      const before = versionOf(result, ROCK);
+
+      act(() => {
+        store.dispatch(modelImportStarted(ROCK));
+      });
+
+      expect(versionOf(result, ROCK)).toBeGreaterThan(before);
     });
   });
 

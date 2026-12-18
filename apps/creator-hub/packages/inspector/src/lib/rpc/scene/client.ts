@@ -26,6 +26,7 @@ enum Method {
   RECORD_EVENTS = 'record_events',
   GET_TEXTURE_TOOLS = 'get_texture_tools',
   RESIZE_TEXTURES = 'resize_textures',
+  NOTIFY_SMART_ITEMS = 'notify_smart_items',
 }
 
 type Params = {
@@ -51,6 +52,7 @@ type Params = {
   [Method.RECORD_EVENTS]: { events: RecordedEvent[] };
   [Method.GET_TEXTURE_TOOLS]: Record<string, never>;
   [Method.RESIZE_TEXTURES]: { textures: TextureResizeRequest[] };
+  [Method.NOTIFY_SMART_ITEMS]: SmartItemsNotice;
 };
 
 // What a texture's alpha channel is: how much of each pixel shows (`coverage`), or data the
@@ -79,6 +81,16 @@ export type SceneMetadataNotice = {
   scene: { base: string; parcels: string[] };
 };
 
+// The scene's smart items that are behind the catalog, and how updating them goes. `count` is of
+// different items, not of their copies; `failed` is how many of them were left as they were.
+// `half-updated` is a failure that left some files changed, unlike `failed`. `up-to-date` answers a
+// creator who asks for an update when no item needs one anymore.
+export type SmartItemsNotice = {
+  status: 'outdated' | 'updating' | 'updated' | 'up-to-date' | 'failed' | 'half-updated';
+  count: number;
+  failed?: number;
+};
+
 type Result = {
   [Method.OPEN_FILE]: void;
   [Method.OPEN_PROJECT_FILE]: void;
@@ -105,6 +117,7 @@ type Result = {
   [Method.RECORD_EVENTS]: void;
   [Method.GET_TEXTURE_TOOLS]: TextureTools;
   [Method.RESIZE_TEXTURES]: { textures: Uint8Array[] };
+  [Method.NOTIFY_SMART_ITEMS]: void;
 };
 
 export class SceneClient extends RPC<Method, Params, Result> {
@@ -224,6 +237,11 @@ export class SceneClient extends RPC<Method, Params, Result> {
   // The browser clipboard API is denied inside the Electron host, so copies go through it.
   copyToClipboard = (text: string) => {
     return this.request('copy_to_clipboard', { text });
+  };
+
+  // The host shows the notice, and asks for the update with `update_smart_items`.
+  notifySmartItems = (notice: SmartItemsNotice) => {
+    return this.request('notify_smart_items', notice);
   };
 
   // A batch of what the user did while the host is recording a session (see lib/recorder).

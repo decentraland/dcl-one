@@ -142,6 +142,9 @@ export type TextureResizeSize = { width: number; height: number; alpha: TextureA
 // One texture the import dialog asks the optimizer's toolchain to resize, to an exact size.
 export type TextureResizeRequest = TextureResizeSize & { data: Uint8Array };
 
+// Whether the host has the toolchain that resizes textures, and the download it takes otherwise.
+export type TextureTools = { installed: boolean; downloadSizeMb: number };
+
 export const DEFAULT_OPTIMIZE_OPTIONS: OptimizeOptions = {
   mesh: {
     enabled: true,

@@ -1024,10 +1024,11 @@ function ProjectView({ nodes, thumbnails }: Props) {
     thumbnailLookup?.key === modelKey && (thumbnailLookup.loaded || !thumbnailsLoaded)
       ? thumbnailLookup.map
       : undefined;
-  const { queue: thumbnailQueue, handleProcessed: handleThumbnailProcessed } = useThumbnailQueue(
-    modelSources,
-    thumbnailsLoaded ? thumbnailMap : undefined,
-  );
+  const {
+    queue: thumbnailQueue,
+    versions: modelVersions,
+    handleProcessed: handleThumbnailProcessed,
+  } = useThumbnailQueue(modelSources, thumbnailsLoaded ? thumbnailMap : undefined);
 
   /**
    * Toolbar, breadcrumb and folder tree chrome
@@ -1305,6 +1306,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
       </div>
       <ThumbnailGenerator
         queue={thumbnailQueue}
+        versions={modelVersions}
         onProcessed={handleThumbnailProcessed}
       />
     </>

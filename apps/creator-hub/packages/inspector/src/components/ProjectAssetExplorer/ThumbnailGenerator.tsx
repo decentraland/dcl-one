@@ -13,9 +13,14 @@ import { getAssetsRelativePath } from '../../lib/logic/project-files';
 type Props = {
   /** Model paths (relative to the scene folder) that have no thumbnail yet, in priority order. */
   queue: string[];
-  /** Called once per path once it has been processed, successfully or not. */
-  onProcessed: (path: string, success: boolean) => void;
+  /** The version of each model's file; a path that is not listed is at version 0. */
+  versions: Readonly<Record<string, number>>;
+  /** Called once per version of a path once it has been processed, successfully or not. */
+  onProcessed: (path: string, success: boolean, version: number) => void;
 };
+
+/** One version of a model's file, which is what gets drawn, retried and reported. */
+type Turn = { path: string; version: number; key: string };
 
 const SIZE = 300;
 
@@ -33,9 +38,9 @@ const MAX_CONTEXT_RECOVERIES = 3;
 
 /** Renders models one at a time into a canvas and hands back each one as a PNG data URL. */
 type ThumbnailRenderer = {
-  render: (path: string) => Promise<string | undefined>;
+  render: (turn: Turn) => Promise<string | undefined>;
   /** Whether this model is being loaded or drawn now, rather than waiting for its turn. */
-  isDrawing: (path: string) => boolean;
+  isDrawing: (turn: Turn) => boolean;
   dispose: () => void;
 };
 
@@ -83,7 +88,7 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
   const { scene, camera } = createPreviewScene(engine);
   let chain: Promise<unknown> = Promise.resolve();
   const running = new Set<Promise<unknown>>();
-  let drawingPath: string | undefined;
+  let drawingKey: string | undefined;
   let disposed = false;
 
   // A timed-out job keeps running in the background, and the next job may already own the scene by
@@ -125,22 +130,22 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
     // Jobs share one scene, so they must never overlap: a job that is no longer wanted still runs
     // to completion before the next one starts. A timeout is the one exception: it takes the stuck
     // job's model out of the scene and marks the job abandoned, so it leaves the scene alone.
-    render: path => {
+    render: ({ path, key }) => {
       const job: Job = { abandoned: false };
       const result = chain.then(() => {
-        drawingPath = path;
+        drawingKey = key;
         const drawing = draw(path, job);
         running.add(drawing);
         void drawing.catch(() => {}).finally(() => running.delete(drawing));
         return withTimeout(drawing, () => {
           job.abandoned = true;
           detach(job);
-        }).finally(() => (drawingPath = undefined));
+        }).finally(() => (drawingKey = undefined));
       });
       chain = result.catch(() => {});
       return result;
     },
-    isDrawing: path => drawingPath === path,
+    isDrawing: turn => drawingKey === turn.key,
     dispose: () => {
       disposed = true;
       // A job whose context was taken away may never end, so the wait for the running ones is
@@ -168,8 +173,11 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
  * the model being drawn, if any, has failed one try, so a model that takes the context down every
  * time is given up on like any other. When no context can be had at all, or it keeps going whatever
  * is drawn, every queued model is reported as processed at once rather than one timeout at a time.
+ *
+ * A model whose file is replaced while it is being drawn (a new version) is drawn again from its
+ * first try, and what the drawing of the earlier file gives is dropped.
  */
-export function ThumbnailGenerator({ queue, onProcessed }: Props) {
+export function ThumbnailGenerator({ queue, versions, onProcessed }: Props) {
   const dispatch = useAppDispatch();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<ThumbnailRenderer | null>(null);
@@ -180,50 +188,56 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
   // Counts the canvases used so far: each one is a new element, since a canvas that lost its
   // context never gets another.
   const [canvasGeneration, setCanvasGeneration] = useState(0);
-  // The tries each queued model has failed. A model's count ends with its turn (`settle`), so one
-  // that is imported again under the same path starts from none.
+  // The tries each queued model has failed, by turn. A count ends with its turn (`settle`), so a
+  // model that is listed again after that starts from none.
   const [failures, setFailures] = useState<ReadonlyMap<string, number>>(new Map());
   const failuresRef = useRef(failures);
   failuresRef.current = failures;
-  // The models reported as processed that the queue still lists: their turn is over, so they are
+  // The turns reported as processed whose model the queue still lists: they are over, so they are
   // passed over until the queue drops them. Listing one again after that is a new request.
   const [settled, setSettled] = useState<ReadonlySet<string>>(new Set());
   // Context losses since the last thumbnail was drawn.
   const recoveriesRef = useRef(0);
   const onProcessedRef = useRef(onProcessed);
   onProcessedRef.current = onProcessed;
+  const versionsRef = useRef(versions);
+  versionsRef.current = versions;
 
   // The model that failed least goes first, so a retry never holds back one not tried yet.
-  const failuresOf = (path: string) => failures.get(path) ?? 0;
-  const current = queue
-    .filter(path => !settled.has(path))
+  const failuresOf = (turn: Turn) => failures.get(turn.key) ?? 0;
+  const turns = queue.map((path): Turn => {
+    const version = versions[path] ?? 0;
+    return { path, version, key: `${version}:${path}` };
+  });
+  const current = turns
+    .filter(({ key }) => !settled.has(key))
     .reduce<
-      string | undefined
-    >((best, path) => (best === undefined || failuresOf(path) < failuresOf(best) ? path : best), undefined);
+      Turn | undefined
+    >((best, turn) => (best === undefined || failuresOf(turn) < failuresOf(best) ? turn : best), undefined);
   const attempt = current === undefined ? 0 : failuresOf(current);
   const currentRef = useRef(current);
   currentRef.current = current;
 
   /** Reports a model as processed and forgets its failed tries. */
-  const settle = (path: string, success: boolean) => {
+  const settle = ({ path, version, key }: Turn, success: boolean) => {
     setFailures(previous => {
-      if (!previous.has(path)) return previous;
+      if (!previous.has(key)) return previous;
       const next = new Map(previous);
-      next.delete(path);
+      next.delete(key);
       return next;
     });
-    setSettled(previous => new Set(previous).add(path));
-    onProcessedRef.current(path, success);
+    setSettled(previous => new Set(previous).add(key));
+    onProcessedRef.current(path, success, version);
   };
 
   /** Counts a failed try: the model goes behind the queue, or is given up on after the last. */
-  const fail = (path: string, error: unknown) => {
-    const failed = (failuresRef.current.get(path) ?? 0) + 1;
+  const fail = (turn: Turn, error: unknown) => {
+    const failed = (failuresRef.current.get(turn.key) ?? 0) + 1;
     if (failed >= MAX_ATTEMPTS) {
-      console.warn(`Could not generate a thumbnail for ${path}:`, error);
-      settle(path, false);
+      console.warn(`Could not generate a thumbnail for ${turn.path}:`, error);
+      settle(turn, false);
     } else {
-      setFailures(previous => new Map(previous).set(path, failed));
+      setFailures(previous => new Map(previous).set(turn.key, failed));
     }
   };
   const handlersRef = useRef({ settle, fail });
@@ -231,10 +245,10 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
 
   useEffect(() => {
     setSettled(previous => {
-      const listed = [...previous].filter(path => queue.includes(path));
+      const listed = turns.map($ => $.key).filter(key => previous.has(key));
       return listed.length === previous.size ? previous : new Set(listed);
     });
-  }, [queue]);
+  }, [queue, versions]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -290,17 +304,19 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
     let cancelled = false;
 
     const draw = () => {
-      let drawing = drawings.get(current);
+      let drawing = drawings.get(current.key);
       if (!drawing) {
         drawing = renderer.render(current).then(thumbnail => {
-          // Saved even when the queue has moved on: the thumbnail is keyed by path and still valid.
+          if (thumbnail) recoveriesRef.current = 0;
+          // Saved even when the queue has moved on: the thumbnail is keyed by path and still valid,
+          // unless the file was replaced since.
           // Its name comes from the path relative to `assets/`, as every saved thumbnail's does.
-          if (thumbnail) {
-            recoveriesRef.current = 0;
+          const isLatest = (versionsRef.current[current.path] ?? 0) === current.version;
+          if (thumbnail && isLatest) {
             dispatch(
               saveThumbnail({
                 content: new Uint8Array(transformBase64ResourceToBinary(thumbnail)),
-                path: getAssetsRelativePath(current),
+                path: getAssetsRelativePath(current.path),
               }),
             );
           }
@@ -308,10 +324,10 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
         });
         const started = drawing;
         const forget = () => {
-          if (drawings.get(current) === started) drawings.delete(current);
+          if (drawings.get(current.key) === started) drawings.delete(current.key);
         };
         drawing.then(forget, forget);
-        drawings.set(current, drawing);
+        drawings.set(current.key, drawing);
       }
       const isOver = () => cancelled || rendererRef.current !== renderer;
       drawing.then(
@@ -332,7 +348,7 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [current, attempt, canvasGeneration, unavailable, dispatch]);
+  }, [current?.key, attempt, canvasGeneration, unavailable, dispatch]);
 
   return (
     <canvas

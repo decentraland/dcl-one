@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import SitesLayout from "../components/chrome/SitesLayout";
@@ -11,6 +11,8 @@ import { useAuth } from "@/data/lib/auth/index";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
+import { ProfileDialogNavigation } from "./profile-dialog";
+import { readProfileTab } from "./tabs";
 import { ProfileMemberActions } from "./ProfileMemberActions";
 import { ProfileFriendsCount, ProfileInviteFriends } from "./ProfileOwnerActions";
 
@@ -26,6 +28,10 @@ export type { ProfileShellTab };
 /** Loads the next tab's code on hover or focus, as the app's other in-app links do. */
 function TabLink({ href, ...props }: TabsLinkProps) {
   return <Link to={href} prefetch="intent" {...props} />;
+}
+
+function DialogTabLink(props: TabsLinkProps) {
+  return <a {...props} />;
 }
 
 type ProfileShellProps = {
@@ -45,6 +51,7 @@ type ProfileShellProps = {
  */
 export function ProfileShell({ profile, own, tabs, active, onTab, aside, children }: ProfileShellProps) {
   const { identity } = useAuth();
+  const dialog = useContext(ProfileDialogNavigation);
   const actions = own ? (
     <>
       {profile.hasClaimedName ? (
@@ -68,29 +75,32 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
     />
   );
 
-  // No top-bar entry is highlighted on a profile ("play" maps to none), as on the profile site.
-  return (
-    <SitesLayout active="play">
-      <ProfileFrame
-        tabs={tabs}
-        active={active}
-        onTab={onTab}
-        linkComponent={TabLink}
-        aside={aside}
-        header={
-          <ProfileHeader
-            address={profile.address}
-            addressLabel={shortAddress(profile.address)}
-            name={profile.name}
-            nameColor={profile.nameColor}
-            hasClaimedName={profile.hasClaimedName}
-            avatarUrl={profile.avatarUrl || undefined}
-            actions={actions}
-          />
-        }
-      >
-        {children}
-      </ProfileFrame>
-    </SitesLayout>
+  const frame = (
+    <ProfileFrame
+      key={profile.address}
+      tabs={tabs}
+      active={active}
+      inDialog={Boolean(dialog)}
+      onTab={(id) => {
+        if (dialog) dialog.selectTab(readProfileTab(id, false) ?? "overview");
+        else onTab(id);
+      }}
+      linkComponent={dialog ? DialogTabLink : TabLink}
+      aside={aside}
+      header={
+        <ProfileHeader
+          address={profile.address}
+          addressLabel={shortAddress(profile.address)}
+          name={profile.name}
+          nameColor={profile.nameColor}
+          hasClaimedName={profile.hasClaimedName}
+          avatarUrl={profile.avatarUrl || undefined}
+          actions={actions}
+        />
+      }
+    >
+      {children}
+    </ProfileFrame>
   );
+  return dialog ? frame : <SitesLayout active="play">{frame}</SitesLayout>;
 }

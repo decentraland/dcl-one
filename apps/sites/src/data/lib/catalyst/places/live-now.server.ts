@@ -70,11 +70,12 @@ const Profiles = z.array(
     ),
   }),
 );
-/** A Live Now card: a live event in a scene with people, or such a scene on its own. */
+/** A live event or place shown on a Live Now rail. */
 export type LiveNowCard = {
   id: string;
   title: string;
-  users: number;
+  /** Only the first event matched to an occupied scene carries that scene's count. */
+  users: number | undefined;
   /** The scene's thumbnail (a content file at the node's own origin) or the event's poster as the events API names it, or "". */
   image: string;
   /** "x,y" */
@@ -117,12 +118,37 @@ export function plazaCard(hotScenes: HotScene[]): LiveNowCard {
   };
 }
 
+function eventCard(event: LiveEvent, users?: number): LiveNowCard {
+  return {
+    id: event.id,
+    title: event.name,
+    users,
+    image: ownContent(event.image),
+    coordinates: coordsKey(event.x, event.y),
+    creatorAddress: event.user ?? undefined,
+    userName: event.user_name || undefined,
+    startedAt: event.next_start_at ?? (event.recurrent === false ? event.start_at ?? undefined : undefined),
+    attendeeAddresses: event.latest_attendees
+      ? [
+          ...new Set(
+            event.latest_attendees
+              .filter(isEthAddress)
+              .map((address) => address.toLowerCase()),
+          ),
+        ].slice(0, MAX_ATTENDEE_FACES)
+      : undefined,
+    isGenesisPlaza: false,
+    place: false,
+  };
+}
+
 /**
- * Hot scenes with at least five people: those holding a live event as event cards (the scene's count, most
- * people first), the rest as place cards, most people first.
+ * List events matched to qualifying scenes first, then the remaining qualifying places, busiest first in each group.
+ * At zero, include unmatched events in feed order before places. This mode requires Genesis City events
+ * (world=false), since the cards link to parcel coordinates.
  */
-export function joinLiveNow(liveEvents: LiveEvent[], hotScenes: HotScene[]): LiveNowCard[] {
-  const scenes = hotScenes.filter((s) => s.usersTotalCount >= MIN_USERS);
+export function joinLiveNow(liveEvents: LiveEvent[], hotScenes: HotScene[], minUsers = MIN_USERS): LiveNowCard[] {
+  const scenes = hotScenes.filter((s) => s.usersTotalCount >= minUsers);
   const cards: LiveNowCard[] = [];
   const usedScenes = new Set<string>();
   const usedEvents = new Set<string>();
@@ -131,32 +157,21 @@ export function joinLiveNow(liveEvents: LiveEvent[], hotScenes: HotScene[]): Liv
     const parcel = scene.parcels.find(([px, py]) => liveEvents.some((e) => e.x === px && e.y === py));
     const event = parcel && liveEvents.find((e) => e.x === parcel[0] && e.y === parcel[1]);
     if (event && !usedEvents.has(event.id)) {
-      cards.push({
-        id: event.id,
-        title: event.name,
-        users: scene.usersTotalCount,
-        image: ownContent(event.image),
-        coordinates: coordsKey(event.x, event.y),
-        creatorAddress: event.user ?? undefined,
-        userName: event.user_name || undefined,
-        startedAt: event.next_start_at ?? (event.recurrent === false ? event.start_at ?? undefined : undefined),
-        attendeeAddresses: event.latest_attendees
-          ? [
-              ...new Set(
-                event.latest_attendees
-                  .filter(isEthAddress)
-                  .map((address) => address.toLowerCase()),
-              ),
-            ].slice(0, MAX_ATTENDEE_FACES)
-          : undefined,
-        isGenesisPlaza: false,
-        place: false,
-      });
+      cards.push(eventCard(event, scene.usersTotalCount));
       usedScenes.add(scene.id);
       usedEvents.add(event.id);
     }
   }
-  cards.sort((a, b) => b.users - a.users);
+  cards.sort((a, b) => (b.users ?? 0) - (a.users ?? 0));
+
+  // Also include simultaneous events in the same scene without assigning its audience twice.
+  if (minUsers === 0) {
+    for (const event of liveEvents) {
+      if (usedEvents.has(event.id)) continue;
+      cards.push(eventCard(event));
+      usedEvents.add(event.id);
+    }
+  }
 
   const rest = scenes.filter((s) => !usedScenes.has(s.id)).sort((a, b) => b.usersTotalCount - a.usersTotalCount);
   for (const scene of rest) {

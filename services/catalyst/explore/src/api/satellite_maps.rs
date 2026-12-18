@@ -18,8 +18,8 @@
 //! - **Cancellation.** A miss's read, conversion and landing run in a task of their own. A request the client drops, as
 //!   map panning does all the time, still leaves its tile in the cache.
 //!
-//! The upstream is `SATELLITE_MAPS_UPSTREAM_URL`, which the mirror posture sets to the public CDN. When it is blank, or
-//! the asset-bundle CDN is off (`AB_CDN_ENABLED`), only locally published sections are available.
+//! The mirror posture sets `SATELLITE_MAPS_UPSTREAM_URL` to the CDN's `dcl-dev/SatelliteMaps` prefix. When it is
+//! blank, or the asset-bundle CDN is off (`AB_CDN_ENABLED`), only locally published sections are available.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -39,7 +39,7 @@ use tokio::time::Instant;
 use super::Shared;
 use crate::filecache::{FileCache, Served, Source, Supply};
 
-pub const DEFAULT_UPSTREAM: &str = "https://abgen-cdn.decentraland.org/SatelliteMaps";
+pub const DEFAULT_UPSTREAM: &str = "https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps";
 /// The tiles' file cache budget. A version has 87,360 tiles of a few hundred KB, so this holds the most viewed few
 /// thousand.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 2_147_483_648;

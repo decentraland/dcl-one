@@ -267,9 +267,7 @@ pub struct Settings {
     /// peers when read. Without a sync its scenes are never all here, so no
     /// world manifest is computed from them.
     pub content_read_through: bool,
-    /// `EVENTS_POSTER_UPSTREAM_URL`, read through only while the events
-    /// catalogue is mirrored (`EVENTS_MIRROR_UPSTREAM`, the old
-    /// `upstream.mirrorEvents` gate); `None`: the poster index alone answers.
+    /// Optional poster fallback for historical event images.
     pub poster_upstream: Option<String>,
     pub opensea: opensea::Settings,
     pub(crate) magic_deletion: Option<auth_api::MagicDeletion>,
@@ -369,11 +367,11 @@ impl Settings {
             world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
             content_sync_enabled: config.node.sync_enabled,
             content_read_through: config.content.read_through_enabled,
-            poster_upstream: config
-                .explore
-                .events_mirror_upstream
-                .then(|| value_or(&config.explore.events_poster_upstream_url, String::new()))
-                .filter(|u| !u.is_empty()),
+            poster_upstream: Some(value_or(
+                &config.explore.events_poster_upstream_url,
+                String::new(),
+            ))
+            .filter(|u| !u.is_empty()),
             opensea: {
                 let rpc_ethereum = opensea::Settings::pick_rpc(
                     config
@@ -717,6 +715,11 @@ pub struct State {
 
 pub type Shared = Arc<State>;
 
+// Each new owner must make progress even when all lifetimes are shorter than an hour.
+fn opensea_expiry_schedule() -> PeriodicCfg {
+    PeriodicCfg::every(Duration::from_secs(3600))
+}
+
 impl State {
     /// Validates the sources, then loads what the mirrors last persisted so
     /// every route answers from the database before the first pass.
@@ -816,14 +819,30 @@ impl State {
         projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
     }
 
+    pub fn register_file_maintenance(
+        &self,
+        files: &mut crate::jobs::file_maintenance::FileMaintenance,
+    ) {
+        if self.settings.ab_cdn_enabled {
+            if let Some(store) = &self.ab_cdn.store {
+                store.register_maintenance(files, "ab-cdn-maintenance");
+            }
+            if let Some(store) = self.satellite_maps.supply.store() {
+                store.register_maintenance(files, "satellite-maps-maintenance");
+            }
+        }
+        // Conversion publishes even when the CDN route is disabled.
+        self.ab_cdn.register_cleanup(files);
+    }
+
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::spawn_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
         self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "opensea-cache-expiry",
-            PeriodicCfg::every(Duration::from_secs(3600)).after_first_interval(),
+            opensea_expiry_schedule(),
             move |ctx| {
                 let pool = pool.clone();
                 async move {
@@ -856,30 +875,6 @@ impl State {
                 async move { map::follow(&s).await }
             },
         );
-        let stores = [
-            self.ab_cdn.store.clone(),
-            self.satellite_maps.supply.store().cloned(),
-        ];
-        if self.settings.ab_cdn_enabled && stores.iter().any(Option::is_some) {
-            jobs.spawn_periodic(
-                "ab-cdn-maintenance",
-                PeriodicCfg::every(ab_cdn::MAINTENANCE_INTERVAL).after_first_interval(),
-                move |_ctx| {
-                    let stores = stores.clone();
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            for store in stores.iter().flatten() {
-                                store.maintenance_pass();
-                            }
-                        })
-                        .await
-                        .context("ab-cdn cache maintenance")?;
-                        Ok(())
-                    }
-                },
-            );
-        }
-        // The conversion job publishes here too, so these run whatever `ab_cdn_enabled` says.
         ab_cdn::spawn_jobs(self, jobs);
         if !self.settings.mirrors_enabled {
             tracing::info!(

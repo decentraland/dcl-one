@@ -21,6 +21,7 @@ import { resolveNodeRuntime } from '../node-runtime';
 import { getWindow } from '../window';
 import { loadManifest, revertFromManifest } from './backup';
 import { createWorkerOutputReader } from './protocol';
+import { assertResizeRequest } from './resize-request';
 import { scan } from './scan';
 import { getToolsDir, getToolsInfo, installTools as installToolchain } from './tools';
 
@@ -170,15 +171,9 @@ function runWorker(projectPath: string, options: OptimizeOptions): Promise<Optim
   );
 }
 
-// An install the import dialog started, shared by the imports that ask while it runs.
-let installing: Promise<void> | null = null;
-
 async function ensureTools(): Promise<void> {
   if ((await getToolsInfo()).status === 'ready') return;
-  installing ??= installToolchain(message => log.info(`[Optimizer] ${message}`)).finally(() => {
-    installing = null;
-  });
-  await installing;
+  await installToolchain(message => log.info(`[Optimizer] ${message}`));
 }
 
 /**
@@ -187,6 +182,7 @@ async function ensureTools(): Promise<void> {
  * project and can run beside an optimization.
  */
 export async function resizeTextures(textures: TextureResizeRequest[]): Promise<Uint8Array[]> {
+  assertResizeRequest(textures);
   if (textures.length === 0) return [];
   await ensureTools();
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'creator-hub-textures-'));

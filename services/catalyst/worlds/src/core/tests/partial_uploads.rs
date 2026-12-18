@@ -674,7 +674,6 @@ async fn cleanup_records_failure_without_advancing_the_last_success() {
         pool,
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
     )
@@ -1143,7 +1142,6 @@ async fn a_resumed_batch_the_names_index_cannot_answer_is_its_503() {
         pool,
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
         Some(names.clone()),
@@ -1289,7 +1287,7 @@ async fn a_personal_world_stages_only_once_published() {
         crate::policy::MAX_SCENE_SIZE_BYTES,
     )
     .unwrap();
-    let Some(f) = fixture_with(personal, None).await else {
+    let Some(f) = fixture_with(personal).await else {
         return;
     };
     let owner = Wallet::random();
@@ -1791,7 +1789,6 @@ async fn partial_batches_complete_and_replay_with_one_pool_connection() {
         pool,
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
     )
@@ -2009,7 +2006,6 @@ async fn partial_batches_read_indexed_names_on_the_upload_session() {
     let f = fixture_with_names(
         pool,
         PersonalWorldsPolicy::disabled(),
-        None,
         None,
         test_settings(),
         "",
@@ -2452,7 +2448,6 @@ async fn ordinary_validation_does_not_pin_the_pool_during_allowance_lookup() {
         pool,
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
     )
@@ -2495,15 +2490,7 @@ async fn shared_state_bounds_partial_session_owners_by_pool_and_upload_capacity(
         };
         let mut settings = test_settings();
         settings.upload_limits.max_concurrent_uploads = upload_limit;
-        let f = fixture_on_pool(
-            pool,
-            PersonalWorldsPolicy::disabled(),
-            None,
-            None,
-            settings,
-            "",
-        )
-        .await;
+        let f = fixture_on_pool(pool, PersonalWorldsPolicy::disabled(), None, settings, "").await;
         let mut held = Vec::new();
         for _ in 0..owners {
             held.push(

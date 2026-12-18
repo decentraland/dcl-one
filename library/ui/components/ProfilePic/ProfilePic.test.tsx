@@ -96,6 +96,13 @@ describe('ProfilePic', () => {
         'rgb(1, 2, 3)'
       )
     })
+
+    it('draws dark initials only on a colour too light for white ones', () => {
+      render(<ProfilePic name="Sam" nameColor="#a1ff40" data-testid="light" />)
+      render(<ProfilePic name="Lee" nameColor="#405eff" data-testid="dark" />)
+      expect(screen.getByTestId('light').dataset.initialTone).toBe('dark')
+      expect(screen.getByTestId('dark').dataset.initialTone).toBeUndefined()
+    })
   })
 })
 

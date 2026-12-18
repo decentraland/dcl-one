@@ -123,4 +123,40 @@ describe('resizeTexture', () => {
       expect(data.equals(coverage)).toBe(true);
     });
   });
+
+  describe('when the texture is in a format the dialog does not read', () => {
+    it('should refuse it', async () => {
+      const input = await sharp(await rgba(8, 8, () => [10, 20, 30, 255]))
+        .webp()
+        .toBuffer();
+
+      await expect(resizeTexture(input, 4, 4, 'data')).rejects.toThrow(/webp/);
+    });
+  });
+
+  describe('when the texture states a size far larger than any texture a scene uses', () => {
+    it('should refuse it before decoding it', async () => {
+      const input = withStatedSize(await rgba(8, 8, () => [10, 20, 30, 255]), 12_000, 12_000);
+
+      await expect(resizeTexture(input, 1024, 1024, 'data')).rejects.toThrow(/pixel limit/);
+    });
+  });
 });
+
+/** The PNG with the size its header states changed, and the header's checksum to match. */
+function withStatedSize(png: Buffer, width: number, height: number): Buffer {
+  const patched = Buffer.from(png);
+  patched.writeUInt32BE(width, 16);
+  patched.writeUInt32BE(height, 20);
+  patched.writeUInt32BE(crc32(patched.subarray(12, 29)), 29);
+  return patched;
+}
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}

@@ -5,6 +5,7 @@
 // buyer sets, then the MANA approval, the signature and the publication, then "Offer sent!". The page that opens it
 // owns the item; this owns the offer's reads and its write.
 
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
@@ -40,6 +41,7 @@ const DAY = 86_400_000;
 export const WALLETS_HREF = "/account/wallets";
 
 const PHASE_TEXT: Record<BidPhase, string> = {
+  clearing: CLEARING_FIRST,
   approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
   signing: "Sign your bid in your wallet…",
   publishing: "Publishing your bid…",
@@ -139,6 +141,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     enabled: signs && !isOwner && !!account,
   });
   const mine = existing.data?.total ?? 0;
+  const already = `You already have ${mine === 1 ? "a bid" : `${mine} bids`} on this item.`;
   const balanceRead = {
     queryKey: ["mana-balance", chainId, account],
     queryFn: () => readManaBalance(chainId, account!),
@@ -248,7 +251,15 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           : block
             ? { kind: "message", message: block }
             : estate.empty
-            ? { kind: "message", message: <p role="alert">{estate.empty}</p> }
+            ? {
+                kind: "message",
+                message: (
+                  <>
+                    <p role="alert">{estate.empty}</p>
+                    {mine > 0 ? <p>{already} You can still cancel from My items.</p> : null}
+                  </>
+                ),
+              }
             : {
                 kind: "form",
                 network: manaNetwork(chainId),
@@ -326,7 +337,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         {existing.isError ? <LoadFailure error={existing.error} what="Your existing bids" onRetry={() => void existing.refetch()} /> : null}
         {mine > 0 ? (
           <p role="status">
-            You already have {mine === 1 ? "a bid" : `${mine} bids`} on this item. A new bid does not replace it; cancel the old one from My items if you like.
+            {already} A new bid does not replace it; cancel the old one from My items if you like.
           </p>
         ) : null}
       </>
