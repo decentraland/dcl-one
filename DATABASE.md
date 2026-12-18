@@ -237,7 +237,7 @@ under a name with a random token of its own (`<cid>.<token>.<seq>.tmp`), so
 two processes never pick the same staging file, and a hash that is already
 stored with the expected length is kept in place, with its modified time set
 to now, rather than replaced. Opening the store sweeps nothing. The leased
-`storage-staging-sweep` job checks each bound CID tree on lease acquisition
+`storage-staging-sweep` operation in `file-maintenance` checks each bound CID tree on lease acquisition
 and schedules its next check at the earliest six-hour deadline. With leases
 disabled each fleet process checks the same markers. The modification time
 of the empty `.staging-sweep-v1` file at each tree root records its last
@@ -699,8 +699,10 @@ The jobs API's rows are per process and job; database failure returns 503 and
 HTML reports unavailable, never zero or an empty fleet. No new
 connection pool or scheduler is introduced.
 
-Worlds owns `worlds.partial_upload_cleanup`, a typed singleton recording attempt
-generation, start/finish, runner interval, outcome and independent last success.
+The leased `worlds-partial-upload-cleanup` operation in `file-maintenance`
+reclaims expired uploads. Worlds owns `worlds.partial_upload_cleanup`, a typed
+singleton recording attempt generation, start/finish, runner interval, outcome
+and independent last success.
 There are O(1) writes per cleanup attempt, and a keyed read only on throttled
 upload paths through the transaction's existing connection. Database time drives
 the retry estimate; a finished attempt plus its interval informs the next retry
@@ -1250,7 +1252,8 @@ that cannot be published is served without being kept.
     evicted, and a later miss streams it from the sources, since a bundle's
     key names no entity. Denial stops a shared bundle being stored, not
     served. An entity merely not held keeps its shared bundles.
-  - *The holding sweep.* The leased job `ab-cdn-holding-sweep` runs hourly
+  - *The holding sweep.* The leased `ab-cdn-holding-sweep` operation
+    in `file-maintenance` runs hourly
     (up to 5 minutes of jitter, first pass after one interval) on one
     replica and retires the stored keys of entities the node definitely does
     not hold, and the stored files of entities its in-memory denylist names

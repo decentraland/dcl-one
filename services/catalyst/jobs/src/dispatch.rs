@@ -559,15 +559,20 @@ impl Route {
             tracing::warn!(route = %self.name, %error, "handler failed");
             self.trace.lock().last_error = Some(error);
         }
-        {
+        let first_pass = {
             let mut trace = self.trace.lock();
             trace.passes += 1;
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
                 trace.progress = Some(outcome.to_owned());
             }
-        }
+            trace.passes == 1
+        };
         let detail = if self.operations.is_some() {
+            // Preserve the first-pass marker under each file operation's lease name.
+            if first_pass {
+                tracing::info!(job = %self.name, "first pass done");
+            }
             self.refresh_parent_error(&ctx);
             self.trace.lock().progress.clone().unwrap_or_default()
         } else {
