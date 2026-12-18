@@ -533,7 +533,7 @@
   },
   "library/ui/apps/sites/profile/ProfileCommunities.module.css": {
     "primitives": 0,
-    "tokens": 7
+    "tokens": 6
   },
   "library/ui/apps/sites/profile/ProfileFrame.module.css": {
     "primitives": 0,
@@ -541,7 +541,7 @@
   },
   "library/ui/apps/sites/profile/ProfileHeader.module.css": {
     "primitives": 0,
-    "tokens": 15
+    "tokens": 14
   },
   "library/ui/apps/sites/profile/ProfileMemberActionControls.module.css": {
     "primitives": 0,
