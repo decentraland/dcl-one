@@ -104,8 +104,7 @@ are external. Explorer images: pipeline.
   so an Explorer source change recompiles only the Explorer's own crates. While it compiles the renderer,
   a `catalyst` that no APIs entry holds compiles in a second job, on a runner of its own, and reaches the
   image as an artifact of the run. Pull requests build it when its packaging changes. It sets
-  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`,
-  `STORAGE_ROOT_FOLDER=/data/content`
+  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
   the worker must see the tree `serve` reads, and needs a writable `/tmp`. Where one volume holds `/data`, mount
   `serve`'s blob volume there. Where `/data` is a per-pod volume, as in the Kubernetes deployment, mount the shared
@@ -115,7 +114,9 @@ are external. Explorer images: pipeline.
   on another reads. Its entrypoint is `tini`, which runs
   `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
   otherwise leave a zombie under `catalyst`. The worker and one-shot children use `HOME=/data` by default.
-  Only a persistent Bevy child uses the engine cache directory as `HOME`.
+  Only a persistent Bevy child uses the engine cache directory as `HOME`. This keeps
+  its state local across jobs while preserving the existing configuration and cache lookup
+  paths when reuse is disabled.
   The image sets `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep the shader cache
   off `serve`'s volume. It also needs `DATABASE_URL` (after
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the

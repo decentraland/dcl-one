@@ -314,7 +314,7 @@ impl AvatarRenderer {
             let engine = std::path::absolute(Path::new(&self.cfg.workdir_root).join("engine"))?;
             cmd.env("DCL_PROFILE_DIR", &engine);
             if reuse {
-                // Keep the long-lived child's home off the shared blob volume.
+                // Keep state local across jobs. Leave one-shot config and cache paths unchanged.
                 tokio::fs::create_dir_all(&engine).await?;
                 cmd.env("HOME", engine);
             }

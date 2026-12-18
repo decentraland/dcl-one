@@ -135,7 +135,7 @@ use std::{
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
     sync::{
-        mpsc::{self, Receiver, TryRecvError},
+        mpsc::{Receiver, TryRecvError},
         Arc, Mutex,
     },
 };
@@ -216,7 +216,7 @@ struct Job {
 
 #[derive(Resource)]
 struct Jobs {
-    one_shot: bool,
+    session: Option<Session>,
     jobs: Vec<Job>,
     settle_frames: u32,
     max_frames: u32,
@@ -291,17 +291,10 @@ fn picture_size(
 
 /// A shot of a picture of `size`: its render target is the picture's size times the
 /// supersample factor.
-fn shot(
-    images: &mut Assets<Image>,
-    path: PathBuf,
-    size: (u32, u32),
-    transform: Transform,
-    projection: Projection,
-) -> Shot {
-    let factor = picture::supersample_factor(size.0, size.1);
+fn shot(path: PathBuf, size: (u32, u32), transform: Transform, projection: Projection) -> Shot {
     Shot {
         path: png_path(&path),
-        target: picture::target_image(images, size.0 * factor, size.1 * factor),
+        target: default(), // allocated by setup on the Bevy thread
         size,
         transform,
         projection,
@@ -343,32 +336,42 @@ fn usage(message: &str) -> AppExit {
     AppExit::from_code(EXIT_BAD_ARGUMENTS)
 }
 
+/// Any future per-job deadline belongs here, since a process can serve many jobs.
 #[derive(Deserialize)]
 struct Request {
     id: String,
     path: PathBuf,
 }
 
-#[derive(Resource)]
 struct Session {
     id: Option<String>,
-    base_url: String,
-    inbox: Mutex<Receiver<Result<Request, String>>>,
+    inbox: Mutex<Receiver<Result<Prepared, String>>>,
 }
 
-/// Only the reader thread waits for input. At most one request can be queued.
-fn inbox() -> Mutex<Receiver<Result<Request, String>>> {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut input = io::stdin().lock();
+struct Prepared {
+    id: String,
+    jobs: Vec<Job>,
+}
+
+fn inbox(base_url: String) -> Mutex<Receiver<Result<Prepared, String>>> {
+    picture::stdin_jobs(move |mut input, sender| {
         while let Some(request) = read_request(&mut input).transpose() {
-            let failed = request.is_err();
-            if sender.send(request).is_err() || failed {
+            let result = request.and_then(|request| {
+                let payload = read_payload(&request.path)?;
+                if payload.base_url != base_url {
+                    return Err("baseUrl changed between requests".into());
+                }
+                Ok(Prepared {
+                    id: request.id,
+                    jobs: prepare(payload)?,
+                })
+            });
+            let failed = result.is_err();
+            if sender.send(result).is_err() || failed {
                 break;
             }
         }
-    });
-    Mutex::new(receiver)
+    })
 }
 
 fn read_request(input: impl BufRead) -> Result<Option<Request>, String> {
@@ -464,19 +467,18 @@ fn main() -> AppExit {
     let mut app = offline_app(final_config, &realm, content_server);
     picture::add_avatar_plugins(&mut app);
 
-    if let Some(id) = id {
-        app.insert_resource(Session {
-            id: Some(id),
-            base_url: payload.base_url.clone(),
-            inbox: inbox(),
-        });
+    let session = id.map(|id| Session {
+        id: Some(id),
+        inbox: inbox(payload.base_url.clone()),
+    });
+    if session.is_some() {
         app.add_systems(
             Update,
             (
                 take_job.run_if(|jobs: Res<Jobs>| jobs.jobs.is_empty()),
-                setup.run_if(|jobs: Res<Jobs>, booths: Option<Res<Booths>>| {
-                    booths.is_none() && !jobs.jobs.is_empty()
-                }),
+                setup
+                    .run_if(not(resource_exists::<Booths>))
+                    .run_if(|jobs: Res<Jobs>| !jobs.jobs.is_empty()),
                 drive_capture.run_if(resource_exists::<Booths>),
                 pace,
             )
@@ -486,15 +488,12 @@ fn main() -> AppExit {
         app.add_systems(Startup, setup);
         app.add_systems(Update, drive_capture);
     }
-    let jobs = match prepare(
-        payload,
-        &mut app.world_mut().resource_mut::<Assets<Image>>(),
-    ) {
+    let jobs = match prepare(payload) {
         Ok(jobs) => jobs,
         Err(e) => return usage(&e),
     };
     app.insert_resource(Jobs {
-        one_shot: !serve,
+        session,
         jobs,
         settle_frames,
         max_frames,
@@ -505,7 +504,7 @@ fn main() -> AppExit {
     app.run()
 }
 
-fn prepare(payload: Payload, images: &mut Assets<Image>) -> Result<Vec<Job>, String> {
+fn prepare(payload: Payload) -> Result<Vec<Job>, String> {
     let mut jobs = Vec::new();
     for (ix, entry) in payload.payload.into_iter().enumerate() {
         let entity = entry.entity.unwrap_or_else(|| format!("avatar-{ix}"));
@@ -549,7 +548,6 @@ fn prepare(payload: Payload, images: &mut Assets<Image>) -> Result<Vec<Job>, Str
             }
         }
         let mut shots = vec![shot(
-            images,
             entry.dest_path,
             body_size,
             // eye at (0, 1.25, -3.5) pitched 5 degrees down: the centre line meets the
@@ -560,7 +558,6 @@ fn prepare(payload: Payload, images: &mut Assets<Image>) -> Result<Vec<Job>, Str
         )];
         if let Some((path, size, zoom)) = face {
             shots.push(shot(
-                images,
                 path,
                 size,
                 Transform::from_xyz(0.0, 1.70, -1.25).looking_at(Vec3::Y * 1.70, Vec3::Y),
@@ -594,7 +591,7 @@ struct ShotCamera;
 
 fn setup(
     mut booth: PhotoBooth,
-    jobs: Res<Jobs>,
+    mut jobs: ResMut<Jobs>,
     config: Res<AppConfig>,
     frame: Res<FrameCount>,
     mut commands: Commands,
@@ -606,7 +603,7 @@ fn setup(
         depth_or_array_layers: 1,
     };
     let mut booths = Vec::new();
-    for job in jobs.jobs.iter() {
+    for job in &mut jobs.jobs {
         let instance = booth
             .spawn_booth(job.layer.clone(), job.shape.clone(), placeholder)
             .frozen(&mut commands);
@@ -615,7 +612,10 @@ fn setup(
             entity: job.entity.clone(),
             booth: instance,
         });
-        for shot in job.shots.iter() {
+        for shot in &mut job.shots {
+            let (w, h) = shot.size;
+            let factor = picture::supersample_factor(w, h);
+            shot.target = picture::target_image(&mut booth.images, w * factor, h * factor);
             commands.spawn((
                 ShotCamera,
                 DespawnWith(owner),
@@ -656,23 +656,27 @@ fn setup(
 }
 
 /// Cleanup is part of the current request. Throttle only after acknowledging it.
-fn pace(session: Res<Session>, config: ResMut<AppConfig>) {
-    picture::pace(session.id.is_some(), config);
+fn pace(jobs: Res<Jobs>, config: ResMut<AppConfig>) {
+    picture::pace(
+        jobs.session.as_ref().is_some_and(|s| s.id.is_some()),
+        config,
+    );
 }
 
 /// Wait for the previous booth's cameras to leave before reusing their render layers.
 fn take_job(
     cameras: Query<(), With<ShotCamera>>,
-    mut session: ResMut<Session>,
     mut jobs: ResMut<Jobs>,
     mut state: ResMut<RenderState>,
-    mut images: ResMut<Assets<Image>>,
     mut wearables: ResMut<Collectibles<Wearable>>,
     mut exit: EventWriter<AppExit>,
 ) {
     if !cameras.is_empty() {
         return;
     }
+    let Some(session) = &mut jobs.session else {
+        return;
+    };
     if let Some(id) = session.id.take() {
         let mut out = io::stdout().lock();
         if writeln!(out, "@avatar_render {id} 0")
@@ -695,24 +699,11 @@ fn take_job(
             return;
         }
     };
-    let result = read_payload(&request.path).and_then(|payload| {
-        if payload.base_url != session.base_url {
-            return Err("baseUrl changed between requests".into());
-        }
-        prepare(payload, &mut images)
-    });
-    match result {
-        Ok(next) => {
-            // Resolve mutable URNs again, including those previously reported missing.
-            *wearables = default();
-            jobs.jobs = next;
-            session.id = Some(request.id);
-            *state = default();
-        }
-        Err(e) => {
-            exit.write(usage(&e));
-        }
-    }
+    // Resolve mutable URNs again, including those previously reported missing.
+    *wearables = default();
+    session.id = Some(request.id);
+    jobs.jobs = request.jobs;
+    *state = default();
 }
 
 fn drive_capture(
@@ -775,7 +766,7 @@ fn drive_capture(
         drop(written);
         if failed {
             exit.write(AppExit::from_code(EXIT_FAILED));
-        } else if jobs.one_shot {
+        } else if jobs.session.is_none() {
             exit.write(AppExit::Success);
         } else {
             jobs.jobs.clear();
@@ -916,32 +907,67 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cleanup_stays_uncapped_and_delays_the_reply_and_the_next_request() {
-        let (sender, receiver) = mpsc::sync_channel(1);
-        sender.send(Err("bad next request".to_owned())).unwrap();
+    fn after_capture(next: Result<Prepared, String>) -> App {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        assert!(sender.send(next).is_ok());
         let mut app = App::new();
-        app.init_resource::<Assets<Image>>();
         app.init_resource::<Collectibles<Wearable>>();
         app.init_resource::<AppConfig>();
         app.init_resource::<RenderState>();
         app.insert_resource(Jobs {
-            one_shot: false,
+            session: Some(Session {
+                id: Some("first".into()),
+                inbox: Mutex::new(receiver),
+            }),
             jobs: vec![],
             settle_frames: 0,
             max_frames: 100,
         });
-        app.insert_resource(Session {
-            id: Some("first".into()),
-            base_url: String::new(),
-            inbox: Mutex::new(receiver),
-        });
         app.add_systems(Update, (take_job, pace).chain());
+        app
+    }
+
+    #[test]
+    fn the_next_job_starts_with_fresh_capture_state() {
+        let mut app = after_capture(Ok(Prepared {
+            id: "next".into(),
+            jobs: vec![Job {
+                entity: "avatar".into(),
+                shape: AvatarShape::from(&UserProfile::default()),
+                layer: RenderLayers::layer(FIRST_LAYER),
+                shots: vec![],
+            }],
+        }));
+        app.insert_resource(RenderState {
+            ready_at: Some(33),
+            captured: true,
+            captured_at: 63,
+            ..default()
+        });
+        app.update();
+        let jobs = app.world().resource::<Jobs>();
+        assert_eq!(jobs.session.as_ref().unwrap().id.as_deref(), Some("next"));
+        assert_eq!(jobs.jobs[0].entity, "avatar");
+        let state = app.world().resource::<RenderState>();
+        assert_eq!(state.ready_at, None);
+        assert!(!state.captured);
+        assert_eq!(state.captured_at, 0);
+    }
+
+    #[test]
+    fn cleanup_stays_uncapped_and_delays_the_reply_and_the_next_request() {
+        let mut app = after_capture(Err("bad next request".to_owned()));
         let camera = app.world_mut().spawn(ShotCamera).id();
         let fps = |app: &App| app.world().resource::<AppConfig>().graphics.fps_target;
         app.update();
         assert_eq!(
-            app.world().resource::<Session>().id.as_deref(),
+            app.world()
+                .resource::<Jobs>()
+                .session
+                .as_ref()
+                .unwrap()
+                .id
+                .as_deref(),
             Some("first")
         );
         assert_eq!(fps(&app), common::structs::UNCAPPED_FPS);
@@ -949,7 +975,14 @@ mod tests {
 
         app.world_mut().despawn(camera);
         app.update();
-        assert!(app.world().resource::<Session>().id.is_none());
+        assert!(app
+            .world()
+            .resource::<Jobs>()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .is_none());
         assert_eq!(fps(&app), picture::IDLE_FPS);
         assert_eq!(
             app.should_exit(),

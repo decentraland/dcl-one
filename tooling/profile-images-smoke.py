@@ -208,6 +208,8 @@ def main():
 
         wait_until(lambda: status('/about')[0] == 200, 'serve HTTP readiness', timeout=180)
 
+        # The worker as a pod with a CPU limit runs it: the image's entrypoint and settings, lavapipe
+        # told how many processors it has, the renderer's wearables from the content server.
         reuse = ['-e', 'PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8'] if args.reuse else []
         docker('run', '-d', '--name', worker, *hardened, '--tmpfs', '/tmp:rw,exec,size=2g',
                '--cpus', args.cpus, '-e', f'LP_NUM_THREADS={args.cpus}', '-e', f'CONTENT_URL={content}/',

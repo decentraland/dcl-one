@@ -733,31 +733,29 @@ fn main() -> AppExit {
         return usage(&e.to_string());
     }
 
-    let (sender, receiver) = std::sync::mpsc::channel();
-    match &job_path {
-        Some(path) => match std::fs::read_to_string(path) {
-            Ok(text) => {
-                let _ = sender.send(Ok(text));
-                drop(sender);
-            }
-            Err(e) => return usage(&format!("{}: {e}", path.display())),
-        },
-        None => {
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lock().split(b'\n') {
-                    let Ok(line) = line else { break };
-                    let line =
-                        String::from_utf8(line).map_err(|_| "the job is not UTF-8".to_owned());
-                    if line.as_ref().is_ok_and(|line| line.trim().is_empty()) {
-                        continue;
-                    }
-                    if sender.send(line).is_err() {
-                        break;
-                    }
-                }
-            });
+    let inbox = match &job_path {
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) => return usage(&format!("{}: {e}", path.display())),
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let _ = sender.send(Ok(text));
+            Mutex::new(receiver)
         }
-    }
+        None => picture::stdin_jobs(|input, sender| {
+            for line in input.split(b'\n') {
+                let Ok(line) = line else { break };
+                let line = String::from_utf8(line).map_err(|_| "the job is not UTF-8".to_owned());
+                if line.as_ref().is_ok_and(|line| line.trim().is_empty()) {
+                    continue;
+                }
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        }),
+    };
 
     if let Err(error) = init_runtime() {
         eprintln!("item_render: failed to start the scene runtime: {error:#}");
@@ -800,7 +798,7 @@ fn main() -> AppExit {
         default_deadline: Duration::from_millis(timeout_ms),
         one_shot: job_path.is_some(),
     });
-    app.insert_resource(Inbox(Mutex::new(receiver)));
+    app.insert_resource(Inbox(inbox));
     app.init_resource::<ExitWith>();
     // spring bones simulate only for avatars in front of a primary camera
     app.world_mut().spawn((

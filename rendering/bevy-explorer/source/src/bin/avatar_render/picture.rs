@@ -1,12 +1,17 @@
 //! What avatar_render and item_render share: the app's avatar plugins, the lens, light and target
-//! of a shot, how large to render it, and how to turn the render into the picture.
+//! of a shot, how large to render it, how to turn the render into the picture, and the
+//! stdin channel, request IDs and frame pacing for persistent rendering.
 //!
 //! A shot renders to an `Rgba8UnormSrgb` target that starts transparent black, so the render holds
 //! premultiplied colour: where a surface covers part of a pixel (the MSAA resolve at a silhouette)
 //! or blends over the empty target (`AlphaMode::Blend`), the colour is the surface's times its
 //! alpha. The picture is a straight-alpha PNG.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::StdinLock,
+    path::{Path, PathBuf},
+    sync::{mpsc, Mutex},
+};
 
 use avatar::{AvatarFailedImages, AvatarLoadFailures};
 use bevy::{
@@ -25,6 +30,16 @@ use image::{imageops::FilterType, Rgba32FImage};
 
 /// The frame rate of a `--serve` process waiting for a job: enough to pick one up promptly.
 pub const IDLE_FPS: usize = 20;
+
+/// Keep blocking reads off the Bevy schedule. One job can wait in the channel and
+/// the reader can hold one more. Each renderer handles its own wire format and errors.
+pub fn stdin_jobs<T: Send + 'static>(
+    read: impl FnOnce(StdinLock<'static>, mpsc::SyncSender<T>) + Send + 'static,
+) -> Mutex<mpsc::Receiver<T>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::spawn(move || read(std::io::stdin().lock(), sender));
+    Mutex::new(receiver)
+}
 
 pub fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
