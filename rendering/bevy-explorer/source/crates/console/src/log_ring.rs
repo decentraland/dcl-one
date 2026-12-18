@@ -1,6 +1,7 @@
 //! What `/scene_logs` reads: one scene's lines (or all loaded scenes' lines with `--all-scenes`)
 //! from each scene's log ring (`RendererSceneContext::logs`) and, on request, the client's logs
-//! from the rings here, fed by [`LogRingLayer`].
+//! from the rings here, fed by [`LogRingLayer`]. A bug report (`analytics::bug_report`) attaches the
+//! client's.
 //!
 //! Every line of any kind takes its `seq` from one process counter ([`next_seq`]), so a reader
 //! passes the `latestSeq` of its last read as `since` and gets only newer lines; a reloaded

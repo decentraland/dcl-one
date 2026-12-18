@@ -25,6 +25,8 @@ mod react_hud_cef;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+#[cfg(not(target_arch = "wasm32"))]
+use analytics::sentry_dsn::SentryDestination;
 use analytics::{metrics::MetricsPlugin, segment_system::SegmentConfig};
 use assets::EmbedAssetsPlugin;
 use av::plugin::AVPlayerPlugin;
@@ -295,6 +297,10 @@ pub struct DecentralandArguments {
     /// Echo scene logs to the console
     #[arg(long = "scene_log_to_console", help_heading = DEBUG)]
     pub scene_log_to_console: bool,
+    /// The Sentry project (an https DSN) this run's bug reports go to, in place of the build's
+    #[cfg(not(target_arch = "wasm32"))]
+    #[arg(long = "sentry_dsn", value_name = "dsn", help_heading = DEBUG)]
+    pub sentry_dsn: Option<String>,
     /// Run every scene's javascript in V8 instead of the wasm container, where a debugger can
     /// attach (`--inspect`). Needs a scene host built with `--features v8`
     #[cfg(not(target_arch = "wasm32"))]
@@ -893,6 +899,10 @@ impl DecentralandApp {
         app.add_plugins(MeshPickingPlugin);
 
         // Analytics plugins
+        #[cfg(not(target_arch = "wasm32"))]
+        app.insert_resource(SentryDestination::resolve(
+            decentraland_app_config.arguments.sentry_dsn.as_deref(),
+        ));
         app.add_plugins(MetricsPlugin);
 
         if decentraland_app_config.arguments.test_scenes.is_some() {
@@ -1389,6 +1399,17 @@ mod tests {
         let mut no_hud = hud_launch(&["--realm", "https://realm.example"]);
         no_hud.hud = false;
         assert!(!no_hud.realm_awaits_consent(never));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sentry_dsn_names_the_runs_bug_report_project() {
+        let dsn = "https://examplekey@sentry.example/1";
+        assert_eq!(
+            hud_launch(&["--sentry_dsn", dsn]).sentry_dsn.as_deref(),
+            Some(dsn)
+        );
+        assert_eq!(hud_launch(&[]).sentry_dsn, None);
     }
 
     #[test]

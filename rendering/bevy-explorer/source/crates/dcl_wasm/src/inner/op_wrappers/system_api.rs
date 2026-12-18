@@ -233,6 +233,16 @@ pub async fn op_get_world_access(
 }
 
 #[wasm_bindgen]
+pub async fn op_send_bug_report(
+    state: &WorkerContext,
+    report: JsValue,
+) -> Result<JsValue, WasmError> {
+    let report = serde_wasm_bindgen::from_value(report)
+        .map_err(|e| WasmError::from(anyhow::anyhow!("sendBugReport: {e}")))?;
+    serde_result!(dcl_js::system_api::op_send_bug_report(state.rc(), report).await)
+}
+
+#[wasm_bindgen]
 pub async fn op_get_satellite_tile(
     state: &WorkerContext,
     path: String,

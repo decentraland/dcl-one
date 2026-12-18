@@ -11,16 +11,16 @@ use deno_core::{op2, OpDecl, OpState};
 use std::{cell::RefCell, rc::Rc};
 use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
-    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage,
-    ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
-    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
-    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
-    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
-    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
-    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal,
-    ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage,
-    WelcomeState, WorldAccessEvent, WorldAccessVerdict,
+    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, BugReportResult,
+    ChatMessage, ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate,
+    ConnectivitySnapshot, DmHistoryEntryData, DmUserStateData, FeatureFlag,
+    FriendConnectivityEvent, FriendData, FriendRequestData, FriendStatusData,
+    FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest, ItemPurchaseState,
+    ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData, PermanentPermissionItem,
+    PermissionRequestEvent, PhotoModeState, PlatformBanNotice, PortableInfo, ProfileChangedEvent,
+    ProximityEvent, ReactionData, SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData,
+    SetAvatarResult, ShopRefusal, ShopRequest, TextureOptimizationStatus, VoiceChatAction,
+    VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -62,6 +62,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_get_satellite_view(),
             op_get_satellite_tile(),
             op_get_world_access(),
+            op_send_bug_report(),
             op_get_system_action_stream(),
             op_read_system_action_stream(),
             op_get_chat_stream(),
@@ -392,6 +393,16 @@ pub async fn op_get_world_access(
 ) -> Result<JsPlain<WorldAccessVerdict>, OpError> {
     Ok(JsPlain(
         dcl_js::system_api::op_get_world_access(state, world).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_send_bug_report(
+    state: Rc<RefCell<OpState>>,
+    #[serde] report: serde_json::Value,
+) -> Result<JsPlain<BugReportResult>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_send_bug_report(state, report).await?,
     ))
 }
 

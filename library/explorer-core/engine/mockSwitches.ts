@@ -29,6 +29,8 @@ export const MOCK_SWITCHES = [
   // the Gallery's camera reel: every fifth delete refused, and its size
   'mockreel',
   'mockphotos',
+  // the engine's answer to a bug report: failed or refused
+  'mockbugreport',
   // every World's access answer: password, denied or invited
   'mockaccess'
 ] as const

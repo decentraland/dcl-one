@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bug_report_limits;
 pub mod languages;
 pub mod launch_options;
 pub mod services;
@@ -651,6 +652,55 @@ pub struct SceneLoadingUi {
 pub struct AnalyticsEvent {
     pub event: String,
     pub properties: serde_json::Value,
+}
+
+/// A player's bug report, as the HUD's form hands it to the engine (`SystemApi::SendBugReport`)
+/// for Sentry User Feedback.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+// unknown fields are ignored: a newer HUD's additions still reach an older engine as a report
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct BugReport {
+    /// What happened, in the player's words: at most `BUG_REPORT_MESSAGE_MAX` characters.
+    pub message: String,
+    /// An email the team may answer to: at most `BUG_REPORT_CONTACT_MAX` characters, none of them a
+    /// control or text direction one.
+    #[serde(default)]
+    #[ts(optional)]
+    pub contact: Option<String>,
+    /// The player's consent to send the session's details with the report: the wallet, whether it
+    /// is a guest's, the realm, position, session id, feature flags, changed settings and the
+    /// newest lines of the log. The engine sends none of them before the terms are accepted.
+    pub include_session_details: bool,
+    /// The HUD entry the form was opened from.
+    pub source: BugReportSource,
+}
+
+/// The HUD entries that open the bug report form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum BugReportSource {
+    System,
+    Lobby,
+    Loading,
+    Debug,
+}
+
+/// The engine's answer to a bug report: sent with Sentry's event id; refused, when sending it
+/// again cannot help (the build has no destination, the report is malformed); or failed, when
+/// sending it later can: Sentry could not be reached, did not answer in time or answered with an
+/// error, or another report is being sent or went out seconds ago.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum BugReportResult {
+    Sent { id: String },
+    Refused { reason: String },
+    Failed { reason: String },
 }
 
 /// Where the preview server's background texture import is: encoding, finished with new

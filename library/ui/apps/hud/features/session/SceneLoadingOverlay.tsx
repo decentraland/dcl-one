@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import type { SceneLoadingState } from '@explorer-core/engine/protocol'
 import { keyHintFor, useBindingsSnapshot, type BindingsSnapshot } from '../../lib/bindingLabels'
 import { launchCount } from '@explorer-core/lib/launchCount'
-import { bugReportUrl } from '@explorer-core/lib/bugReport'
+import { openBugReport } from '../bugReport/BugReportDialog'
 import { Icon, LogoPattern } from '../../design'
 import logoIcon from '../../assets/loading/logo-icon.webp'
 import wordmark from '../../assets/loading/wordmark.webp'
@@ -159,7 +159,7 @@ export function SceneLoadingOverlay({
           <div className={styles.fill} style={{ width: `calc(${progress}% + 67px)` }} />
         </div>
         <TipsCarousel flagged={tips} />
-        <button type="button" className={styles.bug} aria-label="Report a bug" onClick={() => window.open(bugReportUrl(), '_blank', 'noopener')}>
+        <button type="button" className={styles.bug} aria-label="Report a bug" onClick={() => openBugReport('loading')}>
           <Icon name="bug" size={24} />
         </button>
       </div>

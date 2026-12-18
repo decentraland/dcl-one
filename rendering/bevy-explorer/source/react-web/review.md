@@ -120,6 +120,11 @@ Not yet baselined: the loading's Connection Error and Session Ended (`features/e
 on the shared `ErrorPopup`; `?mockconnectivity=session-ended` opens Session Ended in `?mock=1`, and
 Connection Error needs its 2 minutes). Their contract is tier-1, in `library/ui/apps/hud/test/hosted/loadingFailure.test.tsx`.
 
+Not yet baselined: the bug report form (`features/bugReport/BugReportDialog.tsx`, opened by Report Bug in the
+System panel, the lobby's profile menu, the loading screen and the debug panel's Session section). `?mock=1` answers
+every report as sent; `mockbugreport=failed` or `=refused` answers with that outcome. Its contract is tier-1:
+`library/ui/apps/hud/test/hosted/bugReport.test.tsx`, `library/ui/apps/hud/test/hosted/engineSessionBugReport.test.tsx`.
+
 Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.tsx`, opened over the
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
@@ -1285,3 +1290,32 @@ Expectations:
 - Tests: `library/ui/apps/hud/test/hosted/gift*.test.tsx`, `library/explorer-core/test/gift*.test.ts`,
   `src/test/bridgeGifting.test.ts`; the shell's side in `apps/bevy-explorer/src/play/test/giftShell.test.ts`, `giftGuard.test.ts`
   and `giftProtocol.test.ts`. The picker shows in `?mock=1`; the transfer panels are drawn by the `/play` shell.
+
+## Bug reports
+
+The Report Bug entries (the System panel, the lobby's profile menu, the loading screen, the debug panel's Session
+section) open one form (`features/bugReport/BugReportDialog.tsx`); the engine sends it to Sentry User Feedback
+(`SystemApi::SendBugReport` through the bridge scene's `domains/bugReport.ts`, `crates/analytics/src/bug_report.rs`,
+[ADR](../../../../docs/adr/2026-12-03-explorer-bug-reports-to-sentry.md)). The report and the engine's answer are generated
+types (`BugReport`, `BugReportResult`). Expectations:
+
+- **Send** needs a description and an empty or valid email (the browser's own check; the engine only bounds its length
+  and refuses control and text direction characters); while it waits the button reads "Sending…" and a status line says so.
+- **Session details and logs** are offered only once the terms are accepted, and then attached unless the player unticks the
+  box: the wallet, guest or not, session ID, realm, position, flags, changed settings and the newest lines of the client's log
+  (INFO and above, at most 1 MiB, credentials redacted, the home directory as `~`). Without them only the words, the email,
+  the version, the build type and the entry go.
+- **Outcomes**, each announced in the form's one status line: sent → "Report sent"; refused (no Sentry DSN in the run, an
+  engine without the method, a report the engine cannot take) → the help page, or Back to the text; failed (no answer in
+  time, Sentry unreachable or answering with an error, another report under way or within 10 s of one that may have arrived)
+  → "Report not confirmed", Try again or the help page. The help page opens through the engine on the native host, and emits
+  `open_support` (pre-auth before sign-in).
+- **Closing** with typed text that is not sent (the form, the failed and refused screens) asks first (Cancel, ×, Escape); a
+  backdrop click does nothing then. While a report is being sent the form closes without asking, and the outcome comes as a
+  toast; a failed one's "Open it" brings the text back. "Help page" closes without asking.
+- The engine's debug panel section "Bug reports" shows the destination and the session's sent and failed counts.
+- Tests: `library/ui/apps/hud/test/hosted/bugReport.test.tsx` (the form, the popup and the debug panel and loading
+  entries), `library/ui/apps/hud/test/hosted/engineSessionBugReport.test.tsx` (the session's request, its reply routing
+  and the fallback when the engine does not answer), `library/ui/apps/hud/test/hosted/lobby.test.tsx` (the lobby entry),
+  `react-web/src/test/bridgeBugReport.test.ts` (the bridge scene's answers), and the engine's `cargo test -p analytics`
+  (`bug_report`, `sentry_dsn`, `home_directory`).

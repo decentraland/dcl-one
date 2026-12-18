@@ -921,6 +921,10 @@ of the contract.
   filters, applies directives and resets. The filter applies to every layer, so a filter that
   drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
   the profiler's spans, and one that drops `webgpu_build` drops benchmark log lines.
+- **Send bug reports to another Sentry project.** On the desktop `--sentry_dsn <dsn>` takes the place
+  of the build's `BEVY_SENTRY_DSN` for the run. It must be an `https` DSN; an invalid one turns
+  reports off, with a warning. `/debug_bug_report` (the debug panel's Bug reports section) shows the
+  destination and how many reports the session sent and failed to send.
 - **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
   the scene runner's info lines vanish.

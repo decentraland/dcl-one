@@ -217,7 +217,7 @@ fn main() {
                     .to_owned()
             }),
         record_layer: {
-            // the benchmark log, then the ring `/scene_logs` reads
+            // the benchmark log, and the ring `/scene_logs` and a bug report read
             let layer = <PerfLogLayer as Layer<Registry>>::and_then(
                 PerfLogLayer::new(&BENCHMARK_LOG),
                 LogRingLayer::new(),

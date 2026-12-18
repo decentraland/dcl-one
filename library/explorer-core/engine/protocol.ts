@@ -28,6 +28,8 @@ import type {
   VoiceChatState,
   WelcomeState,
   WorldAccessVerdict,
+  BugReport,
+  BugReportResult,
   FeatureFlag,
   ItemPurchaseItem,
   ItemPurchaseState,
@@ -335,6 +337,7 @@ export type PageToScene =
   | GetGalleryRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
+  | SendBugReportRequest
   | GetFeatureFlagsRequest
   | WatchMapPlayersRequest
   | WatchSkyTimeRequest
@@ -2365,6 +2368,19 @@ export interface FeatureFlagsMessage {
   flags: FeatureFlag[] | null
 }
 
+/** A player's bug report for Sentry User Feedback (`SystemApi::SendBugReport`). */
+export interface SendBugReportRequest {
+  kind: 'sendBugReport'
+  requestId: number
+  report: BugReport
+}
+
+export interface BugReportResultMessage {
+  kind: 'bugReportResult'
+  requestId: number
+  result: BugReportResult
+}
+
 /** One page of the local player's camera reel (signed, so private photos are included), newest
  *  first as the service orders them. `requestId` is echoed in the GalleryMessage that answers it. */
 export interface GetGalleryRequest {
@@ -3113,6 +3129,7 @@ export type SceneToPage =
   | BridgeReadyMessage
   | PlaceMessage
   | WorldAccessMessage
+  | BugReportResultMessage
   | FeatureFlagsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
   /** The time of day for the minimap's Night/Day footer, while the page watches it (`watchSkyTime`). */

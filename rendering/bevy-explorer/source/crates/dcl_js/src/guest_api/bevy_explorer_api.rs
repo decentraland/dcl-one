@@ -82,6 +82,7 @@ const ANSWERED_LATER: &[&str] = &[
     "op_get_satellite_view",
     "op_get_satellite_tile",
     "op_get_world_access",
+    "op_send_bug_report",
     "op_get_system_action_stream",
     "op_read_system_action_stream",
     "op_get_chat_stream",
@@ -293,6 +294,10 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
         "op_get_world_access" => {
             let (world,) = given(args, 1)?;
             answered(system_api::op_get_world_access(state, world).await)
+        }
+        "op_send_bug_report" => {
+            let (report,) = given(args, 1)?;
+            answered(system_api::op_send_bug_report(state, report).await)
         }
         "op_set_home_scene" => {
             let (realm, parcel) = given(args, 2)?;

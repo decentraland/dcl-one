@@ -823,7 +823,10 @@ fn pipe_chats_to_scene(
                 .map(|(_, &PlayerAddress(address), _)| address);
 
             let Some(player_address) = player_address else {
-                warn!("no player for {chat_event:?}");
+                warn!(
+                    "no player for a chat message from {:?} in {:?}",
+                    chat_event.sender, chat_event.channel
+                );
                 continue;
             };
 

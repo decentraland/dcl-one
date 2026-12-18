@@ -15,17 +15,18 @@ use std::{cell::RefCell, collections::HashMap, marker::PhantomData, rc::Rc, sync
 use strum::IntoEnumIterator;
 use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
-    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage,
-    ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
-    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
-    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
-    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
-    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
-    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
-    SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused, SetSinglePermission,
-    ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus, VoiceChatAction,
-    VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
+    AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, BugReport,
+    BugReportResult, ChatMessage, ChatReactionData, CommunityMemberConnectivityData,
+    CommunityVoiceUpdate, ConnectivitySnapshot, DmHistoryEntryData, DmUserStateData, FeatureFlag,
+    FriendConnectivityEvent, FriendData, FriendRequestData, FriendStatusData,
+    FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest, ItemPurchaseState,
+    ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData, PermanentPermissionItem,
+    PermissionRequestEvent, PhotoModeState, PlatformBanNotice, PortableInfo, ProfileChangedEvent,
+    ProximityEvent, ReactionData, SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData,
+    SetAvatarResult, SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused,
+    SetSinglePermission, ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus,
+    VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent,
+    WorldAccessVerdict,
 };
 use tokio::sync::Notify;
 
@@ -530,6 +531,32 @@ pub async fn op_get_world_access(
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetWorldAccess(world, sx))?;
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+/// The report, or the refusal of one this engine cannot read (a newer HUD's entry point): sending it
+/// again cannot help.
+fn read_bug_report(report: serde_json::Value) -> Result<BugReport, BugReportResult> {
+    serde_json::from_value(report).map_err(|e| BugReportResult::Refused {
+        reason: format!("this engine cannot read the report: {e}"),
+    })
+}
+
+pub async fn op_send_bug_report(
+    state: Rc<RefCell<impl State>>,
+    report: serde_json::Value,
+) -> Result<BugReportResult, anyhow::Error> {
+    let report = match read_bug_report(report) {
+        Ok(report) => report,
+        Err(refused) => return Ok(refused),
+    };
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SendBugReport(report, sx))?;
 
     rx.await.map_err(|e| anyhow::anyhow!(e))
 }
@@ -2272,5 +2299,28 @@ mod stream_tests {
         op_close_dm_user_state_stream(state.clone(), rid);
         assert!(block_on(parked).unwrap().is_none());
         assert!(sender.is_closed());
+    }
+}
+
+#[cfg(test)]
+mod bug_report_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_report_from_an_unknown_entry_is_refused_and_unknown_fields_are_ignored() {
+        let report = |source: &str| {
+            read_bug_report(json!({
+                "message": "stuck",
+                "includeSessionDetails": false,
+                "source": source,
+                "screenshot": "later",
+            }))
+        };
+        assert_eq!(report("system").unwrap().message, "stuck");
+        assert!(matches!(
+            report("performance"),
+            Err(BugReportResult::Refused { .. })
+        ));
     }
 }
