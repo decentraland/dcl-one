@@ -261,6 +261,19 @@ describe('when it is a generic label', () => {
     expect(tag.firstElementChild).toBe(icon)
   })
 
+  it('marks the xs size, and no size otherwise', () => {
+    render(
+      <>
+        <Tag variant="label" container="none" emphasis="secondary" size="xs">
+          Private
+        </Tag>
+        <Tag variant="label">Processing</Tag>
+      </>
+    )
+    expect(screen.getByText('Private').closest('[data-variant="label"]')).toHaveAttribute('data-size', 'xs')
+    expect(screen.getByText('Processing').closest('[data-variant="label"]')).not.toHaveAttribute('data-size')
+  })
+
   it('draws no icon slot without one', () => {
     render(<Tag variant="label">Processing</Tag>)
     const tag = screen.getByText('Processing').closest('[data-variant="label"]')!
