@@ -150,6 +150,8 @@ pub struct DirectSigner {
     /// nonce lock, so a process parks at most one pool connection per signer.
     /// Shared so a send's own task ([`Wallet`]) keeps holding it.
     send_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Bound named approval waiters per signer, including concurrent clones.
+    approval_waiters: Arc<tokio::sync::Semaphore>,
     /// The pool whose advisory lock serializes every process that signs with
     /// this key on this chain ([`Self::with_nonce_lock`]); `None` serializes
     /// this process alone.
@@ -166,6 +168,19 @@ impl std::fmt::Debug for DirectSigner {
 }
 
 impl DirectSigner {
+    const MAX_APPROVAL_WAITERS: usize = 16;
+
+    async fn admit_approval(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
+        let busy = || ApiError::RelayerUnavailable("approval queue busy".into());
+        let _slot = self.approval_waiters.try_acquire().map_err(|_| busy())?;
+        tokio::time::timeout_at(deadline, self.send_lock.clone().lock_owned())
+            .await
+            .map_err(|_| busy())
+    }
+
     /// `key` is the hex private key (with or without `0x`); the error names
     /// the variable and never repeats the value.
     pub fn new(
@@ -189,6 +204,7 @@ impl DirectSigner {
             receipt_poll_interval: receipt_poll_interval.max(Duration::from_millis(1)),
             receipt_timeout,
             send_lock: Arc::new(tokio::sync::Mutex::new(())),
+            approval_waiters: Arc::new(tokio::sync::Semaphore::new(Self::MAX_APPROVAL_WAITERS)),
             nonce_lock: None,
         })
     }
@@ -381,17 +397,24 @@ impl DirectSigner {
         log_msg: &'static str,
         claim: Option<ClaimRef<'_>>,
     ) -> Result<String, ApiError> {
-        let guard = self.send_lock.clone().lock_owned().await;
+        // Bound admission only. After signing, the detached send must retain
+        // the nonce lock even when the client disconnects.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let guard = if claim.is_some() {
+            self.admit_approval(deadline).await?
+        } else {
+            self.send_lock.clone().lock_owned().await
+        };
         // Never queue for checkpoint capacity while holding the nonce lock.
         // Keep the reservation idle outside a transaction until signing completes.
         let reserved = if let Some(claim) = claim {
             let busy =
-                || ApiError::RelayerFailed("approval checkpoint capacity unavailable".into());
+                || ApiError::RelayerUnavailable("approval checkpoint capacity unavailable".into());
             if self.nonce_lock.is_some() && claim.pool.options().get_max_connections() < 2 {
                 return Err(busy());
             }
             Some(
-                tokio::time::timeout(Duration::from_secs(2), claim.pool.acquire())
+                tokio::time::timeout_at(deadline, claim.pool.acquire())
                     .await
                     .map_err(|_| busy())?
                     .map_err(|_| busy())?,
@@ -400,9 +423,11 @@ impl DirectSigner {
             None
         };
         let mut lock = if reserved.is_some() {
-            tokio::time::timeout(Duration::from_secs(2), self.lock_nonce())
+            tokio::time::timeout_at(deadline, self.lock_nonce())
                 .await
-                .map_err(|_| ApiError::RelayerFailed("approval nonce lock unavailable".into()))??
+                .map_err(|_| {
+                    ApiError::RelayerUnavailable("approval nonce lock unavailable".into())
+                })??
         } else {
             self.lock_nonce().await?
         };
@@ -1882,6 +1907,31 @@ mod tests {
             Duration::from_millis(1),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn approval_admission_releases_capacity_after_timeout_and_overload() {
+        use crate::evm::transaction::{ReservationDisposition, reservation_disposition};
+        let signer = signer_over(Reply::Null, Reply::Null).await;
+        let held = signer.send_lock.lock().await;
+        let err = signer
+            .admit_approval(tokio::time::Instant::now())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::RelayerUnavailable(_)));
+        assert!(matches!(
+            reservation_disposition(&err),
+            ReservationDisposition::Release
+        ));
+        drop(held);
+        let slots = signer.approval_waiters.try_acquire_many(16).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        assert!(matches!(
+            signer.admit_approval(deadline).await,
+            Err(ApiError::RelayerUnavailable(_))
+        ));
+        drop(slots);
+        let _guard = signer.admit_approval(deadline).await.unwrap();
     }
 
     /// The lookup behind a refusal: the transaction or its receipt found is `Found` (a receipt
