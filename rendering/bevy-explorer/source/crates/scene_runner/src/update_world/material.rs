@@ -1133,11 +1133,16 @@ fn add_missing_tangents(
         let mapped = materials
             .get(material)
             .is_some_and(|material| material.base.normal_map_texture.is_some());
-        // read first: `get_mut` marks the mesh changed, which uploads it again
-        let bare = meshes
-            .get(mesh)
-            .is_some_and(|mesh| !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
-        if mapped && bare {
+        if !mapped {
+            continue;
+        }
+        // read first: `get_mut` marks the mesh changed, which uploads it again. A mesh only the
+        // render world keeps has no data here once extracted, and reading it panics
+        let bare = meshes.get(mesh).is_some_and(|mesh| {
+            mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD)
+                && !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)
+        });
+        if bare {
             if let Some(mesh) = meshes.get_mut(mesh) {
                 let _ = mesh.generate_tangents();
             }
