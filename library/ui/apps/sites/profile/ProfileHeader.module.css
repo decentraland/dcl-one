@@ -15,11 +15,13 @@
   align-items: center;
   gap: var(--dcl-space-12);
   min-width: 0;
+  max-width: 100%;
 }
 
 .nameBlock {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   gap: var(--dcl-space-4);
   min-width: 0;
 }
@@ -28,6 +30,7 @@
   display: flex;
   align-items: center;
   gap: var(--dcl-space-4);
+  min-width: 0;
 }
 
 .name,
@@ -40,7 +43,9 @@
 }
 
 .name {
+  flex: 0 1 auto;
   overflow: hidden;
+  min-width: 0;
   max-width: 20ch;
   color: var(--name-color);
   text-overflow: ellipsis;
