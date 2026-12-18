@@ -72,7 +72,7 @@ impl DisconnectReason {
 
 // Wait before opening a transaction. Busy callers can retry without
 // holding a checkout or an admission lock while queued for LiveKit.
-pub(super) async fn deletion_slot(
+pub(in crate::gatekeeper) async fn deletion_slot(
     state: &CommsState,
 ) -> Result<tokio::sync::SemaphorePermit<'_>, ApiError> {
     tokio::time::timeout(
