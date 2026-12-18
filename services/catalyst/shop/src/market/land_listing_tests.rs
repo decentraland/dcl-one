@@ -2722,6 +2722,19 @@ async fn map_converts_pegged_land_and_estate_on_both_paths() {
     fx.trade(3, A, LAND, "3", &[99], 1000, day, -day).await;
     fx.sql("UPDATE shop.trade_assets SET asset_type = 2 WHERE id IN (md5('r1-0')::uuid, md5('r2-0')::uuid)").await;
     fx.settle().await;
+    let state = MarketplaceState::new(
+        fx.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        crate::market::Settings::for_tests(),
+    );
+    let marks = async |at| {
+        let mut tx = fx.snapshot().await;
+        land_map::land_market_marks(&state, &mut tx, 1, LAND, ESTATE, utc(at), None)
+            .await
+            .unwrap()
+            .marks
+    };
+    assert!(marks(fx.now).await.ends_with("|usd="));
     let before = fx.map_seen(fx.now, None).await;
     assert_eq!(before.path, None);
     assert_eq!(before.rows, before.live);
@@ -2742,6 +2755,7 @@ async fn map_converts_pegged_land_and_estate_on_both_paths() {
         prices.sort();
         prices
     };
+    let priced_marks = marks(fx.now).await;
     let pegged = fx.map_seen(fx.now, None).await;
     assert_eq!(pegged.path, None);
     assert_eq!(
@@ -2754,6 +2768,7 @@ async fn map_converts_pegged_land_and_estate_on_both_paths() {
     );
     fx.sql("UPDATE economy.price_snapshots SET mana_usd = 0.50")
         .await;
+    assert_ne!(priced_marks, marks(fx.now).await);
     let repriced = fx.map_seen(fx.now, None).await;
     assert_eq!(prices(&repriced)[1].2, "2000000000000000000");
     assert_eq!(prices(&repriced)[0].2, "4000000000000000000");
@@ -2769,6 +2784,11 @@ async fn map_converts_pegged_land_and_estate_on_both_paths() {
         prices(&fx.map_seen(fx.now + 2 * MINUTE, None).await),
         prices(&before)
     );
+    let expired = marks(fx.now + 2 * MINUTE).await;
+    assert!(!expired.contains("|usd="));
+    fx.sql("UPDATE economy.price_snapshots SET mana_usd = 0.75")
+        .await;
+    assert_eq!(expired, marks(fx.now + 2 * MINUTE).await);
     fx.drop().await;
 }
 

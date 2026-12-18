@@ -175,6 +175,8 @@ pub struct LandMarketRead {
     pub rows: LandMarketSnapshot,
     /// What the rows cover; `None` makes the next read whole.
     pub generation: Option<MarketGeneration>,
+    /// Opaque display price captured when pricing the rows, including a missing quote.
+    pub price_mark: Option<String>,
 }
 
 #[derive(Debug)]
@@ -220,6 +222,7 @@ pub trait LandMarket: Send + Sync {
                 complete: true,
                 rows: self.snapshot(conn, chain_id, land, estate, now).await?,
                 generation: None,
+                price_mark: None,
             })
         })
     }
@@ -238,6 +241,7 @@ pub trait LandMarket: Send + Sync {
         land: &'a str,
         estate: &'a str,
         now: chrono::DateTime<chrono::Utc>,
+        snapshot_price: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Marks, LandMarketError>>;
 
     /// LAND `token_id`'s own data document, for the parcel metadata

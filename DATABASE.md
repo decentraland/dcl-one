@@ -13394,8 +13394,10 @@ builds it from its own indexes.
   for the clock alone. The trades and rentals are read whole every pass. The trades: the open `public_nft_order` trades that sell a token of
   either registry. The map takes direct MANA (ERC-20 of the chain's MANA token)
   and USD-pegged MANA (type 2). It converts the latter from USD wei to MANA
-  wei at Shop's display rate before rounding to whole MANA. The poll includes
-  this rate in the marks, including its transition to unavailable. A missing
+  wei at Shop's display rate before rounding to whole MANA. Only a served pegged
+  trade makes the rate part of the marks. A build records the same quote
+  it used for pricing, including an unavailable quote. Independent polls
+  sample the current rate, so a feed change during a build moves the marks. A missing
   rate suppresses only pegged prices. With no configured feed, the poll and
   read use the newest fresh spot on their existing connection, one indexed
   lookup per pass or poll. While the LAND offers' gate passes on the snapshot at its
@@ -16343,7 +16345,7 @@ Version 2 adds `map_mana`: step `0121_shop_land_listing_map_mana` (`ALTER TABLE 
 
 Version 3 adds the geography: step `0123_shop_land_listing_geography` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS`, `NOT NULL` with the constant defaults -1 and false, so no rewrite; a database that predates the table gets it from the object pass), then the `shop.land_proximity` triggers in the object pass. The rows keep the defaults until the first version-3 refresh, which rewrites every token whose geography differs from them; until then the LAND page and the map read live. A version-2 binary still running during a rollout writes rows without geography and its version on the state, so version-3 readers read live again until a version-3 refresh publishes; a version-3 refresh within 10 minutes makes the older one stand down.
 
-Version 5 adds `map_usd` in step `0141_shop_land_listing_map_usd`, a nullable column without a default or backfill. A reader falls back to live trades until the version-5 writer republishes. Changing only the price unit moves the publication generation. Changing the exchange rate leaves the signed amount and the publication untouched.
+Version 5 adds `map_usd` in step `0141_shop_land_listing_map_usd`, a nullable column without a default or backfill. A reader falls back to live trades until the version-5 writer republishes. The object pass adds the partial index `land_listing_map_usd_idx` on `expires_at` for v3 rows with both `map_mana` and `map_usd`. A poll checks for a served pegged offer through that index or the live trade rows used for the digest. Changing only the price unit moves the publication generation. Changing the exchange rate leaves the signed amount and the publication untouched.
 
 Version 4 adds the mint time: step `0125_shop_land_listing_minted_at` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS minted_at bigint NOT NULL DEFAULT 0`, no rewrite; a database that predates the table gets it from the object pass). Readers read live until the first version-4 refresh, which rewrites every token whose mint time differs from the default, and an older binary's refresh stands down while a version-4 refresh is fresh.
 

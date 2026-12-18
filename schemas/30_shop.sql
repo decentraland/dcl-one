@@ -20474,6 +20474,7 @@ CREATE INDEX land_listing_map_effective_idx ON shop.land_listing (effective_sinc
 CREATE INDEX land_listing_map_mirrored_idx ON shop.land_listing (mirrored_at)
     WHERE kind = 'v3' AND map_mana AND mirrored_from IS NOT NULL;
 CREATE INDEX land_listing_map_verdict_idx ON shop.land_listing (verdict_block) WHERE kind = 'v3' AND map_mana;
+CREATE INDEX land_listing_map_usd_idx ON shop.land_listing (expires_at) WHERE kind = 'v3' AND map_mana AND map_usd;
 
 -- Each token that lost an offer row (removed or rewritten), with the latest
 -- generation that did. With `shop.land_listing.generation`, every token

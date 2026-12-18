@@ -361,7 +361,7 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
     catalyst_db::apply_schema(pool).await.unwrap();
     sqlx::raw_sql(
         "DROP INDEX shop.land_listing_map_expires_idx, shop.land_listing_map_effective_idx,
-             shop.land_listing_map_mirrored_idx, shop.land_listing_map_verdict_idx;
+             shop.land_listing_map_mirrored_idx, shop.land_listing_map_verdict_idx, shop.land_listing_map_usd_idx;
         ALTER TABLE shop.land_listing DROP COLUMN map_mana, DROP COLUMN map_usd;
         DELETE FROM meta.schema_steps WHERE step IN ('0121_shop_land_listing_map_mana', '0141_shop_land_listing_map_usd');
         INSERT INTO shop.land_listing (kind, token_address, token_id, category, owner, order_id, legacy_expires_at, generation)
@@ -389,7 +389,7 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!((rows, column, indexes), (1, true, 4));
+    assert_eq!((rows, column, indexes), (1, true, 5));
     assert!(
         schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
             .await
