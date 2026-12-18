@@ -97,6 +97,7 @@ impl Trail {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn points(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.0.iter().map(|sample| sample.at)
     }

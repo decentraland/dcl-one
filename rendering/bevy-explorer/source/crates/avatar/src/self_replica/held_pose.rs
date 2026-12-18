@@ -31,7 +31,7 @@ pub(crate) struct HeldPose {
 /// A player holding `avatar`'s idle at time 0, which `avatar`'s bones are animated by while it is
 /// held.
 #[derive(Component)]
-struct PoseHolder {
+pub(super) struct PoseHolder {
     avatar: Entity,
 }
 
@@ -271,6 +271,26 @@ mod tests {
             .iter(app.world())
             .next()
             .is_none());
+    }
+
+    /// a held avatar that goes, the ghost at a stop among them, takes its holder with it
+    #[test]
+    fn a_held_avatar_that_goes_takes_its_holder() {
+        let (mut app, avatar) = app_with_walking_avatar();
+        app.world_mut()
+            .entity_mut(avatar.root)
+            .insert(HeldPose::default());
+        step(&mut app, &avatar);
+        let holders = |app: &mut App| {
+            app.world_mut()
+                .query::<&PoseHolder>()
+                .iter(app.world())
+                .count()
+        };
+        assert_eq!(holders(&mut app), 1);
+        app.world_mut().entity_mut(avatar.root).despawn();
+        app.update();
+        assert_eq!(holders(&mut app), 0);
     }
 
     /// a bone of a new build, which names the avatar's player, goes over to the holder too
