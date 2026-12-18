@@ -17150,6 +17150,29 @@ instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.
 
+The private Shop route `POST /internal/shop/catalog-preview-policy` checks
+external content that might never have been stored here. One read-only
+repeatable-read transaction covers the Polygon publication, approval in
+`shop.collections` (network `matic`, chain 137) and moderation. A batch
+can name up to 48 entities and 64 file hashes per entity. The caller needs
+one verdict per entry, so the moderation statement returns matching IDs.
+This keeps one denied file from hiding unrelated listings.
+
+Shop checks entity IDs and hashes against `content.denylist.id` and
+`camera_reel.withheld_blobs.hash` and compares pointers against
+`lower(content.denylist.id)`, as Storage does for byte reads. It also
+checks `content.denylist_remote.id` and rejects an ID in
+`content.local_entities.entity_id` with a non-null `tombstoned_at`.
+The process denylist can independently refuse an entry. Content and Camera
+own all moderation writes. A fixed list of mannequin parts skips collection
+approval and still passes through moderation.
+
+The five-second budget includes pool acquisition. Before reading any rows,
+Shop sets a transaction-local `statement_timeout` of at most two seconds,
+preserving a shorter request bound. A failed or timed-out check returns
+HTTP 503 for the whole batch. Shop caches no verdict and fetches no bytes.
+See the [catalogue preview decision](docs/adr/2026-12-18-shop-catalogue-preview.md).
+
 ## Thirty-day Shop creator standings
 
 The Shop home asks for 30 creators across both mainnet networks. Each creator needs five sales in the window and ten approved items across the two catalogues. Revenue counts sales attributable to an item even when that item is unapproved. The approved-item roster counts collections by network and contract.

@@ -22,6 +22,12 @@ export type ShopSeo = {
   noindex: boolean;
 };
 
+export const orgCatalogSeo: ShopSeo = {
+  title: "Decentraland.org catalog",
+  description: "Browse collectibles and LAND for sale on Decentraland.org. Purchases are unavailable in this preview.",
+  noindex: true,
+};
+
 export type ShopPageData = {
   page: ShopPageId;
   seo: ShopSeo;

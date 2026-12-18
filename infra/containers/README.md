@@ -421,6 +421,30 @@ Set the same hourly limits on all API replicas. `ACCOUNT_DELETION_WALLET_LIMIT`
 defaults to 3, `ACCOUNT_DELETION_NETWORK_LIMIT` to 20 and
 `ACCOUNT_DELETION_GLOBAL_LIMIT` to 120. A zero limit refuses all attempts.
 
+## Optional Shop catalogue preview
+
+Set `SHOP_ORG_CATALOG_ENABLED=true` on the **Sites** process to make the read-only
+decentraland.org preview available. Leave it unset for the default isolated installation.
+Point Sites' server-side `CATALYST_URL` directly at a trusted local API that implements
+`POST /internal/shop/catalog-preview-policy`. The public gateway blocks that route.
+The browser needs access only to Sites. Do not expose the private route or turn on any mirror.
+
+- Open `/shop/items?catalog=org` for public primary listings or `/shop/lands?catalog=org`
+  for Ethereum LAND. The selector follows search, filters, paging and detail links.
+  Remove the selector or use **Back to local Shop** to leave the preview.
+- Sites sends public search terms, filters and identifiers to `marketplace-api.decentraland.org`.
+  It requests wearable and emote manifests, stock avatar assets and files from
+  `peer.decentraland.org`, and map images from `api.decentraland.org`. These requests
+  carry no visitor cookies, wallet, profile or authorization headers.
+- Collectibles require a published Polygon collection index and a locally approved
+  collection. Local deny rules still apply to pointers, entities and files. The item,
+  listing and asset files can all be absent locally. LAND and discounts still use
+  the Shop feature flags. There is no checkout, profile try-on, import or background sync.
+- Unavailable or blocked records can shorten a page. An unreachable policy service
+  fails closed. An upstream failure offers a retry without switching catalogues.
+  Public manifests live in process memory for at most 15 seconds. File responses
+  are private and uncached. Remove the setting and restart Sites to stop preview reads.
+
 ## Sites Explorer build input
 
 Sites bundles our Bevy web build under `/play/`; no other engine is used.

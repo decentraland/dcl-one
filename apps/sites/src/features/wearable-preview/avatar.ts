@@ -65,6 +65,8 @@ export interface AvatarSceneOptions {
    * (a promo whose items this network cannot resolve keeps its still image instead).
    */
   requireWearables?: boolean;
+  /** A product preview must display this specific item, even if the rest of the outfit loaded. */
+  requiredItem?: string;
 }
 
 export type AvatarCameraOptions = Pick<
@@ -477,6 +479,7 @@ export function createAvatarScene(
       const path = url.split("?")[0] ?? url;
       const baseName = (path.split("/").pop() ?? "").toLowerCase();
       const hash = fileMap.get(baseName);
+      if (opts.requiredItem && !hash) throw new Error("Unknown preview texture");
       return hash ? (held.get(hash) ?? `${base}/content/contents/${hash}`) : url;
     });
     try {
@@ -747,7 +750,7 @@ export function createAvatarScene(
     renderOnce();
   }
 
-  async function playEmote(url: string): Promise<boolean> {
+  async function playEmote(url: string, allowIdle = true): Promise<boolean> {
     let file = await loadEmote(url);
     let clip = file?.clip ?? null;
     if (disposed) return false;
@@ -756,7 +759,7 @@ export function createAvatarScene(
       clip = null;
       file = null;
     }
-    if (!clip && url !== EMOTES.idle) {
+    if (!clip && allowIdle && url !== EMOTES.idle) {
       file = null;
       clip = await loadClip(EMOTES.idle as string);
     }
@@ -853,8 +856,11 @@ export function createAvatarScene(
   async function bindInitialEmote(emoteUrl: Promise<string>): Promise<void> {
     const url = await emoteUrl;
     if (disposed) return;
-    await playEmote(url);
+    const required = Boolean(opts.requiredItem && opts.requiredItem === opts.emote);
+    if (required && !outfitEmote) throw new Error("The requested emote is missing");
+    const played = await playEmote(url, !required);
     if (disposed) return;
+    if (required && !played) throw new Error("The requested emote failed to play");
     reveal();
     if (opts.emotes?.length) void runEmoteCycle(opts.emotes);
   }
@@ -867,6 +873,8 @@ export function createAvatarScene(
     const byPointer = await fetchEntities(base, [bodyShape, ...wearables]);
     if (stale(gen)) return null;
     const rules = computeHiding(wearables, byPointer, bodyShape, target.forceRender);
+    const required = opts.requiredItem?.toLowerCase();
+    const requiredEmote = required && byPointer.get(required)?.metadata?.emoteDataADR74;
 
     const wantParts: { key: string; urn: string; isBody: boolean; entity: Entity }[] = [];
     const wantFeatures: { key: string; cat: string; entity: Entity }[] = [];
@@ -876,6 +884,7 @@ export function createAvatarScene(
     for (const urn of wearables) {
       const e = byPointer.get(urn.toLowerCase());
       if (!e) continue;
+      if (requiredEmote && urn.toLowerCase() === required) continue;
       const cat = categoryOf(e);
       if (cat === "body_shape") continue;
       if (cat !== null && rules.hidden.has(cat)) continue;
@@ -934,6 +943,11 @@ export function createAvatarScene(
     }
     applyColors(colors);
     renderOnce();
+    if (required) {
+      const key = partKey(required, bodyLc);
+      const visible = mounted.has(key) || wantFeatures.some((feature, i) => feature.key === key && feats[i]);
+      if (!bodyRoot || (!requiredEmote && !visible)) return { count: 0, bodyChanged };
+    }
     // The body is always there; with requireWearables only a wearable counts as something shown.
     const wearablesMounted = [...mounted.values()].filter((p) => !p.isBody).length + features.size;
     return { count: opts.requireWearables ? wearablesMounted : mounted.size, bodyChanged };

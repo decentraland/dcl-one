@@ -71,6 +71,8 @@ export type ShopCardProps = {
   /** Compact action rendered alongside the price in narrow catalogue grids. */
   compactAction?: ReactNode
   image?: string
+  /** Retry a rate-limited thumbnail at most once on a grid that can burst above its media quota. */
+  retryThrottledImage?: boolean
   /** A decorative glyph shown when there is no image or it fails to load, e.g. a NAME's. */
   placeholder?: ReactNode
   /**
@@ -143,13 +145,30 @@ const isTinted = (rarity: string): rarity is (typeof TINTED)[number] => RARITIES
  * Whether the image failed. A server-rendered page can fail it before React attaches `onError`, so
  * the mounted element is checked too.
  */
-function useFailedImage(src: string | undefined) {
+function useFailedImage(src: string | undefined, retryThrottled = false) {
   const [failed, setFailed] = useState(false)
   const ref = useRef<HTMLImageElement>(null)
+  const retried = useRef(false)
   useEffect(() => {
+    retried.current = false
     const img = ref.current
     setFailed(Boolean(src && img && img.complete && img.naturalWidth === 0))
   }, [src])
+  useEffect(() => {
+    if (!failed || !src || !retryThrottled || retried.current) return
+    // Image errors don't expose HTTP status directly. Allow one retry when
+    // Resource Timing lacks a status, but never retry an explicit denial.
+    const url = new URL(src, document.baseURI).href
+    const entry = performance.getEntriesByName?.(url, 'resource').at(-1) as
+      | PerformanceResourceTiming
+      | undefined
+    if (entry?.responseStatus && entry.responseStatus !== 429) return
+    const timer = setTimeout(() => {
+      retried.current = true
+      setFailed(false)
+    }, 1000 + Math.random() * 400)
+    return () => clearTimeout(timer)
+  }, [failed, src, retryThrottled])
   return { failed, ref, onError: () => setFailed(true) }
 }
 
@@ -180,6 +199,7 @@ function ShopCardBody({
   note,
   compactAction,
   image,
+  retryThrottledImage,
   placeholder,
   rarity,
   rarityLabel,
@@ -209,7 +229,7 @@ function ShopCardBody({
   const priceId = useId()
   const thumbnail = imageSource(image)
   const face = imageSource(creator?.picture)
-  const { failed, ref, onError } = useFailedImage(thumbnail)
+  const { failed, ref, onError } = useFailedImage(thumbnail, retryThrottledImage)
   const faceImage = useFailedImage(face)
   const normalizedRarity = rarity?.toLowerCase()
   const tint: ShopCardRarity = normalizedRarity && isTinted(normalizedRarity) ? normalizedRarity : 'base'

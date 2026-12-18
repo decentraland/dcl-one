@@ -225,3 +225,4 @@ export {
   type ShopSendOfferProps,
   type ShopSendOfferStep
 } from './ShopSendOffer'
+export * from './CatalogPreview'

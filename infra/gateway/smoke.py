@@ -372,11 +372,16 @@ def client(args):
                  "/internal/pulse", "/internal/pulse/room-authority/v1", "/internal/pulse/x.data",
                  "/INTERNAL/PULSE/X.data", "//internal//pulse/x.data", "/internal%2fpulse/x.data",
                  "/internal/message-router", "/internal/message-router/token/v1",
+                 "/internal/shop", "/internal/shop/catalog-preview-policy",
+                 "/INTERNAL/SHOP/catalog-preview-policy", "/internal%2fshop/catalog-preview-policy",
                  "/INTERNAL/MESSAGE-ROUTER/token/v1", "//internal//message-router/token/v1",
                  "/__protected_storage/0a/blob"]:
         for host in (public, admitted):
             status, body = request(host, path)
             assert status == 404, (path, status, body)
+    for host in (public, admitted):
+        status, body = request(host, "/internal/shop/catalog-preview-policy", method="POST", body=b"{}")
+        assert status == 404, (host, status, body)
     operator_paths = ["/admin", "/admin/", "/admin.data", "/Admin.data", "/ADMIN/jobs.data",
                       "/admin/api/jobs", "/%61dmin/api/jobs", "/x/../admin/api/jobs",
                       "/server", "/server.data", "/metabase/", "/metabase.data",

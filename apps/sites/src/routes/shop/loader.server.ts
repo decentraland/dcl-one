@@ -8,6 +8,7 @@ import type { ShopPageId } from "@shop/route-pages";
 import { sidLoader } from "@/core/lib/telemetry/page-loader";
 import { publicResponseContext } from "@/core/lib/telemetry/session";
 import { track } from "@/core/lib/telemetry/track";
+import { parseOrgRequest } from "@/data/lib/shop/org-catalog";
 import { loadShopPage } from "@/data/lib/shop/pages.server";
 
 export async function shopLoader(
@@ -23,7 +24,7 @@ export async function shopLoader(
   const session = sidLoader(request, context);
   const url = new URL(request.url);
   // A friend-first-wear notification links the item page (src=ffw): its landing is that funnel's metric.
-  if (page === "itemDetail" && url.searchParams.get("src") === "ffw") {
+  if (page === "itemDetail" && url.searchParams.get("src") === "ffw" && !parseOrgRequest(url)) {
     const listing = load.data.queries.find(([key]) => key[0] === "shop-item");
     track(
       "ffw_shop_landing",

@@ -16,7 +16,8 @@ import { defaultShopSeo, type ShopPageData } from "@/data/lib/shop/pages";
 
 import { DEFAULT_SOCIAL_IMAGE } from "../lib/social-meta";
 import ShopLayout from "../routes/shop";
-import { shopClientLoader, shopMeta } from "./page";
+import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
+import { orgPreviewFor, shopClientLoader, shopMeta } from "./page";
 
 vi.hoisted(() => {
   Object.assign(window, {
@@ -257,6 +258,28 @@ describe("a Shop page's head", () => {
     // Whatever the Overview's loader titled it.
     const renamed = shopMeta("overview")({ loaderData: data("overview", { title: "Overview" }), matches });
     expect(renamed[0]).toEqual({ title: "Decentraland Shop | Wearables & Emotes for Your Avatar" });
+  });
+
+  it("keeps preview listings out of the index even on client navigation without loader data", () => {
+    const location = { pathname: "/shop/overview", search: "?catalog=org" };
+    const tags = shopMeta("overview")({ loaderData: null, matches, location });
+    expect(tags[0]).toEqual({ title: "Decentraland.org catalog | Decentraland Shop" });
+    expect(content(tags, "robots")).toEqual(["noindex"]);
+    expect(tags.some((tag) => "rel" in tag || "script:ld+json" in tag)).toBe(false);
+  });
+
+  it("ignores a preview selector after the in-app view drops its sticky mode parameter", () => {
+    const before = window.location.href;
+    resetIapModeCache();
+    try {
+      window.history.replaceState(null, "", "/shop/items?view=mobile-iap");
+      expect(isIapMode()).toBe(true);
+      window.history.replaceState(null, "", "/shop/items?catalog=org");
+      expect(orgPreviewFor(window.location)).toBeNull();
+    } finally {
+      window.history.replaceState(null, "", before);
+      resetIapModeCache();
+    }
   });
 
   it("a private page stays out of the index with no canonical", () => {

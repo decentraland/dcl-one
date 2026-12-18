@@ -13,9 +13,10 @@ use axum::{
 use crate::db::read_scope::{self, ReadScope};
 
 /// The POST routes that only read: the profile reads, the signature check,
-/// the historical holdings reads and the profile faces read. Compared with
+/// the historical holdings, profile faces and preview policy reads. Compared with
 /// the end of the matched template, which carries the mount's prefix.
 const READ_POSTS: &[&str] = &[
+    super::catalog_preview::PATH,
     "/lambdas/profiles",
     "/lambdas/profiles/metadata",
     "/lambdas/crypto/validate-signature",
@@ -101,6 +102,7 @@ mod tests {
             (Method::HEAD, "/lambdas/status", true),
             (Method::POST, "/lambdas/profiles", true),
             (Method::POST, "/lambdas/profiles/metadata", true),
+            (Method::POST, "/internal/shop/catalog-preview-policy", true),
             (Method::POST, "/marketplace-api/v1/profiles/faces", true),
             (Method::POST, "/v1/lists", false),
             (Method::POST, "/marketplace-api/v1/trades", false),

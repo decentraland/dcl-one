@@ -211,8 +211,12 @@ shared = [
 ]
 shop = [
   "camera_reel.photo_events",
+  "camera_reel.withheld_blobs",
   "content.active_pointers",
+  "content.denylist",
+  "content.denylist_remote",
   "content.deployments",
+  "content.local_entities",
   "explore.event",
   "explore.mirror_state",
   "land_authz.authz_event",

@@ -67,6 +67,17 @@ describe("the Sites Shop route table", () => {
     expect([...byPattern.keys()].sort()).toEqual(["/shop", ...expected].sort());
   });
 
+  it("renders the public preview shell and local exit instead of the order page on direct entry", () => {
+    const pattern = "/shop/items";
+    const { mod } = byPattern.get(pattern)!;
+    const html = render(pattern, pattern + "?catalog=org", mod.default, null);
+    expect(html).toContain("Read-only preview");
+    expect(html).toContain("Enable JavaScript");
+    expect(html).toContain("Back to local Shop");
+    expect(html).not.toContain("Buy Credits");
+    expect(html).not.toContain("Add to cart");
+  });
+
   it("every page renders on the server, signed out, with only its loader's head", () => {
     for (const page of SHOP_ROUTES) {
       const pattern = page.id === "notFound" ? "/shop/*" : `/shop/${page.path}`;

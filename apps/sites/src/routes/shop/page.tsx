@@ -11,11 +11,20 @@ import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
 import type { ShopPageId } from "@shop/route-pages";
 
 import { primeDappsFlags } from "@/data/lib/feature-flags.browser";
-import { defaultShopSeo, type ShopPageData, type ShopSeo } from "@/data/lib/shop/pages";
+import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
+import { parseOrgRequest } from "@/data/lib/shop/org-catalog";
+import { defaultShopSeo, orgCatalogSeo, type ShopPageData, type ShopSeo } from "@/data/lib/shop/pages";
 
 import { absoluteUrl, publicBase, socialMeta, SCHEMA_ORG, SITE_NAME } from "../lib/social-meta";
 
 const primed = new WeakSet<object>();
+
+type ShopLocation = { pathname: string; search: string };
+
+/** Also check the sticky in-app purchase mode when the current navigation no longer carries its marker. */
+export function orgPreviewFor({ pathname, search }: ShopLocation) {
+  return search && !isIapMode() ? parseOrgRequest(new URL(pathname + search, "https://shop.invalid")) : null;
+}
 
 /** Seeds the page's queries from its loader data, once per loader answer, before the frame or the page reads them. */
 export function primeShopPageData(data: ShopPageData | null | undefined): void {
@@ -73,12 +82,13 @@ function shopWebsite(seo: ShopSeo, base: string | undefined): object {
  * "Decentraland", as decentraland.org's do; every other page carries the Shop's own.
  */
 export function shopMeta(page: ShopPageId) {
-  return ({ loaderData, matches }: { loaderData?: unknown; matches?: Parameters<typeof publicBase>[0] }) => {
-    const seo = (loaderData as ShopPageData | null | undefined)?.seo ?? defaultShopSeo(page);
+  return ({ loaderData, matches, location }: { loaderData?: unknown; matches?: Parameters<typeof publicBase>[0]; location?: ShopLocation }) => {
+    const preview = location && orgPreviewFor(location);
+    const seo = preview ? orgCatalogSeo : (loaderData as ShopPageData | null | undefined)?.seo ?? defaultShopSeo(page);
     const noindex = seo.noindex || NOINDEX.has(page);
     const product = PRODUCT.has(page);
     return socialMeta({
-      title: shopTitle(page, seo.title),
+      title: preview ? shopDocumentTitle(seo.title) : shopTitle(page, seo.title),
       socialTitle: seo.socialTitle ? shopDocumentTitle(seo.socialTitle) : undefined,
       description: seo.description,
       image: seo.image,

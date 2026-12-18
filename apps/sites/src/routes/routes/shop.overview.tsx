@@ -5,16 +5,16 @@ import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { primeDappsFlags } from "@/data/lib/feature-flags.browser";
 
 import { shopLoader } from "../shop/loader.server";
-import { ShopPage, shopHeaders, shopMeta } from "../shop/page";
+import { orgPreviewFor, ShopPage, shopHeaders, shopMeta } from "../shop/page";
 
 import type { Route } from "./+types/shop.overview";
 
 export const loader = ({ request, params, context }: Route.LoaderArgs) => shopLoader("overview", request, params, context);
 /** shopClientLoader, with the rails sent beside the flags read: a link to the overview shows them without a mount's wait. */
-export async function clientLoader(): Promise<null> {
+export async function clientLoader({ request }: Pick<Route.ClientLoaderArgs, "request">): Promise<null> {
   const flags = primeDappsFlags();
   installSitesShopClient();
-  prefetchOverviewRails(flags);
+  if (!orgPreviewFor(new URL(request.url))) prefetchOverviewRails(flags);
   await flags;
   return null;
 }
