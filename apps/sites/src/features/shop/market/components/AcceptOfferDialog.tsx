@@ -4,10 +4,10 @@
 // network, and how it ended. The wallet may be asked twice: to let the offer's marketplace move the collection's tokens, and
 // to accept. An acceptance that went out, or may have, is never sent again from here.
 
-import { fitsManaAction, GeneralVerified, ShopManaAction } from "@dcl/one-ui";
+import { InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
@@ -17,18 +17,21 @@ import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import type { Bid } from "@shop/market/lib/api";
-import { marketplaceVersion } from "@shop/market/lib/contracts";
+import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
+import { shortAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
-import { formatMana } from "@shop/model/money";
-import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { formatMana, parseTypedMana, typedManaProblem } from "@shop/model/money";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
+import { hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { acceptablePrice, acceptBid, isBidTrade, OfferClosedError, OfferMismatchError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { manaNetworkOf, useShopProvider } from "./kit";
+import { listingLabel } from "./AssetTile";
+import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { AddressCard, AddressName, BlockedBody, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, WorthPrice, type Block } from "./tokenDialog";
+import { AddressLines, BlockedBody, DialogHint, DialogLead, SummaryRows, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 
 type Phase =
   | { kind: "review" }
@@ -39,14 +42,16 @@ type Phase =
   | { kind: "unknown"; step: AcceptStep }
   /** `retry`: the same offer can be accepted again. */
   | { kind: "error"; message: ReactNode; retry: boolean }
+  /** The offer isn't the one shown any more, or not open: nothing was asked of the wallet. */
+  | { kind: "gone"; title: string; message: string }
   | { kind: "done"; txHash: string };
 
 /** How accepting it ended when it threw at `step`. */
 function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", step };
-  // These say what happened to the offer in their own words, and that nothing was sent.
-  if (error instanceof OfferMismatchError || error instanceof OfferClosedError) return { kind: "error", retry: false, message: error.message };
+  if (error instanceof OfferClosedError) return { kind: "gone", title: "Offer no longer available", message: "It expired or was withdrawn before you confirmed. No wallet request was sent." };
+  if (error instanceof OfferMismatchError) return { kind: "gone", title: "This offer changed", message: error.message };
   const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message });
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "The Marketplace's permission with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
@@ -64,18 +69,35 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   return failed(friendlyError(error, "We couldn't check this offer, so nothing was sent. Try again in a moment."));
 }
 
+/** The contract that takes the token: the marketplace a signed offer names, or the Bid contract of a legacy one. */
+function offerContract(bid: Bid): { name: string; address: string } | null {
+  if (isBidTrade(bid)) {
+    const marketplace = bid.tradeContractAddress ? marketplaceForTrade({ contract: bid.tradeContractAddress, chainId: bid.chainId }) : null;
+    return marketplace ? { name: "Decentraland Marketplace", address: marketplace.address } : null;
+  }
+  const legacy = LEGACY_BID[bid.chainId as ChainId];
+  return legacy ? { name: legacy.name, address: legacy.address } : null;
+}
+
 /**
- * What a signed offer may ask its owner first: to let the marketplace it was signed for take the token. That covers the whole
- * collection and outlives the sale, so it is said before the wallet asks. A legacy offer takes the token straight away.
+ * What a signed offer asks its owner first when its marketplace may not move the collection's tokens yet: a permission that
+ * covers the whole collection and outlives the sale. Said only while it is missing.
  */
-function ApprovalNotice({ bid }: { bid: Bid }) {
+function ApprovalNotice({ bid, owner }: { bid: Bid; owner: string | null }) {
   const contract = isBidTrade(bid) ? (bid.tradeContractAddress ?? null) : null;
   const version = contract && marketplaceVersion({ contract, chainId: bid.chainId });
-  if (!contract || !version) return null;
+  const approved = useQuery({
+    queryKey: ["offer-approval", bid.chainId, bid.contractAddress.toLowerCase(), contract?.toLowerCase(), owner],
+    queryFn: () => hasApproval({ contractAddress: bid.contractAddress, chainId: bid.chainId as ChainId, owner: owner!, operator: contract! }),
+    enabled: !!contract && !!owner,
+    retry: false,
+  });
+  // Unread, it is said as well: a missing permission is never hidden.
+  if (!contract || !version || approved.data === true) return null;
   const name = `Decentraland Marketplace ${version}`;
   const explorer = explorerAddressUrl(bid.chainId, contract);
   return (
-    <DialogNote testId="shop-accept-approval">
+    <DialogHint testId="shop-accept-approval">
       This offer uses{" "}
       {explorer ? (
         <a href={explorer} target="_blank" rel="noopener noreferrer" aria-label={`${name} (opens in a new tab)`}>
@@ -85,7 +107,7 @@ function ApprovalNotice({ bid }: { bid: Bid }) {
         name
       )}{" "}
       on {chainLabel(bid.chainId)}. If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.
-    </DialogNote>
+    </DialogHint>
   );
 }
 
@@ -116,6 +138,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
   const moved = account !== openedAs;
   const attempts = useReviewAttempts(moved);
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
+  const [typed, setTyped] = useState("");
   const block = useAcceptBlock(token, bid, moved);
   const price = acceptablePrice(bid);
   const name = tokenName(token);
@@ -126,8 +149,11 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
   // Its row says why. Without a price there is nothing to confirm.
   if (price === null || typeof document === "undefined") return null;
 
+  // The amount is typed again, and only that exact amount accepts it.
+  const confirmed = parseTypedMana(typed) === price;
+
   async function accept() {
-    if (!provider || block || busy) return;
+    if (!provider || block || busy || !confirmed) return;
     const review = attempts.begin();
     let step: AcceptStep = "accept";
     setPhase({ kind: "working", step: null, sent: false });
@@ -161,6 +187,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
   }
 
   const amount = formatMana(price, { group: true });
+  const contract = offerContract(bid);
   const txUrl = phase.kind === "done" || phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
   const viewTransaction = txUrl ? (
     <DialogLinkButton variant="secondary" href={txUrl} target="_blank" rel="noreferrer">
@@ -181,6 +208,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
     pending: "Still confirming",
     unknown: "Check your wallet",
     error: "Oops! Something went wrong",
+    gone: phase.kind === "gone" ? phase.title : "",
     done: "Offer accepted!",
   };
   const status: Partial<Record<Phase["kind"], string>> = {
@@ -198,7 +226,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
   return createPortal(
     <DialogShell
       title={title[phase.kind]}
-      titleIcon={phase.kind === "done" ? <GeneralVerified size={32} /> : undefined}
+      web
       subject={name}
       testId="shop-accept"
       busy={busy}
@@ -211,21 +239,36 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
 
       {phase.kind === "review" && !block ? (
         <DialogBody testId="shop-accept-confirm">
-          <TokenAsset token={token} price={<WorthPrice wei={price} chainId={bid.chainId} testId="shop-accept-price" />} />
-          {/* Anyone can pick a name, so who gets the token is also said by their whole address, on a line no name can change. */}
-          <AddressCard label="Goes to" address={bid.bidder} testId="shop-accept-bidder" />
-          <DialogWarning testId="shop-accept-warning">
-            This can&apos;t be undone, so check the price and the address. The MANA goes to your wallet, which pays the network fee on {network}.
-            {token.isOnSale ? " Your open listing for this item stops working once it is sold." : ""}
-            {token.openRentalId ? " This LAND has an open rental listing, and accepting ends it." : ""}
-          </DialogWarning>
-          <ApprovalNotice bid={bid} />
+          <DialogLead>Review the offer before accepting. This action can&apos;t be undone.</DialogLead>
+          <TokenAsset token={token} price={token.isOnSale ? listingLabel(token) : null} />
+          <SummaryRows
+            testId="shop-accept-summary"
+            rows={[
+              { label: "You send", value: name },
+              { label: "You receive", value: <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />, testId: "shop-accept-price" },
+              // Anyone can pick a name, so who gets the token is also said by their whole address, which no name can change.
+              { label: "To", value: <AddressLines address={bid.bidder} testId="shop-accept-bidder" /> },
+              ...(contract ? [{ label: "Contract", value: `${contract.name} · ${shortAddress(contract.address)}`, testId: "shop-accept-contract" }] : []),
+            ]}
+          />
+          {token.isOnSale ? <DialogHint>Your open listing for this item stops working once it is sold.</DialogHint> : null}
+          {token.openRentalId ? <DialogHint>This LAND has an open rental listing, and accepting ends it.</DialogHint> : null}
+          <ApprovalNotice bid={bid} owner={openedAs} />
+          <InputWebCreatorTools
+            label="Enter the offer amount to confirm"
+            inputMode="decimal"
+            autoComplete="off"
+            value={typed}
+            leadingIcon={<ShopManaMark network={manaNetworkOf(bid.chainId)} size={20} tip={false} />}
+            error={typedManaProblem(typed)}
+            onChange={(event) => setTyped(event.target.value)}
+          />
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={onClose}>
               Cancel
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void accept()}>
-              {fitsManaAction(amount) ? <ShopManaAction action="Accept" amount={amount} network={manaNetworkOf(bid.chainId)} /> : "Accept offer"}
+            <DialogButton variant="primary" disabled={!confirmed} onClick={() => void accept()}>
+              Accept offer
             </DialogButton>
           </DialogCtas>
         </DialogBody>
@@ -272,19 +315,20 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
 
       {phase.kind === "error" ? <ErrorBody headline="The offer wasn't accepted." message={phase.message} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
+      {phase.kind === "gone" ? (
+        <TokenDoneBody testId="shop-accept-gone" failed text={phase.message}>
+          <DialogCtas>{close}</DialogCtas>
+        </TokenDoneBody>
+      ) : null}
+
       {phase.kind === "done" ? (
-        <TokenDoneBody
-          testId="shop-accept-done"
-          text={
-            <>
-              {named} is on its way to <AddressName address={bid.bidder} />, and the MANA to your wallet. It can take a few minutes to show up.
-            </>
-          }
-        >
+        <TokenDoneBody testId="shop-accept-done" text={`You'll receive ${amount} MANA as ${name} is transferred to the buyer.`}>
           <DialogCtas stack>
-            {viewTransaction}
-            <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
-              Go to my items
+            <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
+              My items
+            </DialogButton>
+            <DialogButton variant="primary" onClick={onClose}>
+              Done
             </DialogButton>
           </DialogCtas>
         </TokenDoneBody>

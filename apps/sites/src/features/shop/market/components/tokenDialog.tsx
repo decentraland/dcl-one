@@ -1,7 +1,7 @@
 // What the dialogs of one token share (the transfer, putting it up for sale, removing its listing): the purchase modal's row
 // for it, why this account can't act on it now, the profile an address has, how it ended well, and the token while it loads.
 
-import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopNameCardArt, cardRarity, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
+import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useLayoutEffect, useState, type ReactNode } from "react";
@@ -162,16 +162,83 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   );
 }
 
-/** How it ended well: what happened, and where to go from there. */
-export function TokenDoneBody({ testId, text, children }: { testId: string; text: ReactNode; children: ReactNode }) {
+/** How it ended: what happened, and where to go from there. `failed`: with the cross, as a write that didn't go out. */
+export function TokenDoneBody({ testId, text, failed = false, children }: { testId: string; text: ReactNode; failed?: boolean; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.done}>
-        <img className={styles.illustration} src={shopModalIllustrationSuccessUrl} alt="" width={64} height={64} />
-        <p className={styles.doneText}>{text}</p>
+        <img className={styles.illustration} src={failed ? shopModalIllustrationErrorUrl : shopModalIllustrationSuccessUrl} alt="" width={60} height={60} />
+        <p className={styles.doneText} role={failed ? "alert" : undefined}>
+          {text}
+        </p>
       </div>
       {children}
     </DialogBody>
+  );
+}
+
+/** The dialog's first words, over what it shows. */
+export function DialogLead({ children }: { children: ReactNode }) {
+  return <p className={styles.lead}>{children}</p>;
+}
+
+/** A line under the rest, in smaller type. */
+export function DialogHint({ testId, children }: { testId?: string; children: ReactNode }) {
+  return (
+    <p className={styles.hint} data-testid={testId}>
+      {children}
+    </p>
+  );
+}
+
+export type SummaryRow = { label: string; value: ReactNode; testId?: string };
+
+/** What a write gives and gets, a row each: the label on the left, the value on the right. */
+export function SummaryRows({ rows, testId }: { rows: SummaryRow[]; testId?: string }) {
+  return (
+    <dl className={styles.summary} data-testid={testId}>
+      {rows.map((row) => (
+        <div key={row.label} className={styles.summaryRow}>
+          <dt>{row.label}</dt>
+          <dd data-testid={row.testId}>{row.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** One figure of a write, such as its network fee: the label, then the amount and what it is worth. */
+export function FeeRow({ label, value, worth, testId }: { label: string; value: ReactNode; worth?: ReactNode; testId?: string }) {
+  return (
+    <div className={styles.feeRow} data-testid={testId}>
+      <span className={styles.feeLabel}>{label}</span>
+      <span className={styles.feeValue}>
+        <b>{value}</b>
+        {worth ? <span>{worth}</span> : null}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Who an address is, for a row that names where something goes: its profile's name over the whole address, which no name
+ * can change.
+ */
+export function AddressLines({ address, testId }: { address: string; testId: string }) {
+  const { profile } = useCreatorProfile(address);
+  const { name, tag } = accountName(address, profile);
+  const named = name !== shortAddress(address);
+  return (
+    <span className={styles.addressLines}>
+      {named ? (
+        <bdi className={styles.addressName} dir="auto" data-testid={`${testId}-name`}>
+          {name + tag}
+        </bdi>
+      ) : null}
+      <span className={styles.addressWhole} dir="ltr" data-testid={testId}>
+        {address}
+      </span>
+    </span>
   );
 }
 

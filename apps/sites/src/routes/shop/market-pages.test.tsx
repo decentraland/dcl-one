@@ -688,7 +688,7 @@ describe("Place a bid: MANA only", () => {
     expect(cancel).toBeEnabled();
     fireEvent.click(cancel);
     expect(relayed).toHaveLength(0);
-    fireEvent.click(within(await screen.findByTestId("shop-cancel-offer-confirm")).getByRole("button", { name: "Cancel the offer" }));
+    fireEvent.click(within(await screen.findByTestId("shop-cancel-offer-confirm")).getByRole("button", { name: "Cancel offer" }));
     const done = await screen.findByTestId("shop-cancel-offer-done");
     expect(relayed).toHaveLength(1);
     const outer = decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! });
@@ -1471,10 +1471,11 @@ describe("Accept a bid", () => {
     const confirm = await screen.findByTestId("shop-accept-confirm");
     const price = formatMana(bidPrice(legacy)!, { group: true });
     expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent(`${price} MANA`);
-    expect(confirm).toHaveTextContent("This can't be undone, so check the price and the address. The MANA goes to your wallet, which pays the network fee on Polygon.");
+    expect(confirm).toHaveTextContent("Review the offer before accepting. This action can't be undone.");
     expect(wallet.sent).toHaveLength(0);
-    fireEvent.click(within(confirm).getByRole("button", { name: `Accept ${price} MANA` }));
-    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("Neon Jacket is on its way to");
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent(`You'll receive ${price} MANA as Neon Jacket is transferred to the buyer.`);
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
     // The list still has the offers until it learns of the sale: no other can be accepted.
     expect(within(row).queryByRole("button", { name: "Accept" })).toBeNull();
@@ -1538,9 +1539,10 @@ describe("Accept a bid", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     const before = reads();
-    fireEvent.click(within(confirm).getByRole("button", { name: /^Accept/ }));
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "8" } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
     const failed = within(await screen.findByTestId("shop-accept"));
-    expect(await failed.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so nothing was sent.");
+    expect(await failed.findByRole("alert")).toHaveTextContent("It expired or was withdrawn before you confirmed. No wallet request was sent.");
     expect(failed.queryByRole("button", { name: "Try again" })).toBeNull();
     await waitFor(() => expect(reads()).toBe(before + 1));
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
@@ -1588,7 +1590,11 @@ describe("Accept a bid", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent("14.000000000000000001 MANA");
-    // Too long for its button, which says what it does instead of a shorter price.
+    // One wei less doesn't confirm it.
+    const typed = within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" });
+    fireEvent.change(typed, { target: { value: "14" } });
+    expect(within(confirm).getByRole("button", { name: "Accept offer" })).toBeDisabled();
+    fireEvent.change(typed, { target: { value: "14.000000000000000001" } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
@@ -1693,7 +1699,8 @@ describe("Accept a bid", () => {
     }
     const still = screen.getByTestId("shop-accept-confirm");
     expect(within(still).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.reseller);
-    expect(within(still).getByRole("button", { name: "Accept 5 MANA" })).toBeEnabled();
+    fireEvent.change(within(still).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "5" } });
+    expect(within(still).getByRole("button", { name: "Accept offer" })).toBeEnabled();
   });
 
   it("keeps who offers and how much on a phone", async () => {

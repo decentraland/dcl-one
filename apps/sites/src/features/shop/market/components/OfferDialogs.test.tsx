@@ -108,14 +108,26 @@ describe("AcceptOfferDialog", () => {
     const page = mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onAccepted={onAccepted} onClose={onClose} wait={noWait} />);
     return { wallet, onAccepted, onClose, ...page };
   }
-  const accept = async () => fireEvent.click(await screen.findByRole("button", { name: "Accept 8 MANA" }));
+  /** Types the offer's amount again, and accepts it. */
+  const accept = async () => {
+    fireEvent.change(await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "8" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+  };
 
   it("should ask the wallet once the price and the address were seen, and say that it's done", async () => {
     const { wallet, onAccepted } = await review();
     expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("8 MANA");
     expect(screen.getByTestId("shop-accept-bidder")).toHaveTextContent(bidderWallet().address);
+    expect(screen.getByTestId("shop-accept-contract")).toHaveTextContent("Decentraland Marketplace · ");
+    // Only the exact amount accepts it.
+    const typed = screen.getByRole("textbox", { name: "Enter the offer amount to confirm" });
+    for (const wrong of ["", "7.9", "8,0", "80"]) {
+      fireEvent.change(typed, { target: { value: wrong } });
+      expect(screen.getByRole("button", { name: "Accept offer" })).toBeDisabled();
+    }
+    expect(wallet.sent).toHaveLength(0);
     await accept();
-    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("Neon Jacket is on its way to");
+    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("You'll receive 8 MANA as Neon Jacket is transferred to the buyer.");
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("accept");
     expect([wallet.sent.length, onAccepted.mock.calls.length]).toEqual([1, 1]);
   });
@@ -197,14 +209,14 @@ describe("AcceptOfferDialog", () => {
   });
 
   it.each<[string, Partial<Trade> | null, string]>([
-    ["is gone", null, "This offer isn't open any more, so nothing was sent."],
+    ["is gone", null, "It expired or was withdrawn before you confirmed. No wallet request was sent."],
     ["is another one", { id: "t-2" }, "This offer isn't the one you confirmed, so nothing was sent."],
     ["is on another chain", { chainId: CHAIN.ETHEREUM, contract: latestOffChainMarketplace(CHAIN.ETHEREUM).address }, "This offer isn't the one you confirmed, so nothing was sent."],
-  ])("should send nothing, and offer no retry, when the offer %s", async (_what, over, says) => {
+  ])("should send nothing, and offer only to close, when the offer %s", async (_what, over, says) => {
     const { wallet } = await review(over);
     await accept();
     expect(await screen.findByRole("alert")).toHaveTextContent(says);
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(buttons()).toEqual(["Close", "Close"]);
     expect([posts, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
   });
 
@@ -227,14 +239,16 @@ describe("CancelOfferDialog", () => {
     mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={noWait} />, managed ? "managed" : "web3");
     return { wallet, onClose };
   }
-  const cancel = async () => fireEvent.click(await screen.findByRole("button", { name: "Cancel the offer" }));
+  const cancel = async () => fireEvent.click(await screen.findByRole("button", { name: "Cancel offer" }));
 
   it("should cancel a signed offer on Polygon with no fee, once it was asked for", async () => {
     const { wallet, onClose } = await review();
-    expect(await screen.findByTestId("shop-cancel-offer-confirm")).toHaveTextContent("Nobody can accept your offer for Neon Jacket once it's cancelled.");
-    expect(screen.getByTestId("shop-cancel-offer-confirm")).not.toHaveTextContent(/network fee/);
+    expect(await screen.findByTestId("shop-cancel-offer-fee")).toHaveTextContent("Network feeNo fee");
+    expect(screen.getByTestId("shop-cancel-offer-confirm")).not.toHaveTextContent(/expire/);
     await cancel();
-    fireEvent.click(within(await screen.findByTestId("shop-cancel-offer-done")).getByRole("button", { name: "Done" }));
+    const done = await screen.findByTestId("shop-cancel-offer-done");
+    expect(done).toHaveTextContent("Your offer is no longer active. Your MANA stays in your account.");
+    fireEvent.click(within(done).getByRole("button", { name: "Done" }));
     expect([posts, wallet.sent.length, onClose.mock.calls.length]).toEqual([1, 0, 1]);
   });
 
@@ -243,7 +257,8 @@ describe("CancelOfferDialog", () => {
     const { wallet } = await review();
     await cancel();
     const pays = await screen.findByTestId("shop-cancel-offer-pays");
-    expect(pays).toHaveTextContent("at no cost");
+    expect(pays).toHaveTextContent("You can avoid the network fee by letting your offer expire on");
+    expect(within(pays).getByTestId("shop-cancel-offer-fee")).toHaveTextContent("Paid in POL from your wallet");
     expect(wallet.sent).toHaveLength(0);
     fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and cancel" }));
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
@@ -297,7 +312,7 @@ describe("CancelOfferDialog", () => {
       return row;
     };
     const { wallet } = await review({ row: mine });
-    expect(await screen.findByTestId("shop-cancel-offer-confirm")).toHaveTextContent("Your wallet pays the network fee on Polygon.");
+    expect(await screen.findByTestId("shop-cancel-offer-fee")).toHaveTextContent("Paid in POL from your wallet");
     await cancel();
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
     expect(wallet.sent.map((tx) => tx.to.toLowerCase())).toEqual([LEGACY_BID[CHAIN.POLYGON]!.address.toLowerCase()]);

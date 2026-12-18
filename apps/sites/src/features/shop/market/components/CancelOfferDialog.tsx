@@ -4,25 +4,26 @@
 // fee; when the relay sends nothing, a wallet that can send it may, and pay the fee. Any other is the wallet's to send. An
 // email account's on Ethereum has a dialog of its own (CancelEthereumOffer).
 
-import { GeneralVerified } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
 import type { Bid } from "@shop/market/lib/api";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
-import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { shopPath } from "@shop/route-pages";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { MetaTransactionError } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { bidPrice, cancelBid, isBidExpired, isBidTrade, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { markOfferCancelled } from "../store/cancelledOffers";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
-import { BlockedBody, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
+import { BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
 
 type Phase =
   | { kind: "review" }
@@ -53,6 +54,7 @@ function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
 /** `managed`: an email account's in-app signer signs it, and sends nothing itself. */
 export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid: Bid; asset: DialogAsset; managed: boolean; onClose: () => void; wait?: WaitOptions }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const { account } = useShopWallet();
   const provider = useShopProvider({ managed });
   const [openedAs] = useState(account);
@@ -81,6 +83,11 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       setPhase(cancelFailure(error, bid, !managed));
     }
   }
+  /** My offers in My items, where the list is read again. */
+  const myOffers = () => {
+    close();
+    navigate(`${shopPath("myItems")}?section=bids`);
+  };
   /** The pages read their offers again as it closes: sooner, this would go with the row that opened it. */
   const close = () => {
     if (phase.kind !== "review" && phase.kind !== "pays") for (const key of ["bids-by-asset", "bids-by-address", "open-offers"]) void qc.invalidateQueries({ queryKey: [key] });
@@ -94,13 +101,13 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     </DialogLinkButton>
   ) : null;
   const title: Record<Phase["kind"], string> = {
-    review: "Cancel your offer",
-    working: "Cancel your offer",
-    pays: "Cancel your offer",
+    review: "Cancel offer",
+    working: "Cancel offer",
+    pays: "Cancel offer",
     pending: "Still confirming",
     unknown: managed ? "Check your offer" : "Check your wallet",
     error: "Oops! Something went wrong",
-    done: "Offer cancelled!",
+    done: "Offer canceled",
   };
   const working = phase.kind === "working" && (phase.answered || managed) ? "Cancelling your offer…" : "Confirm the cancellation in your wallet…";
   const status: Partial<Record<Phase["kind"], string>> = {
@@ -110,12 +117,24 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     done: "Your offer was cancelled.",
   };
   const row = <TokenAsset token={asset} price={price === null ? null : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />} />;
-  const ends = isBidExpired(bid) ? null : <> If you do nothing, it ends by itself on {formatDate(bid.expiresAt)}, at no cost.</>;
+  // Doing nothing is free while the offer is open: it ends by itself.
+  const avoid = isBidExpired(bid) ? null : <DialogHint>You can avoid the network fee by letting your offer expire on {formatDate(bid.expiresAt)}.</DialogHint>;
+  const fee = <FeeRow label="Network fee" value={`Paid in ${gasTokenSymbol(bid.chainId as ChainId)} from your wallet`} testId="shop-cancel-offer-fee" />;
+  const ctas = (paid: boolean) => (
+    <DialogCtas stack>
+      <DialogButton variant="secondary" onClick={close}>
+        Keep offer
+      </DialogButton>
+      <DialogButton variant="primary" onClick={() => void cancel(paid ? "direct" : "gasless-only")}>
+        {phase.kind === "pays" ? "Pay the fee and cancel" : "Cancel offer"}
+      </DialogButton>
+    </DialogCtas>
+  );
 
   return createPortal(
     <DialogShell
       title={title[phase.kind]}
-      titleIcon={phase.kind === "done" ? <GeneralVerified size={32} /> : undefined}
+      web
       subject={tokenName(asset)}
       testId="shop-cancel-offer"
       busy={busy}
@@ -129,20 +148,9 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "review" && !block ? (
         <DialogBody testId="shop-cancel-offer-confirm">
           {row}
-          <DialogNote>Nobody can accept your offer for {named} once it&apos;s cancelled.</DialogNote>
-          {relayed ? null : (
-            <DialogWarning>
-              Your wallet pays the network fee on {network}.{ends}
-            </DialogWarning>
-          )}
-          <DialogCtas stack>
-            <DialogButton variant="secondary" onClick={close}>
-              Keep it
-            </DialogButton>
-            <DialogButton variant="primary" onClick={() => void cancel(relayed ? "gasless-only" : "direct")}>
-              Cancel the offer
-            </DialogButton>
-          </DialogCtas>
+          {relayed ? <FeeRow label="Network fee" value="No fee" testId="shop-cancel-offer-fee" /> : fee}
+          {relayed ? null : avoid}
+          {ctas(!relayed)}
         </DialogBody>
       ) : null}
 
@@ -151,17 +159,10 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "pays" && !block ? (
         <DialogBody testId="shop-cancel-offer-pays">
           {row}
-          <DialogWarning alert>
-            Cancelling with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}.{ends}
-          </DialogWarning>
-          <DialogCtas stack>
-            <DialogButton variant="secondary" onClick={close}>
-              Keep it
-            </DialogButton>
-            <DialogButton variant="primary" onClick={() => void cancel("direct")}>
-              Pay the fee and cancel
-            </DialogButton>
-          </DialogCtas>
+          <DialogWarning alert>Cancelling with no network fee isn&apos;t available right now, and nothing was sent. You can send it from your wallet and pay the fee on {network}.</DialogWarning>
+          {fee}
+          {avoid}
+          {ctas(true)}
         </DialogBody>
       ) : null}
 
@@ -196,9 +197,11 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
       {phase.kind === "error" ? <ErrorBody headline="Your offer wasn't cancelled." message={phase.message} onClose={close} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "done" ? (
-        <TokenDoneBody testId="shop-cancel-offer-done" text={<>Nobody can accept your offer for {named} any more. It can still show in the Shop for a few minutes.</>}>
+        <TokenDoneBody testId="shop-cancel-offer-done" text="Your offer is no longer active. Your MANA stays in your account.">
           <DialogCtas stack>
-            {viewTransaction}
+            <DialogButton variant="secondary" onClick={myOffers}>
+              My offers
+            </DialogButton>
             <DialogButton variant="primary" onClick={close}>
               Done
             </DialogButton>
