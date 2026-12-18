@@ -175,7 +175,7 @@ const INPUTS: &[DebugInput<'static>] = &[
         },
     },
     DebugInput {
-        label: "Trail length (s)",
+        label: "Trail length (s, 0 = the whole run)",
         field: "view.trailSecs",
         command: "/self_replica trail-secs {value}",
         // on tenths of a second, the default among them
@@ -1005,8 +1005,9 @@ fn stop(
 /// ghost moves there). Each replies the settings. `hide-avatar` stops drawing the player's avatar,
 /// `gizmos` draws the ghost's states, path and playhead, and `trails` draws where the ghost
 /// (yellow) and the player (cyan) were, over everything at body height (`on` or `off`);
-/// `trail-width` (pixels, 1 to 32, 4 by default) and `trail-secs` (seconds, 0.1 to 30, 3 by
-/// default) set the trails' width and length, and `animations off` stands the player's avatar and
+/// each one unbroken line through teleports and snaps; `trail-width` (pixels, 1 to 32, 4 by
+/// default) and `trail-secs` (seconds, 0 to 600, 3 by default; 0 or `all` keeps the whole run)
+/// set the trails' width and length, and `animations off` stands the player's avatar and
 /// the ghost in their idle's first frame while they move (`on`, the default, animates them). None
 /// changes input or movement, and each replies the view. In preview (and the editor) only
 #[derive(clap::Parser, ConsoleCommand)]
@@ -3191,7 +3192,12 @@ mod tests {
             .contains("not between"));
         // a refused value changes nothing
         assert_eq!(status_now(&mut app)["view"]["trailWidth"], 4.0);
-        assert!(view(&mut app, "trail-secs", "0").is_err());
+        assert!(view(&mut app, "trail-secs", "601").is_err());
+        assert_eq!(status_now(&mut app)["view"]["trailSecs"], 3.0);
+        assert_eq!(
+            view(&mut app, "trail-secs", "all").unwrap()["trailSecs"],
+            0.0
+        );
         assert_eq!(view(&mut app, "trail-secs", "1").unwrap()["trailSecs"], 1.0);
         walk_from(&mut app, player, 2.0, 0.0);
 
@@ -3221,22 +3227,31 @@ mod tests {
         assert_eq!(sampled(&app), (vec![], vec![]));
     }
 
-    /// a teleport cuts the player's trail where the player was teleported, and the ghost's where
-    /// its pose snapped to the teleport: neither draws a line across it
+    /// a trail is one unbroken line: a teleport draws the player's step across it, and the
+    /// ghost's where its pose snapped to it, `/goto`'s frames out of the world included; kept
+    /// over the whole run, nothing walked before is forgotten
     #[test]
-    fn a_teleport_cuts_both_trails() {
+    fn a_teleport_stays_on_both_trails() {
         let (mut app, player) = app();
         start_run(&mut app, Net::N1, 1.0);
         view(&mut app, "trails", "on").unwrap();
+        view(&mut app, "trail-secs", "0").unwrap();
         walk(&mut app, player, 1.0);
-        let strips = |app: &App| {
+        let longest_step = |app: &App| {
             let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
-            (
-                run.trails.player.strips().count(),
-                run.trails.ghost.strips().count(),
-            )
+            [&run.trails.player, &run.trails.ghost].map(|trail| {
+                let points: Vec<Vec3> = trail.points().collect();
+                points
+                    .windows(2)
+                    .map(|w| w[0].distance(w[1]))
+                    .fold(0.0, f32::max)
+            })
         };
-        assert_eq!(strips(&app), (1, 1));
+        let [player_step, ghost_step] = longest_step(&app);
+        assert!(
+            player_step < 1.0 && ghost_step < 1.0,
+            "{player_step} {ghost_step}"
+        );
 
         let to = Vec3::new(20.0, 0.0, 0.0);
         app.world_mut()
@@ -3247,11 +3262,12 @@ mod tests {
         app.world_mut()
             .send_event(PlayerTeleported { position: to });
         stand(&mut app, 1.0);
-        assert_eq!(strips(&app), (2, 2));
-        assert_no_line_across(&app);
+        let [player_step, ghost_step] = longest_step(&app);
+        assert!(player_step > 15.0, "player {player_step}");
+        assert!(ghost_step > 15.0, "ghost {ghost_step}");
 
-        // `/goto` moves the player at once and out of the world, and announces the teleport only
-        // once it is placed back, frames later: the trail is cut in the frame it moved
+        // `/goto` moves the player at once and out of the world, and announces the teleport
+        // only once it is placed back, frames later: the line steps there all the same
         let to = Vec3::new(60.0, 0.0, 0.0);
         let mut entity = app.world_mut().entity_mut(player);
         entity.get_mut::<Transform>().unwrap().translation = to;
@@ -3260,21 +3276,14 @@ mod tests {
         app.world_mut().entity_mut(player).remove::<OutOfWorld>();
         app.world_mut()
             .send_event(PlayerTeleported { position: to });
-        stand(&mut app, 0.25);
-        assert_no_line_across(&app);
-    }
-
-    /// No piece of either trail goes further than a walk between two frames.
-    fn assert_no_line_across(app: &App) {
+        stand(&mut app, 1.0);
         let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
         for (name, trail) in [("player", &run.trails.player), ("ghost", &run.trails.ghost)] {
-            for strip in trail.strips() {
-                let points: Vec<Vec3> = strip.collect();
-                assert!(
-                    points.windows(2).all(|w| w[0].distance(w[1]) < 1.0),
-                    "{name}: {points:?}"
-                );
-            }
+            let xs: Vec<f32> = trail.points().map(|at| at.x).collect();
+            // from the walk's start to past the last teleport, one line
+            assert!(xs[0] < 10.0, "{name}: {xs:?}");
+            assert!(*xs.last().unwrap() > 55.0, "{name}: {xs:?}");
+            assert!(xs.iter().any(|&x| x > 15.0 && x < 25.0), "{name}: {xs:?}");
         }
     }
 

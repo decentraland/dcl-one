@@ -454,9 +454,11 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
   nor movement. `/self_replica trails on|off` draws where the ghost (yellow) and the player
   (cyan) were over the last seconds, at body height and over everything, to compare the two
-  paths, each cut where the player was teleported or the ghost's pose snapped;
-  `/self_replica trail-width <px>` (1 to 32, 4 by default) and `trail-secs <s>` (0.1 to
-  30, 3 by default) set their width and length. `/self_replica gizmos on|off` draws the ghost's
+  paths, each one unbroken line that shows teleports and snaps as steps;
+  `/self_replica trail-width <px>` (1 to 32, 4 by default) and `trail-secs <s>` (0 to 600,
+  3 by default; `0` or `all` keeps the whole run until `stop` or `trails off`) set their width
+  and length. A trail keeps at most 16 384 points, none while its avatar stands; past that its
+  older half is thinned, so a long run stays whole with its oldest stretch coarser. `/self_replica gizmos on|off` draws the ghost's
   received states, the path its playback draws through them and its playhead.
   `/self_replica animations off` stands the player's avatar and the ghost in the first frame of
   their idle while they move, to judge their paths without the clips; their roots move as
