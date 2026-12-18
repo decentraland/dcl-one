@@ -1,6 +1,12 @@
-import { Engine, Schemas } from '../../../packages/@dcl/ecs/dist'
+import { BinaryMessageBus } from '../../../packages/@dcl/sdk/network/binary-message-bus'
+import { createPublisher, createRecovery } from '../../../packages/@dcl/sdk/network/recovery'
+import { createServerValidator } from '../../../packages/@dcl/sdk/network/server'
+import { createServerClosing } from '../../../packages/@dcl/sdk/network/server-closing'
+import { engineToCrdt } from '../../../packages/@dcl/sdk/network/state'
+import { createSnapshotIndex } from '../../../packages/@dcl/sdk/network/snapshot'
+import { Engine, Schemas, type Transport } from '../../../packages/@dcl/ecs/dist'
 import * as components from '../../../packages/@dcl/ecs/dist/components'
-import { captureCheckpoint } from '../../../packages/@dcl/sdk/server/checkpoint'
+import { captureCheckpoint, scheduleCheckpoints } from '../../../packages/@dcl/sdk/server/checkpoint'
 import { recover } from '../../../packages/@dcl/sdk/server/restore'
 import { isStarting } from '../../../packages/@dcl/sdk/network/startup'
 
@@ -78,4 +84,83 @@ it('rejects an invalid component before allocating any entities', async () => {
   await expect(target.start()).rejects.toThrow('Unsupported checkpoint component')
   expect(Array.from(target.engine.getEntitiesWith(target.network))).toHaveLength(0)
   expect(target.listen).not.toHaveBeenCalled()
+})
+
+function player() {
+  const { engine, network, score } = world()
+  const transport: Transport = { type: 'network', filter: () => false, send: async () => {} }
+  engine.addTransport(transport)
+  const binaryMessageBus = BinaryMessageBus(jest.fn())
+  const validator = createServerValidator({ engine, binaryMessageBus })
+  const index = createSnapshotIndex(engine)
+  const events: string[] = []
+  const client = createRecovery(
+    () => events.push('request'),
+    (chunks, replace) => {
+      index.replace(chunks)
+      for (const part of chunks) {
+        transport.onmessage!(validator.processClientMessages(part, 'authoritative-server', replace))
+      }
+    },
+    jest.fn(),
+    jest.fn(),
+    jest.fn()
+  )
+  client.onServerDisconnected(() => events.push('pause'))
+  client.onServerReady(() => {
+    const scores = Array.from(engine.getEntitiesWith(network, score), ([, , points]) => points.value)
+    events.push('ready ' + scores.join(','))
+  })
+  return {
+    events,
+    async sync(server: ReturnType<typeof createPublisher>, source: ReturnType<typeof world>) {
+      client.heartbeat(server.heartbeat())
+      for (const part of server.snapshot(client.request(), engineToCrdt(source.engine, true))) {
+        client.receivePart(part)
+      }
+      await engine.update(0.1)
+      client.tick(0.1)
+    }
+  }
+}
+
+it('resumes two players from the shutdown checkpoint after same-room replacement', async () => {
+  const source = world()
+  const entity = source.engine.addEntity()
+  source.network.create(entity, { networkId: 1, entityId: entity })
+  source.score.create(entity, { value: 7 })
+  const players = [player(), player()]
+  const original = createPublisher()
+  await source.engine.update(0.1)
+  for (const peer of players) await peer.sync(original, source)
+
+  const closing = createServerClosing(BinaryMessageBus(jest.fn()))
+  const storage = { set: jest.fn().mockResolvedValue(true), get: jest.fn() }
+  const schedule = scheduleCheckpoints(source.engine, storage, closing.onServerClosing, {
+    key: 'room',
+    capture: () => ({ round: 3 })
+  })
+  source.score.getMutable(entity).value = 42
+  await closing.broadcast({ reason: 'shutdown', deadlineMs: Date.now() + 60000 }, async () => {})
+  closing.publishPending()
+  expect(storage.set).toHaveBeenCalledTimes(1)
+  schedule.stop()
+
+  const replacement = world()
+  replacement.engine.addEntity()
+  storage.get.mockResolvedValue(JSON.parse(JSON.stringify(storage.set.mock.calls[0][1])))
+  const restore = jest.fn()
+  const result = await recover(replacement.engine, storage, () => () => {}, {
+    key: 'room',
+    initialize: jest.fn(),
+    restore
+  })
+  expect(restore.mock.calls[0][0]).toEqual({ round: 3 })
+  const next = createPublisher()
+  await replacement.engine.update(0.1)
+  for (const peer of players) {
+    await peer.sync(next, replacement)
+    expect(peer.events).toEqual(['request', 'ready 7', 'pause', 'request', 'ready 42'])
+  }
+  result.stop()
 })
