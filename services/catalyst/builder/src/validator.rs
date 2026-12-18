@@ -18,7 +18,8 @@
 //! settles its request and is logged; only with the review flow on does it
 //! act on the collection's curation ([`crate::review`]).
 //! The validator stores the pictures it renders of a claim's items
-//! ([`pictures`]) and its verdict names them.
+//! ([`pictures`]) and its verdict names them; a verdict from the current
+//! claim is reported in the collection's Slack review thread ([`report`]).
 //! The `builder-validation-requests` job ([`sweep`]) abandons a request
 //! after its third lapsed lease, expires one left unsettled for
 //! [`UNSETTLED_FOR`], each with a notice to the curators, deletes settled
@@ -27,6 +28,7 @@
 
 pub mod claims;
 pub mod pictures;
+pub mod report;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -119,7 +121,16 @@ pub(crate) async fn features_on(
     state: &State,
     features: &[&str],
 ) -> Result<bool, ApiError> {
-    if state.settings.validator_secret.is_none() {
+    flags_on(conn, state.settings.validator_secret.is_some(), features).await
+}
+
+/// [`features_on`] for a caller that holds only whether the secret is set.
+pub(crate) async fn flags_on(
+    conn: &mut PgConnection,
+    secret: bool,
+    features: &[&str],
+) -> Result<bool, ApiError> {
+    if !secret {
         return Ok(false);
     }
     let snapshot = feature_flags::stored(conn, APP).await?;

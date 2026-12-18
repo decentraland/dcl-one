@@ -5203,6 +5203,96 @@ can delay the next pass without rolling back a committed write. Monitor
 producers signal a completed operation even when filters or deduplication
 leave no work. Every handler checks durable rows again.
 
+## Builder curation Slack threads workload
+
+The builder threads its curators' Slack notices per review in
+`builder.collection_slack_threads`
+(`services/catalyst/builder/src/curation/slack_threads.rs`,
+`curation/slack.rs`, `validator/report.rs`): one row per review thread in
+`SLACK_CURATION_CHANNEL`, with the channel id and `ts` Slack answered for
+its root and the reactions the bot set on it, or one claim per collection
+for a root being posted (`channel_id` and `ts` null, `claimed_at` set;
+`collection_slack_threads_claim_check` allows only those two shapes). A
+collection's current thread is its newest recorded row. The object pass
+creates the table; no numbered step is needed, since no existing table
+changes.
+
+Writers and readers, each after the write that caused the notice commits,
+in the notice's background task, never inside a request's transaction and
+never holding a connection across a Slack call:
+
+- Every root is posted under a claim. A start first deletes the
+  collection's claim older than 60 s (`collection_slack_threads_claim_idx`),
+  then claims with one statement: an insert selecting the collection by
+  primary key (none once it is gone), `ON CONFLICT (collection_id) WHERE ts
+  IS NULL DO UPDATE` with a no-op update, `RETURNING id`, so it answers the
+  claim that holds the collection. The winner posts the root, then records
+  it by primary key (`channel_id`, `ts`, `claimed_at = NULL`, only while its
+  row is still a claim); a refused post deletes its claim. The others read
+  that claim by primary key every 100 ms, holding no connection between
+  reads, until it is recorded, gone or 60 s old, then use its thread, claim
+  again or take it over; they give up once 120 s have passed when a wait
+  ends, so within about 180 s.
+- A notice that starts a review (a publication, each third-party batch, or
+  changes submitted on an approved collection) posts its root under a
+  claim; when another start holds the claim, it replies in that start's
+  thread. Every other notice and a verdict's report read the newest
+  recorded row (`collection_slack_threads_collection_created_idx`, `ts IS
+  NOT NULL`) and reply under it; with none, a root in another channel or a
+  root Slack says is gone (the row is deleted), they claim and post a short
+  root, unless a recorded thread appeared since they looked. A reply Slack
+  put in another channel than the thread's becomes, under a claim, the
+  root of a new row.
+- After every notice, report and reaction sync, one statement reads the
+  collection (primary key), its newest collection curation
+  (`collection_curations_collection_created_key`), for a third-party
+  collection each item's newest item curation (`items_collection_created_idx`
+  then `item_curations_item_created_key`), its newest
+  `review.automated_started` event and its newest `review.approved` event
+  (`collection_events_collection_created_idx`); the start's verdict is read
+  as "Builder review timeline workload" reads it. A second statement asks
+  whether the committee's queue lists the collection to review: the
+  listing's `status=to_review` condition over the collection by primary key
+  with its `shop.collections` row (primary key), under the review flow
+  switch read as the listing reads it; the copy is read as it stands, with
+  no readiness check, since it only decides a reaction. The reactions those
+  call for are diffed against the row's `reactions`, read by primary key
+  right before, and the row is updated by primary key, only when Slack took
+  a change and only while it still holds the reactions read
+  (`AND reactions = $3`). A sync that changed anything reads both again, 4
+  reads in all at most, so a sync that waited on a claim or on uploads, or
+  one another replica overtook, ends on the state as it stands; a round
+  whose update matched no row diffs the next one against the stored
+  reactions corrected by what it added and removed on Slack itself.
+- Reaction syncs also follow a first review request, a retry and every item
+  curation write; a curator decision, assignment, comment, appeal and
+  validator verdict reach it through their notice or report.
+- A verdict's report, posted only while the review flow is on (read in the
+  verdict's transaction), reads its items' names from `builder.items` by
+  primary key in that transaction and, after commit, each picture it names
+  from the item-files tree by hash; `builder.validation_pictures` keeps those
+  bytes from the collector while the request is kept.
+- Rows die with their collection (`ON DELETE CASCADE`); the import's
+  start-over empties the table with the builder tables it truncates.
+
+Invariants:
+
+- A collection's notices, reports and syncs run one at a time in the order
+  they were sent, within one process; across replicas, a collection holds
+  at most one claim, so two starts that overlap open one thread. A start
+  whose root takes longer than the 60 s hold can be taken over: its root
+  stays in Slack unrecorded.
+- `reactions` names only the emoji Slack confirmed: at most one for the
+  curator and one for the automated review (checked at no more than 9, the emoji the bot sets).
+- Slack never decides a write: every Slack failure is logged and leaves the
+  row as it was, deletes the claim whose root Slack refused, or deletes the
+  thread whose root is gone.
+
+Size: a few rows per collection, one per review (a publication or changes
+submitted after an approval), so at most a few thousand rows, never updated
+more than 7 times per notice (up to 3 records of a root when a reply
+starts a thread again, and up to 4 reaction rounds).
+
 ## Email outbox claims
 
 `social.notification_deliveries` (Social's email channel) and
