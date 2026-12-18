@@ -237,7 +237,7 @@ under a name with a random token of its own (`<cid>.<token>.<seq>.tmp`), so
 two processes never pick the same staging file, and a hash that is already
 stored with the expected length is kept in place, with its modified time set
 to now, rather than replaced. Opening the store sweeps nothing. The leased
-`storage-staging-sweep` job checks each bound CID tree on lease acquisition
+`storage-staging-sweep` operation in `file-maintenance` checks each bound CID tree on lease acquisition
 and schedules its next check at the earliest six-hour deadline. With leases
 disabled each fleet process checks the same markers. The modification time
 of the empty `.staging-sweep-v1` file at each tree root records its last
@@ -283,6 +283,7 @@ area's schema is an edge in `[edges]` like any other.
 | `explore.event` | `social.note_ranking_rebuild` | a truncate |
 | `shop.land_data` | `land_authz.lock_name_rank_writer`, `land_authz.order_long_names` | each statement |
 | `shop.land_data` | `land_authz.rank_land_name` | each row, and a truncate |
+| `land_authz.token_right`, `land_authz.authz_event`, `land_authz.estate_land`, `shop.rental_event` | `signatures.check_rental_asset` | ownership insert or update, transfer time repair, estate membership removal or reassignment, rental event insert or delete |
 | `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
 | `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
 | `content.denylist`, `content.denylist_remote_source`, `content.denylist_remote`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
@@ -586,8 +587,8 @@ Worlds jobs and the fence:
 
 ## Shared expiry scheduling
 
-Each eligible server runs one local `expiry-dispatch` task. Each handler
-retains its lease name, timing, retry state, metrics and operator report.
+Each eligible serving or indexing process runs one local `expiry-dispatch`
+task. Each handler retains its lease name, retry state and metrics.
 The dispatcher polls at most one pass per handler concurrently. A pass
 uses the domain's ordinary pool and can commit a batch independently.
 It yields its place after 60 seconds or on cancellation. An outstanding
@@ -596,8 +597,29 @@ can retry safely because every deletion uses the expiry predicate and
 locks its candidates. Locked rows wait for a later pass. A persistent
 backlog or repeated failure extends retention.
 
+The scheduled client event, profile image, retired World scene and both
+account listing handlers return after one batch. The profile and scene
+handlers resume after 10 ms when a batch fills. Listing handlers use the
+same delay for more work. The listing handlers retry a serialization conflict (SQLSTATE
+`40001`) up to three times in the same pass, with 10 ms between attempts.
+A fourth conflict fails the pass and activates the dispatcher backoff.
+Full client event batches use 18 seconds to pace writes to the primary.
+Handlers with a five-second error interval retry after five seconds,
+doubling to a minute. Private voice, builder, auth and room goals retry
+at their normal interval.
+Normal intervals apply after draining.
+
 | Handler | Input and cutoff | Maximum per pass |
 | --- | --- | --- |
+| `auth-api-identity-sweep` | Every 30 seconds, expired relay claims, identities, tombstones, requests and deletion attempts | 100 relay claims and 1,000 per other category |
+| `credits-room-goal-retention` | Every minute, room events older than 30 days | 1,000 rows |
+| `builder-validation-requests` | Every ten minutes, settled requests | 1,000 rows |
+| `client-events-purge` | Hourly, client events past the configured retention | 5,000 rows |
+| `profile-image-jobs-retention` | Hourly, closed and unclaimed profile image jobs | 5,000 per category |
+| `worlds-scene-eviction` | Hourly, rows of `worlds.retired_world_scenes` older than `SCENE_EVICTION_TTL_MS` | 1,000 unlocked rows |
+| `private-voice-chat-expiry` | Pending calls after their deadline, on the configured tick | One configured batch |
+| `account-listings-missing` | Every minute on the index role, missing entries with no references | 256 collections |
+| `account-listings-prune` | Every ten minutes on the index role while capture is active | 512 keys in 256 collections |
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
 | `explore-event-recurrence` | Hourly, renew truncated local series ending within seven days. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
@@ -699,8 +721,10 @@ The jobs API's rows are per process and job; database failure returns 503 and
 HTML reports unavailable, never zero or an empty fleet. No new
 connection pool or scheduler is introduced.
 
-Worlds owns `worlds.partial_upload_cleanup`, a typed singleton recording attempt
-generation, start/finish, runner interval, outcome and independent last success.
+The leased `worlds-partial-upload-cleanup` operation in `file-maintenance`
+reclaims expired uploads. Worlds owns `worlds.partial_upload_cleanup`, a typed
+singleton recording attempt generation, start/finish, runner interval, outcome
+and independent last success.
 There are O(1) writes per cleanup attempt, and a keyed read only on throttled
 upload paths through the transaction's existing connection. Database time drives
 the retry estimate; a finished attempt plus its interval informs the next retry
@@ -1250,7 +1274,8 @@ that cannot be published is served without being kept.
     evicted, and a later miss streams it from the sources, since a bundle's
     key names no entity. Denial stops a shared bundle being stored, not
     served. An entity merely not held keeps its shared bundles.
-  - *The holding sweep.* The leased job `ab-cdn-holding-sweep` runs hourly
+  - *The holding sweep.* The leased `ab-cdn-holding-sweep` operation
+    in `file-maintenance` runs hourly
     (up to 5 minutes of jitter, first pass after one interval) on one
     replica and retires the stored keys of entities the node definitely does
     not hold, and the stored files of entities its in-memory denylist names
@@ -5014,7 +5039,7 @@ Writers and readers:
   first, `claims` and `content_hashes` among its columns: the hashes the
   claim handed over decide which items the verdict judged, and the count
   how long a retryable error holds the request back.
-- The leased `builder-validation-requests` job, every 10 minutes while
+- The leased `builder-validation-requests` expiry handler, every 10 minutes while
   creator writes are on: abandons and expires open requests (both over
   `validation_requests_open_key`), deletes requests settled more than 30
   days ago (`validation_requests_settled_idx`) and seen signatures whose
@@ -5093,7 +5118,7 @@ object pass creates it.
 - The collector probes `hash` (`validation_pictures_hash_idx`) as a source
   of the item-files tree.
 - Rows go with their request (`ON DELETE CASCADE`), when the
-  `builder-validation-requests` job deletes it 30 days after it settled, or
+  `builder-validation-requests` expiry handler deletes it 30 days after it settled, or
   with its collection. The import's start-over empties the table with the
   requests. The review timeline (`builder.collection_events`) keeps the
   hashes of the pictures a verdict named, so its links to pictures of a
@@ -5142,7 +5167,7 @@ Writers, each under the collection's row lock in its own transaction:
   wallet, count that wallet's comments or appeals of the UTC day across
   collections and the collection's own of the writer's `actor` side, and
   insert one event.
-- The leased `builder-validation-requests` job writes the give-up error of
+- The leased `builder-validation-requests` expiry handler writes the give-up error of
   each request it abandons or expires in the statement that settles it.
 - A third-party publication writes its curator hand-off once.
 
@@ -5966,6 +5991,13 @@ no other active membership. Pending expiry, rejection and verified disconnect de
 whole pending calls; media cleanup deletes whole media calls and cascades their
 participants. No path removes the last participant while retaining its call.
 
+The private voice expiry handler deletes one configured batch per pass.
+A full batch schedules a follow-up within 10 ms or the configured tick,
+whichever is shorter. Cancelling a sweep re-arms the next tick. An earlier
+deadline registered during a sweep wins over its idle deadline. The 30-second
+fallback covers calls started on other replicas. The status fan-out after a
+delete is best effort and can be interrupted after commit.
+
 Live media presence still refuses a new Social call. Historical or expired media
 can coexist with a new pending intent until its own lifecycle removes it. The two
 nonunique address indexes support the caller/callee membership probes without
@@ -6174,13 +6206,12 @@ on the 30 s look alone.
 Invariants:
 
 - the table stays bounded: with no worker seen the trigger queues nothing, and once an hour,
-  fleet-wide, `serve` (`profile-image-jobs-retention`) deletes jobs closed with nothing drawn a
+  fleet-wide, the `profile-image-jobs-retention` expiry handler in `serve` deletes jobs closed with nothing drawn a
   day after they closed, drawn and failed ones after 30 days (`profile_image_jobs_closed_idx`,
   `(status, updated_at)`), deployment and backfill jobs nobody claimed within 7 days and
-  readers' jobs nobody claimed within a day, 5000 rows a statement until a statement finds
-  fewer. Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
-  stays. A worker that stopped therefore leaves at most seven days of deployments queued, for
-  seven more days;
+  readers' jobs nobody claimed within a day, up to 5,000 per category. A full
+  batch schedules another pass after 10 ms. Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
+  stays. A backlog or failed passes can delay removal beyond the retention window.
 - a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
   of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
   byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both, oldest first. It is 0, unbounded, by
@@ -6577,11 +6608,15 @@ wallet on `source = 'client'` rows alone) or `traits.ethAddress`
 (web), lower-cased and checked by the table; rows are immutable; `reported_at` and
 `received_at` are the client's and Segment's clocks and `created_at` the
 node's. Nothing references an event and an event references nothing: no FK.
-Deletion is the `client-events-purge` job only: hourly, leased, it deletes rows
+Deletion is the `client-events-purge` expiry handler only: hourly, leased, it deletes rows
 whose `created_at` is older than `CLIENT_EVENTS_RETENTION_DAYS` (default 30)
 in batches of 5,000 keys through `client_events_created_idx (created_at,
-key)`, at most 200 batches a pass (a million rows an hour, some 280 inserts a
-second sustained). The badge processor's cursor stays above the purge horizon
+key)`. A full batch waits 18 seconds before the next pass. This allows
+at most 200 full batches per hour to limit write-ahead log
+traffic and replica lag. With continuous ownership the ceiling is one
+million rows per hour. Actual throughput depends on database latency and
+new lease holders can start a fresh pass. A shorter batch restores the
+hourly check. The badge processor's cursor stays above the purge horizon
 while it runs: it passes rows seconds after their insert, so the purge only
 reaches rows a stopped processor never read (their badges are then not
 counted, which is the accepted cost of the retention).
@@ -8621,13 +8656,11 @@ clients to the wallet rental endpoint.
 The `rentals` index fold (`shop/src/rentals/index.rs`, run by `catalyst index`
 after each pass over `shop.rental_event`) moves listings to `executed`,
 `claimed`, `cancelled` with `cancel_reason = 'nonce'`, or back to `open` on a
-rebuild. The leased `rental-listing-status` job (`shop/src/rentals/status.rs`,
-every minute on the fleet-jobs process) cancels open listings for three
-reasons. It writes `expired` when `expiration` is past the bound clock. It
-writes `transferred` when the land-authz index shows that the owner has
-changed since the listing was created. It writes `dissolved` for an estate
-without parcels once the index head is newer than the listing. The index
-reads run only on a published land-authz snapshot. The refresh route
+rebuild. Shop computes expired offer status and update time on read with
+`signatures.offer_status` and `signatures.offer_updated`. An expired offer
+can remain stored as open until replacement or reconciliation. Relisting
+and rewind close expired blockers transactionally. After a successful LAND
+pass, Shop checks changed listings for transfers and empty estates. The refresh route
 (`PATCH /v1/rentals-listings/{id}`) applies the fold and the same cancellation
 rules to one listing. A third-party transfer must postdate listing creation.
 Dissolution requires a membership observation after listing creation whose
@@ -8664,18 +8697,26 @@ reads the LAND and NFT publications in a single snapshot, probes the token,
 its document and its first and latest transfers, and reads parcel proximity.
 For an estate it also scans its member parcels to compute size and proximity.
 
-Workload: mainnet holds thousands of listings, of which hundreds are open
-(an estimate, not a measurement). Each pass does the following:
+The additive schema pass installs the functions, triggers and
+`signatures.rental_recheck` table. Each listing ID has one pending revision.
+Opening an offer, changing ownership, repairing a transfer time, removing
+estate membership or changing rental evidence requests a check. A new
+index owner seeds existing open offers in pages of 256 interleaved with
+ownership checks. A pass drains up to 40 batches of 256 keys
+by chain and queue time through `rental_recheck_due`. An empty batch skips
+the ownership joins. A pending key probes published LAND ownership, the
+latest transfer, estate membership and any indexed custody evidence. The
+consumer rotates incomplete evidence beyond the current pass cutoff. It acknowledges
+only consumed revisions in the same transaction as its guarded updates.
+A two-second budget bounds the additional work on the LAND pass. Subsequent
+passes retry after timeouts or publication changes. A pass first drops up to
+1,024 obsolete queue entries. A change to the Rentals cursor defers custody
+verdicts while allowing LAND-only decisions to commit.
 
-- One `UPDATE` over the open rows. The partial `rentals_open_asset_key`
-  enumerates them, so no new index is needed.
-- One snapshot select over the open rows of the LAND and Estate registries,
-  with one primary-key probe into `land_authz.token_right` per row, one
-  `authz_event_ownership_idx` probe for the latest transfer, one
-  `estate_land_estate_idx` probe per estate and, while the chain-matched
-  Rentals index is published, one `rental_event_asset_idx` probe for the
-  asset's latest rent.
-- One batched `UPDATE` by id, guarded by `status = 'open'`.
+A local PostgreSQL 18 probe used 100,000 open offers. On a synthetic
+ownership insert, the row trigger took 397 ms for 157,000 unlisted assets
+and 7.1 ms for 1,000 matching offers. This measures trigger execution in
+isolation, excluding the other LAND indexes and concurrent writers.
 
 Invariants:
 
@@ -8772,11 +8813,17 @@ row per finalised upload, written in the transaction that sets
 statement that changes it. `payload` is the upstream body `{type: "camera",
 subType, key, timestamp, metadata}`. Writes follow the upload rate.
 
-The Credits photo-goal worker reads committed `photo-taken` rows lacking a
+Unless an upload recorded an inline trial receipt, a successful upload signals
+`photo_taken` on `catalyst_jobs` after commit. The `credits-photo-goals`
+handler in `notification-dispatch`
+batches signals and scans every five seconds to cover missed signals,
+older uploaders and repairs. It reads committed `photo-taken` rows lacking a
 receipt in `credits.photo_goal_receipts`. Receipt and effects commit together;
 the outbox holds no consumer state. This anti-join also sees transactions
 that commit after a higher event ID has already been processed. A sequence
-ID alone is not a safe consumer watermark. The community photo counts are
+ID alone is not a safe consumer watermark. Each new pass revisits the last
+100 IDs for recent late commits. Older gaps use the periodic reconciliation.
+The community photo counts are
 applied directly in the upload's finalising transaction and do not read the
 outbox.
 
@@ -8805,10 +8852,10 @@ WHERE e.kind = 'photo-taken' AND NOT EXISTS (
 
 An empty snapshot cannot rule out a later commit by an old writer. Keep the
 scan in mixed fleets. At startup a backlog, read error or three-second timeout
-keeps the scan running until the next restart. Check that `credits-photo-goals`
-is absent after a clean cutover. Before rolling a writer back, restore the
-scan on a trial writer and verify registration. Outside trials the switch
-has no effect.
+keeps the scan running until the next restart. Check the delivery handlers
+for the absence of `credits-photo-goals` after a clean cutover. Before rolling
+a writer back, restore the scan on a trial writer and verify registration.
+Outside trials the switch has no effect.
 
 Invariants: rows are never updated; the leased
 `camera-photo-events-retention` handler deletes rows older than 30 days, 1000 per
@@ -8883,8 +8930,11 @@ preserves existing challenges and establishes their solve-time baseline.
 
 On an Ops-writing node, the verified LiveKit join and leave facts for an
 enrolled wallet go to `credits.goal_room_events` before webhook
-acknowledgement. The event ID deduplicates redelivery. A leased worker reads
-up to 100 pending facts and up to 100 due timers per pass. An indexed
+acknowledgement. The event ID deduplicates redelivery. Only a new fact
+schedules a `credits-room-event` hint after commit. The leased
+`credits-room-goals` handler in `notification-dispatch` reads up to 100
+pending facts and up to 100 due timers per pass. The five-second recovery
+pass also runs in quiet rooms and after missed hints. An indexed
 30-day retention sweep removes old room facts in bounded batches. Goal
 progress, fact acknowledgement, signed grants and completion notices
 commit together under the same wallet lock used by opt-out and claims.
@@ -8893,7 +8943,7 @@ commit together under the same wallet lock used by opt-out and claims.
 week. Enrollment commits the date as pending with the signed enrollment.
 Processing it separately lets flags or signing recover without rejecting
 enrollment. A new login step and its grant and notice clear the pending date
-in one transaction. The room worker retries up to 100 pending dates per
+in one transaction. The room handler retries up to 100 pending dates per
 pass through the partial pending index. Reads include the counted dates
 from the same read-only snapshot as progress and balance. A join in the
 scheduled world completes that week's location goal.
@@ -8904,7 +8954,7 @@ started at or after the join. A missing deployment or an uncovered mirror
 keeps event resolution pending while other goals can advance. A matching
 leave or a fresh, complete LiveKit roster for the exact participant session
 supplies the time within the pinned occurrence and assignment window. The
-worker unions overlapping intervals for each event and completes one step
+handler unions overlapping intervals for each event and completes one step
 per distinct event with five minutes of confirmed time. It awards room goals
 while the corresponding season and week are still claimable.
 `credits.goal_event_visits` holds those intervals and the pending timers
@@ -11996,8 +12046,12 @@ When reading trades directly, these pages read open item orders and NFT
 orders separately. A wearable or emote subcategory restricts item orders
 to the contract and canonical item ID pairs of approved items in that
 subcategory. The pair can match several networks. The page checks the
-network and remaining filters when ranking. NFT orders keep their token
-and ownership checks, including Ethereum's wearable lookup.
+network and remaining filters when ranking. Without a subcategory the
+mint arm still requires the sent item row used by the creator check.
+For a subcategory, Polygon resales also check the approved item's category
+by contract and item ID before the NFT ownership check. Ethereum token IDs
+are sequential, so those resales keep the wearable lookup. Every resale
+still requires the same ownership and publication proofs.
 
 **V1 legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
@@ -12213,9 +12267,12 @@ lambdas catalogue falls back to asking the subgraphs only when the mirrors
 refused and no network in scope is owned by the index or awaiting
 configured native ownership.
 
-A memo over catalogue rows is filed under what its read saw: each mirror's
-pass on each network it may take rows from, configured or not (the oldest
-alone would not move when a newer network's pass does), and each owned
+Catalogue pages, collection contracts and Lambdas catalogue responses read
+a fresh snapshot per request whenever any network in scope can supply
+mirror rows. They also skip sharing in-flight responses. A mirror commits
+each page separately and its last complete pass stays unchanged across
+those commits, including a pagination restart. This costs a database read
+on repeat requests. Index-only reads can reuse responses keyed by each
 network's publication and projection generation.
 
 **The creator directory** (`search::CREATOR_DIRECTORY_SQL`) is a display
@@ -13101,7 +13158,7 @@ per call it makes.
 
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
-`auth-api-identity-sweep` job runs every 30 seconds on the fleet lease
+`auth-api-identity-sweep` expiry handler runs every 30 seconds on the fleet lease
 holder. Keep at least one serving process with `FLEET_JOBS_ENABLED=true` in each
 active fleet so shared expiry runs. Each API replica pushes validation events
 and outcomes to its own connected sockets. The lease holder first ends stale relay claims, then
@@ -13583,8 +13640,8 @@ builds it from its own indexes.
   shows no price, while the atlas still prices it until it expires: 19 of
   the 412 tiles the atlas priced by a legacy order on 2026-11-24. Bids do
   not move `updatedAt`. Rental listings are this node's own, and a listing
-  is not checked against the token's current owner: the
-  `rental-listing-status` job cancels one whose asset left its lessor.
+  is not checked against the token's current owner: Shop
+  cancels a transferred offer after LAND publication.
   While a source is not ready, the held grid keeps its prices and listings,
   including ones that expire meanwhile, until a pass builds again.
 - **Volume and cost:** mainnet holds 92,598 LAND, 65,086 of them in about
@@ -14256,6 +14313,22 @@ Invariants:
   instead of adding a second key to the room. Imported rows (`admin_place_key`
   NULL), updates and stored rows are untouched. Drop the trigger before
   rolling back to an older binary.
+
+## Disposable email domain cache
+
+Workload: Email validation reads `social.disposable_email_domains` on first use and when
+the local list reaches one hour. One primary key lookup per source and policy
+loads a validated download of at most 4 MiB. The key is a SHA-256 digest of the
+minimum count and URL. Only Social accesses the table. No importer reads or
+writes it. The additive schema pass creates the table before rollout.
+
+Invariants: A conditional upsert claims a fixed 45-second download slot.
+Cold requests wait up to two seconds for a usable list before returning 503.
+A detached follower can reclaim an expired download slot. No transaction or
+connection spans HTTP. Publication and failure match the owner's UUID.
+A failed download retains the prior body and timestamp. Only responses less
+than 24 hours old are usable. Normal reads use process memory. The worker
+emits a best-effort hint after publication and readers recover on demand.
 
 ## Stream key notifications
 
@@ -15585,7 +15658,7 @@ writes nothing. A broken trigger function is not switched off by a stop, and
 uninstalling the triggers is not part of it.
 
 **Pruning.**
-- `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs the same pruner every ten minutes with a one-hour margin.
+- `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs `account-listings-prune` through `expiry-dispatch` every ten minutes with a one-hour margin. The CLI also runs missing-entry cleanup immediately. On the index role, `account-listings-missing` owns that cleanup on its own lease.
 - Each prune transaction names the next expired keys in key order, at most 512 and at most 256 collections, and recomputes them in its commit phase.
 - A read at a clock older than the watermark uses the exact reader.
 - Every minute the index role recomputes missing entries that no row references, at READ COMMITTED, 256 collections per transaction. While one exists, pages take the wide reader, which applies the set per row.
