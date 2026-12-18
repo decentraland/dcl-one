@@ -22,3 +22,10 @@ the outcome unknown. Watch unresolved age in dispatcher progress and logs.
 Never infer acceptance from a signed hash or resubmit on timeout. Evidence
 expires with the existing claim. Older replicas still suppress duplicates
 but cannot create or process these checkpoints.
+
+Named approvals allow 16 waiters per signer and wait up to two seconds for
+admission. Saturation returns a retryable 503. Budget separate connections
+for the nonce lock and the checkpoint. Retire a hosted lookup before
+cancelling at the provider, on terminal failure or when the reservation
+has already been consumed. If retirement fails, skip cancellation so
+recovery can still verify the original transaction.

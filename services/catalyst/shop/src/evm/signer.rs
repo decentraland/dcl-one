@@ -147,7 +147,8 @@ pub struct DirectSigner {
     receipt_poll_interval: Duration,
     receipt_timeout: Duration,
     /// Serializes this signer's sends inside the process. Taken before the
-    /// nonce lock, so a process parks at most one pool connection per signer.
+    /// nonce lock. A named approval can use two connections, one for the
+    /// nonce lock and one reserved for its checkpoint.
     /// Shared so a send's own task ([`Wallet`]) keeps holding it.
     send_lock: Arc<tokio::sync::Mutex<()>>,
     /// Bound named approval waiters per signer, including concurrent clones.

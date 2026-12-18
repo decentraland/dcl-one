@@ -13079,7 +13079,10 @@ with `SKIP LOCKED` for one minute. It releases the locks before provider
 reads. A lookup key becomes due at the send ceiling and an accepted hash
 after 30 seconds. Recovery checks the claim token under the request lock,
 confirms the matching quota reservation and settles in one transaction.
-Success deletes the checkpoint. Unverified sends remain protected until
+Success deletes the checkpoint. Hosted lookups are also retired before
+provider cancellation, on a terminal status or when recovery finds a
+consumed reservation. If revocation fails, the provider transaction is
+left untouched. Unverified sends remain protected until
 the usual request cleanup. All other checkpoint writes use the primary key.
 The bootstrap defines the tables. An existing database gains them from
 the object pass, so no step exists. A restart of

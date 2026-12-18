@@ -318,11 +318,36 @@ async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
 
 #[tokio::test]
 async fn a_cancelled_hosted_id_cannot_be_recovered_as_a_replacement() {
+    hosted_timeout(false).await;
+}
+
+#[tokio::test]
+async fn a_failed_checkpoint_revocation_prevents_provider_cancellation() {
+    hosted_timeout(true).await;
+}
+
+async fn hosted_timeout(fail_retirement: bool) {
     use std::sync::atomic::AtomicBool;
     let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
         return;
     };
     let (user, id, call) = approval(&pool).await;
+    if fail_retirement {
+        // Sequence advancement survives rollback and proves the DELETE ran.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE explore_api.retirement_attempt;
+             CREATE FUNCTION explore_api.fail_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 PERFORM nextval('explore_api.retirement_attempt');
+                 RAISE EXCEPTION 'checkpoint unavailable';
+             END $$;
+             CREATE TRIGGER fail_retirement BEFORE DELETE ON explore_api.auth_relay_recovery
+             FOR EACH ROW EXECUTE FUNCTION explore_api.fail_retirement();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
     let cancelled = Arc::new(AtomicBool::new(false));
     let read = cancelled.clone();
     let delete = cancelled.clone();
@@ -342,8 +367,8 @@ async fn a_cancelled_hosted_id_cannot_be_recovered_as_a_replacement() {
             let delete=delete.clone();
             async move {
                 let pending: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM explore_api.auth_relay_recovery)").fetch_one(&check).await.unwrap();
-                assert!(!pending);
                 delete.store(true,Ordering::SeqCst);
+                assert!(!pending);
                 axum::http::StatusCode::OK
             }
         }));
@@ -370,6 +395,20 @@ async fn a_cancelled_hosted_id_cannot_be_recovered_as_a_replacement() {
             .0,
         200
     );
+    if fail_retirement {
+        let (attempted, retained): (bool, bool) = sqlx::query_as(
+            "SELECT is_called, EXISTS (SELECT 1 FROM explore_api.auth_relay_recovery
+             WHERE request_id=$1 AND oz_id='pending-1') FROM explore_api.retirement_attempt",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(attempted && retained);
+        assert!(!cancelled.load(Ordering::SeqCst));
+        assert!(confirmed_hash(&pool, &user).await.is_none());
+        return;
+    }
     assert!(cancelled.load(Ordering::SeqCst));
     due(&pool).await;
     recover(&service).await;
