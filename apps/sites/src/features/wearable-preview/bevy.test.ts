@@ -99,3 +99,15 @@ test("cancels waiting for the engine host when the preview unmounts", async () =
   await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
   window.dclAvatarPreviewExpected = false;
 });
+
+test("rotate mode keeps vertical scrolling and wheel events available to the page", async () => {
+  const node = document.createElement("div");
+  const scene = createAvatarScene(node, { controls: "rotate" });
+  await flush();
+  const canvas = node.querySelector("canvas")!;
+  expect(canvas.style.touchAction).toBe("pan-y");
+  const wheel = new WheelEvent("wheel", { cancelable: true, deltaY: 100 });
+  canvas.dispatchEvent(wheel);
+  expect(wheel.defaultPrevented).toBe(false);
+  scene.dispose();
+});

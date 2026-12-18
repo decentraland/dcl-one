@@ -78,6 +78,31 @@ fn comms_state(pool: PgPool, settings: Settings) -> CommsState {
     )
 }
 
+#[tokio::test]
+async fn unavailable_media_keeps_the_room_due_without_failing_voice_expiry() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let id = Uuid::new_v4();
+    let initial: Uuid = sqlx::query_scalar(
+        "INSERT INTO social.voice_room_cleanup(community,room_id) VALUES(false,$1) RETURNING revision",
+    ).bind(id).fetch_one(&pool).await.unwrap();
+    for configured in [false, true] {
+        let mut settings = Settings::for_tests();
+        settings.livekit.configured = configured;
+        settings.livekit.api_url = "http://127.0.0.1:1".into();
+        let state = comms_state(pool.clone(), settings);
+        voice::expire_voice_chats(&state).await.unwrap();
+        let revision: Uuid =
+            sqlx::query_scalar("SELECT revision FROM social.voice_room_cleanup WHERE room_id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(revision != initial, configured);
+    }
+}
+
 fn state_with(pool: PgPool, settings: Settings) -> SharedState {
     Arc::new(comms_state(pool, settings))
 }

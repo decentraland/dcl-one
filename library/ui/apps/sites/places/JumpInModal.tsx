@@ -41,6 +41,8 @@ type JumpInModalProps = {
   labels: JumpInModalLabels
   onClose: () => void
   pageContent?: boolean
+  overList?: boolean
+  mobileBackLabel?: string
   viewerActions?: PlaceRatingProps
   rating?: ReactNode
   onCreator?: () => void
@@ -73,7 +75,9 @@ function JumpInModal({
   onCreator,
   retryTravel,
   children,
-  pageContent
+  pageContent,
+  mobileBackLabel = 'Back to Places',
+  overList
 }: JumpInModalProps) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -98,9 +102,9 @@ function JumpInModal({
       layout="detail"
       pageContent={pageContent}
       title={place.title}
-      className={styles.dialog}
+      className={overList ? `${styles.dialog} ${styles.overList}` : styles.dialog}
       closeLabel={labels.close}
-      mobileBackLabel="Back to Places"
+      mobileBackLabel={mobileBackLabel}
       onClose={onClose}
       image={
         <PlaceDetailPanel

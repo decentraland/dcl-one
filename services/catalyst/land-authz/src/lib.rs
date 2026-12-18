@@ -613,7 +613,7 @@ impl LandAuthzState {
             index_schedule(self.settings.interval),
             move |ctx| {
                 let state = state.clone();
-                async move { indexer::run_pass(&state, &ctx).await.map(|_| ()) }
+                async move { indexer::run_job_pass(&state, &ctx).await.map(|_| ()) }
             },
         );
     }

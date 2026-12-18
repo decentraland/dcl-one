@@ -213,6 +213,49 @@ async fn observation_if_needed(
         .map(Some)
 }
 
+// The room lifecycle row tracks only one incarnation. Keep a signed finish
+// with each matching pending start so compaction of the finish cannot lose it.
+// Admission holds the room lock, and either event can arrive first. The empty
+// checkpoint fits the start's fixed reservation and expires with that receipt.
+async fn record_room_finish(
+    conn: &mut PgConnection,
+    event: &ValidatedEvent,
+) -> Result<(), sqlx::Error> {
+    let (Some(room), Some(sid)) = (
+        &event.room,
+        event.room_sid.as_deref().filter(|s| !s.is_empty()),
+    ) else {
+        return Ok(());
+    };
+    let query = match event.kind {
+        EventKind::RoomFinished => sqlx::query(
+            "INSERT INTO social.livekit_webhook_effects(event_id,effect,completed)
+             SELECT event_id,'room_finished',true FROM social.livekit_webhook_events
+             WHERE session IS NULL AND NOT completed AND payload->>'kind'='RoomStarted'
+               AND payload->>'room'=$1 AND payload->>'room_sid'=$2
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(room)
+        .bind(sid),
+        EventKind::RoomStarted => sqlx::query(
+            "INSERT INTO social.livekit_webhook_effects(event_id,effect,completed)
+             SELECT $3,'room_finished',true WHERE EXISTS (
+                 SELECT 1 FROM social.livekit_webhook_rooms WHERE room=$1 AND sid=$2 AND finished
+             ) OR EXISTS (
+                 SELECT 1 FROM social.livekit_webhook_events
+                 WHERE session IS NULL AND payload->>'kind'='RoomFinished'
+                   AND payload->>'room'=$1 AND payload->>'room_sid'=$2
+             )",
+        )
+        .bind(room)
+        .bind(sid)
+        .bind(&event.id),
+        _ => return Ok(()),
+    };
+    query.execute(conn).await?;
+    Ok(())
+}
+
 /// Immutable payload and session admission commit before independent effects.
 /// Auth expiry is checked before this call, never while recovering accepted work.
 pub(in crate::gatekeeper) async fn admit(
@@ -395,6 +438,7 @@ pub(in crate::gatekeeper) async fn admit(
             64
         })
         .map_err(|_| ApiError::internal("Webhook reservation exceeds database range"))?;
+    record_room_finish(&mut tx, event).await?;
     let accepted=sqlx::query("UPDATE social.livekit_webhook_budget SET events=events+1,payload_bytes=payload_bytes+$1 WHERE singleton AND events<$2 AND payload_bytes+$1<=$3")
         .bind(reserved).bind(EVENT_CAPACITY).bind(PAYLOAD_CAPACITY).execute(&mut *tx).await?.rows_affected();
     if accepted == 0 {
@@ -693,9 +737,8 @@ pub(in crate::gatekeeper) async fn compact_pass(
     Ok(std::time::Duration::from_millis(50))
 }
 
-pub(in crate::gatekeeper) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
+pub(crate) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
     use crate::metrics::declarations;
-    declarations::WEBHOOK_BUDGET_SAMPLE_OK.handle([]).set(0.0);
     let mut tx = begin(pool).await?;
     let budget: Option<(i64, i64)> = sqlx::query_as(
         "SELECT events,payload_bytes FROM social.livekit_webhook_budget WHERE singleton",
@@ -710,7 +753,6 @@ pub(in crate::gatekeeper) async fn sample_budget(pool: &PgPool) -> Result<(), sq
     declarations::WEBHOOK_RESERVED_BYTES
         .handle([])
         .set(crate::casts::i64_f64(bytes));
-    declarations::WEBHOOK_BUDGET_SAMPLE_OK.handle([]).set(1.0);
     Ok(())
 }
 
@@ -1902,15 +1944,15 @@ mod tests {
         wait_for(|| {
             reader.report().iter().any(|r| {
                 r.name == WEBHOOK_COMPACTION_JOB && r.state == JobState::Standby && r.passes == 0
-            }) && ran(&reader, "comms-webhook-budget-sample")
-                && ran(&reader, "comms-webhook-recovery")
+            }) && ran(&reader, "comms-webhook-recovery")
         })
         .await;
         assert!(writer.shutdown(Duration::from_secs(5)).await.is_empty());
         wait_for(|| ran(&reader, WEBHOOK_COMPACTION_JOB)).await;
         assert!(reader.shutdown(Duration::from_secs(5)).await.is_empty());
 
-        // Without leases even a fleet-disabled process still runs all three jobs.
+        sample_budget(&pool).await.unwrap();
+        // Without leases even a fleet-disabled process still runs both jobs.
         // A failed local sample must remain visible independently of retention.
         sqlx::query("ALTER TABLE social.livekit_webhook_budget RENAME TO unavailable_budget")
             .execute(&pool)
@@ -1919,14 +1961,10 @@ mod tests {
         let unleased = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
         webhook::spawn_recovery(&state, &unleased);
         wait_for(|| {
-            ran(&unleased, WEBHOOK_COMPACTION_JOB)
-                && ran(&unleased, "comms-webhook-recovery")
-                && unleased
-                    .report()
-                    .iter()
-                    .any(|r| r.name == "comms-webhook-budget-sample" && r.last_error.is_some())
+            ran(&unleased, WEBHOOK_COMPACTION_JOB) && ran(&unleased, "comms-webhook-recovery")
         })
         .await;
+        assert!(sample_budget(&pool).await.is_err());
         assert!(unleased.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 

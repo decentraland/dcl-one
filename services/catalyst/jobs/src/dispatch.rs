@@ -1,4 +1,4 @@
-//! Separate dispatchers for notifications, file maintenance and expiry. Modules register a
+//! Separate dispatchers for notifications, file and media maintenance and expiry. Modules register a
 //! bounded pass over durable work, never a task or a private scheduling loop.
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 //! Local groups share the scheduler and report names but never take leases.
@@ -173,6 +173,26 @@ impl JobContext {
 }
 
 impl Jobs {
+    /// Each media operation retains its original lease, standby eligibility and budget.
+    /// Cancellation must be handled by the operation at a safe boundary.
+    pub fn register_media<F, Fut>(&self, name: &'static str, cfg: PeriodicCfg, body: F)
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let pass = fixed_periodic_body(cfg.interval, body);
+        self.register_route(&self.media, Scope::Fleet, name.into(), cfg, pass);
+    }
+
+    pub fn start_media_dispatcher(&self) {
+        self.media.lock().report_operations();
+        self.start_dispatcher("comms-media-maintenance", &self.media);
+    }
+
+    pub fn media_reports(&self) -> Vec<super::JobReport> {
+        Self::reports(&self.media)
+    }
+
     /// Register a notification source or channel before starting the dispatcher.
     pub fn register_delivery<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, body: F)
     where
@@ -202,7 +222,7 @@ impl Jobs {
         );
     }
 
-    /// Register idempotent SQL cleanup. Each pass must be safe to drop between
+    /// Register idempotent SQL cleanup or renewal of an expiring window. Each pass must be safe to drop between
     /// polls. An issued statement may still complete under the pool timeout.
     pub fn register_expiry<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, mut body: F)
     where
@@ -669,6 +689,45 @@ mod tests {
     use crate::LeaseSettings;
     use tokio::sync::mpsc::unbounded_channel;
 
+    #[tokio::test(start_paused = true)]
+    async fn media_routes_keep_separate_budgets_and_skip_ineligible_nodes() {
+        let disabled = Jobs::new().with_fleet_jobs(false);
+        disabled.register_media(
+            "cleanup",
+            PeriodicCfg::every(Duration::from_secs(1)),
+            |_| async { panic!("ineligible") },
+        );
+        disabled.start_media_dispatcher();
+        assert!(disabled.report().is_empty());
+        assert_eq!(
+            disabled.media_reports()[0].state,
+            crate::JobState::StoodDown
+        );
+
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let cfg = PeriodicCfg::every(Duration::from_secs(1));
+        jobs.register_media("blocked", cfg.clone(), |ctx| async move {
+            ctx.cancel.cancelled().await;
+            Ok(())
+        });
+        let (tx, mut rx) = unbounded_channel();
+        jobs.register_media("cleanup", cfg, move |_| {
+            tx.send(()).unwrap();
+            async { Ok(()) }
+        });
+        jobs.start_media_dispatcher();
+        jobs.start_media_dispatcher();
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.media_reports().len(), 2);
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
     #[tokio::test]
     async fn local_group_keeps_failures_visible_while_healthy_operations_continue() {
         let jobs = Jobs::new();
@@ -707,7 +766,7 @@ mod tests {
     #[tokio::test]
     async fn local_names_are_exclusive_across_all_report_sources_in_both_orders() {
         use std::panic::{AssertUnwindSafe, catch_unwind};
-        for source in ["files", "delivery", "expiry", "cache", "task"] {
+        for source in ["files", "delivery", "expiry", "cache", "task", "media"] {
             for local_first in [true, false] {
                 for conflict in ["group", "operation"] {
                     let jobs = Jobs::new();
@@ -724,6 +783,11 @@ mod tests {
                             let mut files = crate::file_maintenance::FileMaintenance::default();
                             files.register(conflict, every, || async { Ok(String::new()) });
                             files.spawn(&jobs);
+                        }
+                        "media" => {
+                            jobs.register_media(conflict, PeriodicCfg::every(every), |_| async {
+                                Ok(())
+                            })
                         }
                         "delivery" => {
                             jobs.register_delivery(conflict, PeriodicCfg::every(every), |_| async {
@@ -1049,6 +1113,49 @@ mod tests {
         .await
         .unwrap();
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn media_standby_takes_only_cleanup_from_the_old_worker() {
+        let Some(pool) = catalyst_db::scratch::pool(5).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("media-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(100),
+            ..Default::default()
+        };
+        let old = Jobs::with_leases(pool.clone(), settings.clone());
+        let new = Jobs::with_leases(pool, settings)
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["shared", "other"]);
+        let cfg = PeriodicCfg::every(Duration::from_secs(300));
+        let (tx, mut rx) = unbounded_channel();
+        let first = tx.clone();
+        old.spawn_periodic_leased("shared", cfg.clone(), move |_| {
+            first.send("old").unwrap();
+            std::future::ready(Ok(()))
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(rx.recv().await, Some("old"));
+            for name in ["shared", "other", "primary-only"] {
+                let tx = tx.clone();
+                new.register_media(name, cfg.clone(), move |_| {
+                    tx.send(name).unwrap();
+                    std::future::ready(Ok(()))
+                });
+            }
+            new.verify_lease_names().await.unwrap();
+            new.start_media_dispatcher();
+            assert_eq!(new.media_reports()[2].state, crate::JobState::StoodDown);
+            assert_eq!(rx.recv().await, Some("other"));
+            assert_eq!(new.media_reports()[0].state, crate::JobState::Standby);
+            assert!(old.shutdown(Duration::from_secs(2)).await.is_empty());
+            assert_eq!(rx.recv().await, Some("shared"));
+        })
+        .await
+        .unwrap();
+        assert!(new.shutdown(Duration::from_secs(2)).await.is_empty());
     }
 
     #[tokio::test]
