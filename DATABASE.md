@@ -16917,8 +16917,9 @@ It drains up to sixteen due rooms five seconds after the previous repair
 pass finishes and checks the rotating inventory sixty seconds after its own
 previous pass. The dispatcher polls both operations concurrently, so waiting
 for inventory I/O leaves repair free to run. Inventory starts after a jittered
-60–75 second delay. Each operation allows four simultaneous projections
-and they share six slots per serve, including the inventory listing. Neither takes a fleet lease. Complete inventory
+60–75 second delay. Inventory allows two simultaneous projections.
+Due repairs can run four at once, so a slow inventory pass leaves enough room
+for a full repair pass. They share six slots per serve including the listing. Neither takes a fleet lease. Complete inventory
 absence can park the unchanged projection and logical-header schedules at
 infinity; exact captured-row comparisons prevent parking a concurrent edit.
 Parking retains SID, grants, initialization and moderation facts. Errors remain

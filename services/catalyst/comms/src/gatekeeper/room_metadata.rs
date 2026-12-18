@@ -758,7 +758,7 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
     });
 }
 
-async fn recover(state: &CommsState) -> Result<(), ApiError> {
+pub(super) async fn recover(state: &CommsState) -> Result<(), ApiError> {
     // Durable due work includes apparently successful writes: a successful
     // acknowledgement is not proof that an older request cannot arrive later.
     let mut tx = durable::begin(&state.pool).await?;
