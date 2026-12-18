@@ -2869,9 +2869,7 @@ const STATUS_FAILED_FOR: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const STATUS_FAILED_FOR: Duration = Duration::from_secs(1);
 
-/// One database's last status read, when, and for how long it serves,
-/// behind its own lock: a call waits on the read in flight for its database
-/// only.
+/// Counts and timing for one database and collection walk.
 struct Snapshot {
     at: Instant,
     walk: (i64, i64, Option<i64>),
@@ -2908,16 +2906,23 @@ async fn status_at(pool: &PgPool, deadline: Instant, slot: &StatusSlot) -> Value
             Err(_) => return unknown_status(),
         };
         if observed.is_some_and(|at| at.elapsed() < STATUS_FOR) {
-            let Ok(Ok(Some((owner, epoch, through, chain, _)))) =
-                tokio::time::timeout_at(deadline, status_cursor(pool)).await
-            else {
+            let validate = async {
+                let mut tx = pool.begin().await?;
+                bound_by(&mut tx, deadline).await?;
+                let cursor = status_cursor(&mut *tx).await?;
+                tx.commit().await?;
+                Ok::<_, sqlx::Error>(cursor)
+            };
+            let Ok(Ok(cursor)) = tokio::time::timeout_at(deadline, validate).await else {
                 return unknown_status();
             };
-            let Ok(cache) = tokio::time::timeout_at(deadline, slot.read()).await else {
-                return unknown_status();
-            };
-            if let Some(value) = cached_status(&cache, (owner, epoch, chain), through) {
-                return value;
+            if let Some((owner, epoch, through, chain, _)) = cursor {
+                let Ok(cache) = tokio::time::timeout_at(deadline, slot.read()).await else {
+                    return unknown_status();
+                };
+                if let Some(value) = cached_status(&cache, (owner, epoch, chain), through) {
+                    return value;
+                }
             }
         }
         let Ok(mut cache) = tokio::time::timeout_at(deadline, slot.write()).await else {
@@ -3074,7 +3079,11 @@ async fn status_snapshot(
     let at = Instant::now();
     let Some((owner, epoch, through, chain, computed)) = status_cursor(&mut *tx).await? else {
         cache.last = None;
-        return Ok(unknown_status());
+        let mut value = unknown_status();
+        bound_by(&mut tx, deadline).await?;
+        value["scan"] = json!(status_scan(&mut tx).await?);
+        tx.commit().await?;
+        return Ok(value);
     };
     let walk = (owner, epoch, chain);
     if let Some(value) = cached_status(cache, walk, through) {
@@ -3134,12 +3143,7 @@ async fn count(
     .fetch_one(&mut *tx)
     .await?;
     bound_by(&mut *tx, deadline).await?;
-    let scan = load_scan(&mut *tx).await?.map(|s| {
-        json!({
-            "id": s.id, "deployment": s.deployment, "block": s.block_number, "finished": s.finished,
-            "negativesChecked": s.negatives_done,
-        })
-    });
+    let scan = status_scan(tx).await?;
     let settlement =
         super::collections_index::curation_settlement(&mut *tx, Some(deadline.into_std())).await?;
     Ok(Counted {
@@ -3152,10 +3156,17 @@ async fn count(
     })
 }
 
+async fn status_scan(tx: &mut PgConnection) -> anyhow::Result<Option<Value>> {
+    Ok(load_scan(tx).await?.map(|s| {
+        json!({
+            "id": s.id, "deployment": s.deployment, "block": s.block_number, "finished": s.finished,
+            "negativesChecked": s.negatives_done,
+        })
+    }))
+}
+
 impl Counted {
-    /// The status `/v1/indexes` serves from a read of the history, with no
-    /// summary's time or age: every count unknown (null), and so `stale`,
-    /// while the walk has no cursor.
+    /// The snapshot adds timing only when a cursor supports the counts.
     fn json(&self) -> Value {
         let (through, counts) = (self.through, self.counts);
         json!({

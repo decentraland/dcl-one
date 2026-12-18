@@ -15592,7 +15592,16 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
+        sqlx::query(
+            "INSERT INTO shop.curation_attestation
+             (network, scan_id, walk_owner, walk_epoch, deployment, block_number, block_hash)
+             VALUES ('matic', 99, 1, 0, 'QmScan', 1, '0x' || repeat('a', 64))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let live = status(&pool).await;
+        assert_eq!(live["scan"]["id"], 99);
         assert!(live["rowless"].is_null());
         assert_eq!(live["stale"], serde_json::json!(true), "live={live}");
     }

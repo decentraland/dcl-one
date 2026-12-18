@@ -11285,10 +11285,8 @@ correctly indexed view of the same Polygon deployment.
   a read, acquiring a connection and all statements. PostgreSQL statement
   and lock timeouts use the remaining budget.
 
-  Upgrade API replicas before retiring the old index writer so older APIs
-  can continue reading `shop.curation_status` during rollout. Keep the table
-  for rollback. Upgraded replicas ignore it. To roll back, restore the old
-  writer first. No API write access is required. Reproduce the query timings
+  API replicas ignore `shop.curation_status` and need only read access.
+  Reproduce the query timings
   on a scratch database with `cargo test -p catalyst-shop --lib --
   benchmark_curation_status --ignored --nocapture` from `services/catalyst`.
 
