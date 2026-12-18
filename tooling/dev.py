@@ -614,8 +614,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
         'LAND_AUTHZ_INDEX_ENABLED': 'false', 'CREDITS_USAGE_INDEX_ENABLED': 'false',
         'SHOP_RENTALS_INDEX_ENABLED': 'false', 'PRICE_POLL_ENABLED': 'false',
         'COMMUNITIES_MIRROR_UPSTREAM': 'false', 'SCENE_HOST_ENABLED': 'false',
+        'EVENTS_MIRROR_UPSTREAM': 'false',
         'PRESENCE_COLLECTOR_ENABLED': 'false', 'JOBS_FIRST_PASS_NOW': 'true',
-        'CONTENT_FORWARD_UPSTREAM_URL': '', 'WORLDS_FORWARD_UPSTREAM_URL': '',
         'STORAGE_ROOT_FOLDER': str(STATE / 'content'),
         'AB_CDN_CACHE_DIR': str(STATE / 'ab-cdn'), 'AB_CDN_CACHE_MAX_BYTES': '536870912',
         'SATELLITE_MAPS_CACHE_MAX_BYTES': '268435456',
@@ -678,8 +678,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'WORLDS_CONTENT_MIRROR_SOURCE': 'https://worlds-content-server.decentraland.org',
             # A scene signed by a deployer the owner granted upstream: on the upstream's word.
             'WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS': 'true',
-            'EVENTS_MIRROR_UPSTREAM': 'true', 'EVENTS_UPSTREAM_URL': 'https://events.decentraland.org',
-            'EVENTS_POSTER_UPSTREAM_URL': 'https://events-assets-099ac00.decentraland.org',
             'EXPLORER_MIRRORS_ENABLED': 'true',
             'EXPLORER_LISTS_SOURCE_URL': 'https://dcl-lists.decentraland.org',
             'EXPLORER_DENYLIST_SOURCE_URL': 'https://config.decentraland.org/denylist.json',
@@ -739,6 +737,9 @@ def runtime_env(config, refuse_exposed_relayer=True):
         # The builder then reads Polygon chain changes within seconds, as under the mirror posture, instead of
         # from the collections mirror's 5-minute passes. Opt-in: the first walk takes hours.
         env.update(MARKETPLACE_COLLECTIONS_INDEX_ENABLED='true', MARKETPLACE_COLLECTIONS_INDEX_OWNS='matic')
+    if config.get('registry_index') and config['profile'] in ('mirror', 'testnet'):
+        # The builder reads the third-party registry only from this index; without it linked collections are unavailable.
+        env['MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED'] = 'true'
     return env
 
 
@@ -1625,7 +1626,7 @@ def wait_ready(timeout, postgres_only=False):
                             raise RuntimeError('Waiting for the database and Pulse')
             print('API and Sites are ready.')
             warm_base_wearables(config)
-            return wait_first_mirror_pass(config, deadline)
+            return 0
         except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError):
             delay = next(delays, None)
             if delay is None:
@@ -1635,15 +1636,6 @@ def wait_ready(timeout, postgres_only=False):
         names = ', '.join(restarting)
         raise RuntimeError(f'Startup timed out while {names} kept restarting. Inspect foundation-dev logs {restarting[0]}.')
     raise RuntimeError('Startup timed out. Check foundation-dev status and foundation-dev logs api/sites.')
-
-
-def first_pass_pending(status):
-    """The configured mirrors with no complete pass yet, and the errors of those that failed."""
-    data = status['data']
-    done = {m['mirror'] for m in data['mirrors'] if m.get('last_complete_pass_at')}
-    pending = [name for name, source in data['configured_mirrors'].items() if source and name not in done]
-    failed = {m['mirror']: m['last_error'] for m in data['mirrors'] if m['mirror'] in pending and m.get('last_error')}
-    return pending, failed
 
 
 BASE_AVATARS_COLLECTION = 'urn:decentraland:off-chain:base-avatars'
@@ -1675,36 +1667,6 @@ def warm_base_wearables(config):
         return
     if held < len(pointers):
         print(f'Copying the {len(pointers)} base wearables from {peer}; /create lists them within a few minutes.')
-
-
-def wait_first_mirror_pass(config, deadline):
-    # Catalogue routes answer 503 until their mirror's first pass. An upstream is never a
-    # prerequisite for readiness: an error, an unreadable status or the deadline only warns.
-    url = f"http://127.0.0.1:{config['port']}/api/status"
-    announced = None
-    delays = backoff_delays(deadline, maximum=5)
-    while True:
-        try:
-            with urllib.request.urlopen(url, timeout=3) as response:
-                pending, failed = first_pass_pending(json.load(response))
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError):
-            print(f'Could not read {url}; catalogue routes answer 503 until their first mirror pass.')
-            return 0
-        if not pending:
-            if announced:
-                print('Mirrors completed their first pass.')
-            return 0
-        if failed:
-            for name, error in failed.items():
-                print(f'The {name} mirror failed before its first pass ({error}); its routes answer 503. See {url}.')
-            return 0
-        if time.monotonic() >= deadline:
-            print(f"The first {', '.join(pending)} mirror pass is still running; see {url}.")
-            return 0
-        if pending != announced:
-            print(f"Waiting for the first {', '.join(pending)} mirror pass; its routes answer 503 until then.")
-            announced = pending
-        time.sleep(min(next(delays, 0), max(0, deadline - time.monotonic())))
 
 
 def live_postgres_pid():

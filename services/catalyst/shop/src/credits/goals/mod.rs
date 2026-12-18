@@ -612,7 +612,7 @@ async fn grant(
         .bind(address).bind(season.id).bind(week).bind(goal).bind(format!("{salt:#x}")).bind(state.settings.usage.chain_id).bind(format!("{manager:#x}"))
         .bind(format!("{:#x}", credit.credit_hash())).bind(amount).bind(signature).bind(now).bind(expires).execute(&mut *conn).await?;
     let (key, notification) = goal_completed_notification(address, &completed, now)?;
-    crate::shared::notifications::insert_keyed_notification(conn, &key, &notification).await?;
+    crate::shared::notifications::insert_keyed_shop_notification(conn, &key, &notification).await?;
     Ok(())
 }
 

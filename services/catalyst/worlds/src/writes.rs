@@ -9,7 +9,7 @@
 //! `PATCH`, `DELETE`) to a worlds router answers 503 with the social error
 //! envelope and a `Retry-After`; the reads keep answering.
 //!
-//! Three non-GET requests are reads and stay open: `POST /entities/active`
+//! Read-only POSTs stay open, including `/account-holdings/{wallet}`, `POST /entities/active`
 //! (the newest scene per named world), `POST
 //! /world/{name}/permissions/{perm}/parcels` (the addresses holding a grant
 //! over the parcels) and the world-storage `POST /exports` (a download of
@@ -44,6 +44,9 @@ pub fn is_gated(method: &Method, path: &str) -> bool {
         return false;
     }
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if *method == Method::POST && matches!(segments.as_slice(), ["account-holdings", _]) {
+        return false;
+    }
     // POST /world/{name}/permissions/{permission}/parcels lists addresses; the
     // per-address `/address/{a}/parcels` form is an edit.
     !(*method == Method::POST
@@ -159,6 +162,9 @@ mod tests {
         assert!(!is_gated(&Method::GET, "/worlds"));
         assert!(!is_gated(&Method::HEAD, "/status"));
         assert!(!is_gated(&Method::OPTIONS, "/entities"));
+        assert!(!is_gated(&Method::POST, "/account-holdings/0xabc"));
+        assert!(is_gated(&Method::PUT, "/account-holdings/0xabc"));
+        assert!(is_gated(&Method::POST, "/account-holdings/0xabc/edit"));
         assert!(!is_gated(&Method::POST, "/entities/active"));
         assert!(!is_gated(
             &Method::POST,

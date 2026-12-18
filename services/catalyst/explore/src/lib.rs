@@ -1,13 +1,8 @@
 //! The explore domain: places, the worlds catalogue, events, the map and the
 //! explorer-facing `/api/destinations` feed, over the `explore.*` schema.
 //!
-//! Reads are served from the mirrored catalogues (`explore.place`,
-//! `explore.event`) plus the local overlays; the mirrors run as periodic jobs
-//! ([`ExploreState::spawn_jobs`]) against explicit upstream endpoints
-//! ([`MirrorSource`], which refuses a source that is this node or a private
-//! address), each persisting its cursor and pass markers so a restart resumes
-//! and `GET /api/status` reports how fresh each catalogue is. Writes (favorites,
-//! likes, RSVPs, event/schedule creation, reports) arrive with stage 5.
+//! Reads use stored catalogues and local overlays. Local scene derivation
+//! continues independently of historical imports.
 
 // Production routes go through `shared::routing` (explore/clippy.toml); test routers may use axum's.
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
@@ -131,12 +126,7 @@ impl MirrorSource {
     }
 }
 
-/// The subset of the process configuration the explore domain reads. The old
-/// env names: PLACES_MIRROR_UPSTREAM/PLACES_UPSTREAM_URL/PLACES_MIRROR_INTERVAL_SECS,
-/// WORLDS_MIRROR_UPSTREAM/WORLDS_UPSTREAM_URL/WORLDS_MIRROR_INTERVAL_SECS,
-/// EVENTS_MIRROR_UPSTREAM/EVENTS_UPSTREAM_URL/EVENTS_MIRROR_INTERVAL_SECS,
-/// CATALYRST_EVENTS_ADMIN_TOKEN, CONTENT_PUBLIC_URL and HTTP_BASE_URL (the
-/// asset rewrite domain, derived from PUBLIC_URL here).
+/// Local discovery settings and optional source metadata for catalogue readers.
 #[derive(Clone)]
 pub struct Settings {
     /// The node's content base URL; thumbnails from it pass the image filter.
@@ -530,10 +520,23 @@ impl ExploreState {
         .map(|s| s.into_string())
     }
 
-    /// Attaches the configured mirrors as periodic jobs: the first pass right
-    /// away (jittered), then every interval, doubling the wait after a failed
-    /// pass up to an hour.
+    /// Attach local maintenance and moderation work.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs, client: crate::http::Outbound) {
+        // Explicit, one-time ownership transfer. Share the old lease so
+        // rolling deployments can wait for a last importer without blocking serve.
+        if self.settings.events_adopt {
+            let pool = self.pool.clone();
+            jobs.spawn_leased("events-mirror", move |ctx| {
+                let pool = pool.clone();
+                async move {
+                    match events::mirror::adopt_upstream(&pool).await? {
+                        Some(rows) => ctx.progress(format!("adopted {rows} mirrored events")),
+                        None => ctx.progress("mirrored events already adopted"),
+                    }
+                    Ok(())
+                }
+            });
+        }
         // The moderation channels post only with operator writes; the
         // ingestion channel posts whenever its webhook is set.
         let ops = self.settings.operator_writes_enabled;
@@ -559,11 +562,6 @@ impl ExploreState {
                 jobs,
             );
         }
-        let cfg = |interval: Duration| {
-            PeriodicCfg::every(interval)
-                .with_jitter(Duration::from_secs(30))
-                .with_error_backoff(Duration::from_secs(3600))
-        };
         {
             let pool = self.pool.clone();
             let cfg = PeriodicCfg::every(Duration::from_secs(300))
@@ -596,252 +594,7 @@ impl ExploreState {
                 places::ingestion_notices::Notices::configured(&self.settings),
             );
         }
-        if let Some(source) = self.settings.places_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.places_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "place catalogue: mirroring from upstream"
-            );
-            // A start within the interval of the last complete pass runs none
-            // (`mirror_state::scheduled`): a deploy does not repeat it.
-            jobs.spawn_periodic_leased_with_delay("places-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let run = mirror_state::scheduled(
-                        &pool,
-                        places::mirror::PLACES_MIRROR,
-                        source.base(),
-                        interval,
-                        || {
-                            places::mirror::run_places_pass_fenced(
-                                &client,
-                                &pool,
-                                &source,
-                                interval,
-                                &places::mirror::PAGE_RETRY_DELAYS,
-                                &ctx.cancel,
-                                ctx.fence(),
-                            )
-                        },
-                    )
-                    .await?;
-                    let out = match run {
-                        mirror_state::Scheduled::Deferred(wait) => {
-                            ctx.progress(mirror_state::deferred_progress(wait));
-                            return Ok(wait);
-                        }
-                        mirror_state::Scheduled::Ran(out) => out,
-                    };
-                    ctx.progress(format!(
-                        "upserted {} retired {} swept {} complete {} resumed_from {:?}",
-                        out.upserted, out.retired, out.swept, out.complete, out.resumed_from
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        retired = out.retired,
-                        swept = out.swept,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "place catalogue mirrored from upstream"
-                    );
-                    Ok(interval)
-                }
-            });
-        }
-        if let Some(source) = self.settings.worlds_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.worlds_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "world catalogue: mirroring from upstream"
-            );
-            jobs.spawn_periodic_leased_with_delay("worlds-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let run = mirror_state::scheduled(
-                        &pool,
-                        places::mirror::WORLDS_MIRROR,
-                        source.base(),
-                        interval,
-                        || {
-                            places::mirror::run_worlds_pass_fenced(
-                                &client,
-                                &pool,
-                                &source,
-                                interval,
-                                &places::mirror::PAGE_RETRY_DELAYS,
-                                &ctx.cancel,
-                                ctx.fence(),
-                            )
-                        },
-                    )
-                    .await?;
-                    let out = match run {
-                        mirror_state::Scheduled::Deferred(wait) => {
-                            ctx.progress(mirror_state::deferred_progress(wait));
-                            return Ok(wait);
-                        }
-                        mirror_state::Scheduled::Ran(out) => out,
-                    };
-                    ctx.progress(format!(
-                        "upserted {} skipped {} failed_pages {} swept {} complete {}",
-                        out.upserted, out.skipped_rows, out.failed_pages, out.swept, out.complete
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        skipped_rows = out.skipped_rows,
-                        failed_rows = out.failed_rows,
-                        failed_pages = out.failed_pages,
-                        swept = out.swept,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "world catalogue mirrored from upstream"
-                    );
-                    if let Some(error) = mirror_pass_failure(
-                        "worlds",
-                        out.complete || out.cancelled,
-                        out.fetched_all,
-                        out.resumed_from,
-                        out.failed_pages,
-                        out.failed_rows,
-                    ) {
-                        anyhow::bail!(error);
-                    }
-                    Ok(interval)
-                }
-            });
-        }
-        if let Some(source) = self.settings.events_upstream.clone() {
-            let (client, pool, interval) = (
-                client.clone(),
-                self.pool.clone(),
-                self.settings.events_interval,
-            );
-            tracing::info!(
-                upstream = source.base(),
-                interval_secs = interval.as_secs(),
-                "event catalogue: mirroring from upstream"
-            );
-            jobs.spawn_periodic_leased_with_delay("events-mirror", cfg(interval), move |ctx| {
-                let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
-                async move {
-                    let run = mirror_state::scheduled(
-                        &pool,
-                        events::mirror::EVENTS_MIRROR,
-                        source.base(),
-                        interval,
-                        || {
-                            events::mirror::run_pass_fenced(
-                                &client,
-                                &pool,
-                                &source,
-                                interval,
-                                &ctx.cancel,
-                                ctx.fence(),
-                            )
-                        },
-                    )
-                    .await?;
-                    let out = match run {
-                        mirror_state::Scheduled::Deferred(wait) => {
-                            ctx.progress(mirror_state::deferred_progress(wait));
-                            return Ok(wait);
-                        }
-                        mirror_state::Scheduled::Ran(out) => out,
-                    };
-                    if out.adopted {
-                        ctx.progress(
-                            "adopted: the mirror writes nothing; set EVENTS_MIRROR_UPSTREAM=false",
-                        );
-                        return Ok(interval);
-                    }
-                    ctx.progress(format!(
-                        "upserted {} failed_pages {} swept {} unlisted gone {} complete {}",
-                        out.upserted, out.failed_pages, out.swept, out.unlisted_gone, out.complete
-                    ));
-                    tracing::info!(
-                        upserted = out.upserted,
-                        skipped_rows = out.skipped_rows,
-                        failed_rows = out.failed_rows,
-                        failed_pages = out.failed_pages,
-                        swept = out.swept,
-                        unlisted_refreshed = out.unlisted_refreshed,
-                        unlisted_gone = out.unlisted_gone,
-                        unlisted_unconfirmed = out.unlisted_unconfirmed,
-                        complete = out.complete,
-                        cancelled = out.cancelled,
-                        "event catalogue mirrored from upstream"
-                    );
-                    if let Some(error) = mirror_pass_failure(
-                        "events",
-                        out.complete || out.cancelled,
-                        out.fetched_all,
-                        out.resumed_from,
-                        out.failed_pages,
-                        out.failed_rows,
-                    ) {
-                        anyhow::bail!(error);
-                    }
-                    Ok(interval)
-                }
-            });
-        } else if self.settings.events_adopt {
-            // The cut-over (`events::mirror::adopt_upstream`) under the
-            // mirror's lease: it waits for a replica still mirroring, runs
-            // once per database and finishes.
-            let pool = self.pool.clone();
-            jobs.spawn_leased("events-mirror", move |ctx| {
-                let pool = pool.clone();
-                async move {
-                    match events::mirror::adopt_upstream(&pool).await? {
-                        Some(rows) => ctx.progress(format!("adopted {rows} mirrored events")),
-                        None => ctx.progress("mirrored events already adopted"),
-                    }
-                    Ok(())
-                }
-            });
-        }
     }
-}
-
-/// The error a finished fail-open mirror pass reports to its job, if any. A
-/// resumed pass is incomplete by design (its cursor cannot prove the
-/// interrupted run skipped nothing), so one that fetched every page it asked
-/// for, up to the listing's end, and stored every row is not a job failure;
-/// its incompleteness stays on `explore.mirror_state`. A pass that skipped a
-/// page or stopped at the offset ceiling is one.
-fn mirror_pass_failure(
-    leg: &str,
-    complete_or_cancelled: bool,
-    fetched_all: bool,
-    resumed_from: Option<i64>,
-    failed_pages: usize,
-    failed_rows: usize,
-) -> Option<String> {
-    let resumed_cleanly = resumed_from.is_some() && fetched_all && failed_rows == 0;
-    if complete_or_cancelled || resumed_cleanly {
-        return None;
-    }
-    let short = if fetched_all {
-        ""
-    } else {
-        "; the listing was not fetched to its end"
-    };
-    let resumed = resumed_from
-        .map(|offset| format!("; resumed at offset {offset}"))
-        .unwrap_or_default();
-    Some(format!(
-        "{leg} pass incomplete: {failed_pages} failed pages, {failed_rows} failed rows{short}{resumed}"
-    ))
 }
 
 /// `GET /openapi.json`: the events document under `/events`, the places one elsewhere.
@@ -1199,36 +952,6 @@ pub fn router(state: SharedState) -> Router {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_cleanly_resumed_mirror_pass_is_not_a_job_failure() {
-        use super::mirror_pass_failure;
-        assert_eq!(mirror_pass_failure("worlds", true, true, None, 0, 0), None);
-        assert_eq!(
-            mirror_pass_failure("worlds", false, true, Some(100), 0, 0),
-            None
-        );
-        assert_eq!(
-            mirror_pass_failure("events", false, false, None, 1, 0).as_deref(),
-            Some(
-                "events pass incomplete: 1 failed pages, 0 failed rows; \
-                 the listing was not fetched to its end"
-            )
-        );
-        assert_eq!(
-            mirror_pass_failure("worlds", false, true, Some(100), 0, 2).as_deref(),
-            Some("worlds pass incomplete: 0 failed pages, 2 failed rows; resumed at offset 100")
-        );
-        // A resumed pass that stopped at the offset ceiling has no failed
-        // page or row, yet it did not reach the listing's end.
-        assert_eq!(
-            mirror_pass_failure("events", false, false, Some(500), 0, 0).as_deref(),
-            Some(
-                "events pass incomplete: 0 failed pages, 0 failed rows; \
-                 the listing was not fetched to its end; resumed at offset 500"
-            )
-        );
-    }
-
     #[test]
     fn settings_debug_redacts_the_optional_webhook_and_other_credentials() {
         let mut settings = super::Settings::for_tests();

@@ -7,9 +7,7 @@ use clap::Args;
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
 #[derive(Args, Clone)]
 pub struct ExploreConfig {
-    // explore: the places, world-catalogue and events mirrors (the old
-    // catalyrst-places / catalyrst-events names).
-    /// Mirror the place catalogue from `PLACES_UPSTREAM_URL`.
+    /// Legacy option. Scheduled place imports are disabled.
     #[arg(long, env = "PLACES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_mirror_upstream: bool,
 
@@ -21,9 +19,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub places_mirror_interval_secs: u64,
 
-    /// Derive the whole place catalogue from this node's active scene
-    /// deployments (the old production mode); without `PLACES_MIRROR_UPSTREAM`
-    /// only. Every node derives its own local scenes either way.
+    /// Derive places from all active scenes instead of only locally published scenes.
     #[arg(long, env = "PLACES_DERIVE_FROM_CONTENT", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_derive_from_content: bool,
 
@@ -31,7 +27,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_DERIVE_INTERVAL_SECS", default_value_t = 300)]
     pub places_derive_interval_secs: u64,
 
-    /// Mirror the world catalogue (the places API's `/api/worlds` list) from `WORLDS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled world listing imports are disabled.
     #[arg(long, env = "WORLDS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_mirror_upstream: bool,
 
@@ -42,7 +38,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "WORLDS_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub worlds_mirror_interval_secs: u64,
 
-    /// Mirror the event catalogue from `EVENTS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled event imports are disabled.
     #[arg(long, env = "EVENTS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_upstream: bool,
 
@@ -280,9 +276,7 @@ pub struct ExploreConfig {
     )]
     pub world_manifest_mirror_interval_secs: u64,
 
-    /// The event poster bucket `/poster[-vertical]/{file}` reads through
-    /// while `EVENTS_MIRROR_UPSTREAM` is on (the old `@upstream-poster`; the
-    /// mirror posture's); empty reads none.
+    /// Optional poster bucket for missing historical images. Empty disables read-through.
     #[arg(long, env = "EVENTS_POSTER_UPSTREAM_URL", default_value = "")]
     pub events_poster_upstream_url: String,
 

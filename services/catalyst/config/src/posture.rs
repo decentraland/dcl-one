@@ -320,11 +320,11 @@ const ROWS: &[Row] = &[
     mirrored("sync", "CONTENT_HISTORY_PRUNE_ENABLED"),
     mirrored("mirrors", "EXPLORER_MIRRORS_ENABLED"),
     same("mirrors", "PLACES_MIRROR_UPSTREAM", "false"),
-    mirrored("mirrors", "EVENTS_MIRROR_UPSTREAM"),
+    same("mirrors", "EVENTS_MIRROR_UPSTREAM", "false"),
     same("mirrors", "WORLDS_MIRROR_UPSTREAM", "false"),
-    mirrored("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED"),
+    same("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED", "false"),
     mirrored("mirrors", "WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS"),
-    mirrored("mirrors", "COMMUNITIES_MIRROR_UPSTREAM"),
+    same("mirrors", "COMMUNITIES_MIRROR_UPSTREAM", "false"),
     same("mirrors", "PLACES_UPSTREAM_URL", ""),
     same("mirrors", "WORLDS_UPSTREAM_URL", ""),
     upstream(
@@ -332,11 +332,7 @@ const ROWS: &[Row] = &[
         "EVENTS_UPSTREAM_URL",
         "https://events.decentraland.org",
     ),
-    upstream(
-        "mirrors",
-        "EVENTS_POSTER_UPSTREAM_URL",
-        "https://events-assets-099ac00.decentraland.org",
-    ),
+    same("mirrors", "EVENTS_POSTER_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "WORLDS_CONTENT_MIRROR_SOURCE",
@@ -684,9 +680,6 @@ const ROWS: &[Row] = &[
         Is("false"),
         Is("true"),
     ),
-    // Forwarding local deploys upstream is the operator's call under every posture.
-    same("upstreams", "CONTENT_FORWARD_UPSTREAM_URL", ""),
-    same("upstreams", "WORLDS_FORWARD_UPSTREAM_URL", ""),
     // The asset-bundle function is the operator's call under every posture.
     same("upstreams", "ABGEN_LAMBDA_FUNCTION", ""),
     same("upstreams", "ABGEN_RESULT_CDN", ""),
@@ -994,26 +987,6 @@ pub fn check(config: &Config, env: &Lookup) -> anyhow::Result<()> {
     };
     if posture == Posture::Mirror {
         refuse_unfiltered_profiles(config, env)?;
-    }
-    if posture != Posture::Mirror {
-        let name = posture.name();
-        for (key, value) in [
-            (
-                "CONTENT_FORWARD_UPSTREAM_URL",
-                &config.writes.content_forward_upstream_url,
-            ),
-            (
-                "WORLDS_FORWARD_UPSTREAM_URL",
-                &config.worlds.worlds_forward_upstream_url,
-            ),
-        ] {
-            if Config::non_empty(value).is_some() {
-                anyhow::bail!(
-                    "{ENV}={name} is its own authority and forwards nothing upstream, but {key} is \
-                     set: use {ENV}=mirror to forward local deploys"
-                );
-            }
-        }
     }
     if posture != Posture::Mirror {
         refuse_followers(posture, env)?;
@@ -1579,6 +1552,11 @@ const THIRD_PARTY_SECRETS: &[(&str, Option<&str>, &str)] = &[
         "SENDGRID_API_KEY",
         Some("SENDGRID_API_URL"),
         "SendGrid's mail API",
+    ),
+    (
+        "SENDGRID_ACCOUNT_API_KEY",
+        Some("SENDGRID_API_URL"),
+        "SendGrid's Account confirmation API",
     ),
     ("SLACK_BOT_TOKEN", None, "Slack Web API"),
     ("SHOP_SLACK_BOT_TOKEN", None, "Shop Slack Web API"),
