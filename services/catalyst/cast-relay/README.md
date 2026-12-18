@@ -15,7 +15,8 @@ The APIs image supplies `CAST_RELAY_BIN`. For a local stack, build the binary be
 set `cast_relay_bin` in settings.json to the absolute path. An unconfigured node refuses
 watcher tokens. `CAST_MAX_RELAYS` defaults to eight children per replica. Ensure that
 the node can signal LiveKit and send and receive WebRTC media. Each five-second scan
-checks up to eight new candidate rooms in rotation. Active relays renew independently.
+checks up to eight candidate rooms. Up to half the probes prioritize new audiences.
+The remainder rotate through the backlog. Active relays renew independently.
 
 The supervisor writes one JSON line to the child's stdin with the signaling URL, the
 reader and publisher tokens, the source room, the place, the stream access ID and the
@@ -26,7 +27,9 @@ on that replica by 30 seconds.
 
 Monitor `dcl_cast_relays_active`, `dcl_cast_relay_spawns_total` and
 `dcl_cast_relay_exits_total`. The `dcl_cast_relay_saturation_total` counter records scans that
-find additional audience rooms while all local slots are occupied. Check capacity
+find additional audience rooms while all local slots are occupied.
+`dcl_cast_relay_probe_saturation_total` counts scans that defer candidates because
+all startup probes are busy even though local relay capacity remains. Check capacity
 across replicas since another node may already serve those rooms.
 
 In staging, check OBS and browser playback, reconnects,

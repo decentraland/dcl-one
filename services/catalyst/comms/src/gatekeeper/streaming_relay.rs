@@ -8,8 +8,8 @@ use super::{
 use crate::gatekeeper::livekit::{LiveKit, ParticipantInfo};
 use crate::jobs::Jobs;
 use crate::metrics::declarations::{
-    CAST_RELAY_EXITS, CAST_RELAY_SATURATION, CAST_RELAY_SPAWNS, CAST_RELAY_TRACK_FAILURES,
-    CAST_RELAYS_ACTIVE,
+    CAST_RELAY_EXITS, CAST_RELAY_PROBE_SATURATION, CAST_RELAY_SATURATION, CAST_RELAY_SPAWNS,
+    CAST_RELAY_TRACK_FAILURES, CAST_RELAYS_ACTIVE,
 };
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
@@ -360,19 +360,17 @@ async fn check(
     if let Err(refusal) = authorize(&mut viewers, |p| verify(state, room, &scene, &key, p)).await {
         return Ok(refusal);
     }
-    let ingress = match row.ingress_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(id) => state
-            .ingress()
-            .broadcast_identity(id, &row.room_id)
-            .await
-            .map_err(fault)?
-            .unwrap_or_default(),
-        None => String::new(),
+    // Both inventories must be current. Fetch them in parallel so their
+    // latencies do not add up inside the renewal deadline.
+    let ingress = async {
+        match row.ingress_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(id) => state.ingress().broadcast_identity(id, &row.room_id).await,
+            None => Ok(None),
+        }
     };
-    let sources = service
-        .strict_identities(&row.room_id)
-        .await
-        .map_err(fault)?;
+    let (ingress, sources) =
+        tokio::try_join!(ingress, service.strict_identities(&row.room_id)).map_err(fault)?;
+    let ingress = ingress.unwrap_or_default();
     if !sources.iter().any(|id| {
         (!ingress.is_empty() && id == &ingress)
             || classify_publisher(id, &row.room_id) == Publisher::Tagged(row.id)
@@ -655,27 +653,52 @@ async fn supervise(
     }
 }
 
-// Advance past the last room examined even if every candidate was idle.
+#[derive(Default)]
+struct ProbeSchedule {
+    cursor: String,
+    listed: HashSet<String>,
+}
+
+// Reserve half of each scan for newly listed rooms. The
+// rotating remainder keeps checking remote publishers even under churn.
 // Separate startup permits keep probes from queuing in front of renewals.
 fn candidates(
     mut rooms: Vec<String>,
     active: &HashSet<String>,
     observations: &mut HashMap<String, (String, i64)>,
-    cursor: &mut String,
+    schedule: &mut ProbeSchedule,
     limit: usize,
-) -> Vec<String> {
+) -> (Vec<String>, bool) {
     rooms.retain(|room| access_id(room).is_some());
     rooms.sort_unstable();
     rooms.dedup();
     observations.retain(|room, _| rooms.binary_search(room).is_ok());
+    let previous = if limit > 0 {
+        std::mem::replace(&mut schedule.listed, rooms.iter().cloned().collect())
+    } else {
+        HashSet::new()
+    };
     rooms.retain(|room| !active.contains(room));
-    let offset = rooms.partition_point(|room| room <= cursor);
+    let offset = rooms.partition_point(|room| room <= &schedule.cursor);
     rooms.rotate_left(offset);
-    rooms.truncate(limit);
+    let mut priority = limit / 2;
+    let mut selected = Vec::new();
+    rooms.retain(|room| {
+        if priority > 0 && !previous.contains(room) {
+            priority -= 1;
+            selected.push(room.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let deferred = rooms.len() > limit - selected.len();
+    rooms.truncate(limit - selected.len());
     if let Some(last) = rooms.last() {
-        cursor.clone_from(last);
+        schedule.cursor.clone_from(last);
     }
-    rooms
+    selected.extend(rooms);
+    (selected, deferred)
 }
 
 pub(crate) fn run_cast_relay(state: &SharedState, jobs: &Jobs) {
@@ -690,13 +713,14 @@ pub(crate) fn run_cast_relay(state: &SharedState, jobs: &Jobs) {
     CAST_RELAY_SPAWNS.handle([]).increment(0);
     CAST_RELAY_EXITS.handle([]).increment(0);
     CAST_RELAY_SATURATION.handle([]).increment(0);
+    CAST_RELAY_PROBE_SATURATION.handle([]).increment(0);
     let state = state.clone();
     jobs.spawn("comms-cast-relay", move |ctx| async move {
         let slots = Semaphore::new(state.settings.cast_max_relays);
         let probes = Semaphore::new(STARTUP_CHECKS);
         let mut active = HashSet::new();
         let mut observations = HashMap::new();
-        let mut cursor = String::new();
+        let mut schedule = ProbeSchedule::default();
         let mut checks = FuturesUnordered::new();
         let mut ticks = interval(PERIOD);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -720,15 +744,17 @@ pub(crate) fn run_cast_relay(state: &SharedState, jobs: &Jobs) {
                 Some(result) = listing.next(), if !listing.is_empty() => {
                     match result {
                         Ok(rooms) => {
-                            let limit = if slots.available_permits() > 0 {
-                                probes.available_permits()
-                            } else {
-                                if rooms.iter().any(|room| access_id(room).is_some() && !active.contains(room)) {
+                            let full = slots.available_permits() == 0;
+                            let limit = if full { 0 } else { probes.available_permits() };
+                            let (selected, deferred) = candidates(rooms, &active, &mut observations, &mut schedule, limit);
+                            if deferred {
+                                if full {
                                     CAST_RELAY_SATURATION.handle([]).increment(1);
+                                } else {
+                                    CAST_RELAY_PROBE_SATURATION.handle([]).increment(1);
                                 }
-                                0
-                            };
-                            for room in candidates(rooms, &active, &mut observations, &mut cursor, limit) {
+                            }
+                            for room in selected {
                                 let Ok(startup) = probes.try_acquire() else { break };
                                 active.insert(room.clone());
                                 let observed = observations.remove(&room);
@@ -800,16 +826,19 @@ mod tests {
             (rooms[1].clone(), ("remote".into(), 1)),
             ("gone".into(), ("old".into(), 0)),
         ]);
-        let mut cursor = String::new();
+        let mut schedule = ProbeSchedule::default();
         assert_eq!(
-            candidates(rooms.clone(), &active, &mut observed, &mut cursor, 2),
+            candidates(rooms.clone(), &active, &mut observed, &mut schedule, 2).0,
             rooms[1..3]
         );
         assert_eq!(observed.len(), 1);
         assert!(observed.contains_key(&rooms[1]));
-        assert!(candidates(rooms.clone(), &active, &mut observed, &mut cursor, 0).is_empty());
         assert_eq!(
-            candidates(rooms.clone(), &active, &mut observed, &mut cursor, 2),
+            candidates(rooms.clone(), &active, &mut observed, &mut schedule, 0),
+            (vec![], true)
+        );
+        assert_eq!(
+            candidates(rooms.clone(), &active, &mut observed, &mut schedule, 2).0,
             [rooms[3].clone(), rooms[1].clone()]
         );
     }
@@ -836,6 +865,24 @@ mod tests {
         }
         let ids = vec!["blocked".to_owned()];
         assert!(!remove_sessions(ids, |_| std::future::pending()).await);
+    }
+
+    #[test]
+    fn new_audiences_skip_the_remote_backlog_without_starving_rechecks() {
+        let room = |id| format!("cast-view:{}", Uuid::from_u128(id));
+        let active = HashSet::new();
+        let mut observed = HashMap::new();
+        let mut rooms: Vec<_> = (1..=100).map(room).collect();
+        let mut schedule = ProbeSchedule::default();
+        let (_, deferred) = candidates(rooms.clone(), &active, &mut observed, &mut schedule, 2);
+        assert!(deferred);
+        for id in 101..=105 {
+            rooms.push(room(id));
+            let (selected, deferred) =
+                candidates(rooms.clone(), &active, &mut observed, &mut schedule, 2);
+            assert!(deferred);
+            assert_eq!(selected, [room(id), room(id - 98)]);
+        }
     }
 
     #[test]

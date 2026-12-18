@@ -19,6 +19,12 @@ pub(crate) const CAST_RELAY_SPAWNS: CounterFamily<0> = CounterFamily::new(
     Some(Unit::Count),
     &[],
 );
+pub(crate) const CAST_RELAY_PROBE_SATURATION: CounterFamily<0> = CounterFamily::new(
+    "dcl_cast_relay_probe_saturation_total",
+    "Discovery scans deferring audience candidates because all startup probes are assigned.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const CAST_RELAY_SATURATION: CounterFamily<0> = CounterFamily::new(
     "dcl_cast_relay_saturation_total",
     "Discovery scans with additional audience candidates and no local relay capacity.",
@@ -405,6 +411,7 @@ pub const FAMILIES: &[Descriptor] = &[
     CAST_RELAYS_ACTIVE.descriptor,
     CAST_RELAY_SPAWNS.descriptor,
     CAST_RELAY_EXITS.descriptor,
+    CAST_RELAY_PROBE_SATURATION.descriptor,
     CAST_RELAY_SATURATION.descriptor,
     AVATAR_ADMISSION_UNAVAILABLE.descriptor,
     WORK_REJECTED.descriptor,

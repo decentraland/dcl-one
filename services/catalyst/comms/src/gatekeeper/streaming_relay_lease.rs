@@ -102,6 +102,11 @@ mod tests {
     #[tokio::test]
     async fn startup_is_exclusive_per_room_and_leaves_the_pool_available() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "Cast lease test requires CATALYST_TEST_DATABASE_URL in CI"
+            );
+            eprintln!("skipping Cast lease test: CATALYST_TEST_DATABASE_URL not set");
             return;
         };
         let _pooled = pool.acquire().await.unwrap();
