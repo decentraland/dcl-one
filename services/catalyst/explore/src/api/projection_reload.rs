@@ -23,6 +23,7 @@ async fn bounded(
 }
 
 pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration, timeout: Duration) {
+    super::map::observe(state, jobs, every, timeout);
     let satellite = state.clone();
     jobs.watch_cache(
         &state.pool,
@@ -110,7 +111,7 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
-    async fn three_unchanged_projections_share_one_database_observation() {
+    async fn four_unchanged_projections_share_one_database_observation() {
         let Some(db) = scratch_database().await else {
             return;
         };
@@ -154,7 +155,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(jobs.cache_reports().len(), 3);
+        assert_eq!(jobs.cache_reports().len(), 4);
         assert_eq!(checkouts.load(Ordering::Relaxed) - before, 1);
         jobs.shutdown(Duration::from_secs(2)).await;
         pool.close().await;

@@ -13247,11 +13247,16 @@ builds it from its own indexes.
     the row does not store them. The pass marker, `map-grid` in
     `explore_api.mirror_passes` (`GET /mirrors`), records build passes
     only; a check is not one.
-  Every process also runs `explorer-map-grid-reload` every 10 s (`follow`):
-  one primary-key read of the row's stamp and `checked_at`, a reload only
-  when another process stored a newer grid, `checkedAt` only for the
-  revision it serves, and one read of the pass marker for what the build
-  waits for.
+  Every API process registers `explorer-map-grid-reload` as a shared cache
+  observer. The map builder signals after a pass records success or failure
+  and after a check commits. The five-second recovery query already shared
+  by the Explorer projections reads the map stamp, check time and pass error
+  using the two primary keys. This adds two lookups to that statement and
+  removes the standalone timer. An unchanged observation skips independent
+  reads. A signal, mismatch or failed probe calls `follow`, which checks
+  the stored revision before fetching bytes. The local check time advances
+  only for the grid being served. A failed load leaves the old stamp in
+  memory, so recovery retries even if the database stamp stays unchanged.
 - **One snapshot:** every read below runs in one REPEATABLE READ, READ ONLY
   transaction, the one the land-authz index opens once it finds itself
   published for the configured registries

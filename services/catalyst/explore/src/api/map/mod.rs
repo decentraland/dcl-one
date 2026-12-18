@@ -75,10 +75,8 @@ use tiles::{Tile, TileType};
 pub const MIRROR: &str = "map-grid";
 /// The leased job that builds the grid.
 pub const JOB: &str = "explorer-map-grid";
-/// The job, in every process, that reloads a grid another process built.
-pub const RELOAD_JOB: &str = "explorer-map-grid-reload";
-/// How often every process looks for a newer stored grid ([`follow`]).
-pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(10);
+/// The shared cache topic for grid rows and the builder's pass marker.
+const RELOAD_TOPIC: &str = "explorer-map-grid-reload";
 /// How often the build job reads the marks of its inputs ([`Watcher`]).
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 /// A build even when the marks did not move, for any change they miss.
@@ -953,6 +951,9 @@ async fn confirm_current(
     tx.commit()
         .await
         .context("recording the map grid checked")?;
+    if confirmed {
+        crate::jobs::shared_cache::hint(&state.pool, RELOAD_TOPIC);
+    }
     if confirmed && state.map.last_updated_at() == rev.stamp {
         state.map.note_checked(at.and_utc().timestamp_millis());
     }
@@ -979,12 +980,50 @@ async fn reload_past(state: &Shared, stored: Option<i64>) -> anyhow::Result<bool
         .is_some_and(|grid| state.map.install_newer(grid)))
 }
 
-/// The `explorer-map-grid-reload` job's pass, in every process: one
-/// primary-key read of the stored revision's stamp and `checked_at`, a
-/// reload when it is newer than the held grid, and the check time when it is
-/// the served one; then what the last build waits for, as
-/// `explore_api.mirror_passes` records it, so a process that does not hold
-/// the build's lease names the same source while no grid exists.
+type GridHead = (Option<i64>, Option<NaiveDateTime>, Option<String>);
+
+/// Compare against the installed grid. A failed or interrupted load leaves
+/// its stamp behind and the same observation will retry the read.
+pub(super) fn observe(
+    state: &Shared,
+    jobs: &crate::jobs::Jobs,
+    every: Duration,
+    timeout: Duration,
+) {
+    let replica = state.clone();
+    jobs.watch_cache(
+        &state.pool,
+        RELOAD_TOPIC,
+        "(SELECT ROW(g.last_updated_at, g.checked_at, p.last_error) FROM (VALUES (1)) v(id)
+          LEFT JOIN explore_api.map_grid g ON g.id = v.id
+          LEFT JOIN explore_api.mirror_passes p ON p.mirror = 'map-grid')",
+        every,
+        move |head: Option<GridHead>| {
+            let state = replica.clone();
+            async move {
+                if let Some((revision, checked, error)) = head
+                    && revision.is_none_or(|stamp| {
+                        stamp < state.map.last_updated_at()
+                            || (stamp == state.map.last_updated_at()
+                                && checked.is_none_or(|at| {
+                                    at.and_utc().timestamp_millis() <= state.map.checked_at()
+                                }))
+                    })
+                    && *state.map.waiting.lock() == error.as_deref().and_then(recorded_wait)
+                {
+                    return Ok(());
+                }
+                tokio::time::timeout(timeout, follow(&state))
+                    .await
+                    .context("map grid reload timed out")?
+            }
+        },
+    );
+}
+
+/// A hint, changed observation or failed probe triggers an independent read.
+/// Apply check times only for the served revision. Retain the last good
+/// grid and update the reason for a missing grid independently.
 pub async fn follow(state: &Shared) -> anyhow::Result<()> {
     // Each half runs whatever the other did; the first failure is reported.
     let stored = sqlx::query_as::<_, (i64, Option<NaiveDateTime>)>(
@@ -1085,7 +1124,7 @@ fn next_stamp(stored: Option<i64>, now_ms: i64) -> i64 {
 /// also reads its inputs' marks ([`read_marks`]) in the snapshot, for the
 /// [`Watcher`].
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
-    mirror::run(&state.pool, MIRROR, ctx, || async {
+    let result = mirror::run(&state.pool, MIRROR, ctx, || async {
         let (land, market) = match (state.land_authz.get(), state.land_market.get()) {
             (Some(land), Some(market)) => (land.clone(), market.clone()),
             (None, _) => {
@@ -1245,7 +1284,10 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         .context("grid build task")?;
         publish(state, ctx, expected, tiles, estate_documents, body, digest, now).await
     })
-    .await
+    .await;
+    // The pass marker commits after the grid and can change even on failure.
+    crate::jobs::shared_cache::hint(&state.pool, RELOAD_TOPIC);
+    result
 }
 
 /// Stores and serves a built grid against `expected`, the revision its input
