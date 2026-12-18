@@ -8,6 +8,7 @@ import {
 } from '@dcl/ecs';
 import { createReactBasedUiSystem } from '@dcl/react-ecs';
 import {
+  hostLines,
   isValidLinkUrl,
   type LinkButton,
   MAX_LINK_URL_LENGTH,
@@ -433,6 +434,25 @@ describe('when a player misses the removal of the last link', () => {
   });
 });
 
+describe('when a host is split into lines', () => {
+  it('should keep it whole, cutting at dots where it can', () => {
+    expect(hostLines('decentraland.org', 30)).toEqual(['decentraland.org']);
+    expect(hostLines('www.sli.do.event-login.attacker.example', 30)).toEqual([
+      'www.sli.do.event-login.',
+      'attacker.example',
+    ]);
+    expect(hostLines('a'.repeat(65), 30)).toEqual(['a'.repeat(30), 'a'.repeat(30), 'a'.repeat(5)]);
+    for (const host of [
+      'x.co',
+      'a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t',
+      `${'b'.repeat(40)}.co`,
+    ]) {
+      expect(hostLines(host, 10).join('')).toBe(host);
+      expect(Math.max(...hostLines(host, 10).map(line => line.length))).toBeLessThanOrEqual(10);
+    }
+  });
+});
+
 describe('when a link is checked', () => {
   it.each(['https://slido.com', 'http://slido.com/event?id=1#a', ' https://sub.example.co.uk/a '])(
     'should accept %s',
@@ -544,13 +564,44 @@ describe('when the links are drawn', () => {
       expect.arrayContaining([
         'slido.com',
         '/event/123',
-        host,
+        'www.sli.do.event-login.',
+        'attacker.example',
         '/login',
-        'Reported by 2 players · 2 different versions',
-        'Reported by 1 player · 2 different versions',
+        'Reported by 2 players',
+        '2 different versions',
+        'Reported by 1 player',
       ]),
     );
     expect(texts.filter(text => text === '<b>Keep</b>')).toHaveLength(2);
+  });
+
+  it('should draw each field as one input as tall as its box', async () => {
+    const p = draw(true);
+    await p.tick();
+    const Transform = components.UiTransform(p.engine);
+    const inputs = [...p.engine.getEntitiesWith(components.UiInput(p.engine))];
+    expect(inputs).toHaveLength(2);
+    for (const [entity, input] of inputs) {
+      expect(Transform.get(entity).height).toBe(40);
+      expect(input.textAlign).toBe(3); // TAM_MIDDLE_LEFT
+    }
+  });
+
+  it('should give every line of a row its own height, so the row holds them all', async () => {
+    const p = draw(true);
+    p.run(() =>
+      p.sync.post({ id: '1', name: 'Test', url: 'https://decentraland.org', hidden: false }),
+    );
+    await p.tick();
+    const Transform = components.UiTransform(p.engine);
+    const Text = components.UiText(p.engine);
+    const line = (value: string) =>
+      [...p.engine.getEntitiesWith(Text)].find(([, text]) => text.value === value)!;
+    for (const value of ['<b>Test</b>', 'decentraland.org']) {
+      const [entity] = line(value);
+      expect(Transform.get(entity).height).toBeGreaterThan(0);
+    }
+    expect(line('decentraland.org')[1].textWrap).toBe(1); // TW_NO_WRAP: each line is cut to fit
   });
 
   it('should refuse a name over its limit instead of counting past it', async () => {

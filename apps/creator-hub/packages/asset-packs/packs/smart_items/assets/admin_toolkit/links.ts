@@ -44,8 +44,9 @@ const MSG = {
   SYNC: 'admin:links-sync',
 } as const;
 
-// The host has a dot, and no `@` or `\`: `https://slido.com@other.com` opens other.com, and a
-// browser reads `https://other.com\.slido.com` as other.com, followed by a path.
+// The host has a dot, and no `@` or `\`. A browser opens the host after an `@`, so
+// `https://slido.com` + `@` + `other.com` opens other.com, and it reads
+// `https://other.com\.slido.com` as other.com, followed by a path.
 const LINK_URL = /^https?:\/\/[^\s/?#@\\]+\.[^\s/?#@\\]+(?:[/?#]\S*)?$/i;
 // The explorer reads tags like `<color=red>` or `<size=80>` in a label's text.
 const TEXT_TAG = /<[^>]*>|[<>]/g;
@@ -82,6 +83,28 @@ export function linkHost(url: string): string {
     .trim()
     .replace(/^https?:\/\//i, '')
     .split(/[/?#]/)[0];
+}
+
+/**
+ * A host cut into lines of at most `length` characters, at its dots where it can, so all of it
+ * shows. A part longer than a line is cut where the line ends.
+ */
+export function hostLines(host: string, length: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const part of host.split(/(?<=\.)/)) {
+    if (line && line.length + part.length > length) {
+      lines.push(line);
+      line = '';
+    }
+    line += part;
+    while (line.length > length) {
+      lines.push(line.slice(0, length));
+      line = line.slice(length);
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
 /** Ids start with the time a link was added, so every client shows the links in that order. */

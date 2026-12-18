@@ -21,6 +21,7 @@ import {
   type LinkButton,
   type LinkSync,
   type ReportedLink,
+  hostLines,
   isValidLinkUrl,
   linkHost,
   linkName,
@@ -35,7 +36,14 @@ import {
 const EDGE_MARGIN = 16;
 // Below the button that opens the admin panel, which on a phone is at the top of the same area.
 const MOBILE_ADMIN_TOP = 78;
-const PATH_PREVIEW_LENGTH = 34;
+const FIELD_HEIGHT = 40;
+// A row's text column is about 236 px wide in the 400 px panel: at the small size, about 30
+// characters. Every line has a fixed height, so a row is as tall as its lines on every explorer,
+// whether or not it measures wrapped text.
+const LINE_LENGTH = 30;
+const NAME_LINE_HEIGHT = 20;
+const SMALL_LINE_HEIGHT = 16;
+const PATH_PREVIEW_LENGTH = LINE_LENGTH;
 const HOVER_RING_GAP = 3;
 type UiChildren = Ui.JSX.ReactNode;
 
@@ -207,32 +215,27 @@ function TextField({
   onChange: (value: string) => void;
   invalid?: boolean;
 }) {
+  // The input is the whole box, as the announcement input is: an explorer that insets an input's
+  // text draws nothing in an input only one line high, and both explorers centre the text of a
+  // one-line input whose alignment is middle-left.
   return (
-    <UiEntity
+    <Input
+      onChange={onChange}
+      value={value}
+      fontSize={TYPE.body}
+      textAlign="middle-left"
+      placeholder={placeholder}
+      placeholderColor={COLORS.inputPlaceholder}
+      color={COLORS.inputText}
+      uiBackground={{ color: COLORS.inputBackground }}
       uiTransform={{
         width: '100%',
-        height: 40,
-        flexDirection: 'row',
-        alignItems: 'center',
+        height: FIELD_HEIGHT,
         borderRadius: RADIUS.md,
         borderWidth: 1,
         borderColor: invalid ? COLORS.danger : COLORS.inputBorder,
-        padding: { left: SPACING.xl, right: SPACING.xl },
       }}
-      uiBackground={{ color: COLORS.inputBackground }}
-    >
-      <Input
-        onChange={onChange}
-        value={value}
-        fontSize={TYPE.body}
-        textAlign="middle-left"
-        placeholder={placeholder}
-        placeholderColor={COLORS.inputPlaceholder}
-        color={COLORS.inputText}
-        uiBackground={{ color: COLORS.transparent }}
-        uiTransform={{ width: '100%', height: TYPE.body * 1.5 }}
-      />
-    </UiEntity>
+    />
   );
 }
 
@@ -534,7 +537,35 @@ function RowAction({ name, onClick }: { name: string; onClick: () => void }) {
   );
 }
 
-// The site a link opens, in full and wrapped, then the start of its path. A host is never cut:
+// One line of small text in a row, at a fixed height.
+function SmallLine({ value, color }: { key?: string; value: string; color: Color4 }) {
+  return (
+    <Label
+      value={value}
+      fontSize={TYPE.small}
+      color={color}
+      textAlign="middle-left"
+      textWrap="nowrap"
+      uiTransform={{ height: SMALL_LINE_HEIGHT }}
+    />
+  );
+}
+
+// The name of a link in a row, at a fixed height.
+function NameLine({ value, color }: { value: string; color: Color4 }) {
+  return (
+    <Label
+      value={`<b>${value}</b>`}
+      fontSize={TYPE.body}
+      color={color}
+      textAlign="middle-left"
+      textWrap="nowrap"
+      uiTransform={{ height: NAME_LINE_HEIGHT }}
+    />
+  );
+}
+
+// The site a link opens, in full, in as many lines as it needs, then the start of its path. A host is never cut:
 // cutting it can hide the domain that actually opens.
 function UrlLines({ url }: { url: string }) {
   const host = linkHost(url);
@@ -544,22 +575,19 @@ function UrlLines({ url }: { url: string }) {
     .slice(host.length);
   return (
     <UiEntity uiTransform={{ width: '100%', flexDirection: 'column', alignItems: 'flex-start' }}>
-      <Label
-        value={host}
-        fontSize={TYPE.small}
-        color={COLORS.textSecondary}
-        textAlign="middle-left"
-        textWrap="wrap"
-        uiTransform={{ width: '100%' }}
-      />
+      {hostLines(host, LINE_LENGTH).map((line, index) => (
+        <SmallLine
+          key={`host-${index}`}
+          value={line}
+          color={COLORS.textSecondary}
+        />
+      ))}
       {rest.length > 1 && (
-        <Label
+        <SmallLine
           value={
             rest.length > PATH_PREVIEW_LENGTH ? `${rest.slice(0, PATH_PREVIEW_LENGTH - 1)}…` : rest
           }
-          fontSize={TYPE.small}
           color={COLORS.textTertiary}
-          textAlign="middle-left"
         />
       )}
     </UiEntity>
@@ -604,23 +632,21 @@ function ReportedRow({
           alignItems: 'flex-start',
         }}
       >
-        <Label
-          value={`<b>${link.name}</b>${link.hidden ? ' (hidden)' : ''}`}
-          fontSize={TYPE.body}
+        <NameLine
+          value={link.name}
           color={COLORS.textPrimary}
-          textAlign="middle-left"
         />
         <UrlLines url={link.url} />
-        <Label
-          value={
-            versions > 1
-              ? `Reported by ${players} · ${versions} different versions`
-              : `Reported by ${players}`
-          }
-          fontSize={TYPE.small}
-          color={versions > 1 ? COLORS.danger : COLORS.textTertiary}
-          textAlign="middle-left"
+        <SmallLine
+          value={link.hidden ? `Hidden · reported by ${players}` : `Reported by ${players}`}
+          color={COLORS.textTertiary}
         />
+        {versions > 1 && (
+          <SmallLine
+            value={`${versions} different versions`}
+            color={COLORS.danger}
+          />
+        )}
       </UiEntity>
       <PillButton
         id={`link_buttons_control_keep_${link.id}_${link.players}`}
@@ -674,9 +700,8 @@ function LinkRow({
           alignItems: 'flex-start',
         }}
       >
-        <Label
-          value={`<b>${link.name}</b>`}
-          fontSize={TYPE.body}
+        <NameLine
+          value={link.name}
           color={link.hidden ? COLORS.textSecondary : COLORS.textPrimary}
         />
         <UrlLines url={link.url} />
