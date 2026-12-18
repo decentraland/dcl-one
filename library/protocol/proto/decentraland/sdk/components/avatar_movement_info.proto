@@ -32,8 +32,8 @@ message PBAvatarMovementInfo {
   optional decentraland.common.Vector3 collider_velocity = 15;
   bool controlled = 16; // this scene's AvatarMovement is the one in use; the engine can still move the player itself, as for a movePlayerTo
   // The player's avatar is hidden from the player, as of the engine's latest frame: an avatar modifier area hides
-  // avatars where the player stands and does not exclude the player's address, the player is out of the world (on
-  // the way to a teleport's destination), or the engine hides it for another reason of its own. Only the avatar
+  // avatars where the player stands and does not exclude the player's address, the player is out of the world (behind
+  // the loading screen: spawning, teleporting), or the engine hides it for another reason of its own. Only the avatar
   // hides: what a scene placed under the player or attached to the avatar stays as it was, so a scene that draws or
   // plays effects for the avatar stops them itself. A first-person camera that leaves out the avatar's model does not
   // count.
