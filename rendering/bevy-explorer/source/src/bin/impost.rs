@@ -417,14 +417,14 @@ mod tests {
         let seeded = (0, IVec2::new(-8, 112), 1);
         let marked = (3, IVec2::new(-16, 104), u128::MAX);
         let mut degraded = DegradedImposters::new(HashSet::from_iter([seeded]), Some(list.clone()));
-        degraded.mark(seeded.0, seeded.1, seeded.2);
+        degraded.mark(seeded.0, seeded.1, seeded.2).unwrap();
         assert_eq!(
             std::fs::read_to_string(&list).unwrap(),
             seed,
             "listed already"
         );
-        degraded.mark(marked.0, marked.1, marked.2);
-        degraded.mark(marked.0, marked.1, marked.2);
+        degraded.mark(marked.0, marked.1, marked.2).unwrap();
+        degraded.mark(marked.0, marked.1, marked.2).unwrap();
         let text = std::fs::read_to_string(&list).unwrap();
         std::fs::remove_file(&list).unwrap();
         assert_eq!(
@@ -435,6 +435,14 @@ mod tests {
             read_degraded(&text),
             Ok(HashSet::from_iter([seeded, marked]))
         );
+    }
+
+    #[test]
+    fn a_mark_that_cannot_be_listed_is_an_error_each_time() {
+        let mut degraded = DegradedImposters::new(HashSet::default(), Some(std::env::temp_dir()));
+        for _ in 0..2 {
+            assert!(degraded.mark(0, IVec2::ZERO, 1).is_err());
+        }
     }
 
     #[test]

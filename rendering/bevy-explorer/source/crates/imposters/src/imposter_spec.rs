@@ -134,12 +134,7 @@ pub(crate) fn archive_name(level: usize, parcel: IVec2, crc: u128) -> String {
 
 /// Where a store keeps a tile's archive. The key names the tile's scenes, so every realm with
 /// those scenes there shares it; the unpacked cache has no key in its names and stays per realm.
-pub fn zip_path(
-    root: Option<&Path>,
-    parcel: IVec2,
-    level: usize,
-    crc: Option<u128>,
-) -> PathBuf {
+pub fn zip_path(root: Option<&Path>, parcel: IVec2, level: usize, crc: Option<u128>) -> PathBuf {
     let mut path = root.map(ToOwned::to_owned).unwrap_or_default();
     path.push("imposters");
     path.push(archive_name(level, parcel, crc.unwrap()));

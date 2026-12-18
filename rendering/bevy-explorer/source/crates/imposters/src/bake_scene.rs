@@ -113,21 +113,29 @@ impl DegradedImposters {
     }
 
     /// Call before the archive gets its spec, which completes it: a bake stopped at any moment
-    /// then leaves no complete archive of a failed scene off the list.
-    pub fn mark(&mut self, level: usize, parcel: IVec2, crc: u128) {
-        if !self.archives.insert((level, parcel, crc)) {
-            return;
+    /// then leaves no complete archive of a failed scene off the list. An archive that could not
+    /// be listed must not be completed.
+    pub fn mark(&mut self, level: usize, parcel: IVec2, crc: u128) -> std::io::Result<()> {
+        if self.contains(level, parcel, crc) {
+            return Ok(());
         }
         if let Some(list) = &self.list {
             let mut list = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(list)
-                .unwrap();
-            list.write_all((archive_name(level, parcel, crc) + "\n").as_bytes())
-                .unwrap();
+                .open(list)?;
+            list.write_all((archive_name(level, parcel, crc) + "\n").as_bytes())?;
         }
+        self.archives.insert((level, parcel, crc));
+        Ok(())
     }
+}
+
+/// Ends a run that cannot list a degraded archive: only `impost` has a list, and what it finished
+/// before is kept.
+fn exit_unlisted(commands: &mut Commands, error: &std::io::Error) {
+    error!("failed to add to the list of degraded imposters: {error}");
+    commands.send_event(AppExit::error());
 }
 
 const SCENE_BAKE_TICK: u32 = 200;
@@ -386,7 +394,10 @@ fn bake_scene_imposters(
                 let scene_crc = oven.baked_scene.crc;
                 for parcel in &oven.processed_parcels {
                     if oven.degraded {
-                        degraded.mark(0, *parcel, scene_crc);
+                        if let Err(e) = degraded.mark(0, *parcel, scene_crc) {
+                            exit_unlisted(&mut commands, &e);
+                            return;
+                        }
                     }
                     let imposter_spec = oven.baked_scene.imposters.get(parcel).copied();
                     let single = BakedScene {
@@ -760,7 +771,10 @@ fn bake_imposter_imposter(
                 return;
             };
             if from_degraded {
-                degraded.mark(level, parcel, baking.crc);
+                if let Err(e) = degraded.mark(level, parcel, baking.crc) {
+                    exit_unlisted(&mut commands, &e);
+                    return;
+                }
             }
 
             for (ent, _) in all_baking_cams.iter() {
