@@ -766,7 +766,11 @@ fn admit(
             scope.is_none_or(|scope| network == scope) && expects_projection(state, network.into())
         })
         .collect();
-    let may_fall_back_to_graph = owned_networks.is_empty() && preparing.is_empty();
+    let owns_in_scope = match scope {
+        Some(network) => owned_networks.contains(&network),
+        None => !owned_networks.is_empty(),
+    };
+    let may_fall_back_to_graph = !owns_in_scope && preparing.is_empty();
     let refused = |source: Source, message: String| Refusal {
         refused: Some((source, message)),
         may_fall_back_to_graph,

@@ -1035,7 +1035,7 @@ impl CommsState {
         streaming::spawn_jobs(self, jobs);
         removal::spawn_jobs(self, jobs);
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             PLACE_REMOVAL_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
@@ -1045,17 +1045,12 @@ impl CommsState {
             },
         );
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             "comms-room-maintenance",
             PeriodicCfg::every(Duration::from_secs(60)),
             move |ctx| {
                 let state = state.clone();
-                async move {
-                    if ctx.cancel.is_cancelled() {
-                        return Ok(());
-                    }
-                    revocation::sweep(&state).await
-                }
+                async move { ctx.interruptible(revocation::sweep(&state)).await? }
             },
         );
         let pool = self.pool.clone();
@@ -1075,7 +1070,7 @@ impl CommsState {
             },
         );
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             VOICE_EXPIRATION_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
@@ -1084,6 +1079,7 @@ impl CommsState {
                 async move { voice::expire_voice_chats(&state).await }
             },
         );
+        jobs.start_media_dispatcher();
     }
 
     /// Starts the island subscriber (`comms-cluster-subscriber`) with `sockets`, the `/ws`

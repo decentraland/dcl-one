@@ -27,9 +27,9 @@
 //! [`LandMarketError::Unready`] names the source and the grid is not built.
 //! The trades' chain verdicts (`shop.trade_chain_state`) close sold and
 //! cancelled listings, as they do for the Shop (`unified_trades`).
-//! Trades count only when priced in MANA: an ERC-20 (received asset type 1)
-//! whose token is the chain's MANA (`listings::mana_token`); another token,
-//! or a price in USD-pegged MANA, is not a MANA amount. Rental listings are the ones
+//! The map shows the chain's MANA and converts USD-pegged offers with
+//! Shop's display rate. A missing rate only suppresses pegged prices.
+//! Rental listings are the ones
 //! signed for the grid's chain and its Rentals contract.
 //!
 //! The trades are read from the LAND on-sale offers (`land_listing`) when
@@ -46,6 +46,7 @@ use sqlx::{PgConnection, Row};
 use super::chain_walk::{self, ChainNet, INDEXER_NFT};
 use super::{MarketplaceState, Source};
 use crate::rentals::signature::rentals_contract;
+use crate::types::{ManaUsdRate, ManaWei};
 
 /// `shop.nft_order`'s row of a LAND or Estate token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +104,8 @@ pub struct LandData {
 pub struct LandMarket {
     pub orders: Vec<LandOrder>,
     pub trades: Vec<LandTrade>,
+    /// Display rate used by these rows. Empty includes an unavailable quote.
+    pub price_mark: String,
     pub rentals: Vec<LandRental>,
     pub data: Vec<LandData>,
 }
@@ -232,26 +235,41 @@ fn rentals_sql(contracts_p: &str, now_p: &str, chain_p: &str, venue_p: &str) -> 
 }
 
 /// The `unified_trades` rows the map prices LAND and Estate tokens with:
-/// sells of a token on Ethereum, received in the MANA token `mana_p`.
+/// direct MANA on the configured chain or a USD-pegged MANA payment.
+pub(super) fn map_payment_sql(mana_p: &str) -> String {
+    format!(
+        "(u.received_asset_type = {usd} OR (u.received_asset_type = {erc20} AND lower(u.received_contract) = {mana_p}))",
+        usd = crate::types::ASSET_TYPE_USD_PEGGED_MANA,
+        erc20 = crate::types::ASSET_TYPE_ERC20
+    )
+}
+
 fn land_trades_filter(mana_p: &str) -> String {
     format!(
         "u.type = 'public_nft_order' AND u.token_id IS NOT NULL AND lower(u.network) = 'ethereum' \
-         AND u.received_asset_type = 1 AND lower(u.received_contract) = {mana_p}"
+         AND {}",
+        map_payment_sql(mana_p)
     )
 }
 
 /// The columns the build reads of a `unified_trades` row, and [`marks_sql`]
 /// digests.
-const TRADE_COLUMNS: &str = "u.id::text AS id, u.contract_address_sent, u.token_id, u.signer, \
-    u.amount_received::text AS price, (EXTRACT(EPOCH FROM u.created_at) * 1000)::bigint AS created_at_ms";
+fn trade_columns() -> String {
+    format!(
+        "u.id::text AS id, u.contract_address_sent, u.token_id, u.signer, \
+    u.amount_received::text AS price, u.received_asset_type = {} AS usd, (EXTRACT(EPOCH FROM u.created_at) * 1000)::bigint AS created_at_ms",
+        crate::types::ASSET_TYPE_USD_PEGGED_MANA
+    )
+}
 
 /// The open trades of the LAND and Estate registries on Ethereum priced in
 /// MANA: `$1` now, `$2` the trades floor (`trades::mirrored_since`), `$3`
 /// the two registries, `$4` the chain's MANA token.
 fn trades_sql() -> String {
     format!(
-        "WITH {} SELECT {TRADE_COLUMNS} FROM unified_trades u WHERE {}",
+        "WITH {} SELECT {} FROM unified_trades u WHERE {}",
         super::catalog::unified_trades_cte_of("$1", "$2", Some("$3")),
+        trade_columns(),
         land_trades_filter("$4")
     )
 }
@@ -379,6 +397,14 @@ fn next_expiry(contracts_p: &str, now_s_p: &str) -> String {
 /// published LAND or Estate ownership.
 fn marks_sql(offers: bool) -> String {
     let (cte, trades) = trade_marks_sql(offers);
+    let pegged = if offers {
+        format!(
+            "SELECT 1 FROM shop.land_listing l WHERE l.kind = 'v3' AND l.map_mana AND l.map_usd AND {}",
+            super::land_listing::served_v3_sql("$1", "$4")
+        )
+    } else {
+        "SELECT 1 FROM map_trades WHERE usd".to_owned()
+    };
     format!(
         "WITH {cte} \
          SELECT EXISTS (SELECT 1 FROM shop.chain_cursor c WHERE c.indexer = 'nft' AND c.network = 'ethereum' AND {nft_ready}) AS nft_ready, \
@@ -389,7 +415,7 @@ fn marks_sql(offers: bool) -> String {
              {orders}, \
              {data}, \
              coalesce({trades}, '-'), \
-             {rentals}) AS marks",
+             {rentals}) AS marks, EXISTS ({pegged}) AS pegged",
         nft_ready = chain_walk::ready_sql("c", "$1"),
         next_expiry = next_expiry("$3", "$2"),
         orders = newest_position("shop.nft_order", &orders_filter("t", "= a.addr"), "$3"),
@@ -411,16 +437,15 @@ fn trade_marks_sql(offers: bool) -> (String, String) {
         )
     } else {
         (
-            super::catalog::unified_trades_cte_of("$1", "$4", Some("$3")),
+            format!(
+                "{}, map_trades AS (SELECT {} FROM unified_trades u WHERE {})",
+                super::catalog::unified_trades_cte_of("$1", "$4", Some("$3")),
+                trade_columns(),
+                land_trades_filter("$5")
+            ),
             format!(
                 "'T.' || {}",
-                rows_digest(
-                    &format!(
-                        "SELECT {TRADE_COLUMNS} FROM unified_trades u WHERE {}",
-                        land_trades_filter("$5")
-                    ),
-                    "x.id",
-                )
+                rows_digest("SELECT * FROM map_trades", "x.id")
             ),
         )
     }
@@ -429,7 +454,9 @@ fn trade_marks_sql(offers: bool) -> (String, String) {
 /// The marks of what [`land_market`] would read for `land` and `estate` on
 /// chain `chain_id` at `now`, on `conn`: one read-only statement, cheap
 /// enough to run every few seconds, so the map rebuilds when Shop's side of
-/// its inputs changes rather than on a timer.
+/// its inputs changes rather than on a timer. A build supplies the price
+/// mark captured while pricing its trades, even when the quote was missing.
+/// Only an independent poll samples the current rate.
 pub async fn land_market_marks(
     state: &MarketplaceState,
     conn: &mut PgConnection,
@@ -437,6 +464,7 @@ pub async fn land_market_marks(
     land: &str,
     estate: &str,
     now: DateTime<Utc>,
+    snapshot_price: Option<&str>,
 ) -> Result<LandMarketMarks, LandMarketError> {
     let mainnet = ChainNet::Ethereum.chain_id();
     let (Some(mana), true) = (super::listings::mana_token(chain_id), chain_id == mainnet) else {
@@ -455,7 +483,7 @@ pub async fn land_market_marks(
     let offers = trades_path(conn, chain_id, land, estate, now)
         .await?
         .is_none();
-    let (nft_ready, verdicts_ready, marks): (bool, bool, String) =
+    let (nft_ready, verdicts_ready, marks, pegged): (bool, bool, String, bool) =
         sqlx::query_as(sqlx::AssertSqlSafe(marks_sql(offers)))
             .bind(naive_now)
             .bind((now.timestamp_millis() + 500).div_euclid(1000))
@@ -471,9 +499,17 @@ pub async fn land_market_marks(
     // Every source the build's `check_ready` asks for, the trade-events
     // verdicts current on Ethereum included (`trade_events::stale_networks_on`
     // over the same `verdicts_ready_sql`).
+    let mut marks = format!("{nft_ready}|{trades_ready}|{verdicts_ready}|{marks}");
+    if pegged {
+        marks.push_str("|usd=");
+        match snapshot_price {
+            Some(price) => marks.push_str(price),
+            None => marks.push_str(&price_mark(display_rate(conn, now).await?)),
+        }
+    }
     Ok(LandMarketMarks {
         ready: nft_ready && trades_ready && verdicts_ready,
-        marks: format!("{nft_ready}|{trades_ready}|{verdicts_ready}|{marks}"),
+        marks,
     })
 }
 
@@ -603,10 +639,12 @@ pub async fn land_market_since(
         Some(since) => read_data(conn, &contracts, estate, Some(since)).await?,
         None => Vec::new(),
     };
+    let (trades, price_mark) = read_trades(state, conn, chain_id, &contracts, now).await?;
     let rows = LandMarket {
         orders,
         data,
-        trades: read_trades(state, conn, chain_id, &contracts, now).await?,
+        trades,
+        price_mark,
         rentals: read_rentals(conn, chain_id, &contracts, now).await?,
     };
     Ok(LandMarketDelta {
@@ -728,10 +766,12 @@ async fn read(
     now: DateTime<Utc>,
 ) -> Result<LandMarket, LandMarketError> {
     let contracts = vec![land.to_ascii_lowercase(), estate.to_ascii_lowercase()];
+    let (trades, price_mark) = read_trades(state, conn, chain_id, &contracts, now).await?;
     Ok(LandMarket {
         orders: read_orders(conn, &contracts, None).await?,
         data: read_data(conn, &contracts, estate, None).await?,
-        trades: read_trades(state, conn, chain_id, &contracts, now).await?,
+        trades,
+        price_mark,
         rentals: read_rentals(conn, chain_id, &contracts, now).await?,
     })
 }
@@ -839,11 +879,11 @@ async fn read_trades(
     chain_id: i64,
     contracts: &[String],
     now: DateTime<Utc>,
-) -> Result<Vec<LandTrade>, LandMarketError> {
+) -> Result<(Vec<LandTrade>, String), LandMarketError> {
     let since = super::trades::mirrored_since(&state.settings, now.naive_utc());
-    let (path, trades) = read_trades_at(conn, chain_id, contracts, now, since).await?;
+    let (path, trades, rate) = read_trades_at(conn, chain_id, contracts, now, since).await?;
     super::land_listing::count_map_read(path.as_deref());
-    Ok(trades)
+    Ok((trades, price_mark(rate)))
 }
 
 /// The open trades of `contracts` priced in the chain's MANA at `now` with
@@ -855,7 +895,7 @@ async fn read_trades_at(
     contracts: &[String],
     now: DateTime<Utc>,
     since: Option<NaiveDateTime>,
-) -> Result<(Option<String>, Vec<LandTrade>), LandMarketError> {
+) -> Result<(Option<String>, Vec<LandTrade>, Option<ManaUsdRate>), LandMarketError> {
     let naive_now = now.naive_utc();
     let path = trades_path(conn, chain_id, &contracts[0], &contracts[1], now).await?;
     let rows = match super::listings::mana_token(chain_id) {
@@ -881,18 +921,59 @@ async fn read_trades_at(
         // No MANA on this chain: no trade can be priced in it.
         None => Vec::new(),
     };
-    Ok((path, rows.iter().map(land_trade).collect()))
+    let rate = if rows.iter().any(|row| row.get::<bool, _>("usd")) {
+        display_rate(conn, now).await?
+    } else {
+        None
+    };
+    Ok((
+        path,
+        rows.iter()
+            .filter_map(|row| land_trade(row, rate))
+            .collect(),
+        rate,
+    ))
 }
 
-fn land_trade(r: &sqlx::postgres::PgRow) -> LandTrade {
-    LandTrade {
+fn price_mark(rate: Option<ManaUsdRate>) -> String {
+    rate.map(ManaUsdRate::decimal_text).unwrap_or_default()
+}
+
+/// Read the same source as Shop without opening another connection inside
+/// the grid transaction. Never turn a stale feed into a nominal MANA price.
+async fn display_rate(
+    conn: &mut PgConnection,
+    now: DateTime<Utc>,
+) -> Result<Option<ManaUsdRate>, sqlx::Error> {
+    if let Some(answer) = crate::mana::feed_rate::current() {
+        return Ok(answer.ok().map(|reading| reading.rate));
+    }
+    Ok(crate::mana::quote::newest_spot(conn)
+        .await?
+        .and_then(|(rate, at)| {
+            crate::mana::quote::spot_is_fresh(at, now.timestamp())
+                .then(|| ManaUsdRate::parse_usd_per_mana(&rate))
+                .flatten()
+        }))
+}
+
+fn land_trade(r: &sqlx::postgres::PgRow, rate: Option<ManaUsdRate>) -> Option<LandTrade> {
+    let amount: String = r.get("price");
+    let price = if r.get::<bool, _>("usd") {
+        ManaWei::from_usd_wei(amount.parse().ok()?, rate?)?
+            .get()
+            .to_string()
+    } else {
+        amount
+    };
+    Some(LandTrade {
         id: r.get("id"),
         contract_address: r.get("contract_address_sent"),
         token_id: r.get("token_id"),
         signer: r.get("signer"),
-        price: r.get("price"),
+        price,
         created_at_ms: r.get("created_at_ms"),
-    }
+    })
 }
 
 /// Test hooks on Ethereum mainnet's registries, on `conn`'s snapshot at
@@ -917,6 +998,7 @@ pub(crate) mod for_tests {
     ) -> (Option<String>, Vec<LandTrade>) {
         read_trades_at(conn, 1, &contracts(), now, since)
             .await
+            .map(|(path, rows, _)| (path, rows))
             .map_err(|e| format!("{e:?}"))
             .unwrap()
     }
@@ -926,6 +1008,7 @@ pub(crate) mod for_tests {
         now: DateTime<Utc>,
         since: Option<NaiveDateTime>,
     ) -> Vec<LandTrade> {
+        let rate = display_rate(conn, now).await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(trades_sql()))
             .bind(now.naive_utc())
             .bind(since)
@@ -935,7 +1018,7 @@ pub(crate) mod for_tests {
             .await
             .unwrap()
             .iter()
-            .map(land_trade)
+            .filter_map(|row| land_trade(row, rate))
             .collect()
     }
 
@@ -1181,8 +1264,7 @@ mod tests {
     }
 
     /// [`trade`] received as `(asset type, token contract)`: (1, the chain's
-    /// MANA) is a MANA price; another ERC-20, or type 2 (USD-pegged MANA),
-    /// is not.
+    /// MANA) supplies MANA wei. Type 2 needs a current display rate.
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per seeded trade field"
@@ -1410,8 +1492,8 @@ mod tests {
         trade(&db.pool, "land", LAND, "5", &addr('a'), 42, "1 day").await;
         trade(&db.pool, "expired", LAND, "5", &addr('a'), 41, "-1 hour").await;
         trade(&db.pool, "other", &addr('6'), "5", &addr('a'), 40, "1 day").await;
-        // LAND trades priced in another ERC-20 and in USD-pegged MANA: not
-        // MANA prices.
+        // Another ERC-20 is never a map price. Without a rate this fixture
+        // must not expose the pegged amount as MANA either.
         let mana_token = super::super::listings::mana_token(1).unwrap();
         priced_trade(
             &db.pool,
@@ -1636,7 +1718,7 @@ mod tests {
 
     async fn marks_at(state: &MarketplaceState, now: DateTime<Utc>) -> LandMarketMarks {
         let mut tx = snapshot(&state.pool).await;
-        land_market_marks(state, &mut tx, 1, LAND, ESTATE, now)
+        land_market_marks(state, &mut tx, 1, LAND, ESTATE, now, None)
             .await
             .unwrap()
     }
@@ -1654,7 +1736,7 @@ mod tests {
         let unpublished = marks_at(&state, now).await;
         assert!(!unpublished.ready, "the nft index has not published");
         let mut tx = snapshot(&db.pool).await;
-        let sepolia = land_market_marks(&state, &mut tx, SEPOLIA, LAND, ESTATE, now)
+        let sepolia = land_market_marks(&state, &mut tx, SEPOLIA, LAND, ESTATE, now, None)
             .await
             .unwrap();
         assert!(!sepolia.ready, "only mainnet is read");
@@ -1683,6 +1765,63 @@ mod tests {
             *last = next;
         }
 
+        sqlx::query("INSERT INTO economy.price_snapshots(mana_usd) VALUES (0.25)")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(last, marks_at(&state, Utc::now()).await);
+        priced_trade(
+            &db.pool,
+            "pegged",
+            LAND,
+            "6",
+            &addr('a'),
+            39,
+            "1 day",
+            (2, super::super::listings::mana_token(1).unwrap()),
+        )
+        .await;
+        step(
+            &mut last,
+            "a pegged sale",
+            marks_at(&state, Utc::now()).await,
+        );
+        let captured = market(&state, 1).await.unwrap().price_mark;
+        assert!(!captured.is_empty());
+        sqlx::query("UPDATE economy.price_snapshots SET mana_usd = 0.50")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        // A feed update between pricing and recording the pass must be
+        // noticed by the next poll, never attributed to the older grid.
+        let mut tx = snapshot(&db.pool).await;
+        let pass = land_market_marks(
+            &state,
+            &mut tx,
+            1,
+            LAND,
+            ESTATE,
+            Utc::now(),
+            Some(&captured),
+        )
+        .await
+        .unwrap();
+        drop(tx);
+        assert_eq!(pass, last);
+        step(
+            &mut last,
+            "a new display rate",
+            marks_at(&state, Utc::now()).await,
+        );
+        sqlx::query("UPDATE economy.price_snapshots SET taken_at = taken_at - interval '1 day'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        step(
+            &mut last,
+            "a stale display rate",
+            marks_at(&state, Utc::now()).await,
+        );
         insert_orders(&db.pool).await;
         step(&mut last, "an order", marks_at(&state, Utc::now()).await);
         // An order of another contract.
@@ -1955,7 +2094,7 @@ mod tests {
         // build's, and compares the two: equal rows at an equal clock read
         // the same on any connection.
         let mut pooled = db.pool.acquire().await.unwrap();
-        let outside = land_market_marks(&state, &mut pooled, 1, LAND, ESTATE, later)
+        let outside = land_market_marks(&state, &mut pooled, 1, LAND, ESTATE, later, None)
             .await
             .unwrap();
         drop(pooled);
@@ -2060,6 +2199,7 @@ mod tests {
         LandMarket {
             orders: orders.into_values().collect(),
             trades: changes.trades,
+            price_mark: changes.price_mark,
             rentals: changes.rentals,
             data: data.into_values().collect(),
         }

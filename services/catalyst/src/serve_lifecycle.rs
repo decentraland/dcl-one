@@ -37,25 +37,43 @@ fn warn_retired_metrics_settings() {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ServeSamples {
+    pub(super) comms: std::sync::OnceLock<comms::metrics::ServeSample>,
+    pub(super) social: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
 pub(super) fn install_metrics(
     raw: &str,
     sync: Arc<crate::content::SyncStatus>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Arc<ServeSamples>> {
     warn_retired_metrics_settings();
     let bind = comms::metrics::serve_metrics_bind(raw)?;
     let registry = registry()?;
+    let samples = Arc::new(ServeSamples::default());
+    let reader = samples.clone();
     registry.listen_with_scrape_hook(
         dcl_metrics::PrometheusBuilder::new(),
         bind,
         axum::Router::new().route("/health", axum::routing::any(|| async { "OK" })),
         move || {
             let sync = sync.clone();
-            async move { sync.refresh().await }
+            let reader = reader.clone();
+            async move {
+                if let Some(report) = reader.social.get() {
+                    report();
+                }
+                if let Some(sample) = reader.comms.get() {
+                    tokio::join!(sync.refresh(), sample.refresh());
+                } else {
+                    sync.refresh().await;
+                }
+            }
         },
     )?;
     register_metrics();
     tracing::info!(%bind, "serve /metrics listening");
-    Ok(())
+    Ok(samples)
 }
 
 fn registry() -> anyhow::Result<dcl_metrics::Registry> {
