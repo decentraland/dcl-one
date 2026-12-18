@@ -17441,3 +17441,28 @@ ops approved for a studio's scene to pay players and every reward paid
 Each observed walk attempts a best-effort upsert with a 250 ms deadline. The composite primary key serializes overlapping writers. A row normally changes at most once per 15 seconds. Later observations may lower the height after a reorg. A future timestamp more than one minute ahead can be replaced to recover from clock skew. Keep host clocks synchronized. Walks never consult this table to advance cursors or decide readiness.
 
 Run the additive schema migration before deploying the new index binary. Older processes ignore the table. During rollback it can stay in place.
+
+## Rolling schema check
+
+Run `python3 tooling/schema_rollout.py /path/to/current/catalyst /path/to/candidate/catalyst`
+with `DATABASE_URL` set for both pinned executables. The first path is the older build.
+The candidate must support `schema status --for-serve`. When its layout is current,
+this also checks writable sessions, the required collation, scene admin grants and
+scene ban keys with the same database checks that run at API startup.
+The check reads both layouts, requires an unchanged identity, version and migration
+prefix, and runs both binaries' `schema status` against the same database. A pending
+change blocks the read-only check. A schema version transition still needs its
+separate release procedure.
+
+For a reviewed additive change, use a single administrative job with the same command
+and `--expand`. Only a candidate status of 3 after a successful current status triggers
+`schema migrate`. The job never passes `--release`. Both builds must then pass on new
+connections. If either fails, halt traffic changes and inspect the database. Concurrent
+index work can fail after other steps have committed.
+
+A passing check establishes layout compatibility only. Rehearse on a restored copy
+first. Exercise old and new writers, including authorization revocations, worker
+checkpoints and retries. Keep existing fields readable, deploy compatible writers
+before backfilling, reconcile writes made during the backfill, and switch readers
+only after verifying agreement. Keep the expanded layout during application rollback.
+Remove obsolete fields in a separate release after old readers and writers have retired.
