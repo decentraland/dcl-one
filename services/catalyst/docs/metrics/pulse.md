@@ -2,9 +2,9 @@
 
 Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND` (default
 `127.0.0.1:5005`). Prometheus scrapes it as the `catalyst-pulse` job, one target per Pulse process.
-Before its first event a process renders 565 series in 63 families from this page, 182 of them
-`pulse_peer_rtt_seconds` (14 transport and region pairs of 13 series each), besides the shared
-`process_*` families.
+Every family on this page renders from start-up, before its first event. The largest is
+`pulse_peer_rtt_seconds`: 14 transport and region pairs of 13 series each (182 series). The shared
+`process_*` families come besides.
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
@@ -215,9 +215,10 @@ fetched with `pkgs.fetchurl` by hash:
 
 - The npm package at one version. The URL is
   `https://registry.npmjs.org/@ip-location-db/geo-whois-asn-country/-/geo-whois-asn-country-<version>.tgz`;
-  the registry's `dist-tags.latest` names the newest version. Update the version in the file name
-  and URL, and set `hash` to `sha256-` followed by the base64 of the SHA-256 digest of the
-  `.tgz`.
+  Update the version in the file name and URL, and set `hash` to the value that
+  `nix store prefetch-file <url>` prints for the `.tgz`. Upstream has deprecated npm publishing:
+  the package's README opens with a notice about data bugs. The data at the pinned version is what
+  Pulse ships today, and the source to replace it with is still to be decided.
 - `countryInfo.txt` from one Wayback Machine snapshot, because GeoNames serves only the current
   file. The URL is
   `https://web.archive.org/web/<timestamp>id_/https://download.geonames.org/export/dump/countryInfo.txt`
@@ -251,15 +252,20 @@ header. The budgets are 8 MiB (data) and 2 MiB (control) per transport.
 `pulse_ip_limiter_tracked_ips` is the number of source addresses holding at least one connection in
 the per-address limiter. `pulse_ip_limiter_whitelist_bypass_total{class}` counts connections that a
 whitelisted address was allowed past its cap, for `class` `player` or `scene_listener`. It counts
-only while the limit is enforced and the address is at its cap.
+only while the limit is enforced and the address is at its cap, and only for a connection that is
+admitted: one refused afterwards (the server is full, or the pre-auth limit) counts nothing.
 
 `pulse_simulation_tick_overruns_total` counts base ticks whose simulation work took strictly longer
 than the base tick period. The duration is the one `pulse_simulation_tick_duration_seconds` records.
+The Rust and C# overrun counts are not directly comparable. Rust times more work per tick, which
+pushes its count up; it takes one sample per base tick, which pulls it down. With
+`MissedTickBehavior::Burst` a saturated loop shows up in `pulse_simulation_tick_delay_seconds`
+rather than as overruns.
 
 `pulse_recovery_pending_operations` is the takeover operations still awaiting completion across the
 retained recovery records, and `pulse_recovery_capacity_blocked` is 1 while recovery capacity blocks
 credential eligibility: a wallet was refused because the ledger is full, or a record is blocked
-behind its pending takeovers. Both are set at the end of each cluster pass. Retained recovery
+behind its pending takeovers while its wallet is still assigned. Both are set at the end of each cluster pass. Retained recovery
 history is never evicted to admit a new wallet.
 
 `pulse_cluster_lookups_refused_total{reason}` counts lookup requests that the server received and
@@ -268,11 +274,10 @@ fenced lookups and selection retirement lookups. `reason` is `generation_lost` (
 was revoked), `reply_subject` (the request named no private reply inbox), `view_mismatch` and
 `no_view_page` (a selection view request for another generation, or with no page to serve),
 `fenced_generation` (a fenced lookup for another generation), `not_found` (nothing recorded for the
-wallet and session), `decode_failed` (the subject or payload did not decode) and `reply_too_large`
-(a last check of the encoded reply against the 64 KiB limit). Every reply is bounded where it is
-built, so a lookup whose reply would exceed the limit counts as `not_found`, a view page as
-`no_view_page`, and `reply_too_large` stays at 0. A lookup that is answered is counted by
-`pulse_cluster_lookup_submitted_total`, not here.
+wallet and session), `decode_failed` (the subject or payload did not decode). Every reply is bounded where it is built, so a lookup
+whose reply would exceed the 64 KiB limit counts as `not_found`, and a view page as
+`no_view_page`. A lookup that is answered is counted by `pulse_cluster_lookup_submitted_total`,
+not here.
 
 `pulse_runtime_workers`, `pulse_runtime_alive_tasks` and `pulse_runtime_global_queue_depth` are the
 worker threads, live tasks and global queue length of the async runtime that runs the server.
@@ -326,7 +331,7 @@ parts), `process_resident_memory_bytes` (the working set on Windows) and
 | `ip_limit_tracked_ips` | `pulse_ip_limiter_tracked_ips` | same meaning | Source addresses holding at least one connection. |
 | `tick_duration_us` | `pulse_simulation_tick_duration_seconds` | replaced | Seconds, not microseconds. One sample per server base tick, timing the whole tick (relay maintenance, delivery, `run_tick` and listener grants); C# recorded one per simulation worker per tick, timing only `SimulateTick`. Buckets run from 1 millisecond to 5 seconds, where C# ran from 50 microseconds to 100 milliseconds. `pulse_simulation_tick_delay_seconds`, the lateness of the tick's start, has no C# counterpart. |
 | `tick_overruns_total` | `pulse_simulation_tick_overruns_total` | replaced | One count per server base tick whose whole tick took strictly longer than the base tick; C# counted per simulation worker, timing only `SimulateTick`, so a rate migrated from C# reads up to the worker count lower. |
-| `interest_snapshot_evicted_total` | none | not carried | The simulation keeps no accepted sequence per interest entry and reads each subject's latest snapshot in the same tick it collects interest, so no target can be evicted before it is read. |
+| `interest_snapshot_evicted_total` | none | not carried | The simulation keeps no accepted sequence per interest entry and reads each subject's latest snapshot in the same tick it collects interest, so there is no fallback to count. Misses in the snapshot ring are not counted. |
 | `process_working_set_bytes` | `process_resident_memory_bytes` | replaced | The shared process family: the working set on Windows, resident memory on Linux. |
 | `process_private_memory_bytes` | none | not carried | `process_heap_bytes` and `process_virtual_memory_bytes` are the nearest. |
 | `process_cpu_seconds_total` | `process_cpu_seconds_total` | same meaning | The shared family; fractional seconds, where C# truncated to whole seconds. |

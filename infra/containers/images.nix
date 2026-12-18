@@ -57,7 +57,8 @@ geo-whois-asn-country-ipv4-num.csv, geo-whois-asn-country-ipv6-num.csv:
 
 countryInfo.txt:
   Country to continent table from GeoNames (https://www.geonames.org), licensed under
-  Creative Commons Attribution 4.0 International. Attribution: GeoNames, geonames.org.
+  Creative Commons Attribution 4.0 International
+  (https://creativecommons.org/licenses/by/4.0/). Attribution: GeoNames, geonames.org.
 NOTICE_END
   '';
   # `serve` starts one `cast-bot` per Cast presentation (CAST_BOT_BIN); the image carries it beside
