@@ -7,7 +7,9 @@ use super::{
 };
 use crate::gatekeeper::livekit::{LiveKit, ParticipantInfo};
 use crate::jobs::Jobs;
-use crate::metrics::declarations::{CAST_RELAY_EXITS, CAST_RELAY_SPAWNS, CAST_RELAYS_ACTIVE};
+use crate::metrics::declarations::{
+    CAST_RELAY_EXITS, CAST_RELAY_SATURATION, CAST_RELAY_SPAWNS, CAST_RELAYS_ACTIVE,
+};
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
     collections::{HashMap, HashSet},
@@ -20,6 +22,9 @@ use tokio::{
     time::{MissedTickBehavior, interval, timeout},
 };
 use tokio_util::sync::CancellationToken;
+
+#[path = "streaming_relay_lease.rs"]
+mod lease;
 
 pub(super) const PUBLISHER: &str = "stream:cast-relay";
 const PERIOD: Duration = Duration::from_secs(5);
@@ -476,10 +481,19 @@ async fn supervise(
                     let Ok(permit) = slots.try_acquire() else {
                         break;
                     };
-                    drop(startup.take());
+                    let lease = tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        Some(false) = sweeps.next(), if !sweeps.is_empty() => break,
+                        result = timeout(Duration::from_secs(2), lease::claim(state, room, observed)) => {
+                            let Ok(Some(lease)) = result else { break };
+                            lease
+                        }
+                    };
                     let Ok((child, line)) = start(state, room, &row, &ingress, binary) else {
                         tracing::error!(room, "Cast relay launch failed");
+                        drop(lease);
                         drop(permit);
+                        drop(startup.take());
                         tokio::select! { _ = cancel.cancelled()=>{}, _ = tokio::time::sleep(BACKOFF)=>{} }
                         break;
                     };
@@ -496,6 +510,15 @@ async fn supervise(
                     if !send(&mut active.child, &line).await {
                         break;
                     }
+                    // Give LiveKit time to register the new publisher without
+                    // extending the lease into normal renewal or backoff.
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        Some(false) = sweeps.next(), if !sweeps.is_empty() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                    }
+                    drop(lease);
+                    drop(startup.take());
                 }
             }
             _ => {
@@ -545,6 +568,7 @@ pub(crate) fn run_cast_relay(state: &SharedState, jobs: &Jobs) {
     CAST_RELAYS_ACTIVE.handle([]).set(0.0);
     CAST_RELAY_SPAWNS.handle([]).increment(0);
     CAST_RELAY_EXITS.handle([]).increment(0);
+    CAST_RELAY_SATURATION.handle([]).increment(0);
     let state = state.clone();
     jobs.spawn("comms-cast-relay", move |ctx| async move {
         let slots = Semaphore::new(state.settings.cast_max_relays);
@@ -575,7 +599,14 @@ pub(crate) fn run_cast_relay(state: &SharedState, jobs: &Jobs) {
                 Some(result) = listing.next(), if !listing.is_empty() => {
                     match result {
                         Ok(rooms) => {
-                            let limit = if slots.available_permits() > 0 { probes.available_permits() } else { 0 };
+                            let limit = if slots.available_permits() > 0 {
+                                probes.available_permits()
+                            } else {
+                                if rooms.iter().any(|room| access_id(room).is_some() && !active.contains(room)) {
+                                    CAST_RELAY_SATURATION.handle([]).increment(1);
+                                }
+                                0
+                            };
                             for room in candidates(rooms, &active, &mut observations, &mut cursor, limit) {
                                 let Ok(startup) = probes.try_acquire() else { break };
                                 active.insert(room.clone());

@@ -9,13 +9,19 @@ pub(crate) const CAST_RELAYS_ACTIVE: GaugeFamily<0> = GaugeFamily::new(
 );
 pub(crate) const CAST_RELAY_SPAWNS: CounterFamily<0> = CounterFamily::new(
     "dcl_cast_relay_spawns_total",
-    "Attempts to start a Cast media relay.",
+    "Cast media relay processes successfully spawned.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const CAST_RELAY_SATURATION: CounterFamily<0> = CounterFamily::new(
+    "dcl_cast_relay_saturation_total",
+    "Discovery scans with additional audience candidates and no local relay capacity.",
     Some(Unit::Count),
     &[],
 );
 pub(crate) const CAST_RELAY_EXITS: CounterFamily<0> = CounterFamily::new(
     "dcl_cast_relay_exits_total",
-    "Cast relay exits including failed starts.",
+    "Exits of successfully spawned Cast media relay processes.",
     Some(Unit::Count),
     &[],
 );
@@ -392,6 +398,7 @@ pub const FAMILIES: &[Descriptor] = &[
     CAST_RELAYS_ACTIVE.descriptor,
     CAST_RELAY_SPAWNS.descriptor,
     CAST_RELAY_EXITS.descriptor,
+    CAST_RELAY_SATURATION.descriptor,
     AVATAR_ADMISSION_UNAVAILABLE.descriptor,
     WORK_REJECTED.descriptor,
     SELECTED_SLOTS.descriptor,

@@ -3,8 +3,11 @@
 Each `catalyst serve` replica discovers active `cast-view:<access UUID>` audience rooms.
 Gatekeeper verifies the stream and its viewers and starts one child for each eligible
 broadcast it serves. Replicas observe the output participant's heartbeat and can replace
-a stale publisher after 15 seconds. LiveKit allows only one publisher with that identity
-in the room. A duplicate start may briefly interrupt playback.
+a stale publisher after 15 seconds. Each launch takes a per-room PostgreSQL advisory lock,
+checks LiveKit for a fresh publisher again and holds the lock for three seconds after
+startup. Budget up to eight short-lived database connections per replica outside the
+renewal pool. If publisher registration exceeds the startup window, a competing start
+can still briefly interrupt playback.
 
 ## Configuration and operation
 
@@ -22,7 +25,11 @@ arguments and the environment. A failed launch or abnormal exit delays another a
 on that replica by 30 seconds.
 
 Monitor `dcl_cast_relays_active`, `dcl_cast_relay_spawns_total` and
-`dcl_cast_relay_exits_total`. In staging, check OBS and browser playback, reconnects,
+`dcl_cast_relay_exits_total`. The `dcl_cast_relay_saturation_total` counter records scans that
+find additional audience rooms while all local slots are occupied. Check capacity
+across replicas since another node may already serve those rooms.
+
+In staging, check OBS and browser playback, reconnects,
 moderation and a public-to-private transition. Measure CPU, bandwidth and the cost of
 five-second heartbeat updates to hidden viewers. Exercise LiveKit failover with
 concurrent broadcasts and measure the effect of the retry delay. Follow the
