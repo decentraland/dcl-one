@@ -6,6 +6,7 @@ import { importAsset } from '../redux/data-layer';
 import type { ModelAsset } from '../components/ImportAsset/types';
 import type * as Textures from '../components/ImportAsset/textures';
 import type * as Utils from '../components/ImportAsset/utils';
+import { RESIZE_TIMEOUT_MS } from '../components/ImportAsset/textures';
 import { useAssetImport } from './useAssetImport';
 
 const mocks = vi.hoisted(() => ({
@@ -143,6 +144,33 @@ describe('useAssetImport', () => {
         await submit(model(glb('rock.glb', [1, 2, 3]), 1));
 
         expect([...importedContent().get('rock.glb')!]).toEqual([1, 2, 3]);
+      });
+
+      it('should import the model as it was dropped when the resize never answers', async () => {
+        vi.useFakeTimers();
+        try {
+          vi.spyOn(console, 'error').mockImplementation(() => {});
+          mocks.resizeModelTextures.mockReturnValue(new Promise(() => {}));
+          const { result } = renderHook(() => useAssetImport());
+
+          let importing: Promise<void> = Promise.resolve();
+          act(() => {
+            importing = result.current.submitImport([model(glb('rock.glb', [1, 2, 3]), 1)]);
+          });
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(RESIZE_TIMEOUT_MS);
+            await importing;
+          });
+
+          expect([...importedContent().get('rock.glb')!]).toEqual([1, 2, 3]);
+          expect(mocks.pushNotification).toHaveBeenCalledWith(
+            'warning',
+            expect.stringContaining('rock.glb'),
+          );
+          expect(result.current.isImporting).toBe(false);
+        } finally {
+          vi.useRealTimers();
+        }
       });
 
       it('should warn that the model kept its textures when the resize fails', async () => {

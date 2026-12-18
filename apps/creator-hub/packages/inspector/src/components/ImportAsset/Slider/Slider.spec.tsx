@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import type { Asset, ModelAsset } from '../types';
@@ -255,6 +255,16 @@ describe('Slider', () => {
       await renderSlider([oversized(0, 2), model(1), oversized(2, 1)]);
 
       expect(screen.getByText(/^3 textures of 2 models will be resized on import/)).toBeTruthy();
+    });
+
+    it('should say on the slide of each such model that its textures will be resized', async () => {
+      await renderSlider([oversized(0, 2), model(1), oversized(2, 1)]);
+
+      expect(screen.getByText('2 textures of this model will be resized')).toBeTruthy();
+      fireEvent.click(screen.getByLabelText('Next asset'));
+      expect(screen.queryByText(/of this model will be resized$/)).toBeNull();
+      fireEvent.click(screen.getByLabelText('Next asset'));
+      expect(screen.getByText('1 texture of this model will be resized')).toBeTruthy();
     });
 
     it('should say that the import downloads the tools first when the host lacks them', async () => {

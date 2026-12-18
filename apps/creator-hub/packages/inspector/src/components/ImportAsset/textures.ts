@@ -19,6 +19,15 @@ import type { BaseAsset, ModelAsset, TextureIssue } from './types';
  */
 export const MAX_TEXTURE_SIZE = 1024;
 
+/**
+ * How long the import waits for the host to resize one model's textures before it imports the
+ * model as it was dropped. The host ends its own resize sooner (`RESIZE_TIMEOUT_MS` in the Creator
+ * Hub's optimizer), so this only runs out when its answer is lost.
+ */
+export const RESIZE_TIMEOUT_MS = 4 * 60_000;
+/** The time the host gives the download of its tools (`INSTALL_TIMEOUT_MS` in its optimizer). */
+export const TOOLS_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
+
 type ImageFormat = 'image/png' | 'image/jpeg';
 type ImageSize = { width: number; height: number; mimeType: ImageFormat };
 
@@ -279,7 +288,8 @@ function replaceEmbedded(glb: Glb, replaced: Map<EmbeddedTexture, Uint8Array>): 
   return writeGlb({ json: glb.json, bin });
 }
 
-// As the import matches a model's image URIs to the files dropped with it (`utils.ts`).
+// As the import matches a model's image URIs to the files dropped with it: `normalizeFileName`
+// of `utils.ts`, written again here because `utils.ts` imports this file.
 const fileNameOf = (uri: string) => uri.trim().replace(/\s+/g, '_');
 
 function parseJson(bytes: Uint8Array): GltfJson {
