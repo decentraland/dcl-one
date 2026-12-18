@@ -5886,8 +5886,11 @@ not clear streaming. Event/table size, oldest `created_at` of unfinished work,
 
 ## Private voice pending and media workload
 
-Voice expiry inserts `social.voice_room_cleanup` in the same statement that
-removes the expired rows. The key is `(community, room_id)`. A due index
+Private expiry skips locked call rows and rechecks locked participants under a fresh snapshot. Each wave claims at most four cleanup slots before the five-second budget expires. Unclaimed rows keep their due times.
+
+Voice expiry and explicit end insert `social.voice_room_cleanup` in the same statement that
+removes the voice rows. Explicit end reserves a minute for immediate
+delivery before the dispatcher retries. The key is `(community, room_id)`. A due index
 orders each kind by `due_at` then room ID. A bounded page claimed with
 `SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
 An empty `social.voice_room_generation_mode` is the rolling-upgrade default.

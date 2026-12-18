@@ -1348,6 +1348,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_end_retries_provider_failure_against_retired_generations_only() {
+        use crate::gatekeeper::voice;
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let rooms = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let observed = rooms.clone();
+        let fixture = axum::Router::new().route(
+            "/twirp/livekit.RoomService/DeleteRoom",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let observed = observed.clone();
+                async move {
+                    let mut requests = observed.lock();
+                    requests.push(body["room"].as_str().unwrap().to_owned());
+                    let status = if requests.len() <= 2 {
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                    } else {
+                        axum::http::StatusCode::OK
+                    };
+                    (status, axum::Json(serde_json::json!({})))
+                }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut first = state(pool.clone());
+        first.livekit.api_url = format!("http://{}", socket.local_addr().unwrap());
+        first.livekit.configured = true;
+        let server = tokio::spawn(async move { axum::serve(socket, fixture).await.unwrap() });
+        let legacy = community(&pool).await;
+        let id = crate::rooms::community_id_from_room_name(&legacy).unwrap();
+        sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let caller = crate::Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let callee = crate::Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        let call = Uuid::new_v4();
+        first
+            .voice_db
+            .join_user_to_community_room(id, &caller, true)
+            .await
+            .unwrap();
+        first
+            .voice_db
+            .create_private_call(call, &caller, &callee)
+            .await
+            .unwrap();
+        let old = first.voice_db.community_room(id).await.unwrap();
+        voice::destroy_community_voice_chat(&first, id, "test")
+            .await
+            .unwrap();
+        let ended = voice::end_private_call(&first, Some(call), &caller)
+            .await
+            .unwrap()
+            .unwrap();
+        let private = crate::rooms::private_room(call, ended.generation);
+        assert_eq!(*rooms.lock(), [old.clone(), private.clone()]);
+        let mut second = state(replica(&pool).await);
+        second.livekit.api_url = first.livekit.api_url.clone();
+        second.livekit.configured = true;
+        second
+            .voice_db
+            .join_user_to_community_room(id, &caller, true)
+            .await
+            .unwrap();
+        second
+            .voice_db
+            .create_private_call(call, &caller, &callee)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query("UPDATE social.voice_room_cleanup SET due_at=now()")
+                .execute(&pool)
+                .await
+                .unwrap()
+                .rows_affected(),
+            2
+        );
+        voice::expire_community_voice_chats(&second).await.unwrap();
+        voice::expire_private_voice_chats(&second).await.unwrap();
+        assert_eq!(rooms.lock()[2..], [old, private]);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn generated_private_calls_rotate_rooms_even_for_repeated_external_call_ids() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;

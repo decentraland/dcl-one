@@ -39,7 +39,10 @@ keep their names through the transition.
 Webhook admission compares the complete physical name while the target rows
 are locked. A delayed event for another generation cannot update presence.
 Deferred effects retain the physical room, session and membership versions.
-Expiry saves the original scope and generation in the deletion intent.
+Expiry and explicit end save the original scope and generation in the deletion
+intent. Explicit community end takes the admission lock before reading the
+roster. Both explicit end paths try deletion immediately after commit. The
+dispatcher retries after a minute if that attempt fails or the process exits.
 Generated cleanup holds no PostgreSQL connection while awaiting LiveKit.
 A failed or interrupted delete remains due and a successful delete acknowledges
 only its own revision. The worker takes a background room permit first.

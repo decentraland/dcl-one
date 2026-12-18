@@ -313,7 +313,7 @@ pub async fn end_private_voice_chat_by(
 
 /// Ends the accepted call `call_id` (or else the latest one `address` is in)
 /// when `address` is one of its participants: the row goes first, then the
-/// LiveKit room. A failed room delete is logged; the row is gone either way.
+/// LiveKit room. The dispatcher retries failed deletes using the saved room name.
 /// `None` when `address` is in no such call.
 pub async fn end_private_call(
     state: &CommsState,
@@ -335,7 +335,6 @@ pub async fn end_private_call(
         ended.generation.unwrap_or(ended.call.id),
         ended.cleanup_revision,
         ended.generation.map(|_| ended.call.id),
-        None,
     )
     .await
     {

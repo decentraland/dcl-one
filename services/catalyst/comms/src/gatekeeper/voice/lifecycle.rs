@@ -75,25 +75,40 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
     if !state.livekit.configured {
         return Ok(());
     }
-    let page = state.voice_db.claim_room_cleanup(community).await?;
-    // Do not start a second wave of slow deletes after the provider budget.
-    // Every unattempted revision becomes eligible on its own due_at.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    let outcomes = stream::iter(page)
-        .map(|(id, revision, scope)| async move {
-            let Ok(_permit) = tokio::time::timeout_at(deadline, state.background_room()).await
-            else {
-                return Ok::<_, ApiError>(());
+    let concurrency = KICK_CONCURRENCY.min(4);
+    let mut remaining = state.voice_db.config().expired_batch_size;
+    while remaining > 0 && tokio::time::Instant::now() < deadline {
+        // Wait for one slot without holding any other resource. Only claim
+        // additional work when its slot is immediately available.
+        let Ok(first) = tokio::time::timeout_at(deadline, state.background_room()).await else {
+            break;
+        };
+        let mut slots = vec![first];
+        while slots.len() < concurrency && crate::casts::len_i64(slots.len()) < remaining {
+            let Ok(slot) = state.background_rooms.try_acquire() else {
+                break;
             };
-            if tokio::time::Instant::now() >= deadline {
-                return Ok(());
-            }
-            attempt_cleanup(state, community, id, revision, scope, Some(deadline)).await
-        })
-        .buffer_unordered(KICK_CONCURRENCY.min(4))
-        .collect::<Vec<_>>()
-        .await;
-    outcomes.into_iter().collect()
+            slots.push(slot);
+        }
+        let limit = crate::casts::len_i64(slots.len());
+        let page = state.voice_db.claim_room_cleanup(community, limit).await?;
+        let count = crate::casts::len_i64(page.len());
+        remaining -= count;
+        let outcomes = stream::iter(page.into_iter().zip(slots))
+            .map(|((id, revision, scope), slot)| async move {
+                let _permit = slot;
+                attempt_cleanup(state, community, id, revision, scope).await
+            })
+            .buffer_unordered(concurrency)
+            .collect::<Vec<_>>()
+            .await;
+        outcomes.into_iter().collect::<Result<(), ApiError>>()?;
+        if count < limit {
+            break;
+        }
+    }
+    Ok(())
 }
 
 // Explicit end already persisted this intent. A failed first attempt,
@@ -104,7 +119,6 @@ pub(super) async fn attempt_cleanup(
     id: Uuid,
     revision: Uuid,
     scope: Option<Uuid>,
-    deadline: Option<tokio::time::Instant>,
 ) -> Result<(), ApiError> {
     // Only legacy names can be reused. Keep admission locked until the
     // response for those rooms during the rolling upgrade.
@@ -127,9 +141,6 @@ pub(super) async fn attempt_cleanup(
     } else {
         crate::rooms::private_room(logical, generation)
     };
-    if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
-        return Ok(());
-    }
     if let Err(error) = delete_webhook_room(state, &room).await {
         tracing::warn!(%id, community, reason = %error.message, "voice room delete will retry");
         return Ok(());
@@ -329,7 +340,6 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
             generation.unwrap_or(logical),
             revision,
             generation.map(|_| logical),
-            None,
         )
         .await
     {
