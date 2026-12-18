@@ -10018,7 +10018,8 @@ async fn the_catalogue_reads_only_networks_and_chains_it_checked() {
 
 /// The lambdas catalogue never stands in a subgraph for a network the index
 /// owns: rewound, it answers the index's envelope; published beside an
-/// Ethereum mirror with no pass, the mirror's; neither asks the graph. With
+/// Ethereum mirror with no pass, only wearables require that mirror.
+/// Neither route asks the graph while the index owns Polygon. With
 /// nothing owned and the mirrors refusing, the legacy graph path answers.
 #[tokio::test]
 async fn lambdas_never_read_a_subgraph_for_a_network_the_index_owns() {
@@ -10069,11 +10070,12 @@ async fn lambdas_never_read_a_subgraph_for_a_network_the_index_owns() {
         .execute(&pool)
         .await
         .unwrap();
-    for route in routes {
-        let (code, body) = get(app(), route).await;
-        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{route}: {body}");
-        assert_eq!(body["source"], "items-mirror", "{route}");
-    }
+    let (code, body) = get(app(), routes[0]).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["source"], "items-mirror");
+    let (code, body) = get(app(), routes[1]).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["emotes"], json!([]));
     assert_eq!(
         asked(),
         0,
