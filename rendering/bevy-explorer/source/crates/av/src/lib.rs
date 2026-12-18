@@ -83,10 +83,11 @@ pub struct AVSinks<T: AVPlayer> {
     pub _phantom: PhantomData<T>,
 }
 
-#[cfg(feature = "media-player")]
 /// The playback state new sinks report from: any open state is new to them.
+#[cfg(feature = "media-player")]
 const UNREPORTED_STATE: VideoState = VideoState::VsNone;
 
+#[cfg(feature = "media-player")]
 impl<T: AVPlayer> AVSinks<T> {
     fn new(player: MediaPlayer) -> Self {
         Self {

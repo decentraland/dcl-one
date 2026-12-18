@@ -180,9 +180,9 @@ fn source_label(source: &str) -> String {
     }
 }
 
-#[cfg(feature = "media-player")]
 /// `frameRate` and `textureSize`: the texture counts once the source reported its size, whether
 /// or not it reported a frame rate.
+#[cfg(feature = "media-player")]
 fn video_size_fields(
     info: Option<&media_player::VideoInfo>,
     image: Option<&Image>,
@@ -196,6 +196,7 @@ fn video_size_fields(
     (frame_rate, texture_size)
 }
 
+#[cfg(feature = "media-player")]
 fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &Assets<Image>) {
     let player = sinks.map(|s| &s.player);
     let info = player.and_then(|p| p.video_info());

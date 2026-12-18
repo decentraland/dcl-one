@@ -312,15 +312,15 @@ impl MediaPlayer {
         };
         update.frame_arrived = true;
         // no pixels: the render world copied the frame into the gpu image itself
-        if let Some(pixels) = frame.data() {
-            if let Some(image) = self.image.as_ref().and_then(|image| images.get_mut(image)) {
-                match &mut image.data {
-                    Some(data) => {
-                        data.copy_from_slice(pixels);
-                        image.transfer_priority = RenderAssetTransferPriority::Priority(-2);
-                    }
-                    None => image.data = Some(pixels.to_owned()),
+        if let Some(pixels) = frame.data()
+            && let Some(image) = self.image.as_ref().and_then(|image| images.get_mut(image))
+        {
+            match &mut image.data {
+                Some(data) => {
+                    data.copy_from_slice(pixels);
+                    image.transfer_priority = RenderAssetTransferPriority::Priority(-2);
                 }
+                None => image.data = Some(pixels.to_owned()),
             }
         }
         update
