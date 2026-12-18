@@ -29,6 +29,7 @@ describe("choosing the public org catalogue", () => {
 
   const requests: OrgRequest[] = [
     { op: "items", page: 1 },
+    { op: "lands", page: 1 },
     { op: "items", page: 5, q: "hat & / ? #", category: "wearable", deals: true, sort: "price-asc" },
     { op: "item", contractAddress: item, itemId: "0" },
     { op: "lands", page: 1000, section: "parcels", search: "Town", sortBy: "cheapest" },
@@ -49,6 +50,7 @@ describe("choosing the public org catalogue", () => {
   it.each([
     "op=unknown", "op=items&op=land", "op=items&url=https://invalid.example", "op=items&owner=" + item,
     "op=items&q=" + "x".repeat(101), "op=items&page=0", "op=items&page=1001", "op=items&page=1.5",
+    "op=items&page=", "op=lands&page=", "op=lands&page=01",
     "op=items&sort=invalid", "op=items&deals=1", "op=items&category=parcel", "op=items&q=a&q=b",
     "op=item&contractAddress=" + item, "op=lands&section=names", "op=lands&sortBy=rental_listing_date",
     "op=land&contractAddress=" + estate + "&tokenId=0&section=parcels",

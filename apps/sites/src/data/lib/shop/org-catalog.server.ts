@@ -16,8 +16,11 @@ type Get = (path: string) => Promise<unknown>;
 const name = z.string().max(512);
 const count = z.int().nonnegative();
 const description = z.string().max(4096).nullish();
-// Both Unix seconds and milliseconds occur in the open LAND orders feed.
-const expiry = count.transform((time) => time < 1e12 ? time * 1000 : time);
+
+// Both Unix seconds and milliseconds occur in validated marketplace rows.
+function expiryMillis(time: number) {
+  return time < 1e12 ? time * 1000 : time;
+}
 
 const listing = z.object({
   listingType: z.string(),
@@ -32,7 +35,7 @@ const listing = z.object({
   available: count,
   priceCredits: count,
   compareAtCredits: count.nullish(),
-  saleEndsAt: expiry.nullish(),
+  saleEndsAt: count.nullish(),
   saleUnitsLeft: count.nullish(),
 });
 
@@ -60,7 +63,7 @@ const landListing = z.object({
     ...asset,
     buyer: z.string().nullish(),
     price: orgId,
-    expiresAt: expiry,
+    expiresAt: count,
     status: z.string(),
   }).nullable(),
 });
@@ -107,7 +110,7 @@ function itemRow(input: Items, raw: unknown, creatorSales: boolean): OrgRow | nu
   if (input.op === "item" && (input.contractAddress !== contractAddress || input.itemId !== itemId)) return null;
   if (input.op === "items" && input.category && input.category !== category) return null;
 
-  const sale = { priceCredits, compareAtCredits: compareAtCredits ?? undefined, saleEndsAt: saleEndsAt ?? undefined };
+  const sale = { priceCredits, compareAtCredits: compareAtCredits ?? undefined, saleEndsAt: saleEndsAt == null ? undefined : expiryMillis(saleEndsAt) };
   const active = creatorSales && saleUnitsLeft !== 0 && isSaleActive(sale);
   if (input.op === "items" && input.deals && !active) return null;
   return {
@@ -126,13 +129,15 @@ function landRow(input: Lands, raw: unknown, seen: Set<string>): OrgRow | null {
   if (nft.chainId !== CHAIN.ETHEREUM || nft.network !== "ETHEREUM" || nft.id !== `${contractAddress}-${tokenId}`) return null;
   if (input.op === "land" && (input.contractAddress !== contractAddress || input.tokenId !== tokenId)) return null;
   if (input.op === "lands" && input.section && input.section !== category + "s") return null;
-  if (!order || order.status !== "open" || order.expiresAt <= Date.now() || order.id !== nft.activeOrderId) return null;
+  if (!order || order.status !== "open" || order.id !== nft.activeOrderId) return null;
+  const saleEndsAt = expiryMillis(order.expiresAt);
+  if (saleEndsAt <= Date.now()) return null;
   if (order.chainId !== nft.chainId || order.network !== nft.network || order.contractAddress !== contractAddress ||
       order.tokenId !== tokenId || order.owner !== nft.owner || (order.buyer && !/^0x0{40}$/.test(order.buyer))) return null;
   const key = `${nft.id}:${order.id}`;
   if (seen.has(key)) return null;
 
-  const quote = { contractAddress, tokenId, manaWei: order.price, saleEndsAt: order.expiresAt };
+  const quote = { contractAddress, tokenId, manaWei: order.price, saleEndsAt };
   if (category === "parcel" && data.parcel) {
     const { x, y, description } = data.parcel;
     if (landTokenId(x, y) !== tokenId) return null;

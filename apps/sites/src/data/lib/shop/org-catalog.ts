@@ -10,7 +10,7 @@ const API = "/api/shop-catalog";
 const search = z.string().trim().max(100).optional();
 export const ORG_PAGE_LIMIT = 1000;
 const pageNumber = z.int().min(1).max(ORG_PAGE_LIMIT);
-const page = z.string().regex(/^[1-9]\d{0,3}$/).transform(Number).pipe(pageNumber).default(1);
+const page = z.string().regex(/^[1-9]\d{0,3}$/).transform(Number).pipe(pageNumber);
 export const orgAddress = z.string().refine((address) => parseEvmAddress(address) !== null).toLowerCase();
 export const orgId = z.string().refine((id) => /^(0|[1-9]\d{0,77})$/.test(id) && BigInt(id) < (1n << 256n));
 const landAddress = orgAddress.refine((address) => landCategoryOf(address)?.network.chainId === CHAIN.ETHEREUM);
@@ -93,6 +93,8 @@ export function parseOrgRequest({ pathname, searchParams }: URL): OrgRequest | n
     const [, type, contractAddress, id] = match;
     input = type === "item" ? { op: "item", contractAddress, itemId: id } : { op: "land", contractAddress, tokenId: id };
   }
+  // The first page has no page parameter. An explicit value must always validate.
+  if ((input.op === "items" || input.op === "lands") && !params.has("page")) input.page = "1";
   const result = request.safeParse(input);
   return result.success ? result.data : null;
 }
