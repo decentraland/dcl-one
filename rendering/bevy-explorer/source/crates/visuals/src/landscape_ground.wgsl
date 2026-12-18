@@ -12,6 +12,8 @@
 const DETAIL_SPAN: f32 = 8192.0;
 const GROUND_TILING: f32 = 2048.0;
 const SAND_TILING: f32 = 4096.0;
+const GROUND_SCALE: f32 = GROUND_TILING / DETAIL_SPAN;
+const SAND_SCALE: f32 = SAND_TILING / DETAIL_SPAN;
 
 // `world_xz` is the bevy world position's xz. Every texture is laid with u along +x and v along
 // bevy +z: with unity's z negated and its v flipped (unity's v runs up the image, bevy's down),
@@ -28,27 +30,39 @@ fn ground_albedo(world_xz: vec2<f32>) -> vec3<f32> {
     let ground = textureSample(
         ground_textures,
         ground_sampler,
-        world_xz * (GROUND_TILING / DETAIL_SPAN),
+        world_xz * GROUND_SCALE,
         #{GROUND_LAYER_GROUND},
     ).rgb;
     let sand = textureSample(
         ground_textures,
         ground_sampler,
-        world_xz * (SAND_TILING / DETAIL_SPAN),
+        world_xz * SAND_SCALE,
         #{GROUND_LAYER_SAND},
     ).rgb;
     return ground * splat.r + sand * splat.g;
 }
 
-// The colour of the grass, flower or reed rooted at `world_xz`: the
-// ground and sand colours under the splat's weights, with all three textures laid at the splat's
-// tiling and read at their full level. Stretched that far the colours change over metres, so the
-// instances of a patch share its colour. Takes no derivatives.
-fn scatter_colour(world_xz: vec2<f32>) -> vec3<f32> {
+// Grass samples the ground at its real tiling. Average over 25 cm to keep a single
+// fleck of texture from colouring an entire card. Flowers and reeds use the patch
+// colour at the splat's scale. Vertex samples need an explicit mip level.
+fn scatter_colour(world_xz: vec2<f32>, blade: bool) -> vec3<f32> {
     let uv = world_xz / f32(#{GROUND_SPLAT_METRES});
     let splat = textureSampleLevel(ground_textures, ground_sampler, uv, #{GROUND_LAYER_SPLAT}, 0.0).rg;
-    let ground = textureSampleLevel(ground_textures, ground_sampler, uv, #{GROUND_LAYER_GROUND}, 0.0).rgb;
-    let sand = textureSampleLevel(ground_textures, ground_sampler, uv, #{GROUND_LAYER_SAND}, 0.0).rgb;
+    let footprint = 0.25 * f32(#{GROUND_LAYER_SIZE});
+    let ground = textureSampleLevel(
+        ground_textures,
+        ground_sampler,
+        select(uv, world_xz * GROUND_SCALE, blade),
+        #{GROUND_LAYER_GROUND},
+        select(0.0, log2(footprint * GROUND_SCALE), blade),
+    ).rgb;
+    let sand = textureSampleLevel(
+        ground_textures,
+        ground_sampler,
+        select(uv, world_xz * SAND_SCALE, blade),
+        #{GROUND_LAYER_SAND},
+        select(0.0, log2(footprint * SAND_SCALE), blade),
+    ).rgb;
     return ground * splat.r + sand * splat.g;
 }
 
