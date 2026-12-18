@@ -78,8 +78,10 @@ export class GliderSound {
   private fade = 0;
 
   // One tick: the glider's state after it, the horizontal velocity (m/s) and the time it covers (s). The level and the
-  // fade change only while the glider is out, so the next opening starts from where the last close left them.
-  update(prop: GlideProp, vx: number, vz: number, dt: number): GliderSoundFrame {
+  // fade change only while the glider is out, so the next opening starts from where the last close left them. While
+  // the avatar is `hidden` (AvatarMovementInfo.hidden) the loops stop and the fade goes back to silence, so a glider
+  // still out when the avatar shows again fades in.
+  update(prop: GlideProp, vx: number, vz: number, dt: number, hidden = false): GliderSoundFrame {
     const out = prop !== GlideProp.CLOSED;
     if (out) {
       const gliding = prop === GlideProp.GLIDING;
@@ -89,9 +91,11 @@ export class GliderSound {
       this.level = moveTowards(this.level, target, dt / GLIDER_LEVEL_TIME);
       this.fade = moveTowards(this.fade, gliding ? 1 : 0, dt / GLIDER_FADE_TIME);
     }
+    if (hidden) this.fade = 0;
+    const playing = out && !hidden;
     return {
-      idle: { playing: out, volume: out ? (1 - this.level) * this.fade : 0 },
-      moving: { playing: out, volume: out ? this.level * this.fade : 0 },
+      idle: { playing, volume: playing ? (1 - this.level) * this.fade : 0 },
+      moving: { playing, volume: playing ? this.level * this.fade : 0 },
     };
   }
 }

@@ -48,22 +48,28 @@ It installs with pnpm as one workspace with a single lockfile
 - The SDK here is `decentraland/js-sdk-toolchain` `main` plus the part of its `experimental-bevy`
   layer the bridge scene uses: pointer drag events and the react-ecs drag listeners, `videoTexture`
   on a UI background and `getPlayer().forceRender`, each documented as supported only by the Bevy
-  Explorer. The rest of that layer (react-ecs scroll and render-to-texture, `setGltfMesh`, shaped
-  raycasts) has no helper here; its fields stay in `library/protocol` and the generated components.
+  Explorer. The raycast helpers also take its shaped raycasts (`shape`, and `includeWorld` for
+  other scenes' colliders), which the movement scene's ground casts use. The rest of that layer
+  (react-ecs scroll and render-to-texture, `setGltfMesh`) has no helper here; its fields stay in
+  `library/protocol` and the generated components.
 - Ten components only the Bevy Explorer implements are not exported by the SDK: `GltfNode`,
   `GltfNodeState`, `UiScrollResult`, `UiCanvas`, `GlobalLight`, `PostProcessing`,
   `AvatarMovement`, `AvatarMovementInfo`, `UiLayoutFeedback` and `ExplorerConfiguration`. Their
   ids are in `NON_EXPOSED_LIST` (`scripts/protocol-buffer-generation/index.ts`), beside `MapPin`;
-  the protocol still defines them. A scene that needs one builds with an SDK that exports it: the
-  movement scene with the `experimental-bevy` SDK, and the bridge scene, which sets
-  `PostProcessing`, with a pull request preview of the SDK here built with that list empty (the
-  `@dcl-regenesislabs/sdk` version in its `package.json`).
+  the protocol still defines them. A scene that needs one builds with a pull request preview of
+  the SDK here that exports every protocol component (the `@dcl-regenesislabs/sdk` version in its
+  `package.json`): the movement scene, which reads `AvatarMovementInfo` and replies with
+  `AvatarMovement`, and the bridge scene, which sets `PostProcessing`.
 - `protoc` comes from `SDK_PROTOC` when set: a name on `PATH` (`SDK_PROTOC=protoc` in the Nix
   shell, or brew's on a Mac without Rosetta) or a path, resolved to an absolute path. It is not
   `PROTOC`, which prost reads for the Rust crates. CI leaves it unset and uses the SDK's download
   of 3.20.1, so generated code in a PR comes from that version.
 - `.github/workflows/sdk.yml` runs lint, build, test, the CLI smoke test and `prepare` on pull
-  requests that change `library/js-sdk-toolchain` or `library/protocol`.
+  requests that change the SDK, the protocol or another path its `pull_request` trigger lists:
+  `library/js-sdk-toolchain`, `library/protocol`, `apps/dcl-scene-cli`,
+  `library/dcl-scene-build`, `library/hashing` with `tooling/check-local-hashing.mjs`, the
+  end-to-end environment scene (`apps/bevy-explorer/e2e/scenes/environment`),
+  `tooling/dev-fmt.sh`, `sdk.yml` and `sdk-release.yml`.
   `.github/workflows/sdk-release.yml` calls the same jobs on a push to `main` and, when the push
   changed `library/js-sdk-toolchain` or `library/protocol`, publishes `ecs`,
   `js-runtime`, `react-ecs`, `sdk-commands` and `sdk` (`playground-assets` is built and tested, not

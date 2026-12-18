@@ -26,6 +26,9 @@ export const STEP_MARKS: Record<string, number[]> = {
   [LOCOMOTION.jog]: [frames(3), frames(23)],
   [LOCOMOTION.run]: [frames(1), frames(17)],
 };
+export type Foot = 'right' | 'left';
+// the foot that lands on each mark, in their order
+export const MARK_FEET: Foot[] = ['right', 'left'];
 // The times (s into the Slide clip, 60 fps) at which the slide scrapes: four to its 40 frames.
 export const SLIDE_MARKS = [frames(0), frames(10), frames(20), frames(30)];
 
@@ -53,7 +56,7 @@ export const SOUND_FILES: string[] = [
   ]),
 ];
 // A step sounds only above this movement blend: a creep plays the walk without its steps.
-const STEP_MOVE_BLEND = 0.1;
+export const STEP_MOVE_BLEND = 0.1;
 
 // A landing from a drop of at least this height (m) sounds, so stepping off a small curb stays silent.
 const LAND_DROP = 0.5;
@@ -78,12 +81,22 @@ export type SoundTick = {
   glideProp: GlideProp; // the glider's state after this tick
 };
 
+// A step heard on a tick: the clip that stepped and the foot that landed.
+export type Footstep = { src: string; foot: Foot };
+
 export class AvatarSounds {
+  // The step this tick's update heard, the moment its sound plays, or undefined: the footstep dust plays on it.
+  heardStep: Footstep | undefined = undefined;
+  // Whether this tick's update heard a ground jump, an air jump and a landing, as their sounds play: their dust and the
+  // air jump's ring play on them.
+  heardJump = false;
+  heardAirJump = false;
+  heardLanding = false;
   // The playback time of the clip last tracked for its marks, keyed by its src so a switch of clip resets it.
   private trackedSrc: string | undefined = undefined;
   private trackedTime = 0;
-  // The time of the last step heard.
-  private stepTime = -Infinity;
+  // s, the scene's clock: the time the foot of the last step heard landed.
+  stepTime = -Infinity;
   // The highest point since the avatar left the ground, for the landing's drop.
   private topHeight = -Infinity;
   private wasJumpingOrFalling = false;
@@ -96,6 +109,7 @@ export class AvatarSounds {
 
   // The clips to play on this tick.
   update(t: SoundTick): string[] {
+    this.heardStep = undefined;
     if (t.jumpingOrFalling) this.topHeight = Math.max(this.topHeight, t.height);
     const landed = this.wasJumpingOrFalling && !t.jumpingOrFalling;
     this.wasJumpingOrFalling = t.jumpingOrFalling;
@@ -109,12 +123,15 @@ export class AvatarSounds {
     if (marks === undefined && !sliding) this.trackedSrc = undefined;
     // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
     const airJump = t.pose.state === 'Double Jump';
+    this.heardJump = t.newJump && !airJump;
+    this.heardAirJump = airJump && t.pose.entered;
+    this.heardLanding = landed && drop > LAND_DROP;
     return [
       ...(marks !== undefined ? this.footstep(t, marks) : []),
       ...(sliding ? this.slide(t) : []),
-      ...(t.newJump && !airJump ? [this.pick(JUMP_SOUNDS)] : []),
-      ...(airJump && t.pose.entered ? [AIR_JUMP_SOUND] : []),
-      ...(landed && drop > LAND_DROP ? [this.pick(LAND_SOUNDS)] : []),
+      ...(this.heardJump ? [this.pick(JUMP_SOUNDS)] : []),
+      ...(this.heardAirJump ? [AIR_JUMP_SOUND] : []),
+      ...(this.heardLanding ? [this.pick(LAND_SOUNDS)] : []),
       ...this.glider(t),
     ];
   }
@@ -138,14 +155,14 @@ export class AvatarSounds {
     return sounds;
   }
 
-  // The step of a foot that landed since the last tick: the played clip crossed one of its marks.
+  // The step of a foot that landed since the last tick: the played clip crossed one of its marks, which names the foot.
   private footstep(t: SoundTick, marks: number[]): string[] {
-    const since = this.markCrossed(t, t.locomotion.src, marks);
-    if (since === undefined) return [];
+    const crossed = this.markCrossed(t, t.locomotion.src, marks);
+    if (crossed === undefined) return [];
     const speed = t.played!.speed;
     // The time the foot landed: a tick hears its step up to a tick late, so the interval between two steps counts from
     // their marks, not from the ticks that hear them.
-    return this.step(t, speed > 0 ? t.time - since / speed : t.time);
+    return this.step(t, speed > 0 ? t.time - crossed.since / speed : t.time, MARK_FEET[crossed.mark]);
   }
 
   // The slide's sound as the Slide clip crosses one of its marks. No least interval holds it back, and the clip plays
@@ -154,17 +171,17 @@ export class AvatarSounds {
     return this.markCrossed(t, SLIDE, SLIDE_MARKS) === undefined ? [] : [this.pick(SLIDE_SOUNDS)];
   }
 
-  // The playback time (s) since the latest of its marks the clip `src` crossed since the last tick, or undefined when
-  // it crossed none. A clip that starts part way, at the `start` the tick publishes, counts its marks from there; one
-  // published with no start, from its first frame. Until the engine reports the clip, the ticks that publish no start
-  // keep the start it was published at. A tick that restarts the clip while it plays counts from its start too: the
-  // tick reads the report of the old run's last frame, whose crossed mark still sounds, and the next report is of the
-  // restart.
-  private markCrossed(t: SoundTick, src: string, marks: number[]): number | undefined {
+  // The latest of its marks the clip `src` crossed since the last tick, its index in `marks` and the playback time (s)
+  // since it, or undefined when it crossed none. A clip that starts part way, at the `start` the tick publishes, counts
+  // its marks from there; one published with no start, from its first frame. Until the engine reports the clip, the
+  // ticks that publish no start keep the start it was published at. A tick that restarts the clip while it plays counts
+  // from its start too: the tick reads the report of the old run's last frame, whose crossed mark still sounds, and the
+  // next report is of the restart.
+  private markCrossed(t: SoundTick, src: string, marks: number[]): { mark: number; since: number } | undefined {
     const { start, played } = t;
     if (played === undefined || played.src !== src || start !== undefined) {
-      const since = start !== undefined && played?.src === src && this.trackedSrc === src
-        ? sinceMarkCrossed(this.trackedTime, played.playbackTime, played.duration, marks) : undefined;
+      const crossed = start !== undefined && played?.src === src && this.trackedSrc === src
+        ? latestMarkCrossed(this.trackedTime, played.playbackTime, played.duration, marks) : undefined;
       // A tick publishes `start` only as it takes up its clip, so the ticks after it keep that start until the engine
       // reports the clip, rather than count from 0. A pose with neither step marks nor the slide's ends the tracked clip
       // (update), so a return to the clip never keeps a time from before it. When the engine reports another clip or
@@ -175,21 +192,22 @@ export class AvatarSounds {
         this.trackedSrc = src;
         this.trackedTime = start ?? 0;
       }
-      return since;
+      return crossed;
     }
     const cur = played.playbackTime;
     const prev = this.trackedSrc === src ? this.trackedTime : cur;
     this.trackedSrc = src;
     this.trackedTime = cur;
-    return sinceMarkCrossed(prev, cur, played.duration, marks);
+    return latestMarkCrossed(prev, cur, played.duration, marks);
   }
 
-  // The step of a foot that landed at `time`: heard on the ground, above the least movement blend and no sooner than
-  // the gait's interval after the last one.
-  private step(t: SoundTick, time: number): string[] {
+  // The step of the `foot` that landed at `time`: heard on the ground, above the least movement blend and no sooner
+  // than the gait's interval after the last one.
+  private step(t: SoundTick, time: number, foot: Foot): string[] {
     const steps = STEPS[t.gait];
     if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - this.stepTime < steps.interval) return [];
     this.stepTime = time;
+    this.heardStep = { src: t.locomotion.src, foot };
     return [this.pick(steps.sounds)];
   }
 
@@ -198,19 +216,22 @@ export class AvatarSounds {
   }
 }
 
-// The playback time (s) since the latest of the marks (s) the clip crossed while playing forward from `prev` to `cur`,
-// or undefined when it crossed none. Backward motion (a playback time that goes back without a loop) is ignored so a
-// scrubbing clip can't fire a storm of sounds. A genuine loop wrap is told from backward play by its apparent reverse
-// jump spanning more than half the clip.
-export function sinceMarkCrossed(prev: number, cur: number, duration: number, marks: number[]): number | undefined {
+// The latest of the marks (s) the clip crossed while playing forward from `prev` to `cur`: its index in `marks` and the
+// playback time (s) since it, or undefined when it crossed none. Backward motion (a playback time that goes back without
+// a loop) is ignored so a scrubbing clip can't fire a storm of sounds. A genuine loop wrap is told from backward play by
+// its apparent reverse jump spanning more than half the clip.
+export function latestMarkCrossed(
+  prev: number, cur: number, duration: number, marks: number[],
+): { mark: number; since: number } | undefined {
   if (cur === prev) return undefined;
   const isLoopWrap = cur < prev && duration > 0 && prev - cur > duration * 0.5;
   if (cur < prev && !isLoopWrap) return undefined;
-  let since: number | undefined = undefined;
-  for (const m of marks) {
-    const s = isLoopWrap ? (m > prev ? cur + duration - m : m <= cur ? cur - m : undefined)
+  let latest: { mark: number; since: number } | undefined = undefined;
+  for (let mark = 0; mark < marks.length; mark++) {
+    const m = marks[mark];
+    const since = isLoopWrap ? (m > prev ? cur + duration - m : m <= cur ? cur - m : undefined)
       : m > prev && m <= cur ? cur - m : undefined;
-    if (s !== undefined && (since === undefined || s < since)) since = s;
+    if (since !== undefined && (latest === undefined || since < latest.since)) latest = { mark, since };
   }
-  return since;
+  return latest;
 }

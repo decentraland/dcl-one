@@ -16,6 +16,11 @@ import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator
 import { AnimationParameters, emoteWaits, heldFall, LocomotionClip } from './animation-parameters';
 import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, writeGliderLoops } from './glider-sound';
 import { AvatarSounds, SOUND_FILES } from './sounds';
+import {
+  BurstEmitters, DUST, FootDust, LocomotionVfx, RING, soundsThenEffects, StepsAhead,
+} from './locomotion-vfx';
+import { SkyTint } from './sky-tint';
+import { getWorldTime } from '~system/Runtime';
 import { arriveLegacy, resetLegacy, stepLegacy } from './legacy-push';
 
 // Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
@@ -40,6 +45,9 @@ export function main() {
   initStepCasts();
   initWalkSystem();
   initGliderLoops();
+  dust.init(engine.PlayerEntity);
+  ring.init(engine.PlayerEntity);
+  footDust.init();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -74,6 +82,9 @@ export var prevActualVelocity = Vector3.Zero();
 export var prevExternalVelocity = Vector3.Zero();
 // True when the engine applied a velocity other than the one we published last tick.
 export var horizontalResync = false;
+// True while the engine hides the player's avatar from the player (AvatarMovementInfo.hidden): the effects and the
+// sounds stop. The engine hides the avatar alone, not what the scene hangs from the player or the avatar.
+export var avatarHidden = false;
 
 // What we published last frame. Compared against prevRequestedVelocity in
 // initFrame to detect engine takeover (resync to prevActual when they differ).
@@ -88,6 +99,7 @@ function initFrame() {
 
   const movementInfo = AvatarMovementInfo.getOrNull(engine.PlayerEntity);
   activeAnimationState = movementInfo?.activeAnimationState;
+  avatarHidden = movementInfo?.hidden ?? false;
   engineMoveVelocity = movementInfo?.requestedVelocity === undefined ? movementInfo?.actualVelocity : undefined;
   if (movementInfo !== null) {
     Vector3.copyFrom(movementInfo.requestedVelocity ?? VEC3_ZERO, prevRequestedVelocity);
@@ -105,6 +117,7 @@ function initFrame() {
   tickTime = Math.min(prevStepTime > 0 ? prevStepTime : stepTime, MAX_TICK_TIME);
   beginTick(tickTime, stepTime);
   time += tickTime;
+  skyTint.update(time);
 
   initParameters(movementInfo?.activeAvatarLocomotionSettings, movementInfo?.activeInputModifier);
   updateEngineWalk(movementInfo?.walkTarget, movementInfo?.walkThreshold);
@@ -127,6 +140,15 @@ function initFrame() {
   if (horizontalResync || engineMoveVelocity !== undefined) resetLegacy();
 }
 
+// The locomotion effects (locomotion-vfx.ts).
+const dust = new BurstEmitters(DUST);
+const ring = new BurstEmitters(RING);
+const footDust = new FootDust();
+const vfx = new LocomotionVfx(dust, ring, footDust);
+// the effects' tint by the time of day the sky shows (sky-tint.ts)
+const skyTint = new SkyTint(() => getWorldTime({}), (tint) => vfx.tint(tint));
+// the steps the footstep dust takes before the sounds hear them, by up to STEP_LEAD frames of at most LEAD_FRAME each
+const dustSteps = new StepsAhead();
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
@@ -207,10 +229,10 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
-  animation.sounds = avatarSounds.update({
+  animation.sounds = soundsThenEffects(avatarSounds, dustSteps, vfx, {
     time, pose, locomotion, fall, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
-  });
+  }, avatarHidden);
   return animation;
 }
 
@@ -244,7 +266,8 @@ function createGliderLoop({ audioSource, transform }: GliderLoopSource) {
 
 // `currentTime` stays unset, so a volume change keeps the loop playing where it is.
 function updateGliderLoops() {
-  writeGliderLoops(gliderSound.update(glideProp, velocity.x, velocity.z, tickTime), gliderLoopsWritten, (name, loop) => {
+  const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime, avatarHidden);
+  writeGliderLoops(frame, gliderLoopsWritten, (name, loop) => {
     const source = AudioSource.getMutable(gliderLoopEntities[name]);
     source.playing = loop.playing;
     source.volume = loop.volume;
