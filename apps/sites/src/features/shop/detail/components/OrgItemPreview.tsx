@@ -1,23 +1,33 @@
 import { useState } from "react";
+import { ItemThumb } from "@dcl/one-ui";
+
 import type { OrgRow } from "@/data/lib/shop/org-catalog";
 import { collectibleUrn, mannequin, previewBase } from "@/data/lib/shop/org-mannequin";
-import WearablePreview from "@/features/wearable-preview/WearablePreview";
-import type { AvatarStatus } from "@/features/wearable-preview/avatar";
+import WearablePreview from "../../../wearable-preview/WearablePreview";
+import type { AvatarStatus } from "../../../wearable-preview/avatar";
+import { FixedOutfitPreview } from "./ItemPreview";
+import styles from "./OrgItemPreview.module.css";
 
 export default function OrgItemPreview({ row }: { row: OrgRow }) {
-  return <Mannequin key={previewBase(row)} row={row} />;
+  if (!row.preview || !row.entityId || row.itemId === undefined) {
+    return <ItemThumb className={styles.still} image={row.image} alt={row.name} />;
+  }
+  return <Mannequin key={previewBase(row)} row={row} item={collectibleUrn(row.contractAddress, row.itemId)} />;
 }
 
-function Mannequin({ row }: { row: OrgRow }) {
+function Mannequin({ row, item }: { row: OrgRow; item: string }) {
   const [status, setStatus] = useState<AvatarStatus>("loading");
   const [broken, setBroken] = useState(false);
   const stock = mannequin(row.body, row.wearableCategory);
-  const item = row.itemId && collectibleUrn(row.contractAddress, row.itemId);
-  const show = status === "ready";
-  const failed = status === "error" || status === "empty";
   return (
-    <div style={{ width: "100%", height: "100%", position: "relative" }} data-org-preview={status}>
-      {item && row.entityId && !failed && (
+    <div
+      className={styles.preview}
+      data-org-preview={status}
+      onErrorCapture={(event) => {
+        if (event.target instanceof HTMLImageElement) setBroken(true);
+      }}
+    >
+      <FixedOutfitPreview name={row.name} status={status} thumbnail={broken ? undefined : row.image}>
         <WearablePreview
           base={previewBase(row)}
           urns={[item, ...stock.wearables]}
@@ -33,18 +43,11 @@ function Mannequin({ row }: { row: OrgRow }) {
           spin={row.category !== "emote"}
           controls
           onStatus={setStatus}
-          style={{ visibility: show ? "visible" : "hidden" }}
         />
-      )}
-      {!show && row.image && !broken && (
-        <img alt={row.name} src={row.image} referrerPolicy="no-referrer" onError={() => setBroken(true)}
-          style={{ position: "absolute", inset: 0, objectFit: "contain", width: "100%", height: "100%" }} />
-      )}
-      {failed && <span role="status" style={{ position: "absolute", bottom: "5%", left: "5%" }}>3D preview unavailable</span>}
-      {show && row.audio && (
-        <audio controls preload="none" aria-label="Emote audio" src={row.audio}
-          style={{ position: "absolute", bottom: "3%", left: "10%", width: "80%", height: 32 }} />
-      )}
+        {status === "ready" && row.audio && (
+          <audio className={styles.audio} controls preload="none" aria-label="Emote audio" src={row.audio} />
+        )}
+      </FixedOutfitPreview>
     </div>
   );
 }

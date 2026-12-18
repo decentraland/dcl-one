@@ -1,16 +1,19 @@
 import { useState, type ReactNode } from 'react'
-import { Button } from '../../../components/Button/Button'
-import { SearchBar } from '../../../components/SearchBar/SearchBar'
-import { ShopCardSkeleton } from '../../../components/ShopCard/ShopCard'
-import { EmptyState } from '../../../components/EmptyState/EmptyState'
-import { GeneralImage, GeneralSearch } from '../../../foundations/icons/general'
+import { Alert } from '../../components/Alert/Alert'
+import { Button } from '../../components/Button/Button'
+import { SearchBar } from '../../components/SearchBar/SearchBar'
+import { ShopCardSkeleton } from '../../components/ShopCard/ShopCard'
+import { EmptyState } from '../../components/EmptyState/EmptyState'
+import { GeneralSearch } from '../../foundations/icons/general'
 import styles from './CatalogPreview.module.css'
 
 export function CatalogPreviewSearch({
+  className,
   query,
   label,
   onSearch
 }: {
+  className?: string
   query: string
   label: string
   onSearch: (query: string) => void
@@ -18,7 +21,7 @@ export function CatalogPreviewSearch({
   const [value, setValue] = useState(query)
   return (
     <form
-      className="shop-search"
+      className={className}
       role="search"
       onSubmit={(event) => {
         event.preventDefault()
@@ -60,14 +63,17 @@ export function CatalogPreview({
 }) {
   return (
     <section className={styles.page} aria-label="Catalog preview">
-      <div className={styles.notice}>
-        <div>
-          <strong>decentraland.org</strong> · Read-only preview
-        </div>
-        <Button variant="outline" size="sm" href={localHref}>
-          Back to local Shop
-        </Button>
-      </div>
+      <Alert
+        className={styles.notice}
+        tone="info"
+        control={
+          <Button variant="outline" size="sm" href={localHref}>
+            Back to local Shop
+          </Button>
+        }
+      >
+        <strong>decentraland.org</strong> · Read-only preview
+      </Alert>
       <noscript>Enable JavaScript to load listings from decentraland.org.</noscript>
       {back}
       {title && (
@@ -76,7 +82,11 @@ export function CatalogPreview({
           {filters}
         </div>
       )}
-      {partial && <p className={styles.note}>Some listings are unavailable in this preview.</p>}
+      {partial && (
+        <Alert tone="warning" className={styles.notice}>
+          Some listings are unavailable in this preview.
+        </Alert>
+      )}
       {children}
     </section>
   )
@@ -88,25 +98,6 @@ export function CatalogPreviewGrid({ children }: { children?: ReactNode }) {
       {children ??
         Array.from({ length: 10 }, (_, i) => <ShopCardSkeleton key={i} variant="catalogue" />)}
     </div>
-  )
-}
-
-export function CatalogPreviewImage({ src, name }: { src?: string; name: string }) {
-  const [failed, setFailed] = useState(false)
-  return src && !failed ? (
-    <img
-      className={styles.image}
-      loading="lazy"
-      src={src}
-      alt={name}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-    />
-  ) : (
-    <span className={styles.placeholder}>
-      <GeneralImage aria-hidden size={32} />
-      Image unavailable
-    </span>
   )
 }
 
@@ -174,27 +165,5 @@ export function CatalogPreviewStatus({
         ) : undefined
       }
     />
-  )
-}
-
-export function CatalogPreviewPaging({
-  page,
-  previous,
-  next
-}: {
-  page: number
-  previous?: () => void
-  next?: () => void
-}) {
-  return (
-    <nav aria-label="Catalog pages" className={styles.paging}>
-      <Button size="sm" variant="secondary" disabled={!previous} onClick={previous}>
-        Previous
-      </Button>
-      <span>Page {page}</span>
-      <Button size="sm" variant="secondary" disabled={!next} onClick={next}>
-        Next
-      </Button>
-    </nav>
   )
 }

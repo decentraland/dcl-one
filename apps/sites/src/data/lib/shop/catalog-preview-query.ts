@@ -19,7 +19,10 @@ export function catalogPreviewQuery(input: OrgRequest, creatorSales: boolean) {
         redirect: "error",
         referrerPolicy: "no-referrer",
       });
-      if (!response.ok) throw new CatalogPreviewError(response.status);
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new CatalogPreviewError(response.status);
+      }
       return orgResultSchema.parse(await response.json());
     },
     gcTime: 0,

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import "@/features/shop/test-setup";
+import "./test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { renderToString } from "react-dom/server";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -12,12 +13,25 @@ import { LAND_NETWORKS } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 
 import { parseOrgRequest, type OrgRow } from "@/data/lib/shop/org-catalog";
-import { FIXTURE_NOW } from "@/features/shop/market/fixtureNow";
+import { FIXTURE_NOW } from "./market/fixtureNow";
+import type { AvatarStatus } from "../wearable-preview/avatar";
 import OrgCatalogPage from "./OrgCatalogPage";
+
+const model = vi.hoisted(() => ({ report: (_status: AvatarStatus) => {} }));
+vi.mock("../wearable-preview/WearablePreview", () => ({
+  default: ({ requiredItem, onStatus }: { requiredItem: string; onStatus: (status: AvatarStatus) => void }) => {
+    model.report = onStatus;
+    return <canvas aria-label={requiredItem} />;
+  },
+}));
 
 const hat: OrgRow = {
   name: "Frost Hat", category: "wearable", itemId: "0", rarity: "rare", available: 3, priceCredits: 7,
   contractAddress: "0x1111111111111111111111111111111111111111", image: "/api/shop-catalog-media/org/thumbnails/hat",
+};
+const emote: OrgRow = {
+  ...hat, category: "emote", name: "Winter dance", preview: true, entityId: "baf" + "a".repeat(54),
+  audio: "/api/shop-catalog-media/org/fixtures/winter/sound",
 };
 const parcel: OrgRow = {
   name: "Test Parcel", category: "parcel", x: 2, y: -1, manaWei: "7000000000000000000",
@@ -50,13 +64,75 @@ function mount(path: string, flags = true, walletKind: "web3" | "managed" | null
   return { router, user: userEvent.setup() };
 }
 
-function page(rows: OrgRow[], hasNext = false, current = 1) {
-  return Response.json({ page: current, rows, partial: false, hasNext });
+function page(rows: OrgRow[], pageCount = 1, current = 1) {
+  return Response.json({ page: current, pageCount, rows, partial: false, hasNext: current < pageCount });
 }
 
 describe("the read-only decentraland.org Shop", () => {
+  it("hydrates a direct detail URL before restoring the filtered back link from history", async () => {
+    const from = "/shop/items?catalog=org&page=2&q=snow";
+    const entry = { pathname: `/shop/item/${hat.contractAddress}/0`, search: "?catalog=org" };
+    const view = (state?: { catalogFrom: string }) => {
+      const router = createMemoryRouter([{ path: "/shop/*", Component: Page }], { initialEntries: [{ ...entry, state }] });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      onTestFinished(() => { router.dispose(); client.clear(); });
+      return (
+        <QueryClientProvider client={client}>
+          <RemoteFlagsProvider answer={{ flags: {}, variants: {} }}><RouterProvider router={router} /></RemoteFlagsProvider>
+        </QueryClientProvider>
+      );
+    };
+    const fetcher = vi.fn(async () => page([hat]));
+    vi.stubGlobal("fetch", fetcher);
+    const container = document.body.appendChild(document.createElement("div"));
+    container.innerHTML = renderToString(view());
+    const back = screen.getByRole("link", { name: /← Collectibles/ });
+    expect(back).toHaveAttribute("href", "/shop/items?catalog=org");
+    expect(fetcher).not.toHaveBeenCalled();
+    render(view({ catalogFrom: from }), { container, hydrate: true });
+    await waitFor(() => expect(back).toHaveAttribute("href", from));
+    expect(screen.getByRole("link", { name: /← Collectibles/ })).toBe(back);
+  });
+
+  it("covers the required emote model until ready and only then offers its audio", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => page([emote])));
+    mount(`/shop/item/${hat.contractAddress}/0?catalog=org`);
+    expect(await screen.findByText("Loading 3D preview…")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: emote.name })).toHaveAttribute("src", emote.image);
+    expect(screen.getByLabelText(`urn:decentraland:matic:collections-v2:${hat.contractAddress}:0`)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Emote audio")).toBeNull();
+    act(() => model.report("ready"));
+    expect(screen.queryByText("Loading 3D preview…")).toBeNull();
+    expect(screen.queryByRole("img", { name: emote.name })).toBeNull();
+    expect(screen.getByLabelText("Emote audio")).toHaveAttribute("src", emote.audio);
+  });
+
+  it.each(["error", "empty"] as const)("keeps the thumbnail instead of displaying an incomplete model on %s", async (status) => {
+    vi.stubGlobal("fetch", vi.fn(async () => page([emote])));
+    mount(`/shop/item/${hat.contractAddress}/0?catalog=org`);
+    await screen.findByText("Loading 3D preview…");
+    act(() => model.report(status));
+    expect(screen.getByText("Preview unavailable for this item")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: emote.name })).toHaveAttribute("src", emote.image);
+    expect(screen.queryByLabelText(/urn:decentraland/)).toBeNull();
+    expect(screen.queryByLabelText("Emote audio")).toBeNull();
+  });
+
+  it("preserves the loading status if the thumbnail is missing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => page([emote])));
+    mount(`/shop/item/${hat.contractAddress}/0?catalog=org`);
+    fireEvent.error(await screen.findByRole("img", { name: emote.name }));
+    expect(screen.getByText("Loading preview")).toBeInTheDocument();
+    act(() => model.report("error"));
+    expect(screen.getByText("Preview unavailable for this item")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: emote.name })).toBeNull();
+  });
+
   it("submits public searches, resets paging and keeps filters when opening an item", async () => {
-    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => page([hat], true));
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      const params = new URL(String(url), "https://sites.test").searchParams;
+      return page([hat], 3, Number(params.get("page") ?? 1));
+    });
     vi.stubGlobal("fetch", fetcher);
     const { user, router } = mount("/shop/items?catalog=org&page=3&category=wearable&src=private");
     expect(screen.getByText("decentraland.org")).toBeTruthy();
@@ -75,9 +151,32 @@ describe("the read-only decentraland.org Shop", () => {
     const from = router.state.location.pathname + router.state.location.search;
     await user.click(await screen.findByRole("link", { name: "Frost Hat" }));
     expect(await screen.findByRole("heading", { name: "Frost Hat", level: 1 })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Collectibles pages" })).toBeNull();
     expect(screen.getByRole("link", { name: /← Collectibles/ }).getAttribute("href")).toBe(from);
     expect(screen.queryByRole("button", { name: /buy|cart|sell|favorite|bid|coupon/i })).toBeNull();
     expect(fetcher.mock.calls.every(([url]) => String(url).startsWith("/api/shop-catalog?catalog=org&") && !String(url).includes("private"))).toBe(true);
+  });
+
+  it("uses the LAND page count for direct jumps, preserves filters and disables arrows at both ends", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      const params = new URL(String(url), "https://sites.test").searchParams;
+      return page([parcel], 9, Number(params.get("page") ?? 1));
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const { user, router } = mount("/shop/lands?catalog=org&section=parcels&sortBy=cheapest");
+    expect(await screen.findByRole("navigation", { name: "LAND pages" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "1" })).toHaveAttribute("aria-current", "page");
+    await user.click(screen.getByRole("button", { name: "9" }));
+    expect(Object.fromEntries(new URLSearchParams(router.state.location.search))).toEqual({
+      catalog: "org", page: "9", section: "parcels", sortBy: "cheapest",
+    });
+    expect(await screen.findByRole("button", { name: "Next" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "9" })).toHaveAttribute("aria-current", "page");
+    await user.click(screen.getByRole("button", { name: "Previous" }));
+    expect(new URLSearchParams(router.state.location.search).get("page")).toBe("8");
+    await user.click(await screen.findByRole("button", { name: "1" }));
+    expect(new URLSearchParams(router.state.location.search).has("page")).toBe(false);
   });
 
   it("changes item type and restricts discounted listings to the chosen category", async () => {
@@ -90,6 +189,7 @@ describe("the read-only decentraland.org Shop", () => {
       catalog: "org", category: "wearable", deals: "true",
     });
     expect(await screen.findByText("No matching listings on this page.")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Collectibles pages" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(router.state.location.search).toBe("?catalog=org");
   });
@@ -110,17 +210,19 @@ describe("the read-only decentraland.org Shop", () => {
     const { user } = mount("/shop/lands?catalog=org&section=parcels");
     const card = await screen.findByRole("link", { name: "Test Parcel" });
     expect(card.getAttribute("href")).toBe(`/shop/token/${parcel.contractAddress}/${parcel.tokenId}?catalog=org`);
+    const thumbnail = card.closest("article")?.querySelector(`img[src="${parcel.image}"]`);
+    expect(thumbnail).toHaveAttribute("loading", "lazy");
+    expect(thumbnail).toHaveAttribute("alt", "");
     await user.click(card);
     expect(await screen.findByText(parcel.tokenId!)).toBeTruthy();
     expect(screen.getByText("Parcel · 2, -1")).toBeTruthy();
     expect(screen.getByTitle("7 MANA")).toBeTruthy();
     const map = screen.getByRole("img", { name: "Test Parcel" });
-    expect(map.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(map.getAttribute("loading")).toBe("lazy");
     expect(map.getAttribute("src")).toBe(parcel.image);
     fireEvent.error(map);
-    expect(screen.getByText("Image unavailable")).toBeTruthy();
-    expect(screen.queryByRole("img", { name: "Test Parcel" })).toBeNull();
+    expect(map).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Test Parcel" })).not.toHaveAttribute("src");
   });
 
   it.each(["lands?catalog=org", "items?catalog=org&deals=true", "items?catalog=org&sort=discount"])(

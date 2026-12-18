@@ -3,10 +3,9 @@ import Page from "@/features/shop/discovery/pages/Overview";
 
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { primeDappsFlags } from "@/data/lib/feature-flags.browser";
-import { parseOrgRequest } from "@/data/lib/shop/org-catalog";
 
 import { shopLoader } from "../shop/loader.server";
-import { ShopPage, shopHeaders, shopMeta } from "../shop/page";
+import { orgPreviewFor, ShopPage, shopHeaders, shopMeta } from "../shop/page";
 
 import type { Route } from "./+types/shop.overview";
 
@@ -15,7 +14,7 @@ export const loader = ({ request, params, context }: Route.LoaderArgs) => shopLo
 export async function clientLoader({ request }: Pick<Route.ClientLoaderArgs, "request">): Promise<null> {
   const flags = primeDappsFlags();
   installSitesShopClient();
-  if (!parseOrgRequest(new URL(request.url))) prefetchOverviewRails(flags);
+  if (!orgPreviewFor(new URL(request.url))) prefetchOverviewRails(flags);
   await flags;
   return null;
 }

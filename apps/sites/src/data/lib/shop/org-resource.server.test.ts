@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { catalogResource, mediaResource } from "./org-resource.server";
 import { mediaResponse } from "./org-media.server";
+import { servePreview } from "./org-transport.server";
 
 const address = "0xf73dc902cb44ead6e4447bc691c921573f357b93";
 const urn = "urn:decentraland:matic:collections-v2:" + address + ":0";
@@ -27,7 +28,7 @@ describe("org preview boundaries", () => {
     allowed = true;
     vi.stubEnv("SHOP_ORG_CATALOG_ENABLED", "true");
     vi.stubEnv("CATALYST_URL", "http://node.example");
-    catalog.mockResolvedValue({ rows: [row], page: 1, hasNext: false, partial: false });
+    catalog.mockResolvedValue({ rows: [row], page: 1, pageCount: 1, hasNext: false, partial: false });
     fetcher = vi.fn(async (url: string, init: RequestInit) => {
       expect(init.credentials).toBe("omit");
       expect(init.redirect).toBe("error");
@@ -105,7 +106,7 @@ describe("org preview boundaries", () => {
   });
 
   it("rejects a direct link to an unlisted item or estate before fetching any file", async () => {
-    catalog.mockResolvedValue({ rows: [], page: 1, hasNext: false, partial: false });
+    catalog.mockResolvedValue({ rows: [], page: 1, pageCount: 1, hasNext: false, partial: false });
     expect((await mediaResource(request(base.replace("/0/", "/2/") + "/thumbnail"))).status).toBe(404);
     expect((await mediaResource(request("/api/shop-catalog-media/org/estates/989"))).status).toBe(404);
     expect(fetcher).not.toHaveBeenCalled();
@@ -146,17 +147,59 @@ describe("org preview boundaries", () => {
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     catalog.mockImplementation(async () => {
       await blocked;
-      return { rows: [], page: 1, hasNext: false, partial: false };
+      return { rows: [], page: 1, pageCount: 1, hasNext: false, partial: false };
     });
-    const active = Array.from({ length: 8 }, () => catalogResource(request(path)));
+    const active = Array.from({ length: 24 }, () => catalogResource(request(path)));
     try {
       expect((await catalogResource(request(path))).status).toBe(429);
+      expect(catalog).toHaveBeenCalledTimes(8);
     } finally {
       release();
       await Promise.all(active);
     }
     expect((await catalogResource(request(path))).status).toBe(200);
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("queues three grids fairly, drops cancelled waiters and limits concurrent media reads", async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const seen: number[] = [];
+    const read = (id: number, signal?: AbortSignal) =>
+      servePreview(new Request(request(base + "/thumbnail"), { signal }), true, async () => {
+        seen.push(id);
+        await blocked;
+        return new Response();
+      });
+    const controller = new AbortController();
+    const batch = Array.from({ length: 144 }, (_, i) => read(i, i === 57 ? controller.signal : undefined));
+    try {
+      const full = await read(144);
+      expect(full.status).toBe(429);
+      expect(full.headers.get("retry-after")).toBe("1");
+      expect(seen).toHaveLength(24);
+      expect((await catalogResource(request(path))).status).toBe(200);
+      controller.abort();
+      expect((await batch[57])?.status).toBe(504);
+      batch.push(read(145));
+    } finally {
+      release();
+    }
+    const replies = await Promise.all(batch);
+    expect(replies.filter((r) => r.ok)).toHaveLength(144);
+    expect(seen).toEqual([...Array.from({ length: 144 }, (_, i) => i).filter((i) => i !== 57), 145]);
+    expect((await read(146)).status).toBe(200);
+  });
+
+  it("only reads map bytes after matching a live listing to the requested coordinates", async () => {
+    const map = "/api/shop-catalog-media/org/parcels/2/-1";
+    const land = { category: "parcel", x: 2, y: -1, saleEndsAt: Date.now() + 60_000 };
+    catalog.mockResolvedValue({ rows: [land] });
+    fetcher.mockResolvedValueOnce(new Response(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10])));
+    expect((await mediaResource(request(map))).status).toBe(200);
+    expect(fetcher.mock.calls[0]?.[0]).toBe("https://api.decentraland.org/v1/parcels/2/-1/map.png");
+    expect((await mediaResource(request(map.replace("2/-1", "3/-1")))).status).toBe(404);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
 

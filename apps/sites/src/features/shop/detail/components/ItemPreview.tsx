@@ -1,7 +1,7 @@
 // Shop item preview with avatar, wearable, and emote states. On the web the avatar is the Bevy avatar preview iframe at
 // /avatar-preview/, with wearable-preview's Unity only as the flagged fallback; inside the Explorer it is the Explorer's own preview host, fed the worn outfit.
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ItemPreviewSession, PreviewSurface, WebItemPreview } from "@dcl/one-ui/apps/shop/preview";
 
 import { useWearerProfile, type WearerProfile } from "../lib/useWearerProfile";
@@ -22,6 +22,28 @@ import { REMOTE_FLAG, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-fl
 import { NameArt } from "../../names/NameArt";
 
 export { ItemPreviewSession };
+
+/** A fixed-outfit scene uses the same loading cover and fallback as the shopper's avatar. */
+export function FixedOutfitPreview({ name, thumbnail, status, children }: {
+  name: string;
+  thumbnail?: string;
+  status: AvatarStatus;
+  children: ReactNode;
+}) {
+  const failed = status === "error" || status === "empty";
+  return (
+    <PreviewSurface
+      name={name}
+      status={status}
+      thumbnail={status === "ready" ? undefined : thumbnail}
+      overlay={!failed}
+      loading={status === "loading" && !thumbnail}
+      unavailable={failed}
+    >
+      {!failed && children}
+    </PreviewSurface>
+  );
+}
 
 // The Explorer draws the preview itself and announces it before it is ready (bevy-host.ts).
 const insideExplorer = () => typeof window !== "undefined" && (!!window.dclAvatarPreview || !!window.dclAvatarPreviewExpected);

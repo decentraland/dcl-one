@@ -8,7 +8,6 @@ vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => null
 vi.mock("@/data/lib/auth/shop-client", () => ({ installSitesShopClient: vi.fn() }));
 vi.mock("@/data/lib/feature-flags.browser", () => ({ primeDappsFlags: vi.fn() }));
 vi.mock("../shop/loader.server", () => ({ shopLoader: vi.fn() }));
-vi.mock("../shop/page", () => ({ ShopPage: () => null, shopHeaders: () => new Headers(), shopMeta: () => () => [] }));
 
 import { prefetchOverviewRails } from "@/features/shop/discovery/pages/overviewRails";
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";

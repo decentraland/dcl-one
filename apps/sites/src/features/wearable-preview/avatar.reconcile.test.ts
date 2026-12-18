@@ -21,6 +21,7 @@ const HAT4 = "urn:decentraland:matic:collections-v2:0xhat:4";
 const HAT5 = "urn:decentraland:matic:collections-v2:0xhat:5";
 const HAT6 = "urn:decentraland:matic:collections-v2:0xhat:6";
 const EMOTE = "urn:decentraland:matic:collections-v2:0xemote:0";
+const BROKEN_EMOTE = "urn:decentraland:matic:collections-v2:0xbroken:0";
 
 const contentUrl = (pointer: string) =>
   `${window.location.origin}/content/contents/h_${pointer.toLowerCase()}`;
@@ -88,6 +89,7 @@ vi.mock("three/examples/jsm/loaders/GLTFLoader.js", () => {
     constructor(private manager?: THREE.LoadingManager) {}
     loadAsync(url: string) {
       loads.push(url);
+      if (url === contentUrl(BROKEN_EMOTE)) return Promise.reject(new Error("missing animation"));
       loadManagers.set(url, this.manager);
       const emoteFile = () => {
         const scene = new THREE.Group();
@@ -117,7 +119,7 @@ const { createAvatarScene, OUTFIT_SWAP_DEBOUNCE_MS } = await import("./avatar");
 
 function entityFor(pointer: string) {
   const p = pointer.toLowerCase();
-  if (p === EMOTE.toLowerCase()) {
+  if (p === EMOTE.toLowerCase() || p === BROKEN_EMOTE) {
     return {
       pointers: [p],
       content: [{ file: "dance.glb", hash: `h_${p}` }],
@@ -645,6 +647,23 @@ test("with requireWearables, a resolved wearable is ready", async () => {
   const scene = createAvatarScene(box, { body: BODY, urns: [HAT1], emote: "idle", onStatus, requireWearables: true });
   await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith("ready"), { timeout: 10_000 });
   scene.dispose();
+});
+
+test("an unavailable required emote never displays the mannequin's idle clip instead", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const status = vi.fn();
+  const scene = createAvatarScene(document.createElement("div"), {
+    body: BODY, urns: [BROKEN_EMOTE, HAT1], requiredItem: BROKEN_EMOTE, emote: BROKEN_EMOTE, onStatus: status,
+  });
+  try {
+    await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith("error"), { timeout: 10_000 });
+    expect(loads).toContain(contentUrl(BROKEN_EMOTE));
+    expect(loads.some((url) => url.includes("idle.glb"))).toBe(false);
+    expect(status).not.toHaveBeenCalledWith("ready");
+  } finally {
+    scene.dispose();
+  }
 });
 
 test("an emote item among the urns drives the motion over the named emote, and brings its props", async () => {

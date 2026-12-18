@@ -9,20 +9,56 @@ const errors: Record<number, string> = {
   400: "Invalid request", 403: "Unavailable", 404: "Unavailable", 405: "Method not allowed",
   429: "Too many requests", 502: "Invalid catalogue response", 503: "Catalogue unavailable", 504: "Catalogue timed out",
 };
-let listings = 0;
-let media = 0;
+// HTTP/2 can deliver a full grid before its first thumbnail finishes. Admit in
+// arrival order, bounding the waiting list as well as the number of live reads.
+// The request deadline includes the wait. Dropping a tab releases its place.
+function readPool(capacity: number, waiting: number) {
+  let active = 0;
+  const queue = new Set<() => void>();
+  function release() {
+    const next = queue.values().next().value;
+    if (next) next();
+    else active--;
+  }
+  return async (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (active < capacity) {
+      active++;
+      return release;
+    }
+    if (queue.size >= waiting) throw new PreviewError(429);
+    await new Promise<void>((resolve, reject) => {
+      const grant = () => {
+        queue.delete(grant);
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => {
+        queue.delete(grant);
+        reject(signal.reason);
+      };
+      queue.add(grant);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+    return release;
+  };
+}
+const listingSlot = readPool(8, 16);
+const mediaSlot = readPool(24, 120);
 
 export async function servePreview(
   request: Request, isMedia: boolean, run: (signal: AbortSignal) => Promise<Response>,
 ): Promise<Response> {
-  const fail = (status: number) => Response.json({ error: errors[status] }, { status, headers });
+  const fail = (status: number) => Response.json({ error: errors[status] }, {
+    status, headers: status === 429 ? { ...headers, "Retry-After": "1" } : headers,
+  });
   if (process.env.SHOP_ORG_CATALOG_ENABLED !== "true") return fail(404);
   if (request.headers.get("sec-fetch-site") === "cross-site") return fail(403);
-  if (isMedia ? media >= 24 : listings >= 8) return fail(429);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(isMedia ? 15_000 : 6_000)]);
-  if (isMedia) media++;
-  else listings++;
+  let release: (() => void) | undefined;
   try {
+    release = await (isMedia ? mediaSlot : listingSlot)(signal);
+    signal.throwIfAborted();
     const response = await run(signal);
     for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
     return response;
@@ -30,8 +66,7 @@ export async function servePreview(
     if (signal.aborted || (error instanceof Error && error.name === "TimeoutError")) return fail(504);
     return fail(error instanceof PreviewError ? error.status : 502);
   } finally {
-    if (isMedia) media--;
-    else listings--;
+    release?.();
   }
 }
 

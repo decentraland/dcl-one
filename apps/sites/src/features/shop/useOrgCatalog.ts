@@ -51,5 +51,5 @@ export function useOrgCatalog(request: OrgRequest) {
   const enabled = hydrated && !restricted && (!land || landAccess === "on");
   const result = useQuery({ ...catalogPreviewQuery(request, creatorSales), enabled });
   const rows = useLiveRows(enabled ? result.data?.rows : undefined, creatorSales, deals);
-  return { result, rows, land, landAccess, restricted, creatorSales };
+  return { result, rows, land, landAccess, restricted, creatorSales, hydrated };
 }

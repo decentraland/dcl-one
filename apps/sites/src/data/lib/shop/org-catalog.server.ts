@@ -2,11 +2,12 @@ import { z } from "zod";
 
 import { ENDPOINTS } from "@shop/api/endpoints";
 import { DEALS_SORTS, ITEMS_PAGE_SIZE, RELEVANCE_SORT, defaultSortFor } from "@shop/discovery/lib/itemsGrid";
+import { isSaleActive } from "@shop/discovery/lib/sale";
 import { DEFAULT_LAND_FILTERS, LAND_PAGE_SIZE, landNftsQuery } from "@shop/land/api";
 import { landCategoryOf, landTokenId } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 
-import { orgAddress, orgId, type OrgRequest, type OrgResult, type OrgRow } from "./org-catalog";
+import { ORG_PAGE_LIMIT, orgAddress, orgId, type OrgRequest, type OrgResult, type OrgRow } from "./org-catalog";
 
 type Items = Extract<OrgRequest, { op: "items" | "item" }>;
 type Lands = Extract<OrgRequest, { op: "lands" | "land" }>;
@@ -97,25 +98,28 @@ function landQuery(input: Lands): URLSearchParams {
 }
 
 function itemRow(input: Items, raw: unknown, creatorSales: boolean): OrgRow | null {
-  const item = listing.parse(raw);
+  const parsed = listing.safeParse(raw);
+  if (!parsed.success) return null;
+  const item = parsed.data;
   const { contractAddress, itemId, name, category, available, priceCredits, compareAtCredits, saleEndsAt, saleUnitsLeft } = item;
   if (item.chainId !== CHAIN.POLYGON || item.network !== "MATIC" || item.listingType !== "primary" || !itemId || item.tokenId != null || !available) return null;
   if (category !== "wearable" && category !== "emote") return null;
   if (input.op === "item" && (input.contractAddress !== contractAddress || input.itemId !== itemId)) return null;
   if (input.op === "items" && input.category && input.category !== category) return null;
 
-  const discounted = compareAtCredits != null && compareAtCredits > priceCredits;
-  const active = creatorSales && discounted && saleUnitsLeft !== 0 && saleEndsAt != null && saleEndsAt > Date.now();
+  const sale = { priceCredits, compareAtCredits: compareAtCredits ?? undefined, saleEndsAt: saleEndsAt ?? undefined };
+  const active = creatorSales && saleUnitsLeft !== 0 && isSaleActive(sale);
   if (input.op === "items" && input.deals && !active) return null;
   return {
     name, category, contractAddress, itemId, available, rarity: item.rarity ?? undefined,
-    priceCredits: discounted && !active ? compareAtCredits : priceCredits,
-    ...(active ? { compareAtCredits, saleEndsAt } : {}),
+    ...(active ? sale : { priceCredits: Math.max(priceCredits, compareAtCredits ?? priceCredits) }),
   };
 }
 
 function landRow(input: Lands, raw: unknown, seen: Set<string>): OrgRow | null {
-  const { nft, order } = landListing.parse(raw);
+  const parsed = landListing.safeParse(raw);
+  if (!parsed.success) return null;
+  const { nft, order } = parsed.data;
   const { contractAddress, tokenId, category, data } = nft;
   const registry = landCategoryOf(contractAddress);
   if (registry?.network.chainId !== CHAIN.ETHEREUM || category !== registry.category) return null;
@@ -127,15 +131,16 @@ function landRow(input: Lands, raw: unknown, seen: Set<string>): OrgRow | null {
       order.tokenId !== tokenId || order.owner !== nft.owner || (order.buyer && !/^0x0{40}$/.test(order.buyer))) return null;
   const key = `${nft.id}:${order.id}`;
   if (seen.has(key)) return null;
-  seen.add(key);
 
   const quote = { contractAddress, tokenId, manaWei: order.price, saleEndsAt: order.expiresAt };
   if (category === "parcel" && data.parcel) {
     const { x, y, description } = data.parcel;
     if (landTokenId(x, y) !== tokenId) return null;
+    seen.add(key);
     return { ...quote, category, name: nft.name || `Parcel ${x}, ${y}`, x, y, description: description ?? undefined };
   }
   if (category === "estate" && data.estate) {
+    seen.add(key);
     return { ...quote, category, name: nft.name || `Estate #${tokenId}`, size: data.estate.size, description: data.estate.description ?? undefined };
   }
   return null;
@@ -157,7 +162,7 @@ export async function readOrgCatalog(input: OrgRequest, creatorSales: boolean, g
     const row = collectibles ? itemRow(input, raw, creatorSales) : landRow(input, raw, seen);
     if (row) rows.push(row);
   }
-  // Keep upstream page offsets when a duplicate, expired or unsupported listing was skipped.
-  const hasNext = "page" in input && page < 1000 && page * limit < total;
-  return { rows, page, hasNext, partial: rows.length < data.length };
+  // Preserve upstream offsets across skipped rows and keep Previous available on an empty deep link.
+  const pageCount = "page" in input ? Math.min(ORG_PAGE_LIMIT, Math.max(page, Math.ceil(total / limit))) : 1;
+  return { rows, page, pageCount, hasNext: page < pageCount, partial: rows.length < data.length };
 }

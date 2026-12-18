@@ -16,7 +16,7 @@ describe("the isolated public catalog query", () => {
   });
 
   it("sends a credential-free request only to the preview resource", async () => {
-    const result = { page: 1, rows: [], hasNext: false, partial: false };
+    const result = { page: 1, pageCount: 1, rows: [], hasNext: false, partial: false };
     const fetcher = vi.fn().mockResolvedValue(Response.json(result));
     vi.stubGlobal("fetch", fetcher);
     const client = new QueryClient();
@@ -27,12 +27,24 @@ describe("the isolated public catalog query", () => {
     client.clear();
   });
 
+  it.each([false, true])("releases a failed response and preserves its HTTP status when cancellation fails=%s", async (fails) => {
+    const cancel = vi.fn(async () => {
+      if (fails) throw new Error("Stream already closed");
+    });
+    const response = new Response(new ReadableStream({ cancel }), { status: 503 });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    const client = new QueryClient();
+    await expect(client.fetchQuery(catalogPreviewQuery(input, true))).rejects.toMatchObject({ status: 503 });
+    expect(cancel).toHaveBeenCalledOnce();
+    client.clear();
+  });
+
   it("refuses a remote image in an otherwise valid row", async () => {
     const row = {
       name: "Hat", category: "wearable", contractAddress: "0x1111111111111111111111111111111111111111",
       image: "https://evil.test/asset", itemId: "1", priceCredits: 4,
     };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ page: 1, rows: [row], partial: false, hasNext: false })));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ page: 1, pageCount: 1, rows: [row], partial: false, hasNext: false })));
     const client = new QueryClient();
     await expect(client.fetchQuery(catalogPreviewQuery(input, true))).rejects.toThrow();
     client.clear();

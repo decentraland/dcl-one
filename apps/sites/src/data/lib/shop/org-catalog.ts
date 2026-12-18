@@ -8,7 +8,9 @@ import { shopPath } from "@shop/route-pages";
 
 const API = "/api/shop-catalog";
 const search = z.string().trim().max(100).optional();
-const page = z.string().regex(/^[1-9]\d{0,3}$/).transform(Number).pipe(z.number().max(1000)).default(1);
+export const ORG_PAGE_LIMIT = 1000;
+const pageNumber = z.int().min(1).max(ORG_PAGE_LIMIT);
+const page = z.string().regex(/^[1-9]\d{0,3}$/).transform(Number).pipe(pageNumber).default(1);
 export const orgAddress = z.string().refine((address) => parseEvmAddress(address) !== null).toLowerCase();
 export const orgId = z.string().refine((id) => /^(0|[1-9]\d{0,77})$/.test(id) && BigInt(id) < (1n << 256n));
 const landAddress = orgAddress.refine((address) => landCategoryOf(address)?.network.chainId === CHAIN.ETHEREUM);
@@ -63,7 +65,8 @@ const orgRow = z.strictObject({
 
 export const orgResultSchema = z.strictObject({
   rows: z.array(orgRow).max(48),
-  page: z.int().min(1).max(1000),
+  page: pageNumber,
+  pageCount: pageNumber,
   hasNext: z.boolean(),
   partial: z.boolean(),
 });

@@ -31,7 +31,7 @@ function mount(request: OrgRequest, sales = true) {
 }
 
 function page(row: OrgRow) {
-  return Response.json({ page: 1, rows: [row], hasNext: false, partial: false });
+  return Response.json({ page: 1, pageCount: 1, rows: [row], hasNext: false, partial: false });
 }
 
 describe("the preview's browser reads", () => {

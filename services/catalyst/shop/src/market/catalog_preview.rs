@@ -3,12 +3,14 @@
 //! No item, active deployment or blob has to have been imported here.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
 use super::{MarketplaceState, SharedState, catalogue, chain_walk::ChainNet};
 use crate::content::{denylist, entity};
+use crate::db::read_scope;
 
 pub(super) const PATH: &str = "/internal/shop/catalog-preview-policy";
 
@@ -99,10 +101,15 @@ pub(super) async fn policy(
     for item in &mut request.items {
         item.urn.make_ascii_lowercase();
     }
-    let allowed = decisions(&state, &request.items).await.map_err(|err| {
-        tracing::warn!(error = ?err, "catalogue preview policy unavailable");
-        StatusCode::SERVICE_UNAVAILABLE
-    })?;
+    // As on Storage's byte routes, include waiting for a pool slot in the
+    // five-second limit. The server statement bound survives cancellation.
+    let allowed = tokio::time::timeout(Duration::from_secs(5), decisions(&state, &request.items))
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|err| {
+            tracing::warn!(error = ?err, "catalogue preview policy unavailable");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
     Ok(Json(Reply { allowed }))
 }
 
@@ -119,6 +126,10 @@ async fn decisions(state: &MarketplaceState, items: &[Item]) -> anyhow::Result<V
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
+    // The pool applies the Shop read scope. Tighten it for moderation before
+    // the first catalogue query, without extending a shorter request bound.
+    let bound = read_scope::statement_bound().min(Duration::from_secs(2));
+    catalogue::limit_statement_to(&mut tx, tokio::time::Instant::now() + bound).await?;
     let mut approved = HashSet::new();
     if !contracts.is_empty() {
         anyhow::ensure!(
@@ -140,19 +151,25 @@ async fn decisions(state: &MarketplaceState, items: &[Item]) -> anyhow::Result<V
         );
     }
 
-    // Batch the byte-serving SQL checks in the same snapshot. A second
-    // process may have edited the durable lists since our last reload.
-    let blocked: HashSet<String> = sqlx::query_scalar(
-        "SELECT id FROM content.denylist WHERE id = ANY($1)
+    // Return the matching IDs, since a single denial must not hide other
+    // entries in the batch. See DATABASE.md, "Replica display projections
+    // and blob authority", for the shared Storage predicates.
+    // As in Denylist::denies_pointer, only the operator denies pointers.
+    // Remote sources deny exact entity and file IDs, even before reload.
+    let blocked: HashSet<String> = read_scope::named(
+        "catalog_preview.moderation",
+        sqlx::query_scalar(
+            "SELECT id FROM content.denylist WHERE id = ANY($1)
          UNION ALL SELECT lower(id) FROM content.denylist WHERE lower(id) = ANY($2)
          UNION ALL SELECT id FROM content.denylist_remote WHERE id = ANY($1)
          UNION ALL SELECT hash FROM camera_reel.withheld_blobs WHERE hash = ANY($1)
          UNION ALL SELECT entity_id FROM content.local_entities
              WHERE tombstoned_at IS NOT NULL AND entity_id = ANY($1)",
+        )
+        .bind(&ids)
+        .bind(&pointers)
+        .fetch_all(&mut *tx),
     )
-    .bind(&ids)
-    .bind(&pointers)
-    .fetch_all(&mut *tx)
     .await?
     .into_iter()
     .collect();
@@ -243,6 +260,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_blocked_moderation_read_fails_closed_and_recovers() {
+        let Some(db) = OwnDb::create("preview_timeout").await else {
+            return;
+        };
+        let state = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            Settings::for_tests(),
+        ));
+        let body = fixture("urn:decentraland:off-chain:base-avatars:BaseMale");
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE camera_reel.withheld_blobs IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let response =
+            tokio::time::timeout(Duration::from_secs(4), post(&state, vec![body.clone()]))
+                .await
+                .expect("the database should cancel before the five-second client timeout");
+        assert_eq!(response.0, StatusCode::SERVICE_UNAVAILABLE);
+        lock.rollback().await.unwrap();
+        assert_eq!(post(&state, vec![body]).await.1, json!({"allowed":[true]}));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn remote_entries_deny_exact_ids_but_only_operators_deny_pointers() {
+        let Some(db) = OwnDb::create("preview_remote").await else {
+            return;
+        };
+        let state = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            Settings::for_tests(),
+        ));
+        let urn = "urn:decentraland:off-chain:base-avatars:BaseMale";
+        let item = fixture(urn);
+        let source = "https://moderation.example/denylist";
+        let pointer = urn.to_ascii_lowercase();
+        denylist::store_remote(&db.pool, source, std::slice::from_ref(&pointer), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            post(&state, vec![item.clone()]).await.1,
+            json!({"allowed":[true]})
+        );
+        state.denylist.set_remote(source, [pointer]);
+        assert_eq!(
+            post(&state, vec![item.clone()]).await.1,
+            json!({"allowed":[true]})
+        );
+        denylist::add(&db.pool, urn, "test").await.unwrap();
+        assert_eq!(
+            post(&state, vec![item.clone()]).await.1,
+            json!({"allowed":[false]})
+        );
+        denylist::remove(&db.pool, urn).await.unwrap();
+
+        // Another replica updates the durable list while this one still
+        // holds the original pointer-shaped entry.
+        for id in [&item["entityId"], &item["hashes"][0]] {
+            denylist::store_remote(&db.pool, source, &[id.as_str().unwrap().to_owned()], None)
+                .await
+                .unwrap();
+            assert_eq!(
+                post(&state, vec![item.clone()]).await.1,
+                json!({"allowed":[false]})
+            );
+        }
+        denylist::store_remote(&db.pool, source, &[], None)
+            .await
+            .unwrap();
+        assert_eq!(post(&state, vec![item]).await.1, json!({"allowed":[true]}));
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn approved_collection_without_assets_still_applies_local_moderation() {
         let Some(db) = OwnDb::create("preview_policy").await else {
             return;
@@ -271,6 +365,20 @@ mod tests {
             ],
         )
         .await;
+
+        // The same Polygon approval must never authorize a testnet reader.
+        let testnet = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            Settings {
+                eth_network: "sepolia".to_owned(),
+                ..Settings::for_tests()
+            },
+        ));
+        assert_eq!(
+            post(&testnet, vec![item.clone()]).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
 
         let batch = vec![
             item.clone(),

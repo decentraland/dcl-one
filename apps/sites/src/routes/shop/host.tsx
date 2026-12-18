@@ -18,7 +18,7 @@ import { browserProvider, currentWalletKind, managedShopProvider, managedSignerF
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import type { OrgRequest } from "@/data/lib/shop/org-catalog";
-import OrgCatalogPage from "@/pages/shop/OrgCatalogPage";
+import OrgCatalogPage from "@/features/shop/OrgCatalogPage";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import SitesTopBar from "@/features/components/chrome/SitesTopBar";
 

@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 
 import {
-  Button, CatalogPreview, CatalogPreviewDetail, CatalogPreviewGrid, CatalogPreviewImage, CatalogPreviewPaging,
-  CatalogPreviewSearch, CatalogPreviewStatus, ChromeLink, Dropdown, ShopCard, ShopCatalogueCreditsAmount,
+  Button, CatalogPreview, CatalogPreviewDetail, CatalogPreviewGrid,
+  CatalogPreviewSearch, CatalogPreviewStatus, ChromeLink, Dropdown, Pager, ShopCard, ShopCatalogueCreditsAmount,
   ShopCatalogueManaAmount, ShopChrome, ShopNavigation, type ShopCardLinkProps, type ShopNavTab,
 } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -15,8 +15,9 @@ import { shopPath } from "@shop/route-pages";
 
 import { CatalogPreviewError } from "@/data/lib/shop/catalog-preview-query";
 import { orgHref, parseOrgRequest, type OrgRequest, type OrgRow } from "@/data/lib/shop/org-catalog";
-import OrgItemPreview from "@/features/shop/detail/components/OrgItemPreview";
-import { useOrgCatalog } from "@/features/shop/useOrgCatalog";
+import OrgItemPreview from "./detail/components/OrgItemPreview";
+import gridPager from "./discovery/components/GridPager.module.css";
+import { useOrgCatalog } from "./useOrgCatalog";
 
 type Listing = Extract<OrgRequest, { op: "items" | "lands" }>;
 const items = { op: "items", page: 1 } as const;
@@ -90,7 +91,7 @@ function listingCard(row: OrgRow) {
     : orgHref({ op: "land", contractAddress: row.contractAddress, tokenId: row.tokenId! });
   return (
     <ShopCard key={href} name={row.name} variant="catalogue" headingLevel={2} href={href} linkComponent={ListingLink}
-      artwork={<CatalogPreviewImage key={row.image} src={row.image} name={row.name} />}
+      image={row.image} placeholder="Image unavailable" retryThrottledImage
       subtitle={subtitle(row)} rarity={row.rarity?.toLowerCase()} price={price(row)}
       discount={row.compareAtCredits && row.priceCredits !== undefined
         ? `-${saleDiscountPct(row.compareAtCredits, row.priceCredits)}%` : undefined} />
@@ -109,19 +110,18 @@ function listingDetail(row: OrgRow) {
   if (row.tokenId !== undefined) facts.push(["Token ID", row.tokenId]);
   return (
     <CatalogPreviewDetail name={row.name} subtitle={subtitle(row)} description={row.description} price={price(row, true)} facts={facts}
-      media={row.preview && row.itemId !== undefined
-        ? <OrgItemPreview key={row.entityId} row={row} />
-        : <CatalogPreviewImage key={row.image} src={row.image} name={row.name} />} />
+      media={<OrgItemPreview row={row} />} />
   );
 }
 
 export default function OrgCatalogPage({ request, topbar }: { request: OrgRequest; topbar: ReactNode }) {
-  const { result, rows, land, landAccess, restricted, creatorSales } = useOrgCatalog(request);
+  const { result, rows, land, landAccess, restricted, creatorSales, hydrated } = useOrgCatalog(request);
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const go = (input: Listing) => void navigate(orgHref(input));
   const { state } = useLocation();
-  const from = typeof state?.catalogFrom === "string" && state.catalogFrom.startsWith("/shop/")
+  // A reload can restore browser history state that the server could not read.
+  const from = hydrated && typeof state?.catalogFrom === "string" && state.catalogFrom.startsWith("/shop/")
     ? parseOrgRequest(new URL(state.catalogFrom, "https://shop.invalid")) : null;
   const start = land ? lands : items;
   const browse = "page" in request ? request : null;
@@ -138,7 +138,7 @@ export default function OrgCatalogPage({ request, topbar }: { request: OrgReques
   const tools = (
     <ShopNavigation tabs={tabs} active={land ? "lands" : "collectibles"} iap={false} set="shop"
       label="Preview sections" Link={ChromeLink}
-      search={<CatalogPreviewSearch key={orgHref(request)} query={query ?? ""} label={land ? "Search LAND" : "Search collectibles"} onSearch={search} />} />
+      search={<CatalogPreviewSearch className="shop-search" key={orgHref(request)} query={query ?? ""} label={land ? "Search LAND" : "Search collectibles"} onSearch={search} />} />
   );
   const status = result.error instanceof CatalogPreviewError ? result.error.status : 0;
   const unavailable = restricted || status === 403 || status === 404;
@@ -166,10 +166,17 @@ export default function OrgCatalogPage({ request, topbar }: { request: OrgReques
         back={!browse && <Button href={orgHref(back)} variant="text" size="sm">← {land ? "LAND" : "Collectibles"}</Button>}
         partial={!unavailable && !result.isError && result.data?.partial}>
         {content}
-        {browse && !unavailable && (browse.page > 1 || result.data?.hasNext) && (
-          <CatalogPreviewPaging page={browse.page}
-            previous={browse.page > 1 ? () => go({ ...browse, page: browse.page - 1 }) : undefined}
-            next={result.data?.hasNext ? () => go({ ...browse, page: browse.page + 1 }) : undefined} />
+        {browse && !unavailable && result.isSuccess && (
+          <Pager
+            variant="catalogue"
+            className={gridPager.pager}
+            label={t("overview.carouselPages", { title: land ? "LAND" : t("nav.collectibles") })}
+            previousLabel={t("overview.previous")}
+            nextLabel={t("overview.next")}
+            page={browse.page - 1}
+            count={result.data.pageCount}
+            onChange={(page) => go({ ...browse, page: page + 1 })}
+          />
         )}
       </CatalogPreview>
     </ShopChrome>
