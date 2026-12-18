@@ -47,8 +47,8 @@ estimate of the connections the server did not choose to end; it is exact for no
 admission records `player_attempt` or `listener_attempt`. Most attempts then end in one of the
 outcomes below, but not all. A banned wallet, a replay-table duplicate (`handshake_replay_rejected`),
 an invalid initial state, a scene listener over its IP limit, a ban found when a held admission is
-released, a held admission replaced by the overflow refusal, and a handshake sent to a peer that is
-already authenticated or not awaiting authentication record no outcome. They appear only in
+released, and a handshake sent to a peer that is already authenticated or not awaiting
+authentication record no outcome. They appear only in
 `pulse_disconnects_total` or `pulse_messages_ignored_total`. So `attempt - accepted - sum of
 outcomes` is not zero. A repeated identical handshake from an admitted peer is answered again and is
 not a new acceptance.
@@ -75,8 +75,10 @@ WebTransport input (a stream frame over the message cap but within twice it, or 
 for its header) and ENet packets over 4096 bytes, whether or not they ended the connection. All of
 these are charged to the corruption budget except an ENet packet over 8192 bytes, which ends the
 connection at once. A WebTransport stream frame over twice the message cap ends the connection
-without being counted here. A WebTransport message over 4096 bytes that carries a gameplay field
-is counted and ends the connection at once.
+without being counted here. With `PULSE_WT_MAX_MESSAGE_BYTES` at its 4096 default, a frame that
+carries an application relay field (join, leave or send; fields 12 to 14) over 4096 bytes is an
+over-cap frame like any other. Only when the cap is raised above 4096 does such a message reach
+the server; it is then counted and ends the connection at once.
 
 `pulse_webtransport_drops_total{kind}` counts what the WebTransport host dropped: `datagram_stale`,
 `datagram_oversize`, `message_oversize`, and `refused_full`, a session refused because the host was

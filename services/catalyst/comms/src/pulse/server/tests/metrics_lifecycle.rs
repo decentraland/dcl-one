@@ -760,7 +760,7 @@ async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconne
 }
 
 #[test]
-fn an_oversized_webtransport_message_with_a_reserved_field_counts_as_corrupt() {
+fn an_oversized_webtransport_message_with_an_application_relay_field_counts_as_corrupt() {
     let (handle, _guard) = recorder();
     let listening = testing::listen(1);
     let runtime = tokio::runtime::Runtime::new().unwrap();
