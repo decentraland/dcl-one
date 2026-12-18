@@ -72,8 +72,11 @@ describe('communities page clicks', () => {
   it('Join on a public browse card joins that community', async () => {
     const communities = renderPage([community({ id: 'c1', role: 'none' })])
     expect(screen.getByText('Public')).toBeInTheDocument()
-    expect(screen.getByText('12 Members')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /^Join community:/ }))
+    // the card names who owns it and who may join; the member count is the profile card's
+    expect(screen.queryByText('12 Members')).toBeNull()
+    const join = screen.getByRole('button', { name: /^Join community:/ })
+    expect(join).toHaveTextContent('Join')
+    await userEvent.click(join)
     expect(vi.mocked(communities.join)).toHaveBeenCalledWith('c1')
   })
 
@@ -83,11 +86,17 @@ describe('communities page clicks', () => {
       community({ id: 'p2', name: 'Asked', privacy: 'private', pendingRequestId: 'r2' })
     ])
     expect(screen.getAllByText('Private')).toHaveLength(2)
-    expect(screen.getAllByText('12 Members')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: /^Join community:/ })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Request to Join' }))
+    const request = screen.getByRole('button', { name: 'Request to join community: Locked' })
+    expect(request).toHaveTextContent(/^Request to Join$/)
+    await userEvent.click(request)
     expect(vi.mocked(communities.requestToJoin)).toHaveBeenCalledWith('p1')
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel join request' }))
+    expect(vi.mocked(communities.join)).not.toHaveBeenCalled()
+    // a request in flight holds both labels (Request Sent at rest, Cancel Request under the pointer or
+    // keyboard focus, swapped by the stylesheet) under one name that says what pressing does
+    const cancel = screen.getByRole('button', { name: 'Cancel request to join community: Asked' })
+    expect(cancel).toHaveTextContent(/^Request SentCancel Request$/)
+    await userEvent.click(cancel)
     expect(vi.mocked(communities.cancelRequest)).toHaveBeenCalledWith('p2', 'r2')
     // neither click opened the card
     expect(vi.mocked(communities.loadDetail)).not.toHaveBeenCalled()
@@ -310,6 +319,33 @@ describe('My Communities', () => {
     expect(row('Owned')).toHaveTextContent(/OwnedOwner$/)
     expect(row('Moderated')).toHaveTextContent(/ModeratedModerator$/)
     expect(screen.queryByText(/Requests? Received/)).toBeNull()
+  })
+
+  it("marks a live community's card with its listeners, and the one the user listens to with Listening", () => {
+    const items = [
+      community({ id: 'a', name: 'OnAir', voiceChatStatus: { isActive: true, participantCount: 3, moderatorCount: 1 } }),
+      community({ id: 'b', name: 'Tuned', role: 'member' }),
+      community({ id: 'c', name: 'Quiet' })
+    ]
+    renderMine(
+      [],
+      { browse: { search: '', items, total: items.length, loading: false, loadingMore: false } },
+      {
+        activeLoaded: true,
+        active: [
+          { communityId: 'a', communityName: 'OnAir', isMember: false, positions: [], worlds: [], participantCount: 20, moderatorCount: 1 },
+          { communityId: 'b', communityName: 'Tuned', isMember: true, positions: [], worlds: [], participantCount: 5, moderatorCount: 1 }
+        ],
+        state: { ...idle, status: 'inCall', kind: 'community', communityId: 'b', connection: 'connected' }
+      }
+    )
+    const card = (name: string): HTMLElement => screen.getByRole('heading', { name }).closest('article')!
+    // the live list's count wins over the community's own snapshot
+    const onAir = card('OnAir').querySelector('[data-variant="streaming"]')!
+    expect(onAir).toHaveTextContent('20Live stream, 20 listening')
+    expect(within(card('Tuned')).getByRole('img', { name: 'Listening to this stream' })).toHaveAttribute('data-variant', 'listening')
+    expect(card('Tuned').querySelector('[data-variant="streaming"]')).toBeNull()
+    expect(card('Quiet').querySelector('[data-variant="streaming"], [data-variant="listening"]')).toBeNull()
   })
 
   it('marks a live community with its listeners, and the one the user listens to with the listening mark', () => {

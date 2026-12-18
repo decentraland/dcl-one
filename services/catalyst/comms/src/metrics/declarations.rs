@@ -20,6 +20,12 @@ pub(crate) const CAST_RELAY_EXITS: CounterFamily<0> = CounterFamily::new(
     &[],
 );
 
+pub(crate) const AVATAR_ADMISSION_UNAVAILABLE: CounterFamily<1> = CounterFamily::new(
+    "comms_avatar_admission_unavailable_total",
+    "Pulse avatar admission requests returning HTTP 503, by failed check or overall timeout.",
+    Some(Unit::Count),
+    &["stage"],
+);
 pub(crate) const WORK_REJECTED: CounterFamily<1> = CounterFamily::new(
     "comms_cluster_work_rejected_total",
     "Cluster work refused on admission, by queue or ownership limit.",
@@ -386,6 +392,7 @@ pub const FAMILIES: &[Descriptor] = &[
     CAST_RELAYS_ACTIVE.descriptor,
     CAST_RELAY_SPAWNS.descriptor,
     CAST_RELAY_EXITS.descriptor,
+    AVATAR_ADMISSION_UNAVAILABLE.descriptor,
     WORK_REJECTED.descriptor,
     SELECTED_SLOTS.descriptor,
     SELECTED_REFUSED.descriptor,
