@@ -13150,14 +13150,18 @@ Voice-enabled Social replicas lazily create a random generation in
 `social.voice_generation`. Each authenticated connection contributes an immutable
 `social.voice_socket` token under its lowercase wallet address. A healthy active
 replica renews one generation every 30 seconds, independent of socket count.
-Admission and release lock the generation while validating it. A new heartbeat
-locks the generation before checking its two-minute UTC deadline. Neither an
+Admission and release take shared transaction advisory locks on generation
+IDs while validating membership. A heartbeat takes the exclusive lock before
+checking its two-minute UTC deadline. The advisory locks keep later readers
+behind a waiting heartbeat. Each release orders its distinct lock keys before
+acquiring them. The expiry pass skips busy generations and rechecks ownership
+in a fresh READ COMMITTED snapshot after taking the exclusive locks. Neither an
 expired owner nor an abandoned upgrade can cancel a pending call.
 
 At 10,000 connected sockets a local PostgreSQL 18 probe measured 72 bytes of
 statement WAL per heartbeat update across five warm repetitions. The previous
 per-token batch measured 797,468 bytes. With the owner lock and commit, the
-new transaction generated 168 bytes by WAL insert position, about 0.48 MB
+new transaction generated 112 bytes by WAL insert position, about 0.32 MB
 per active replica per day. This projection excludes connection churn, cleanup,
 checkpoints and replication. Admission and disconnect still write per socket.
 The existing call expiry pass removes up to 1,024 expired tokens and up to 1,024
@@ -13171,6 +13175,15 @@ Run `catalyst schema migrate` before starting new servers. The additive object
 pass creates the generation table and the `social.voice_socket_owner` token
 mapping. The foreign key removes each mapping with its token. This costs one
 additional row per connection and avoids altering or rewriting the token table.
+All membership writers must hold the generation lock through commit. That
+lock and a live-generation check protect the mapping without a foreign key
+to the generation, which would take a tuple lock on each admission.
+
+New installations use the default token table fillfactor because generation
+tokens are immutable. Existing installations can keep the 45 percent setting
+during the transition. Once all per-token writers have drained, operators
+can run `ALTER TABLE social.voice_socket RESET (fillfactor)` in a maintenance
+window. This changes future page allocation and does not rewrite the table.
 
 Legacy tokens have no mapping and retain their finite deadlines. New
 tokens use PostgreSQL `infinity` for the legacy deadline so an older replica

@@ -831,26 +831,7 @@ impl Context {
     }
 
     pub(super) async fn clean_expired_sockets(&self) {
-        if let Err(error) = sqlx::query(
-            "WITH expired AS (
-                 SELECT id FROM social.voice_generation
-                 WHERE valid_until <= timezone('UTC',now())
-                 LIMIT 1024 FOR UPDATE SKIP LOCKED
-             ), retired AS (
-                 DELETE FROM social.voice_generation g WHERE id IN (SELECT id FROM expired)
-                   AND NOT EXISTS (SELECT 1 FROM social.voice_socket_owner WHERE generation=g.id)
-             )
-             DELETE FROM social.voice_socket WHERE token IN (
-                 SELECT token FROM social.voice_socket
-                 WHERE valid_until <= timezone('UTC',now())
-                    OR token IN (SELECT token FROM social.voice_socket_owner
-                                 WHERE generation IN (SELECT id FROM expired))
-                 LIMIT 1024 FOR UPDATE SKIP LOCKED
-             )",
-        )
-        .execute(self.db().pool())
-        .await
-        {
+        if let Err(error) = super::socket_presence::clean_expired(self.db().pool()).await {
             tracing::warn!(%error,"expired socket cleanup failed");
         }
     }

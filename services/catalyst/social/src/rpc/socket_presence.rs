@@ -176,12 +176,17 @@ async fn cap_presence_waits(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<
     Ok(())
 }
 
-async fn serialized<'a>(pool: &'a PgPool, wallet: &str) -> sqlx::Result<Transaction<'a, Postgres>> {
+async fn begin_presence(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
     cap_presence_waits(&mut tx).await?;
+    Ok(tx)
+}
+
+async fn serialized(pool: &PgPool, wallet: &str) -> sqlx::Result<Transaction<'static, Postgres>> {
+    let mut tx = begin_presence(pool).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('private-voice:' || $1))")
         .bind(wallet)
         .execute(&mut *tx)
@@ -189,16 +194,52 @@ async fn serialized<'a>(pool: &'a PgPool, wallet: &str) -> sqlx::Result<Transact
     Ok(tx)
 }
 
+async fn lock_admission(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended('social.voice_generation:' || $1::uuid::text,0))")
+        .bind(id).execute(&mut **tx).await?;
+    Ok(())
+}
+
+pub(super) async fn clean_expired(pool: &PgPool) -> sqlx::Result<()> {
+    let mut tx = begin_presence(pool).await?;
+    // Limit candidates before taking locks. Skip a busy generation and
+    // recheck on the next sweep. Read its owners in a fresh snapshot so a
+    // concurrent admission that just committed cannot lose its generation.
+    let candidates: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM (
+             SELECT id FROM social.voice_generation
+             WHERE valid_until <= timezone('UTC',now()) LIMIT 1024
+         ) candidates
+         WHERE pg_try_advisory_xact_lock(hashtextextended('social.voice_generation:' || id::text,0))")
+         .fetch_all(&mut *tx).await?;
+    sqlx::query(
+        "WITH expired AS (
+             SELECT id FROM social.voice_generation
+             WHERE id=ANY($1) AND valid_until <= timezone('UTC',now())
+         ), retired AS (
+             DELETE FROM social.voice_generation g WHERE id IN (SELECT id FROM expired)
+               AND NOT EXISTS (SELECT 1 FROM social.voice_socket_owner WHERE generation=g.id)
+         )
+         DELETE FROM social.voice_socket WHERE token IN (
+             SELECT token FROM social.voice_socket
+             WHERE valid_until <= timezone('UTC',now())
+                OR token IN (SELECT token FROM social.voice_socket_owner
+                             WHERE generation IN (SELECT id FROM expired))
+             LIMIT 1024 FOR UPDATE SKIP LOCKED
+         )",
+    )
+    .bind(&candidates)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
 async fn renew(pool: &PgPool, id: Uuid, abandoned: &[Uuid]) -> sqlx::Result<bool> {
-    let mut tx = pool.begin().await?;
-    cap_presence_waits(&mut tx).await?;
-    // Check expiry *after* waiting for admissions and releases. A delayed
-    // renewal must never revive an expired generation. This also orders an
-    // ambiguous admission commit before abandoned-token cleanup.
-    sqlx::query("SELECT id FROM social.voice_generation WHERE id=$1 FOR UPDATE")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_presence(pool).await?;
+    // An exclusive advisory waiter queues ahead of later shared requests.
+    // Read the deadline only after all in-flight admissions have committed.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('social.voice_generation:' || $1::uuid::text,0))")
+        .bind(id).execute(&mut *tx).await?;
     if sqlx::query(
         "UPDATE social.voice_generation
         SET valid_until=timezone('UTC',clock_timestamp()) + interval '2 minutes'
@@ -254,13 +295,14 @@ impl Context {
             ctx: self.clone(),
         };
         let mut tx = serialized(self.db().pool(), &membership.address).await?;
+        lock_admission(&mut tx, generation).await?;
         // Legacy owners still read valid_until, so they see every new token
         // as a peer until it is removed. New readers check the owner row.
         if sqlx::query(
             "WITH admitted AS (
                INSERT INTO social.voice_socket(token,address,valid_until)
                SELECT $1,$2,'infinity' FROM social.voice_generation
-               WHERE id=$3 AND valid_until > timezone('UTC',clock_timestamp()) FOR SHARE
+               WHERE id=$3 AND valid_until > timezone('UTC',clock_timestamp())
                RETURNING token
             )
             INSERT INTO social.voice_socket_owner(token,generation) SELECT token,$3 FROM admitted",
@@ -389,24 +431,39 @@ impl Membership {
     }
 
     async fn release(&self) -> sqlx::Result<Option<PrivateVoiceChatRow>> {
-        // Include pool acquisition, all lock waits and commit. An ambiguous
-        // outcome leaves the membership registered for cleanup on drop.
-        tokio::time::timeout(RELEASE_TIMEOUT, self.release_transaction())
+        // A fenced generation can shed thousands of sockets at once.
+        if !self.still_owned() {
+            return Ok(None);
+        }
+        let Some((tx, call)) = tokio::time::timeout(RELEASE_TIMEOUT, self.prepare_release())
             .await
-            .map_err(|_| sqlx::Error::Protocol("Social voice release timed out".into()))?
+            .map_err(|_| sqlx::Error::Protocol("Social voice release timed out".into()))??
+        else {
+            return Ok(None);
+        };
+        // Once COMMIT starts, a local timeout could discard a successful
+        // result and suppress ENDED. PostgreSQL's transaction limits still apply.
+        tx.commit().await?;
+        if let Some(g) = &mut self.ctx.0.voice_presence.state.lock().current {
+            g.sockets.remove(&self.token);
+        }
+        Ok(call)
     }
 
-    async fn release_transaction(&self) -> sqlx::Result<Option<PrivateVoiceChatRow>> {
+    async fn prepare_release(
+        &self,
+    ) -> sqlx::Result<Option<(Transaction<'static, Postgres>, Option<PrivateVoiceChatRow>)>> {
         let mut tx = serialized(self.ctx.db().pool(), &self.address).await?;
         // Wait out in-flight legacy renewals and generation renewals before
         // taking the snapshot that decides whether this wallet has peers.
         sqlx::query("SELECT token FROM social.voice_socket WHERE address=$1 AND valid_until <> 'infinity' FOR SHARE")
             .bind(&self.address).execute(&mut *tx).await?;
         sqlx::query(
-            "SELECT g.id FROM social.voice_generation g
-            JOIN social.voice_socket_owner o ON o.generation=g.id
-            JOIN social.voice_socket s ON s.token=o.token WHERE s.address=$1
-            ORDER BY g.id FOR SHARE OF g",
+            "SELECT pg_advisory_xact_lock_shared(lock_key) FROM (
+                SELECT DISTINCT hashtextextended('social.voice_generation:' || o.generation::text,0) AS lock_key
+                FROM social.voice_socket_owner o JOIN social.voice_socket s ON s.token=o.token
+                WHERE s.address=$1 ORDER BY lock_key
+             ) owners",
         )
         .bind(&self.address)
         .execute(&mut *tx)
@@ -457,11 +514,7 @@ impl Membership {
         } else {
             None
         };
-        tx.commit().await?;
-        if let Some(g) = &mut self.ctx.0.voice_presence.state.lock().current {
-            g.sockets.remove(&self.token);
-        }
-        Ok(row.as_ref().map(voice_row))
+        Ok(Some((tx, row.as_ref().map(voice_row))))
     }
 }
 
@@ -496,6 +549,130 @@ mod tests {
         g.confirmed = Instant::now() - STOP_AFTER;
         assert!(state.live().is_none());
         assert!(close.is_ended());
+    }
+
+    #[tokio::test]
+    async fn a_local_fence_skips_database_release_even_when_the_pool_is_closed() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let ctx = voice_context(&pool);
+        let close = Arc::new(SocketClose::default());
+        let member = ctx
+            .enter_voice_presence("alice", &close)
+            .await
+            .unwrap()
+            .unwrap();
+        ctx.0.voice_presence.state.lock().fence();
+        pool.close().await;
+        assert!(member.release().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_commit_crossing_the_preparation_deadline_still_publishes_ended_once() {
+        use crate::rpc::{proto::v2::PrivateVoiceChatStatus, pubsub::SocialEvent};
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let ctx = voice_context(&pool);
+        let close = Arc::new(SocketClose::default());
+        let member = ctx.enter_voice_presence("alice", &close).await.unwrap();
+        let mut listener = ctx.pubsub().subscribe("bob");
+        let call: Uuid = sqlx::query_scalar(
+            "INSERT INTO social.private_voice_chats(id,caller_address,callee_address)
+            VALUES(gen_random_uuid(),'alice','bob') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // Delay the delete and COMMIT separately. Each statement fits its
+        // PostgreSQL budget, but the combined time exceeds two seconds.
+        sqlx::raw_sql("CREATE FUNCTION social.delay_disconnect() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN PERFORM pg_sleep(1.1); RETURN OLD; END $$;
+            CREATE TRIGGER slow_delete BEFORE DELETE ON social.private_voice_chats
+              FOR EACH ROW EXECUTE FUNCTION social.delay_disconnect();
+            CREATE CONSTRAINT TRIGGER slow_commit AFTER DELETE ON social.private_voice_chats
+              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION social.delay_disconnect();")
+            .execute(&pool).await.unwrap();
+        let started = Instant::now();
+        ctx.leave_voice_presence(member).await;
+        assert!(started.elapsed() > RELEASE_TIMEOUT);
+        let event = listener.try_recv().unwrap();
+        assert!(matches!(&*event, SocialEvent::PrivateVoice(update)
+            if update.call_id == call.to_string() && update.status == PrivateVoiceChatStatus::VoiceChatEnded as i32));
+        assert!(listener.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn waiting_renewal_precedes_late_admission_and_cleanup_skips_busy_owners() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let ctx = voice_context(&pool);
+        let close = Arc::new(SocketClose::default());
+        let member = ctx
+            .enter_voice_presence("alice", &close)
+            .await
+            .unwrap()
+            .unwrap();
+        let id = member.generation;
+        let mut held = pool.begin().await.unwrap();
+        lock_admission(&mut held, id).await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        let renewal = renew(&pool, id, &[]);
+        let late = async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+            let mut tx = pool.begin().await.unwrap();
+            let granted: bool = sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock_shared(
+                hashtextextended('social.voice_generation:' || $1::uuid::text,0))",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert!(!granted, "late reader bypassed queued heartbeat");
+            held.commit().await.unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(DB_TIMEOUT, async { tokio::join!(renewal, late) })
+            .await
+            .unwrap();
+        assert!(result.unwrap());
+
+        let mut reader = pool.begin().await.unwrap();
+        lock_admission(&mut reader, id).await.unwrap();
+        sqlx::query("UPDATE social.voice_generation SET valid_until=timezone('UTC',now())-interval '1 second' WHERE id=$1")
+            .bind(id).execute(&pool).await.unwrap();
+        clean_expired(&pool).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_socket")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        reader.commit().await.unwrap();
+        clean_expired(&pool).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_socket")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     #[tokio::test]

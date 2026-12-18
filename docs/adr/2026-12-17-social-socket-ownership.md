@@ -20,14 +20,22 @@ the fallback. A partitioned replica retries after three
 seconds and closes the entire generation at 110 seconds from the start of
 the last confirmed renewal. Database attempts have a five-second bound
 and cannot extend that local deadline. The two-minute database deadline
-allows ten seconds for timer delay and clock skew. A lost or expired row
+allows ten seconds for timer delay and clock-rate drift. A lost or expired row
 cannot be renewed. Recovery requires a new random generation. Admission and
-release use shared owner locks to serialize against renewal and cleanup.
+release use shared transaction advisory locks to serialize against renewal
+and cleanup. A waiting renewal takes precedence over later admissions.
+Releases for locally fenced tokens skip the database entirely.
+
 The release transaction uses the database clock. A release has two seconds
-including pool acquisition and commit. For admission, renewal and release, PostgreSQL limits each lock wait to
+to acquire a connection and prepare the changes. Once commit starts, the
+server awaits its acknowledgement even if the preparation deadline passes.
+A confirmed commit still triggers ENDED. A lost acknowledgement or a process
+crash before publication can still prevent delivery.
+
+For admission, renewal and release, PostgreSQL limits each lock wait to
 500 milliseconds, each statement to 1.5 seconds and transaction idle time
-to two seconds. Stricter settings still apply. A blocked call must release the shared generation lock
-promptly so other wallets can renew. A failed or ambiguous release leaves
+to two seconds. Stricter settings still apply. A blocked call must release
+the shared generation lock promptly so other wallets can renew. A failed or ambiguous release leaves
 the token queued for cleanup and never triggers a second cancellation attempt.
 
 A failed admission before commit simply rolls back. After commit begins,
