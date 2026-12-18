@@ -649,16 +649,16 @@ async fn forget_remote(
     pool: &sqlx::PgPool,
     urls: &[String],
     fence: Option<&crate::jobs::Fence>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let sources: Vec<String> = urls.iter().map(|url| remote_source(url)).collect();
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM content.denylist_remote_source WHERE source <> ALL($1)")
+    let removed = sqlx::query("DELETE FROM content.denylist_remote_source WHERE source <> ALL($1)")
         .bind(&sources)
         .execute(&mut *tx)
         .await?;
     crate::jobs::check_fence(fence, &mut tx).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(removed.rows_affected() > 0)
 }
 
 impl ContentState {
@@ -735,11 +735,12 @@ impl ContentState {
                 errors.push(format!("{err:#}"));
             }
         }
+        match forget_remote(&self.pool, urls, fence).await {
+            Ok(removed) => changed |= removed,
+            Err(err) => errors.push(format!("dropping the lists of removed URLs: {err:#}")),
+        }
         if changed {
             crate::jobs::shared_cache::hint(&self.pool, "content-denylist-remote-reload");
-        }
-        if let Err(err) = forget_remote(&self.pool, urls, fence).await {
-            errors.push(format!("dropping the lists of removed URLs: {err:#}"));
         }
         (self.denylist.remote_len(), errors)
     }
@@ -789,23 +790,32 @@ impl ContentState {
             move |seen: Option<i64>| {
                 let (state, urls, installed) = (state.clone(), stored.clone(), installed.clone());
                 async move {
-                    tokio::time::timeout(
-                        RELOAD_INTERVAL,
-                        crate::jobs::shared_cache::refresh_if_changed(seen, &installed, async {
-                            let revision = crate::shared::cache::projection_revision(
+                    crate::jobs::shared_cache::refresh_if_changed(seen, &installed, async {
+                        let revision = tokio::time::timeout(
+                            RELOAD_INTERVAL,
+                            crate::shared::cache::projection_revision(
                                 &state.pool,
                                 "content-denylist-remote",
+                            ),
+                        )
+                        .await??;
+                        if revision != installed.load(Ordering::Acquire) {
+                            // A list can contain 100k entries per configured source.
+                            tokio::time::timeout(
+                                Duration::from_secs(60),
+                                state.load_remote_denylist(&urls),
                             )
-                            .await?;
-                            if revision != installed.load(Ordering::Acquire) {
-                                state.load_remote_denylist(&urls).await?;
-                                installed.store(revision, Ordering::Release);
-                            }
-                            Ok(())
-                        }),
-                    )
-                    .await??;
-                    Ok(Some(format!("{} remote ids", state.denylist.remote_len())))
+                            .await??;
+                            installed.store(revision, Ordering::Release);
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                    Ok(Some(format!(
+                        "{} remote ids at revision {}",
+                        state.denylist.remote_len(),
+                        installed.load(Ordering::Acquire)
+                    )))
                 }
             },
         );

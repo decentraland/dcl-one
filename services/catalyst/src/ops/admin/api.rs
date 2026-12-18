@@ -227,7 +227,7 @@ pub async fn flush_cache(session: AdminSession, State(state): State<SharedState>
             state.content.deployments_cache.clear();
             crate::jobs::shared_cache::hint(&state.content.pool, "content-cache-epoch");
             AdminEnvelope::success(json!({ "cleared": true, "entries": entries,
-                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 5 }))
+                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 11 }))
         }
         Err(error) => control_error("cache-control-unavailable", error, "/admin/api/jobs"),
     }
