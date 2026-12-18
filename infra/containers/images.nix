@@ -24,15 +24,24 @@ let
   siteErrorDocument = pkgs.runCommand "foundation-site-error-document" { } ''
     install -Dm444 ${sites.app}/build/client/errors/404.html "$out/share/dcl-one/sites/404.html"
   '';
+  # Cast uses the seekable fd protocol and the flags covered by the LiveKit test.
+  # Recheck those inputs on a major FFmpeg upgrade in the pinned nixpkgs.
+  ffmpeg =
+    assert lib.assertMsg (lib.versions.major pkgs.ffmpeg-headless.version == "9")
+      "Verify Cast media decoding against this FFmpeg major before upgrading";
+    pkgs.ffmpeg-headless;
   # `serve` starts one `cast-bot` per Cast presentation (CAST_BOT_BIN); the image carries it beside
   # the node, which never links it (docs/adr/2026-11-17-cast-presenter-bot-process.md). The
   # community chat message router runs as its own container from this image, with the entrypoint
   # /bin/catalyst-message-router (docs/adr/2026-11-18-community-chat-message-router.md).
   apis = build: build "foundation-apis" [ catalyst message-router siteErrorDocument ] {
-    Entrypoint = [ "${lib.getExe catalyst}" ];
+    # Reap orphaned decoders when a presentation bot exits unexpectedly.
+    Entrypoint = [ "${pkgs.tini}/bin/tini" "--" "${lib.getExe catalyst}" ];
     Cmd = [ "serve" ];
     Env = [
       "CAST_BOT_BIN=${lib.getExe cast-bot}"
+      "CAST_FFMPEG_BIN=${lib.getExe' ffmpeg "ffmpeg"}"
+      "CAST_FFPROBE_BIN=${lib.getExe' ffmpeg "ffprobe"}"
       "HOME=/data" "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
       "HTTP_SERVER_HOST=0.0.0.0" "HTTP_SERVER_PORT=5210"
       "STORAGE_ROOT_FOLDER=/data/content" "AB_CDN_CACHE_DIR=/data/ab-cdn"

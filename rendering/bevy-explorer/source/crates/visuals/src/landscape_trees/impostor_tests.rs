@@ -671,7 +671,8 @@ fn a_range_keeps_its_place_as_others_come_and_go() {
 /// The tree material's bake shader compiles on this machine's adapter: a leaf surface and the
 /// trunk baked by an impostor camera, beside a camera with the prepasses and a shadowing light
 /// and depth of field that also draws them with a range to dither out over, and two embedded
-/// impostors with the impostors' material, dithering in (Bush01 and Tree01). Needs a GPU, so `#[ignore]`d and skipped by CI:
+/// impostors with the impostors' material, dithering in (Bush01 and Tree01), which fits WebGPU's
+/// default binding limits. Needs a GPU, so `#[ignore]`d and skipped by CI:
 ///
 /// ```text
 /// cargo test -p visuals tree_bake_shader_compiles -- --ignored --nocapture
@@ -891,6 +892,7 @@ fn tree_bake_shader_compiles() {
     // the impostors' own fragment stage, writing focus, in the stored format (every impostor is
     // in boimp's larger palette)
     assert!(drawing >= 1, "only {drawing} impostor pipelines compiled");
+    pipeline_test::assert_web_binding_budget::<TreeImpostor>(&app);
 }
 
 /// Bakes the impostors the client embeds, into `LANDSCAPE_IMPOSTORS_OUT` (the system's temporary

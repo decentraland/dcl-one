@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { useRouteLoaderData, useSearchParams } from "react-router";
 
 import {
@@ -33,7 +33,7 @@ import { usePhotoActions } from "../photos/usePhotoActions";
 
 import { CollectibleLink, catalogueTotal, loadedRows, loadMore } from "./collectibles";
 import { usePlaceOwners, useProfilePhoto, useProfilePhotos } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
+import { ProfileDialogNavigation } from "./profile-dialog";
 
 /** The search parameter that holds the open photo, so the viewer can be linked to. */
 const PHOTO_PARAM = "photo";
@@ -49,8 +49,6 @@ const VISIBILITIES: readonly CategoryOption<Visibility>[] = [
 export type ProfilePhotosScreenProps = {
   profile: ProfileVM;
   own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
 };
 
 function photoCount(n: number): string {
@@ -99,7 +97,7 @@ function OpenPhoto({
 }
 
 /** The profile's Photos tab: a member's snapshots, a page at a time, and a viewer for each. */
-export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotosScreenProps) {
+export function ProfilePhotosScreen({ profile, own }: ProfilePhotosScreenProps) {
   const { identity } = useAuth();
   const ownerIdentity = own ? identity : null;
   const query = useProfilePhotos(profile.address, ownerIdentity);
@@ -117,7 +115,9 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
   const awaitingSigned = ownerSigned && query.isPlaceholderData;
   const [visibility, setVisibility] = useState<Visibility>("public");
   const [params, setParams] = useSearchParams();
-  const openId = params.get(PHOTO_PARAM);
+  const dialog = useContext(ProfileDialogNavigation);
+  const [dialogPhoto, setDialogPhoto] = useState<string | null>(null);
+  const openId = dialog ? dialogPhoto : params.get(PHOTO_PARAM);
 
   const rows = data ? loadedRows(data) : [];
   const filtered = signed && visibility !== "all";
@@ -141,6 +141,7 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
 
   /** Opening from a tile adds a history entry, so Back closes the viewer; stepping and closing replace it. */
   function setOpen(id: string | null, { push = false } = {}) {
+    if (dialog) return setDialogPhoto(id);
     setParams(
       (current) => {
         const next = new URLSearchParams(current);
@@ -240,7 +241,7 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
   }
 
   return (
-    <ProfileShell profile={profile} own={own} tabs={tabs} active="photos" onTab={onTab}>
+    <>
       <CollectiblesPanel
         // Only the owner's signed list carries private photos, so only it gets the visibility tabs.
         filters={signed ? visibilityTabs.filters : undefined}
@@ -254,6 +255,6 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
       ) : linked ? (
         <OpenPhoto photos={[linked]} index={0} onOpen={(id) => setOpen(id)} onClose={() => setOpen(null)} />
       ) : null}
-    </ProfileShell>
+    </>
   );
 }

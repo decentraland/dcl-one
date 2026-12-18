@@ -138,6 +138,11 @@ export function DialogShell(props: {
   tall?: boolean;
   /** The packs that finish a purchase need the design's wider card (791px). */
   wide?: boolean;
+  /**
+   * Drawn as Figma's web-modal with a title bar (the Modal's `titled` layout: the bar's line from edge to edge, the children
+   * 24px from the sides), as the offer dialogs are designed, instead of the purchase modal.
+   */
+  web?: boolean;
   phase?: string;
   method?: boolean;
   /**
@@ -188,7 +193,7 @@ export function DialogShell(props: {
   }, [repair]);
   return (
     <Modal
-      layout="purchase"
+      layout={props.web ? "titled" : "purchase"}
       title={
         <>
           {props.title}

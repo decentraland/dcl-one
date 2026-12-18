@@ -7365,6 +7365,44 @@ async fn wallet_contribute_lists_the_signer_grants() {
 }
 
 #[tokio::test]
+async fn creator_hub_reads_storage_contributions_without_land_or_world_writes() {
+    let Some(mut f) = fixture().await else { return };
+    let wallet = "0xAa00000000000000000000000000000000000001";
+    let path = format!("/account-holdings/{wallet}");
+    expect(&f.app, Case::new("post", "/account-holdings/invalid"), 400).await;
+    // A byte cap by itself cannot supply a breakdown.
+    expect(&f.app, Case::new("post", &path), 503).await;
+    drop(f.app);
+    let holdings = Arc::new(super::holdings::tests::name_and_mana_only().await);
+    Arc::get_mut(&mut f.state).unwrap().allowance = holdings.clone();
+    let app = crate::writes::guard(router(f.state.clone()), false);
+    let busy = super::holdings::tests::occupy_public_slots(&holdings);
+    expect(&app, Case::new("post", &path), 503).await;
+    drop(busy);
+    let body = expect(&app, Case::new("post", &path), 200).await;
+    assert_eq!(
+        body,
+        json!({"data": {
+            "owner": wallet,
+            "ownedNames": 1,
+            "ownedLands": 0,
+            "ownedMana": 2000.5,
+            "spaceAllowance": 200
+        }})
+    );
+    let stats = expect(
+        &app,
+        Case::new("get", format!("/wallet/{wallet}/stats")),
+        200,
+    )
+    .await;
+    assert_eq!(
+        stats["maxAllowedSpace"],
+        (200 * super::quota::MIB).to_string()
+    );
+}
+
+#[tokio::test]
 async fn wallet_stats_report_names_space_and_block() {
     let Some(f) = fixture().await else { return };
     let _quota = super::quota::test_support::QUOTA_DB.lock().await;

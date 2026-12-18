@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -9,7 +9,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { setShopClient } from "@shop/api/document-client";
-import { ERC721_ABI } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, ERC721_ABI } from "@shop/market/lib/contracts";
 import { BOOK } from "@shop/payment/fixtures";
 import { nftRow } from "../fixtures";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../testing";
@@ -19,35 +19,37 @@ const TO = `0x${"c3".repeat(20)}`;
 const HASH = `0x${"1".padStart(64, "0")}`;
 const all = { has: () => true } as unknown as Set<string>;
 
-/** A NAME on Ethereum, which the wallet sends itself, up to the last confirmation. */
-async function ready({ chainId = 1, network = {} }: { chainId?: number; network?: Parameters<typeof fakeChain>[0] } = {}) {
-  const wallet = fakeWallet({ chainId });
+/** A NAME on Ethereum, which the wallet sends itself, or `item`, a Polygon collection's, which the relay sends; up to the last confirmation. */
+async function ready({ chainId, network = {}, item = false, managed = false }: { chainId?: number; network?: Parameters<typeof fakeChain>[0]; item?: boolean; managed?: boolean } = {}) {
+  const wallet = fakeWallet({ chainId: chainId ?? (item ? 137 : 1) });
   onTestFinished(fakeChain(network));
-  const token = nftRow({ tokenId: "66", name: "pepin", category: "ens", owner: wallet.address });
+  const token = item ? nftRow({ tokenId: "66", name: "Neon Jacket", owner: wallet.address }) : nftRow({ tokenId: "66", name: "pepin", category: "ens", owner: wallet.address });
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [token], total: 1 } }) }], { signer: wallet.address }).client);
   onTestFinished(() => setShopClient(null));
   const onClose = vi.fn();
-  const host: ShopWalletHost = {
-    identity: { signer: wallet.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
-    walletKind: "web3",
+  const host = (signer: string): ShopWalletHost => ({
+    identity: { signer, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
+    walletKind: managed ? "managed" : "web3",
     provider: () => wallet,
-  };
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = (signer: string) => (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ShopWalletProvider host={host}>
-          <TransferDialog contractAddress={BOOK.registrar.contract} tokenId="66" onClose={onClose} wait={noWait} />
+        <ShopWalletProvider host={host(signer)}>
+          <TransferDialog contractAddress={item ? BOOK.collection : BOOK.registrar.contract} tokenId="66" onClose={onClose} wait={noWait} />
         </ShopWalletProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { wallet, onClose };
+  const { rerender } = render(page(wallet.address));
+  return { wallet, onClose, client, signInAs: (signer: string) => rerender(page(signer)) };
 }
-async function confirm() {
+async function confirm(fee = "Your wallet pays the network fee on Ethereum.") {
   fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: `  ${TO.toUpperCase().replace("0X", "0x")} ` } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   const review = await screen.findByTestId("shop-transfer-confirm");
-  expect(review).toHaveTextContent("Your wallet pays the network fee on Ethereum.");
+  expect(review).toHaveTextContent(fee);
   fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
 }
 
@@ -124,6 +126,133 @@ describe("TransferDialog", () => {
     await confirm();
     expect(await screen.findByRole("alert")).toHaveTextContent("You don't have enough ETH for the network fee. Nothing was sent.");
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("should keep saying how a transfer may have ended when the account changes and comes back, and start over once it is closed or tried again", async () => {
+    const { wallet, signInAs } = await ready();
+    wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    await confirm();
+    await screen.findByTestId("shop-transfer-unknown");
+    signInAs(BOOK.reseller);
+    expect(screen.getByTestId("shop-transfer-unknown")).toBeInTheDocument();
+    signInAs(wallet.address);
+    expect(screen.getByTestId("shop-transfer-unknown")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("0x...")).toBeNull();
+  });
+
+  it.each([
+    ["0x0000000000000000000000000000000000000000", "That address can't receive items."],
+    [fakeWallet().address, "That's your own address. Enter a different one."],
+  ])("should not go on with %s", async (address, says) => {
+    await ready();
+    fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: address } });
+    expect(screen.getByText(says)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it("should say why the review can't go on, with the way out, when the token was put on sale meanwhile", async () => {
+    const { wallet, client } = await ready();
+    fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: TO } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByTestId("shop-transfer-confirm");
+    act(() => void client.setQueriesData({ queryKey: ["token"] }, (token: object) => ({ ...token, isOnSale: true })));
+    const blocked = await screen.findByTestId("shop-transfer-blocked");
+    expect(blocked).toHaveTextContent("pepin.dcl.eth is on sale. Remove the listing to transfer it.");
+    expect(within(blocked).getByRole("button", { name: "Remove listing" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Transfer" })).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("should start over for another account while nothing was sent", async () => {
+    const { signInAs } = await ready();
+    fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: TO } });
+    signInAs(BOOK.reseller);
+    expect(await screen.findByTestId("shop-transfer-blocked")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("0x...")).toBeNull();
+  });
+
+  describe("when the relay sends a Polygon item", () => {
+    const FREE = "We'll try it with no network fee first. If that isn't available, you can choose to pay one on Polygon.";
+    const network = { contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } };
+    const relay = (answer: () => Response | Promise<Response>) => {
+      const before = globalThis.fetch;
+      // The profiles of the page are asked through fetch too.
+      globalThis.fetch = (async (url: string) => (String(url).endsWith("/transactions") ? answer() : new Response("{}", { status: 404 }))) as typeof fetch;
+      onTestFinished(() => void (globalThis.fetch = before));
+    };
+    const refusal = () => new Response(JSON.stringify({ ok: false, message: "no", error: "quota_reached", not_sent: true }), { status: 429 });
+
+    it("should ask before the wallet pays the fee once the relay says that it sent nothing", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network });
+      await confirm(FREE);
+      const pays = await screen.findByTestId("shop-transfer-pays");
+      expect(pays).toHaveTextContent("nothing was sent");
+      expect(within(pays).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
+      expect(wallet.sent).toHaveLength(0);
+      fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and transfer" }));
+      expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("should offer the token's network when the wallet that would pay is on another one", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network, chainId: 1 });
+      await confirm(FREE);
+      const blocked = await screen.findByTestId("shop-transfer-blocked");
+      expect(blocked).toHaveTextContent("Your wallet is on Ethereum. Transferring Neon Jacket runs on Polygon.");
+      expect(within(blocked).getByTestId("token-dialog-switch")).toBeEnabled();
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("should never ask an email account to pay, nor send it to a wallet it doesn't have", async () => {
+      relay(refusal);
+      const { wallet } = await ready({ item: true, network, managed: true });
+      await confirm("There is no network fee.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("The transfer didn't go through.");
+      expect(screen.queryByTestId("shop-transfer-pays")).toBeNull();
+      relay(() => Promise.reject(new TypeError("Failed to fetch")));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Transfer" }));
+      expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("Check whether it's still in My items before you try again.");
+      expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it.each<[string, boolean]>([
+      ["changes", false],
+      ["changes and comes back", true],
+    ])("should post nothing when the account %s while the wallet signs", async (_what, back) => {
+      const posts = vi.fn(refusal);
+      relay(posts);
+      const { wallet, signInAs } = await ready({ item: true, network });
+      let sign: (() => void) | null = null;
+      const ask = wallet.request.bind(wallet);
+      wallet.request = async (request: { method: string; params?: unknown }) => {
+        if (request.method === "eth_signTypedData_v4") await new Promise<void>((done) => (sign = done));
+        return ask(request as never);
+      };
+      await confirm(FREE);
+      await waitFor(() => expect(sign).not.toBeNull());
+      signInAs(BOOK.reseller);
+      if (back) signInAs(wallet.address);
+      expect(screen.getByRole("progressbar", { name: "Confirm the transfer in your wallet…" })).toBeInTheDocument();
+      sign!();
+      expect(await screen.findByRole("alert")).toHaveTextContent("The transfer didn't go through.");
+      expect([posts.mock.calls.length, wallet.sent.length]).toEqual([0, 0]);
+    });
+
+    it.each<[string, () => Response | Promise<Response>]>([
+      ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+      ["a refusal that may have landed", () => new Response(JSON.stringify({ ok: false, error: "relay_unknown", message: "User rejected the request." }), { status: 409 })],
+    ])("should say that it can't tell after %s, with no way to send it again", async (_what, answer) => {
+      relay(answer);
+      const { wallet } = await ready({ item: true, network });
+      await confirm(FREE);
+      expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("We couldn't tell whether the transfer of Neon Jacket went out.");
+      expect(screen.queryByRole("button", { name: /try again|transfer|fee/i })).toBeNull();
+      expect(wallet.sent).toHaveLength(0);
+    });
   });
 
   it("should ask for the token's network before the address", async () => {

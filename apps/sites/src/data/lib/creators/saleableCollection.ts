@@ -62,7 +62,8 @@ export function toSaleableCollection(
     const remainingSupply = sales ? sales.maxSupply - sales.minted : 0
     if (remainingSupply <= 0) continue
     const listing = item.tokenId ? listings.get(item.tokenId) : undefined
-    const thumbnailHash = item.contents[item.thumbnail]
+    // What the Shop sells is the approved version, whose thumbnail anyone can read.
+    const thumbnailHash = item.unsentChanges === 'visible' ? item.approvedThumbnail : item.contents[item.thumbnail]
     const base = {
       key: `${collection.contractAddress}-${item.tokenId ?? item.id}`,
       name: item.name,
