@@ -293,7 +293,8 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
 /// of the sender's speed), `closing-floor` (0.5 to 50, 5: m/s, for a sender that stands),
 /// `catch-up` (1 to 3, 1.7: the avatar is drawn across the ground no faster than this many times
-/// the sender's speed), `accel-limit` (0 to 500, 0: m/s², the most a correction's velocity
+/// the sender's speed; it alone sets that cap, so `closing-share` past `catch-up` − 1 no longer
+/// raises it), `accel-limit` (0 to 500, 0: m/s², the most a correction's velocity
 /// across the ground changes in a second; above 0, with the spring on, a correction closes by
 /// velocity on top of the path's and never draws the avatar back along a path that moves forward)
 /// and `run-on` (`decay`, the

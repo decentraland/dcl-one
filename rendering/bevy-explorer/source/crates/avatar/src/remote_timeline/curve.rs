@@ -29,7 +29,7 @@ const CARRY_SPAN_SECS: f64 = 0.3;
 /// Drained no faster than 1.7 times the pace, a pair's chord reads no more than 1.7 times the
 /// sender's speed. A drained queue the server thins to its tier's tick, every other state, keeps
 /// its pairs 100 ms apart and still reads as a carry.
-const CARRY_PAIR_MIN_SECS: f64 = 0.1 / (1.0 + CLOSING_SHARE);
+const CARRY_PAIR_MIN_SECS: f64 = 0.1 / CATCH_UP;
 /// Past the newest sample the avatar keeps its velocity for half this, then slows to a halt over
 /// the other half as a time constant: it never goes further than `v·0.2 s`, 200 ms of travel.
 /// Braking and a rise only shorten that, and so does what the avatar's capsule runs into on the
@@ -58,8 +58,7 @@ const OFFSET_SNAP: f64 = 100.0;
 /// [`closing_cap`]), and the avatar catching its path is drawn at most [`CATCH_UP`], 1 and this
 /// share, times the sender's speed, path and offset together ([`drawn_cap`]): a walk caught up
 /// at that pace still reads as the sender's walk hurried, while a faster one reads as a different
-/// motion. A start after a gap runs the path the gap hid within the same 1.7 times
-/// (`buffer::start_secs`).
+/// motion.
 pub(super) const CLOSING_SHARE: f64 = 0.7;
 /// How fast a correction closes, m/s, for a sender that stands: by its packets it moves slower
 /// than [`REST_SPEED`], the speed the buffer reads a sample at rest below, so 1.7 times its speed
@@ -68,8 +67,11 @@ pub(super) const CLOSING_SHARE: f64 = 0.7;
 /// 0.3 m a correction from rest never reaches it.
 const CLOSING_FLOOR: f64 = 5.0;
 /// The avatar is drawn across the ground no faster than this many times the sender's speed
-/// ([`drawn_cap`]): the path and an offset closing at [`CLOSING_SHARE`] on top of it.
-const CATCH_UP: f64 = 1.0 + CLOSING_SHARE;
+/// ([`drawn_cap`]): the path and an offset closing at [`CLOSING_SHARE`] on top of it. The one
+/// catch-up bound: a start after a gap runs the path the gap hid within it
+/// (`buffer::start_secs`), and the shortest pair a carry is read over follows from it
+/// ([`CARRY_PAIR_MIN_SECS`]). The `catch-up` setting moves only the drawn speed's cap.
+pub(super) const CATCH_UP: f64 = 1.0 + CLOSING_SHARE;
 /// A correction in a frame shorter than this, seconds, keeps the velocity of the offset before
 /// it ([`PoseSampler::follow`]): across a shorter one, the rounding of the drawn positions is a
 /// large share of how far the avatar moved.
@@ -1162,11 +1164,10 @@ impl PoseSampler {
         before: Option<DVec3>,
     ) {
         let shaping = self.shaping;
-        let dt = if dt.is_finite() {
-            dt.clamp(0.0, SETTLE_MAX_SECS)
-        } else {
-            0.0
-        };
+        // The frame's whole length bounds its step, as the path moved over all of it; the
+        // offset's velocity integrates over at most [`SETTLE_MAX_SECS`].
+        let span = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let dt = span.min(SETTLE_MAX_SECS);
         let path = horizontal(now.velocity).as_dvec3() * rate;
         let cap = drawn_cap(speeds, &shaping);
         let moving = path.length() >= f64::from(REST_SPEED);
@@ -1187,8 +1188,8 @@ impl PoseSampler {
         let (offset, velocity) = match before {
             Some(before) => {
                 let offset = offset + before * dt;
-                let velocity = if dt >= FOLLOW_MIN_SECS {
-                    held((path_at + offset - from) / dt - path)
+                let velocity = if span >= FOLLOW_MIN_SECS {
+                    held((path_at + offset - from) / span - path)
                 } else {
                     before
                 };
@@ -1216,8 +1217,8 @@ impl PoseSampler {
         };
         // The step the frame draws, the path's included, is bound as the velocity is: the path
         // moves by its velocity over the frame, not at its end.
-        let offset = if dt > 0.0 {
-            from + bound((path_at + offset - from) / dt) * dt - path_at
+        let offset = if span > 0.0 {
+            from + bound((path_at + offset - from) / span) * span - path_at
         } else {
             offset
         };
@@ -4197,6 +4198,40 @@ mod tests {
             .map(|(_, drawn, _)| drawn.length())
             .fold(0.0, f32::max);
         assert!(fastest <= 1.7 * 6.0 + 1e-2, "drawn at {fastest} m/s");
+    }
+
+    #[test]
+    fn an_acceleration_limit_keeps_up_with_its_path_across_a_long_frame() {
+        // A steady run at 6 m/s, then a frame of 2 s (a hidden tab): the path moves 12 m in it.
+        // Under the limit, as on the springs, the avatar moves with it rather than staying
+        // metres behind to close over the next seconds.
+        let arrivals = run_with_gap(6.0, 6.0, (4.0, 4.0));
+        let mut buffer = SampleBuffer::new(Tier::Mid);
+        for arrival in &arrivals {
+            buffer.insert(arrival.sample);
+        }
+        for limit in [0.0, 20.0] {
+            let mut sampler = PoseSampler::new(EdgeMode::default());
+            sampler.tune(Shaping {
+                accel_limit: limit,
+                ..Shaping::default()
+            });
+            let dt = 1.0 / 60.0;
+            for k in 24..=90 {
+                let now = f64::from(k) * dt;
+                sampler.sample(&buffer, &step(now - 0.15, false), dt, in_view);
+            }
+            let now = 1.5 + 2.0;
+            let pose = sampler
+                .sample(&buffer, &step(now - 0.15, false), 2.0, in_view)
+                .unwrap();
+            assert_eq!(sampler.snaps(), 0);
+            assert!(
+                pose.offset.length() < 0.05,
+                "{limit} m/s²: {} m off its path",
+                pose.offset
+            );
+        }
     }
 
     #[test]
