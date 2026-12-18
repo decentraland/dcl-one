@@ -6,10 +6,39 @@ include!(concat!(env!("OUT_DIR"), "/generated_asset_embedding.rs"));
 
 pub struct EmbedAssetsPlugin;
 
+pub const LOD_NOISE: Handle<Image> =
+    bevy::asset::weak_handle!("44de4ab1-21d0-4a3b-8820-2484bec100d6");
+
 impl Plugin for EmbedAssetsPlugin {
     fn build(&self, app: &mut App) {
         let embedded = app.world_mut().resource_mut::<EmbeddedAssetRegistry>();
         embed_assets(embedded.into_inner());
+    }
+
+    fn finish(&self, app: &mut App) {
+        use bevy::{
+            asset::RenderAssetUsages,
+            render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+        };
+        let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() else {
+            return;
+        };
+        // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
+        // https://github.com/Calinou/free-blue-noise-textures
+        images.insert(
+            LOD_NOISE.id(),
+            Image::new(
+                Extent3d {
+                    width: 64,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                include_bytes!("lod_noise.r8").to_vec(),
+                TextureFormat::R8Unorm,
+                RenderAssetUsages::RENDER_WORLD,
+            ),
+        );
     }
 }
 

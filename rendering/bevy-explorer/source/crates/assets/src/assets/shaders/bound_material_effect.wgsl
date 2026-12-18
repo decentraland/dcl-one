@@ -26,6 +26,23 @@ fn reveal_discard(mesh_tag: u32, world_y: f32, instance_index: u32) -> bool {
 }
 #endif
 
+#ifdef LOD_FADE_MASK
+@group(2) @binding(104) var lod_noise: texture_2d<f32>;
+
+// The same pixel and fade magnitude must choose the same side in every pass.
+fn lod_discard(tag: u32, pixel: vec2<f32>) -> bool {
+    let packed = (tag & #{LOD_FADE_MASK}) >> #{LOD_FADE_SHIFT};
+    if packed == 0u {
+        return false;
+    }
+    let texel = vec2<u32>(pixel) % textureDimensions(lod_noise);
+    let d = textureLoad(lod_noise, vec2<i32>(texel), 0).r;
+    let fade = f32(packed) / 65535.0;
+    // URP's signed clip test leaves equality visible on both sides.
+    return select(fade < d, d < fade, (tag & #{LOD_COARSE}) != 0u);
+}
+#endif
+
 #ifdef DEPTH_PREPASS
 // the prepass's distance in front of the camera at this pixel, in metres
 fn get_depth(pos: vec4<f32>, si: u32) -> f32 {

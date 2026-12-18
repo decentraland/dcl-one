@@ -17,6 +17,7 @@ workspace = true
 webgl2 = []
 
 [dependencies]
+assets = { workspace = true }
 bevy = { workspace = true }
 common = { workspace = true }
 boimp = { workspace = true }

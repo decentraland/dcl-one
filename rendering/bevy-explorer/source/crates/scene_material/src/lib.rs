@@ -24,6 +24,7 @@ use common::{
 use highlight::HighlightPlugin;
 
 pub mod highlight;
+pub mod lod;
 
 pub type SceneMaterial = ExtendedMaterial<SceneBound>;
 
@@ -201,6 +202,8 @@ pub struct SceneBound {
     #[texture(102)]
     #[sampler(103)]
     pub alpha_texture: Option<Handle<Image>>,
+    #[cfg_attr(not(feature = "webgl2"), texture(104, visibility(fragment)))]
+    pub lod_noise: Handle<Image>,
     /// Meshes that have 1 or 3 negative scale axis require special handling
     /// of the face culling
     pub inverted_scale: bool,
@@ -215,6 +218,7 @@ impl SceneBound {
             },
             cells: bounds.cells.clone(),
             alpha_texture: None,
+            lod_noise: assets::LOD_NOISE,
             inverted_scale: false,
         }
     }
@@ -583,6 +587,9 @@ impl MaterialExtension for SceneBound {
             ));
             fragment.shader_defs.extend(avatar_style_shader_defs());
             fragment.shader_defs.extend(reveal_shader_defs());
+            if !cfg!(feature = "webgl2") {
+                fragment.shader_defs.extend(lod::shader_defs());
+            }
             // the material has no cell table (`webgl2`), so scene_bounds.wgsl leaves it out too
             if cfg!(feature = "webgl2") {
                 fragment.shader_defs.push("NO_SCENE_CELLS".into());
