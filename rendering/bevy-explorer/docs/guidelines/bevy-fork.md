@@ -357,7 +357,8 @@ across workers:
 ## UI
 
 - Each font face, physical size and smoothing combination starts with a 128 × 128
-  glyph atlas up to 24 physical pixels, then grows to 256 × 256 on overflow.
+  glyph atlas up to 24 physical pixels and adds a 256 × 256 page on overflow.
+  Pages are never resized, so glyph coordinates stay valid.
   Larger text starts at 256 × 256. Subsequent pages start at 512 × 512.
   Each page fits at least its first glyph plus padding. A single small page
   saves 192 KiB each in CPU pixels and nominal texture storage compared with
