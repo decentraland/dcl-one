@@ -121,6 +121,7 @@ comms = [
   "social.scene_stream_cleanup",
   "social.user_bans",
   "social.user_warnings",
+  "social.voice_room_cleanup",
   "social.world_access_rechecks",
   "social.world_admission_reservations",
   "social.world_lobby_members",

@@ -1187,6 +1187,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             complete,
             rows,
             generation: market_generation,
+            price_mark,
         } = match market
             .snapshot_since(
                 &mut snapshot.tx,
@@ -1221,7 +1222,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         // after the snapshot moves them even when a later one reverts it. A
         // pass that cannot read them leaves none and builds anyway.
         *state.map.pass_marks.lock() =
-            match read_marks(&mut snapshot.tx, &land, market.as_ref(), true, now).await {
+            match read_marks(&mut snapshot.tx, &land, market.as_ref(), true, now, price_mark.as_deref()).await {
                 Ok(read) => Some(read.marks),
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"), "reading the map grid's marks in its snapshot failed");
@@ -1442,7 +1443,7 @@ pub async fn watch_marks(state: &Shared) -> anyhow::Result<Option<Watched>> {
         .await
         .context("reading the database clock")?;
     // A read-only snapshot: dropping it rolls it back.
-    read_marks(&mut tx, land, market.as_ref(), land_ready, now)
+    read_marks(&mut tx, land, market.as_ref(), land_ready, now, None)
         .await
         .map(Some)
 }
@@ -1459,6 +1460,7 @@ async fn read_marks(
     market: &dyn LandMarket,
     land_ready: bool,
     now: chrono::DateTime<chrono::Utc>,
+    snapshot_price: Option<&str>,
 ) -> anyhow::Result<Watched> {
     let chain_id = build::land_chain_id(&land.settings.network).with_context(|| {
         format!(
@@ -1474,7 +1476,14 @@ async fn read_marks(
         .await
         .context("reading the land-authz marks")?;
     let shop = market
-        .marks(conn, chain_id, &land_registry, &estate_registry, now)
+        .marks(
+            conn,
+            chain_id,
+            &land_registry,
+            &estate_registry,
+            now,
+            snapshot_price,
+        )
         .await
         .map_err(|e| match e {
             LandMarketError::Unready(source, why) => {

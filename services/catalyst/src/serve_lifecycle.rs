@@ -37,14 +37,20 @@ fn warn_retired_metrics_settings() {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ServeSamples {
+    pub(super) comms: std::sync::OnceLock<comms::metrics::ServeSample>,
+    pub(super) social: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
 pub(super) fn install_metrics(
     raw: &str,
     sync: Arc<crate::content::SyncStatus>,
-) -> anyhow::Result<Arc<std::sync::OnceLock<comms::metrics::ServeSample>>> {
+) -> anyhow::Result<Arc<ServeSamples>> {
     warn_retired_metrics_settings();
     let bind = comms::metrics::serve_metrics_bind(raw)?;
     let registry = registry()?;
-    let samples = Arc::new(std::sync::OnceLock::<comms::metrics::ServeSample>::new());
+    let samples = Arc::new(ServeSamples::default());
     let reader = samples.clone();
     registry.listen_with_scrape_hook(
         dcl_metrics::PrometheusBuilder::new(),
@@ -54,7 +60,10 @@ pub(super) fn install_metrics(
             let sync = sync.clone();
             let reader = reader.clone();
             async move {
-                if let Some(sample) = reader.get() {
+                if let Some(report) = reader.social.get() {
+                    report();
+                }
+                if let Some(sample) = reader.comms.get() {
                     tokio::join!(sync.refresh(), sample.refresh());
                 } else {
                     sync.refresh().await;

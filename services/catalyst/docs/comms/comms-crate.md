@@ -81,7 +81,6 @@ The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It m
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
 | signed `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}`, strict ([gatekeeper-scene-rooms.md](gatekeeper-scene-rooms.md)) | the `multiplayer` controller |
@@ -104,6 +103,13 @@ Scene admin grants (`social.scene_admins`) use the same place: the world scene's
 UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
 redeploy of the same place keeps the admins, their stream key access and their
 presenter control. A scene on a different place starts without them.
+
+LiveKit webhook initialization and periodic room refresh project current
+scene admins and bans. A World with no current owner keeps its applicable
+deployment and streaming grantees. A Genesis parcel with no LAND document
+or an invalid owner still keeps valid operators, lease holders and explicit
+admins. A failed authority read or a missing LAND reader leaves the projection
+pending for retry. Room initialization sends no streaming notice.
 
 Streaming notices retain one normalized recipient snapshot: owner, applicable
 LAND/World permission holders and explicit scene admins. Explore captures the
@@ -281,6 +287,33 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
 - `BAN_SWEEP_INTERVAL_MS` (CLI `--ban-sweep-interval-ms`, default 30,000 ms) sets the recovery delay after a check finishes. Recovery covers missed hints, older writers, direct SQL changes and sockets registered during a check. A device ban committed during a connection upsert can also escape both immediate checks. Startup and listener reconnection trigger checks. The jobs panel reports progress and errors under `comms-connected-bans`. A failed batch lookup still lets candidates from the other authority proceed to admission. `JOBS_FIRST_PASS_NOW` has no effect on this observer. A burst leaves one extra pass pending, with at least one second before an early restart. Shutdown drains the active pass within the shared job deadline.
 - The recovery setting accepts numeric prefixes, truncates fractional milliseconds and maps values below 1 or above 2,147,483,647 to 1 ms. An empty or nonnumeric value fails startup.
 - `PULSE_FLAGS_URL` (HTTPS or numeric-loopback HTTP, polled every 60 s) may set only the four `PULSE_IP_LIMITER_*` values (`ENABLED` false, `MAX_CONCURRENCY` 10, `SCENE_LISTENER_MAX_CONCURRENCY` 2, `WHITELIST` empty by default).
+
+## Local deadlines and ownership checks
+
+- The NATS broker sleeps until its earliest pending reply expires. Admission
+  also clears cancelled callers, and link invalidation fails stale requests.
+  Probes still run every five seconds, even when no requests are pending.
+- Pulse delivers initial assignment hints on change. A pending takeover arms
+  one-second retries until an empty ledger scan disarms them. The signal
+  survives reconnects, including when the original wallet has departed.
+  A full outbox leaves retries armed. Completion messages remain live while
+  the retry loop sleeps.
+- Each Cast presentation observes the bot’s participant updates alongside
+  its command loop. Five uninterrupted minutes without an audience ends
+  the presentation. The bot event reader records the start of an empty period
+  so a short visit between two observations resets the deadline. The room
+  and bot belong to the local session.
+- Only a legacy registration with a configured control audience creates a
+  realm check timer. It checks immediately, then two seconds after each
+  attempt. Compare `dcl_connector_legacy_fenced_sockets` with the rate of
+  `dcl_connector_legacy_assignment_attempts_total`. The rate of
+  `dcl_connector_legacy_assignment_reads_total` counts successful reads
+  including missing rows. A gap between those rates can include failures,
+  timeouts or in-flight queries. These series exclude stamp verification.
+- Pulse fetches its optional full flags URL independently. The shared
+  publisher uses a site audience and stores parsed JSON. Pulse depends on
+  input order, duplicate detection and its process-local limiter defaults.
+  No shared source with matching request and parsing semantics is configured.
 
 ## Message router
 
