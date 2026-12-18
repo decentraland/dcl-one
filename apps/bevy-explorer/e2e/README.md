@@ -391,6 +391,7 @@ test is in the spec file's header. Port 50, Partial 33, Gap 4, Drop 2.
 | SelfPreview (2) | `self-preview` | | | 2 | | No `--self-preview-wearables` launch option |
 | ViewSignalSmoke (2) | `view-signal` | | | | 2 | A Unity harness self-test |
 | Visual (17) | `visual/visual` | 17 | | | | The scenes at their own parcels; references recorded anew |
+| AudioAnalysis (unity-explorer's playground and buffer tests) | `visual/audio` | 2 | 1 | 1 | | One scenario on the `audio` scene, standalone only: a clip in log and raw mode, a stream and a video's audio report amplitude and bands, the window moves, a paused clip holds its values; the single-slot buffer is an engine unit test |
 
 Beyond explorer-automation, `specs/community-chat.test.ts` covers community text chat: a
 member's community card opens its chat (`Open chat`), the rail shows a
@@ -546,6 +547,14 @@ pixels differ (1.5% for `avatar-shape`), as explorer-automation compared. A last
 the nametags back on at `avatar-shape` and reads `/nametag_state` until the scene's five avatars
 show their names (`sceneAvatar` true, no `player`, the suffix `#pc-1` to `#pc-5` from their ids).
 
+`specs/visual/audio.test.ts` plays the `audio` scene ([scenes/README.md](scenes/README.md)) on
+the same realm (`specs/visual/realm.ts` serves every workspace scene once per process), on the
+standalone only (the web build writes no analysis): four sources with an `AudioAnalysis`, a
+looping clip in log and raw mode, a stream and a video, and it asserts the amplitude and bands
+the engine writes back, that they move while the audio plays and hold once the scene pauses its
+clip. This workflow drives the web build, where it skips; the scenes workflow
+(`.github/workflows/bevy-explorer-scenes.yml`) runs it on the standalone it builds.
+
 Build the scenes first with `apps/dcl-scene-cli`:
 
 ```sh
@@ -664,6 +673,7 @@ change on the left updates what is on the right in the same change, then runs th
 | The web media backend's reopen schedule, the states it reports or `/media_state`'s retry fields (`crates/media/src/retry.rs`, `crates/media/src/source_state.rs`, `crates/media/src/html`), `/media_retry_delay`, the `video` scene or `contentFailures` in `driver/realm.ts` | `specs/media-retry.test.ts`, `driver/explorer.ts` and `test/explorer.test.ts`, `test/realm.test.ts`, `scenes/README.md`, `decisions.md` "Media reopens on the web" | `cargo test -p media`; `pnpm test`; the scenarios in CI |
 | Selected Cast video frames, playback state or the row types (`engine video`) in `/media_state` (`crates/av/src/debug_panel.rs`) | `MediaPlayerRow` in `driver/explorer.ts` and the media-state reply tests in `test/explorer.test.ts` | `pnpm run typecheck`; `pnpm test` |
 | A scene under `scenes/`, its parcels or spawn, `specs/visual/scenes.ts`, the 960x540 window or the tolerance | The references, re-recorded in CI (`record`) and committed in a PR; `scenes/README.md` | the visual scenarios in CI |
+| The `audio` scene, its fixtures (`scenes/audio/generate-fixture.sh`), the engine's `AudioAnalysis` maths or windowing (`crates/av/src/audio_analysis`, `crates/media/src/capture.rs`) or the FFmpeg decoder's capture (`crates/media/src/ffmpeg/audio_context.rs`) | `specs/visual/audio.test.ts` (the modes, the moving window, the pause hold); `scenes/README.md`; the scenes workflow's audio steps | `pnpm run typecheck`; the audio scenario on the standalone (the scenes workflow); it skips on the web |
 | `/scene_loading_state`'s `firstRing` or the first-ring timing it reads (`crates/scene_runner/src/load_timing.rs`), `scripts/loading-time.ts`, `driver/loading-time.ts` or `loading-time.json` | `SceneStateReport` in `driver/explorer.ts`, `driver/loading-time.ts` and `test/loading-time.test.ts`; "Loading-time check" above; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `cargo test -p scene_runner load_timing`; `pnpm test` |
 | `/screenshot` (bare reply, options, or its `--count`, `--frame` and `--state` forms) | `screenshot`, `captureSequence`, `captureFrame`, `captureState` and `saveCaptureFrames` in `driver/explorer.ts`, `test/explorer.test.ts`; the Creator Hub's `BevyRenderer.ts` and the editor host read the bare reply | `pnpm test`; a Visual scenario for the bare frame, e.g. `pnpm run e2e --visual --filter 'core matches its reference'` (it writes `frame.png`; the comparison needs the CI references) |
 | `scripts/drive.ts`: its flags, its stdin lines or its JSON lines | "Drive a scene by hand or by agent" above, the Explorer readme's "Agents and tests", `test/drive.test.ts` | `pnpm test` |

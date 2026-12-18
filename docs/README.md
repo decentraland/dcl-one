@@ -36,6 +36,7 @@
 - [Hand-written mappings are checked against a tracked manifest](adr/2026-11-20-figma-mapping-manifest.md)
 - [Explorer HUD UI in `library/ui/apps/hud`](adr/2026-11-10-shared-explorer-hud-ui.md)
 - [Explorer vendored Bevy (superseded)](adr/2026-11-05-explorer-vendored-bevy.md)
+- [Explorer audio analysis in the engine](adr/2026-11-05-explorer-audio-analysis.md)
 - [Explorer sources as upstream commits and patches](adr/2026-11-14-explorer-sources-as-patches.md)
 - [Explorer patched sources as git commits](adr/2026-11-15-explorer-patched-sources-as-git-commits.md)
 - [Explorer patched sources published by CI](adr/2026-11-17-explorer-patched-sources-published-by-ci.md)
