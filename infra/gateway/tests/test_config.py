@@ -14,6 +14,30 @@ SPEC.loader.exec_module(gateway)
 
 
 class ConfigurationTest(unittest.TestCase):
+    def test_referrer_policy_preserves_stricter_upstream_policies(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        text = gateway.render(table, cfg, "/mime.types")
+        maps = nginx_map.parse(text)
+        self.assertIn("proxy_hide_header Referrer-Policy;", text)
+        default = "strict-origin-when-cross-origin"
+        for policy, expected in (("", default), ("no-referrer", "no-referrer"), ("same-origin", "same-origin"),
+                                 ("strict-origin", "strict-origin"), ("unsafe-url", default), ("unknown", default)):
+            with self.subTest(policy=policy):
+                request = nginx_map.Request(maps, uri="/blog", upstream_http_referrer_policy=policy)
+                self.assertEqual(request["gateway_referrer_policy"], expected)
+
+    def test_preview_protects_the_token_when_the_upstream_cannot_supply_headers(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        maps = nginx_map.parse(gateway.render(table, cfg, "/mime.types"))
+        for uri in ("/blog/preview", "/blog/preview/"):
+            with self.subTest(uri=uri):
+                request = nginx_map.Request(maps, uri=uri, upstream_http_referrer_policy="")
+                self.assertEqual(request["gateway_referrer_policy"], "no-referrer")
+        ordinary = nginx_map.Request(maps, uri="/blog/preview-guide", upstream_http_referrer_policy="")
+        self.assertEqual(ordinary["gateway_referrer_policy"], "strict-origin-when-cross-origin")
+
     def test_explicit_content_mount_preserves_legacy_default_and_redirect_gate(self):
         table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
         for values, expected in (({}, ""),
@@ -218,7 +242,7 @@ class ConfigurationTest(unittest.TestCase):
                 # The app's deploy answers are axum Json: application/json, no charset.
                 self.assertIn("default_type application/json;", body)
                 for header in ["X-Content-Type-Options nosniff",
-                               "Referrer-Policy strict-origin-when-cross-origin",
+                               "Referrer-Policy $gateway_referrer_policy",
                                "Cross-Origin-Opener-Policy $coop_fallback",
                                "Access-Control-Allow-Origin $cors_fallback"]:
                     self.assertIn(f"add_header {header} always;", body)

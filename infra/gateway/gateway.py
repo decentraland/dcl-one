@@ -357,7 +357,7 @@ def render(table, cfg, mime):
                 + location(("^~ " if final else "") + path + "/", proxy(target, extra)))
 
     security_headers = ('add_header X-Content-Type-Options nosniff always;\n'
-                        'add_header Referrer-Policy strict-origin-when-cross-origin always;\n'
+                        'add_header Referrer-Policy $gateway_referrer_policy always;\n'
                         'add_header Cross-Origin-Opener-Policy $coop_fallback always;')
     locations = location("= /_gateway/healthz", 'access_log off; return 200 "ok\\n";')
     # The operator gate is applied in the server rewrite phase, before any
@@ -613,6 +613,22 @@ http {{
         "~^/v1/0x[0-9a-fA-F]{{40}}/(collections|items)[|]" "";
         "~[|]$" "*";
         default "";
+    }}
+    # A second policy would override the preview's no-referrer and expose its
+    # token to same-origin requests. Emit one policy, allowing only known
+    # restrictive upstream values in place of the gateway default.
+    proxy_hide_header Referrer-Policy;
+    # A gateway error has no upstream header. The preview URL still contains the token.
+    map $uri $gateway_referrer_policy {{
+        /blog/preview no-referrer;
+        /blog/preview/ no-referrer;
+        default $upstream_referrer_policy;
+    }}
+    map $upstream_http_referrer_policy $upstream_referrer_policy {{
+        no-referrer no-referrer;
+        same-origin same-origin;
+        strict-origin strict-origin;
+        default strict-origin-when-cross-origin;
     }}
     map $upstream_http_cross_origin_opener_policy $coop_fallback {{
         "" "same-origin";

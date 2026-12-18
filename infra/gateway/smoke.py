@@ -29,6 +29,15 @@ class Upstream(BaseHTTPRequestHandler):
     def do_GET(self):
         # Model replica-local Engine.IO sessions across separate HTTP connections.
         target = urlsplit(self.path)
+        if self.server.product == "sites" and target.path == "/blog/preview/":
+            self.send_error(503)
+            return
+        if self.server.product == "sites" and target.path == "/blog/preview":
+            self.send_response(200 if target.query == "token=fixture" else 400)
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if target.path in ("/missing-document", "/v1/missing-document", "/content/missing-document",
                            "/missing-resource", "/errors/404.html"):
             product = self.server.product
@@ -301,6 +310,13 @@ def client(args):
      accel_direct) = args.targets
     for host in args.targets:
         wait_ready(host)
+
+    for path, expected, policy in [("/blog", 200, "strict-origin-when-cross-origin"),
+                                   ("/blog/preview", 400, "no-referrer"),
+                                   ("/blog/preview?token=fixture", 200, "no-referrer"),
+                                   ("/blog/preview/?token=fixture", 503, "no-referrer")]:
+        status, _, headers = request(public, path, include_headers=True)
+        assert (status, headers.get("referrer-policy")) == (expected, [policy]), (path, status, headers)
 
     navigation = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
     status, body, headers = request(public, "/missing-document?from=sites", headers=navigation, include_headers=True)
