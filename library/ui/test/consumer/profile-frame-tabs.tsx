@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { ProfileFrame, type TabsLinkProps } from '@dcl/one-ui'
 import '../../foundations/foundations.css'
 
-// The owner's tab bar with Referral Rewards on: the widest the profile shows.
+// Wider than the owner's production tabs on purpose (the older My labels), so the bar must scroll at 768 to 1024.
 const tabs = [
   'Overview',
   'My Assets',

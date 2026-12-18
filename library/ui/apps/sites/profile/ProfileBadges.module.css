@@ -18,20 +18,28 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-16);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* 56px slots 16px apart on a phone (Figma 3133:18815), so five fit one row; 72px, then 86px, wider. */
 .slot {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 72px;
-  height: 72px;
+  width: 56px;
+  height: 56px;
   border-radius: var(--dcl-radius-md);
   outline: none;
+}
+
+@media (min-width: 768px) {
+  .slot {
+    width: 72px;
+    height: 72px;
+  }
 }
 
 .slot:focus-visible {

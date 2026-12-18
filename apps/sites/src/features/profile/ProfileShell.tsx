@@ -134,7 +134,7 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
           href: tab.id === "overview" && !dialog ? `${tab.href}${OVERVIEW_SECTION_HASH}` : tab.href,
           icon: MENU_ICONS[tab.id as ProfileTab],
         })),
-        title: activeTab ? (activeTab.menuLabel ?? activeTab.label) : "",
+        title: activeTab?.label ?? "",
         menuHref,
         onMenu: () => dialog?.showMenu(),
         footer: own ? <ProfileMenuAction label="Logout" onClick={() => void disconnect()} /> : undefined,
