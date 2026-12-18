@@ -226,6 +226,10 @@ impl Harness {
         world.insert_resource(realm(HOME));
         world.init_resource::<Wallet>();
         world.init_resource::<Time>();
+        // The real clock starts with the engine's: `advance_to` moves both to the same moment.
+        let mut real = Time::<Real>::new(Instant::now());
+        real.update_with_instant(real.startup());
+        world.insert_resource(real);
         world.init_resource::<crate::pulse::grant::PulseListenerGrants>();
         world.init_resource::<Events<PlayerTeleported>>();
         Self {
@@ -439,6 +443,9 @@ impl Harness {
         self.world
             .resource_mut::<Time>()
             .advance_to(Duration::from_secs_f64(now));
+        let mut real = self.world.resource_mut::<Time<Real>>();
+        let at = real.startup() + Duration::from_secs_f64(now);
+        real.update_with_instant(at);
     }
 
     /// One `pump_pulse`, with the engine's clock at `now`.
@@ -2707,4 +2714,37 @@ fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
             assert_eq!(kinds, [FrameKind::Input], "frame {frame}");
         }
     }
+}
+
+/// The sender's time needs no protocol feature: the handshake asks only for the scene animation.
+#[test]
+fn the_handshake_asks_for_the_scene_animation_alone() {
+    let mut harness = Harness::idle();
+    let handshake = harness.signed_handshake(4.5);
+    assert_eq!(
+        handshake.protocol_features,
+        crate::pulse::FEATURE_SCENE_ANIMATION
+    );
+}
+
+/// Every input says when its state was sampled, on the real clock modulo 2^16, whatever the
+/// server stated in its handshake: a server that does not read it skips the field.
+#[test]
+fn every_input_carries_its_sample_time() {
+    let mut harness = Harness::established(10.0);
+    harness.sent();
+    let sample = |sent: &[Sent]| match sent {
+        [(FrameKind::Input, pulse::client_message::Message::Input(input))] => input.sample_ms,
+        other => panic!("{other:?}"),
+    };
+
+    harness.session_mut().server_features = 0;
+    harness.broadcast(movement());
+    harness.drain_at(30.0);
+    assert_eq!(sample(&harness.sent()), Some(30_000));
+
+    // The clock wraps at 2^16 ms.
+    harness.broadcast(movement());
+    harness.drain_at(70.25);
+    assert_eq!(sample(&harness.sent()), Some(70_250 - 65_536));
 }

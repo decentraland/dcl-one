@@ -143,7 +143,7 @@ pub fn create_delta_message(
         subject_id,
         baseline_seq: from.seq,
         new_seq: to.seq,
-        server_tick: to.server_tick,
+        server_tick: to.sample_tick,
         ..Default::default()
     };
 
@@ -284,7 +284,8 @@ pub const MAX_SCENE_CONTENT_TOLD: usize = 1024;
 pub const MAX_SCENE_ANIMATION_CHANGE_BYTES: usize = 900;
 
 /// Every change of a subject's animation between two snapshots, oldest first, each with how long
-/// before `to` the server took it in and the subject's pose then, with the scene files they name.
+/// before `to` the subject made it, on its own time ([`PeerSnapshot::sample_tick`], as the delta's
+/// `server_tick`), and the subject's pose then, with the scene files they name.
 /// Read from the subject's snapshot history, so an observer sent only every few ticks still
 /// receives each change. Every tier: the clip is visible at any distance, and it changes far less
 /// often than the pose.
@@ -383,9 +384,7 @@ fn chain_animation_changes(
             .animation_moment
             .or_else(|| (moment.seq != to.seq).then(|| ChangeMoment::of_snapshot(moment)));
         let mut change = SceneAnimationChange {
-            age_ms: to
-                .server_tick
-                .wrapping_sub(made.map_or(to.server_tick, |made| made.server_tick)),
+            age_ms: age_on_subject_clock(to, made.as_ref()),
             animation: Some(animation),
             ..Default::default()
         };
@@ -499,7 +498,7 @@ fn create_full_state(subject_id: u32, snapshot: &PeerSnapshot, animation: bool) 
     PlayerStateFull {
         subject_id,
         sequence: snapshot.seq,
-        server_tick: snapshot.server_tick,
+        server_tick: snapshot.sample_tick,
         state: Some(create_player_state(snapshot, animation)),
     }
 }
@@ -1291,7 +1290,7 @@ impl PeerSimulation {
                 message: Some(server_message::Message::Teleported(TeleportPerformed {
                     subject_id,
                     sequence: snapshot.seq,
-                    server_tick: snapshot.server_tick,
+                    server_tick: snapshot.sample_tick,
                     state: Some(create_player_state(snapshot, self.sends_scene_animation())),
                     realm: snapshot.realm.as_deref().unwrap_or_default().to_string(),
                 })),
@@ -1316,7 +1315,7 @@ impl PeerSimulation {
                 message: Some(server_message::Message::EmoteStarted(EmoteStarted {
                     subject_id,
                     sequence: snapshot.seq,
-                    server_tick: emote.start_tick,
+                    server_tick: emote.start_sample_tick,
                     emote_id: emote.emote_id.as_deref().unwrap_or_default().to_string(),
                     player_state: Some(create_player_state(snapshot, self.sends_scene_animation())),
                     mask: emote.mask,
@@ -1341,7 +1340,7 @@ impl PeerSimulation {
             ServerMessage {
                 message: Some(server_message::Message::EmoteStopped(EmoteStopped {
                     subject_id,
-                    server_tick: snapshot.server_tick,
+                    server_tick: snapshot.sample_tick,
                     reason: reason as i32,
                     sequence: snapshot.seq,
                     player_state: Some(create_player_state(snapshot, self.sends_scene_animation())),
@@ -1590,6 +1589,16 @@ impl PeerSimulation {
             }
         }
     }
+}
+
+/// How long before `to` the subject made a change it made at `made` (at `to` when `None`), both
+/// on the subject's own time. A change noted on an input that was not published can lie after the
+/// state that carries it when a later input came slower: it is then as old as `to`.
+fn age_on_subject_clock(to: &PeerSnapshot, made: Option<&ChangeMoment>) -> u32 {
+    let age = to
+        .sample_tick
+        .wrapping_sub(made.map_or(to.sample_tick, |made| made.sample_tick));
+    if age.cast_signed() < 0 { 0 } else { age }
 }
 
 fn resolve_event_pose<'a>(event: &'a PeerSnapshot, latest: &'a PeerSnapshot) -> &'a PeerSnapshot {

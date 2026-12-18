@@ -26,6 +26,15 @@ message PlayerStateDeltaTier0 {
   // Without the "BaselineSeq" the client has no way to detect the package loss
   uint32 baseline_seq = 2;
   uint32 new_seq = 3;
+  // The time of the state `new_seq` names, milliseconds on the server's clock: when the subject
+  // sampled it (PlayerStateInput.sample_ms, mapped onto the server's clock). A state that came
+  // without a sample time (a teleport, an emote event, an input of a sender that sends none) is
+  // placed as early before its arrival as the subject's latest input was, which is not at all for
+  // a sender that sends none. The times of one subject's states in PlayerStateFull, PlayerJoined,
+  // TeleportPerformed, EmoteStopped and, with the sample-tick batch feature, in a batch's
+  // per-subject age, are on this one timeline and never go back; EmoteStarted gives when the
+  // emote started on it. They can lie up to 250 ms behind the times of other subjects that
+  // arrived at the same moment.
   uint32 server_tick = 4;
 
   // While the player doesn't cross the parcel, this field is omitted from diff
@@ -83,8 +92,8 @@ message PlayerStateDeltaTier0 {
 
 // One change of a subject's scene-driven animation, with when and where the subject made it.
 message SceneAnimationChange {
-  // How long before the delta's `server_tick` the subject made the change, milliseconds: when the
-  // input that made it reached the server.
+  // How long before the delta's `server_tick` the subject made the change, milliseconds, on the
+  // same timeline as `server_tick`.
   uint32 age_ms = 1;
 
   // What changed since the previous change of the list (since the baseline, for the first):
@@ -142,7 +151,8 @@ enum EmoteStopReason {
 
 // Server → All Observers
 // Full player state is piggybacked to ensure the emote is played in the right place.
-// Observers use server_tick to scrub animation forward by transit latency.
+// Observers use server_tick to scrub animation forward by transit latency. It is when the emote
+// started on the subject's timeline (see PlayerStateDeltaTier0.server_tick).
 message EmoteStarted {
   uint32 subject_id = 1;
   uint32 sequence = 2;
