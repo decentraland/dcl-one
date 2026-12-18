@@ -2502,9 +2502,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Dither during mesh changes.** Colour, depth and shadows compare both draws against the same
   64 × 64 blue-noise tile. It spreads surviving pixels out and has 16 copies of each rank, so
   a half fade keeps exactly 2,048 fine pixels per tile. The camera fade's coordinate hash offers
-  no such count. Packing four ranks per word costs one shared 4 KiB storage buffer and leaves
-  the sampled texture budget unchanged. WebGL2 lacks storage buffers and uses the camera hash
-  with the same two comparisons instead.
+  no such count. Binding 104 holds 4 KiB of ranks and 16 KiB for 4,096 simultaneous fades.
+  Each group keeps a stable slot so a weight change needs one buffer update across all draws
+  and leaves mesh extraction alone. Extra fades carry their threshold directly in the mesh tag,
+  including a distinct code for equality. WebGL2 lacks storage buffers and uses the camera
+  hash with an inline threshold. Neither path needs another sampled texture.
 - **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
   flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested

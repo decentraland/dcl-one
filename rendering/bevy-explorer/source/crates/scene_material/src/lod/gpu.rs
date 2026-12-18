@@ -13,7 +13,6 @@ use bevy::{
         camera::RenderTarget,
         gpu_readback::{Readback, ReadbackComplete},
         render_resource::TextureUsages,
-        storage::ShaderStorageBuffer,
     },
     time::TimeUpdateStrategy,
 };
@@ -53,14 +52,17 @@ fn setup(app: &mut App, width: u32, height: u32) -> (Handle<Image>, Entity, Vec<
         ))
         .id();
 
+    #[cfg(not(feature = "webgl2"))]
     let noise = world
-        .resource::<Assets<ShaderStorageBuffer>>()
+        .resource::<Assets<bevy::render::storage::ShaderStorageBuffer>>()
         .get(&crate::LOD_NOISE)
         .unwrap()
         .data
         .clone()
         .unwrap();
-    (target, camera, noise)
+    #[cfg(feature = "webgl2")]
+    let noise = Vec::new();
+    (target, camera, noise.into_iter().take(4096).collect())
 }
 
 fn capture(app: &mut App, target: &Handle<Image>) -> Vec<u8> {
@@ -86,12 +88,21 @@ fn capture(app: &mut App, target: &Handle<Image>) -> Vec<u8> {
     result.unwrap()
 }
 
+#[cfg(feature = "webgl2")]
+#[test]
+#[ignore = "requires a GPU"]
+fn lod_webgl2_coverage() {
+    check_coverage(pipeline_test::headless_app());
+}
+
+#[cfg(not(feature = "webgl2"))]
 #[test]
 #[ignore = "requires a GPU"]
 fn lod_blue_noise_coverage() {
     check_coverage(pipeline_test::headless_app());
 }
 
+#[cfg(not(feature = "webgl2"))]
 #[test]
 #[ignore = "requires a GPU"]
 fn lod_blue_noise_web_limits() {
@@ -173,7 +184,7 @@ fn check_coverage(mut app: App) {
         let bytes = capture(&mut app, &target);
         let (pixels, remainder) = bytes.as_chunks::<4>();
         assert!(remainder.is_empty());
-        assert_eq!(pixels.len(), noise.len());
+        assert_eq!(pixels.len(), 4096);
         // The green mesh is nearer. If its prepass and color masks differ
         // the fine mesh can lose pixels even with the right fade value.
         let threshold = [255, 192, 128, 64, 0][frame];
@@ -187,12 +198,18 @@ fn check_coverage(mut app: App) {
             app.world().get::<LodState>(root)
         );
         assert_eq!(red + green, 4096);
-        assert_eq!(red, [4080, 3072, 2048, 1024, 0][frame]);
+        if cfg!(feature = "webgl2") {
+            // The fallback hashes coordinates, so the split is approximate.
+            assert!(red.abs_diff([4092, 3072, 2048, 1024, 0][frame]) < 96);
+        } else {
+            assert_eq!(red, [4080, 3072, 2048, 1024, 0][frame]);
+        }
     }
 }
 
 // Two original, self-contained props. Each GLB stores the detailed mesh first and
 // a second mesh with fewer radial segments and a simpler profile, sharing the UV art.
+#[cfg(not(feature = "webgl2"))]
 fn example(app: &mut App, name: &'static str, bytes: &'static [u8], x: f32) -> [Entity; 2] {
     use bevy::{
         asset::io::embedded::EmbeddedAssetRegistry,
@@ -252,6 +269,7 @@ fn example(app: &mut App, name: &'static str, bytes: &'static [u8], x: f32) -> [
     })
 }
 
+#[cfg(not(feature = "webgl2"))]
 #[test]
 #[ignore = "requires a GPU"]
 fn textured_lod_crossfade() {

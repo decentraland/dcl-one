@@ -28,7 +28,7 @@ pub mod lod;
 
 pub type SceneMaterial = ExtendedMaterial<SceneBound>;
 
-// Bits 8..23 hold a shared coverage threshold. Bit 30 selects its coarse side.
+// Bits 8..23 hold a fade slot or inline threshold. Bit 30 selects its coarse side.
 const LOD_FADE_SHIFT: u32 = 8;
 const LOD_FADE_MASK: u32 = 0xffff << LOD_FADE_SHIFT;
 const LOD_COARSE: u32 = 1 << 30;
@@ -664,13 +664,20 @@ impl SceneBoundPlugin {
             // Red channel, row-major, from Christoph Peters' CC0 blue noise (64_64/LDR_LLL1_0.png).
             // https://github.com/Calinou/free-blue-noise-textures
             #[cfg(not(feature = "webgl2"))]
-            buffers.insert(
-                LOD_NOISE.id(),
-                ShaderStorageBuffer::new(
-                    include_bytes!("lod_noise.r8"),
-                    RenderAssetUsages::RENDER_WORLD,
-                ),
-            );
+            {
+                const TILE: &[u8; 4096] = include_bytes!("lod_noise.r8");
+                let mut buffer = ShaderStorageBuffer::new(TILE, RenderAssetUsages::RENDER_WORLD);
+                // Append a threshold per active transition. One write updates
+                // all draws without rebuilding the material or its bind group.
+                buffer
+                    .data
+                    .as_mut()
+                    .unwrap()
+                    .resize(TILE.len() + lod::fades::SLOT_COUNT * 4, 0);
+                buffer.buffer_description.usage |=
+                    bevy::render::render_resource::BufferUsages::COPY_DST;
+                buffers.insert(LOD_NOISE.id(), buffer);
+            }
             // header + one (unused) cell word: a runtime-sized array binding can't be empty
             buffers.insert(
                 EMPTY_SCENE_CELLS.id(),

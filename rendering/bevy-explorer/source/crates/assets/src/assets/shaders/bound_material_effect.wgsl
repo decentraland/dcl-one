@@ -33,7 +33,7 @@ fn reveal_discard(mesh_tag: u32, world_y: f32, instance_index: u32) -> bool {
 
 // The same pixel and fade magnitude must choose the same side in every pass.
 fn lod_discard(tag: u32, pixel: vec2<f32>) -> bool {
-    let packed = (tag & #{LOD_FADE_MASK}) >> #{LOD_FADE_SHIFT};
+    var packed = (tag & #{LOD_FADE_MASK}) >> #{LOD_FADE_SHIFT};
     if packed == 0u {
         return false;
     }
@@ -45,7 +45,15 @@ fn lod_discard(tag: u32, pixel: vec2<f32>) -> bool {
     let word = lod_noise[texel.y * 16u + texel.x / 4u];
     let rank = (word >> (8u * (texel.x % 4u))) & 255u;
     // Compare at 16-bit precision. At equality both sides survive the clip.
-    let d = rank * 257u;
+    var d = rank * 2u;
+    if packed >= #{LOD_FIRST_SLOT} {
+        let slot = packed - #{LOD_FIRST_SLOT};
+        if slot >= #{LOD_SLOT_COUNT} {
+            return false;
+        }
+        packed = lod_noise[1024u + slot];
+        d = rank * 257u;
+    }
 #endif
     return select(packed < d, d < packed, (tag & #{LOD_COARSE}) != 0u);
 }

@@ -510,9 +510,12 @@ jobs:
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
-          LOD_CAPTURE_GIF: ${{ runner.temp }}/lod-crossfade.gif
+          CAPTURE_LOD: ${{ contains(github.event.pull_request.labels.*.name, 'ci:engine') }}
         run: |
           set -o pipefail
+          if [[ "$CAPTURE_LOD" == "true" ]]; then
+            export LOD_CAPTURE_GIF="$RUNNER_TEMP/lod-crossfade.gif"
+          fi
           python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl scene_material \
             lod::gpu::textured_lod_crossfade lod::gpu::lod_blue_noise_coverage lod::gpu::lod_blue_noise_web_limits \
             test::blended_emission_takes_the_alpha_once -- --ignored --exact --test-threads=1 \
@@ -521,6 +524,15 @@ jobs:
           grep -Fx 'test lod::gpu::textured_lod_crossfade ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
           grep -Fx 'test lod::gpu::lod_blue_noise_coverage ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
           grep -Fx 'test lod::gpu::lod_blue_noise_web_limits ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+      - name: Test the storage-free LOD shader used by Avatar Preview
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          cargo test --locked --profile ci-test -p scene_material --features webgl2 --lib lod::gpu::lod_webgl2_coverage -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-webgl2-lod.log"
+          grep -Fx 'test lod::gpu::lod_webgl2_coverage ... ok' "$RUNNER_TEMP/explorer-webgl2-lod.log"
       - name: Upload the LOD cross-fade on request
         if: runner.os == 'Linux' && contains(github.event.pull_request.labels.*.name, 'ci:engine')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

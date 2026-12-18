@@ -158,8 +158,8 @@ impl LodGroup {
     }
 }
 
-/// The finer level has positive coverage. Its coarser neighbor uses the same
-/// magnitude with a negative sign, even if the camera reverses.
+/// Neighbours share the finer level's weight. The renderer marks the coarse
+/// side in bit 30 of the mesh tag. At threshold equality both draws survive.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component)]
 pub enum LodState {
