@@ -5,7 +5,8 @@
 // Requests is a button named "Invites & Requests", followed by ", <n> pending" when something waits
 // on the user; it opens the user's invites and requests in place of the grid, with Back. The card's cover or name opens its detail using the card's own button.
 // A private community the account is not in shows a notice in place of its `Community sections`
-// tabs; its card's action, the next button in the document, is Request to Join or Cancel join request.
+// tabs; its card's action, the next button in the document, is `Request to join community: <name>`
+// or `Cancel request to join community: <name>`.
 // The grid holds 20 cards a page and reads the next as its end scrolls into view.
 // Search runs on the server a second after typing stops.
 //
@@ -28,7 +29,8 @@ const CREATE = { name: '+ CREATE A COMMUNITY', role: 'button' } as const
 const DETAIL = { name: 'Community sections', role: 'tablist' } as const
 const ANNOUNCEMENTS = { name: 'ANNOUNCEMENTS', role: 'tab' } as const
 const CARD_PREFIX = 'Open community: '
-const OUTSIDER_ACTIONS = new Set(['Request to Join', 'Cancel join request'])
+/** The action of a private community's card for an account that is not in it. */
+const OUTSIDER_ACTION = /^(?:Request to join|Cancel request to join) community: /
 const BACK = { name: 'Back to Browse Communities', role: 'button' } as const
 const INVITES = { name: 'Invites & Requests', role: 'button', exact: false } as const
 /** Unity tries up to five cards until one opens. */
@@ -53,7 +55,7 @@ function searchWordOf(cardName: string): string {
 /** The cards whose detail shows its sections. */
 async function readableCards(explorer: Explorer): Promise<string[]> {
   const names = (await explorer.hud.list('button')).map((button) => button.name)
-  return names.filter((name, i) => name.startsWith(CARD_PREFIX) && !OUTSIDER_ACTIONS.has(names[i + 1] ?? '')).map((name) => name.slice(CARD_PREFIX.length))
+  return names.filter((name, i) => name.startsWith(CARD_PREFIX) && !OUTSIDER_ACTION.test(names[i + 1] ?? '')).map((name) => name.slice(CARD_PREFIX.length))
 }
 
 /** The page's Close button, and the detail's while it is open. */

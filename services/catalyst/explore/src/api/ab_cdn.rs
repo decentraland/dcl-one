@@ -377,7 +377,11 @@ impl Holdings for NodeHoldings {
     }
 
     async fn catalogue_ready(&self) -> anyhow::Result<bool> {
-        let synced = self.sync.as_ref().is_some_and(|sync| sync.takes_deploys());
+        let Some(sync) = &self.sync else {
+            return Ok(false);
+        };
+        sync.refresh().await;
+        let synced = sync.takes_deploys();
         Ok(synced && catalogue_live(&self.pool).await?)
     }
 

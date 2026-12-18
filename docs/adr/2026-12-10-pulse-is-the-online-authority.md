@@ -181,8 +181,10 @@ reader swap.
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
 byte, except what this ADR lists: the `Unavailable` answers in the table above (the
 503 on the legacy statistics routes, the `X-Population-State` header, `null`
-`connected_addresses` on events and `null` counts on world scenes) and the
-Genesis-only rosters below. What changes is what the numbers mean: the legacy
+`connected_addresses` on events and `null` counts on world scenes), the
+Genesis-only rosters below and the connector's diagnostic `/stats/health`, whose
+`peers_total` counts what `/comms/peers` lists (`null` while the view is
+`Unavailable`) and which no longer reports `statistics_publish_dropped`. What changes is what the numbers mean: the legacy
 statistics routes list native Pulse members instead of heartbeat peers. Every peer
 and island route, under every prefix the stats router mounts (`/` and `/comms`,
 and `/stats` only with `shared_root`), lists Genesis members only, the same set, and
@@ -221,8 +223,8 @@ exceptions to the rule, because none of them answers who is online:
   and `scene_occupancy`; parity Events `connected_addresses` (`fill_connected`) reads
   the view too, while `/v1` events carry no `connected_addresses` and do not start
   filling it; `/core-status` `userCount` reads the view's total.
-- The `dcl_connector_peers` gauge reads the view's total (or is retired) in the pull
-  request that deletes `Snapshot.peers`, which it reads today.
+- The `dcl_connector_peers` gauge was retired with `Snapshot.peers`, which it read; the
+  online count's series are the view's `comms_population_*`.
 - `userParcels` in `/lambdas/explore/realms` reads the parcel counts of the view
   instead of heartbeat peers, in the same response as `usersCount`.
 - The Explore parity contract's rule that the mirrored headcount stands in when no
@@ -258,14 +260,23 @@ throughout, except what "Public shapes stay" lists.
 - **Exit condition.** The exception ends with the pull request that deletes
   `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
   producer feeds. From then on the atomic rule applies again, and no pair of old
-  and new forms remains.
+  and new forms remains. Met on 2026-12-17: that pull request also made the
+  member table a required field of the snapshot and retired the
+  `dcl_connector_peers` gauge.
 - **Rollout.** The pull requests merge in order, but the series is deployed as a
   whole, and this stage accepts what a mixed deployment shows: while some process
   still runs the old code, counts may be stale, missing or zero, and social may mark
   players offline for a moment. Players dropping during a deploy is accepted. No
-  gate, deploy order or optional member table is added to avoid that. An absent
-  member table reads as no members, because Pulse always publishes it once this
-  lands.
+  gate, deploy order or optional member table is added to avoid that. Since the
+  heartbeat population was retired, the member table is required and the peer
+  forms are gone. An old `serve` beside a new Pulse cannot decode its snapshots
+  (they carry no `peers`), keeps its last state and reads `Unavailable`. A new
+  `serve` beside an old Pulse accepts its snapshots (they already carry the member
+  table, and the extra `peers` is ignored) but refuses each heartbeat change in the
+  retired `Change::Peer` and `Change::Remove` forms, so the next member change
+  arrives after a skipped revision and the view stays in a gap until the next
+  checkpoint. Every refused update is counted
+  (`comms_statistics_updates_refused_total`).
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients

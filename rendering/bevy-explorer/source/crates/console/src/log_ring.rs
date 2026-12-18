@@ -29,7 +29,7 @@ use bevy::{
     },
     platform::time::Instant,
 };
-use common::{log_fields::Fields, scrub, sync::MutexExt};
+use common::{log_fields::Fields, scrub, sync::MutexExt, text::is_escaped_format_char};
 
 /// Client warning/error lines kept for `/scene_logs --client`.
 const CAPACITY: usize = 1000;
@@ -262,15 +262,6 @@ fn scrub_line_text(mut text: String) -> String {
         text.push('…');
     }
     text
-}
-
-/// A control, line-separator or bidi character, which could forge or reorder the text around it.
-pub fn is_escaped_format_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}'
-        )
 }
 
 /// Escapes control, line-separator and bidi characters so no scene log can forge unindented lines

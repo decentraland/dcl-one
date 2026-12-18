@@ -19,10 +19,11 @@ use common::{
     feature_flags::FeatureFlags,
     structs::AppConfig,
     sync::MutexExt,
+    text::is_escaped_format_char,
     util::{reqwest_client, TaskCompat},
 };
 use console::{
-    log_ring::{self, is_escaped_format_char, LogQuery},
+    log_ring::{self, LogQuery},
     AddDebugSection, DebugSection, DoAddConsoleCommand,
 };
 use serde_json::{json, Value};

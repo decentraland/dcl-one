@@ -207,8 +207,7 @@ describe("/creator-fund", () => {
     for (const name of ["og:image", "twitter:image"]) {
       expect(tags).toContainEqual({
         ...(name === "og:image" ? { property: name } : { name }),
-        content:
-          "https://cdn.decentraland.org/@dcl/sites/0.79.1-42864292937.commit-3d85c0e/images/creator-fund-share.jpg",
+        content: "https://dcl.dev/assets/creator-fund-share-f40c02f7.jpg",
       });
     }
     expect(tags).toContainEqual({ title: "Creator Fund | Decentraland" });

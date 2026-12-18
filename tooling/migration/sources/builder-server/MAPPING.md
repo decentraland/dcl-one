@@ -155,7 +155,8 @@ that `collection` moves with its third-party collection stay the node's.
   when they differ, as an imported row does on a re-run: collections,
   items, virtual third parties and curations. Only the import's columns
   change: a collection keeps the node's `publication_pending`, an item its
-  `in_catalyst` and `catalyst_content_hash`, a curation its collection or
+  `in_catalyst` and `catalyst_content_hash` (its `sent_files` is cleared, since
+  the files it now names are upstream's), a curation its collection or
   item and its creation time. A collection keeps a contract the node linked
   while upstream links none (the node never unlinks one), and upstream's
   forum link replaces a forum post the node has in flight

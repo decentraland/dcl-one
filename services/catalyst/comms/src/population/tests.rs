@@ -966,22 +966,13 @@ fn a_checkpoint_closes_a_gap() {
 }
 
 #[test]
-fn peer_islands_and_discovery_changes_refresh_the_receipt_time() {
-    use crate::protocol::bus::statistics::Peer;
+fn islands_and_discovery_changes_refresh_the_receipt_time() {
     let clock = ManualClock::new();
     let reader = reader_with_clock(clock.clone());
     let view = reader.population();
     let mut feed = Feed::new(&reader);
     feed.snapshot(0, vec![member(1, Some("main"), None)], 10);
-    let changes = [
-        Change::Peer(Peer {
-            address: wallet(1),
-            position: [0.0; 3],
-            time: 1,
-        }),
-        Change::Islands(vec![]),
-        Change::Discovery(vec![]),
-    ];
+    let changes = [Change::Islands(vec![]), Change::Discovery(vec![])];
     for (revision, change) in (1_u64..).zip(changes) {
         clock.advance(Duration::from_secs(9));
         assert_eq!(view.received_age(), Some(Duration::from_secs(9)));

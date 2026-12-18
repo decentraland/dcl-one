@@ -27,6 +27,8 @@ const COMPONENT_REGISTRY = {
   'inspector::Ground': [{}],
   'inspector::Tile': [{}],
   'inspector::CustomAsset': [{ assetId: Schemas.String }],
+  // The catalog item an entity was placed from, and the version of it that the entity has.
+  'inspector::SmartItem': [{ assetId: Schemas.String, version: Schemas.Int }],
   'inspector::Config': [
     {
       isBasicViewEnabled: Schemas.Boolean,

@@ -15,6 +15,7 @@ import * as commerce from '@explorer-core/features/shop/commerceAnalytics'
 import { fakeProfileState, fakeSession } from '@hud/test/harness'
 import { SessionProvider } from '@hud/features/session/SessionContext'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { getPref, PREF } from '@explorer-core/lib/prefs'
 
 const CONTRACT = '0x1111111111111111111111111111111111111111'
 const CREATOR = '0x2222222222222222222222222222222222222222'
@@ -1895,6 +1896,31 @@ describe('in-world shop', () => {
     expect(within(dialog).getByText('You will be redirected to the web Shop')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
     expect(open).toHaveBeenCalledWith(expect.stringContaining(`/shop/item/${CONTRACT}/1`), '_blank', 'noopener')
+  })
+
+  it("leaves for the web Shop without asking once the player ticked Don't show this again, kept with the HUD's prefs", async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      serve({ catalogue: [[catalogueRow({ isOnSale: false, price: '0', priceCredits: 0 })]] })
+      renderShop()
+      await openTab('Wearables')
+      await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+      await userEvent.click(screen.getByRole('radio', { name: 'Not for sale' }))
+      const view = async (): Promise<void> => userEvent.click(within(await cardOf()).getByRole('button', { name: /view/i }))
+      await view()
+      const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 })
+      await userEvent.click(within(dialog).getByRole('checkbox', { name: "Don't show this again" }))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+      expect(getPref(PREF.shopSkipWebRedirect)).toBe('1')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      // The next VIEW opens the page straight from its click.
+      await view()
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(open).toHaveBeenLastCalledWith(expect.stringContaining(`/shop/item/${CONTRACT}/1`), '_blank', 'noopener')
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      localStorage.removeItem(PREF.shopSkipWebRedirect)
+    }
   })
 
   it("draws a card that isn't for sale with the large flap, its status beside the tags and a VIEW that fits beside TAKE OFF", async () => {

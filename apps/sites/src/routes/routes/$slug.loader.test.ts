@@ -102,14 +102,23 @@ describe("when resolving canonical legal routes", () => {
     });
   });
 
-  describe("and the slug is credits-terms, which has no card of its own", () => {
-    it("should carry the document's pinned title and description", async () => {
-      const result = (await loader(args("credits-terms"))) as unknown as Wrapped;
+  describe("and the slug is credits-terms", () => {
+    let result: Wrapped;
+
+    beforeEach(async () => {
+      result = (await loader(args("credits-terms"))) as unknown as Wrapped;
+    });
+
+    it("should name the document in its card instead of the site alone", () => {
       const tags = headOf(result.data, "https://public.test");
-      expect(tags[0]).toEqual({ title: result.data.legal.pageTitle });
-      expect(tagContent(tags, "description")).toEqual([
-        `Read Decentraland’s ${result.data.legal.title}, including the policies and conditions that apply to the community.`,
-      ]);
+      expect(tags[0]).toEqual({ title: "Credits Terms | Decentraland" });
+      expect(tagContent(tags, "og:title")).toEqual(["Credits Terms | Decentraland"]);
+      expect(tagContent(tags, "og:description")).toEqual(["Terms and conditions for Decentraland Credits."]);
+      expect(canonicalHrefs(tags)).toEqual(["https://public.test/credits-terms"]);
+    });
+
+    it("should leave the ported document's own title untouched", () => {
+      expect(result.data.legal.pageTitle).toBe("Decentraland");
     });
   });
 

@@ -273,6 +273,7 @@ pub fn about(state: &Shared) -> AboutResponse {
 }
 
 async fn main_about(State(state): State<Shared>) -> Json<AboutResponse> {
+    state.content.sync.refresh().await;
     Json(about(&state))
 }
 
