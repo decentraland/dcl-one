@@ -1383,6 +1383,31 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// Per gate, retain at most one bounded publication. Dropping the gate
+/// cancels it. The chain group never awaits the publication.
+#[derive(Default)]
+struct RepairPublication {
+    next: Option<Instant>,
+    task: JoinSet<()>,
+}
+
+impl RepairPublication {
+    fn schedule(&mut self, mainnet: bool, work: impl Future<Output = ()> + Send + 'static) {
+        if !mainnet {
+            return;
+        }
+        if let Some(Err(error)) = self.task.try_join_next() {
+            tracing::warn!(%error, "curation repair publication task failed");
+        }
+        let now = Instant::now();
+        if !self.task.is_empty() || self.next.is_some_and(|due| now < due) {
+            return;
+        }
+        self.next = Some(now + Duration::from_secs(30));
+        self.task.spawn(work);
+    }
+}
+
 /// The projections `state` enables on `net`, each with its endpoint, as the
 /// switches and endpoints configure them; `rentals` is the rentals index's
 /// switch (`None`: on for each configured Ethereum endpoint).
@@ -1545,10 +1570,23 @@ fn visit_projections(
         }
         let url = state.polygon_index_rpc_url();
         let gate: Gate = {
+            let publication = Arc::new(std::sync::Mutex::new(RepairPublication::default()));
             let (state, url) = (state.clone(), url.clone().unwrap_or_default());
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
+                let publication = publication.clone();
                 async move {
+                    let pool = state.pool.clone();
+                    publication
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .schedule(mainnet, async move {
+                            if let Err(error) =
+                                super::curation_attestation::publish_debt(&pool).await
+                            {
+                                tracing::warn!(%error, "curation repair projection refresh failed");
+                            }
+                        });
                     let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                     let graph = state
@@ -1732,13 +1770,6 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 portal: admission,
             },
         );
-    }
-    // The curation repair's status summary that `/v1/indexes` serves, on a
-    // job of its own: the collections walk never waits for it, and an RPC
-    // outage that stops the walk's gate doesn't stop it.
-    let indexes = &state.settings.market.indexes;
-    if indexes.collections_enabled && indexes.serves_mainnet(ChainNet::Matic) {
-        super::curation_attestation::spawn_summary(jobs, state.pool.clone());
     }
 }
 
@@ -1948,6 +1979,39 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_mainnet_publishes_repairs_at_most_once_per_thirty_seconds() {
+        let mut publication = RepairPublication::default();
+        publication.schedule(false, async {});
+        assert!(publication.task.is_empty());
+        publication.schedule(true, async {});
+        publication.task.join_next().await.unwrap().unwrap();
+        tokio::time::advance(Duration::from_secs(29)).await;
+        publication.schedule(true, async {});
+        assert!(publication.task.is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        publication.schedule(true, async {});
+        assert_eq!(publication.task.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_repair_is_single_flight_and_cancelled_with_the_gate() {
+        let mut publication = RepairPublication::default();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (cancelled, stopped) = tokio::sync::oneshot::channel::<()>();
+        publication.schedule(true, async move {
+            let _ = started.send(());
+            std::future::pending::<()>().await;
+            drop(cancelled);
+        });
+        ready.await.unwrap();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        publication.schedule(true, async {});
+        assert_eq!(publication.task.len(), 1);
+        drop(publication);
+        assert!(stopped.await.is_err());
+    }
 
     /// A process with the index off says its ownership list takes nothing,
     /// whatever the list holds (a posture lists both networks when only a
