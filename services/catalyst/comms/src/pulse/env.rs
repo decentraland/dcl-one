@@ -983,8 +983,6 @@ where
     parse_or(key, env_value(key, std::env::var(key))?, default)
 }
 
-/// Unset is the default; a value that is not UTF-8 fails startup naming the key, because reading
-/// it as unset would swap an operator's explicit setting for the default without a trace.
 /// The folder `PULSE_GEO_DB_DIR` names, trimmed; `None` when it is unset, blank or not valid UTF-8.
 /// Bad region configuration never stops startup: a value that cannot be read logs one warning and
 /// every region reads `unknown`.
@@ -1004,6 +1002,8 @@ fn geo_dir_from(raw: Result<String, VarError>) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Unset is the default; a value that is not UTF-8 fails startup naming the key, because reading
+/// it as unset would swap an operator's explicit setting for the default without a trace.
 fn env_value(key: &str, raw: Result<String, VarError>) -> anyhow::Result<Option<String>> {
     match raw {
         Ok(value) => Ok(Some(value)),
@@ -1853,6 +1853,7 @@ mod tests {
         assert_eq!(geo_dir_from(Err(VarError::NotUnicode(raw))), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn env_value_distinguishes_unset_from_not_unicode() {
         use std::os::unix::ffi::OsStringExt;
