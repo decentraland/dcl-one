@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/livekit/protocol/auth"
 	"github.com/livekit/protocol/livekit"
 	lk "github.com/livekit/server-sdk-go/v2"
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -86,7 +88,10 @@ func TestLocalBroadcast(t *testing.T) {
 						default:
 						}
 					} else {
-						got <- packet.Payload[0]
+						select {
+						case got <- packet.Payload[0]:
+						default:
+						}
 					}
 				}
 			}
@@ -143,10 +148,32 @@ func TestLocalBroadcast(t *testing.T) {
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { pipe.Close(); cmd.Wait() })
+	done := make(chan struct{})
+	var renewals sync.WaitGroup
+	stop := sync.OnceValue(func() error {
+		close(done)
+		pipe.Close()
+		renewals.Wait()
+		return cmd.Wait()
+	})
+	t.Cleanup(func() { _ = stop() })
 	if err = json.NewEncoder(pipe).Encode(config{URL: url, Reader: mint(source, "reader", false, true, true), Publisher: mint(audience, "relay", true, false, false), AccessID: accessID, Place: "place", Source: source}); err != nil {
 		t.Fatal(err)
 	}
+	renewals.Go(func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if _, err := pipe.Write([]byte("renew\n")); err != nil {
+					return
+				}
+			}
+		}
+	})
 	// A presentation joining an already connected session must also reach the audience.
 	bot := join(mint(source, "presentation-bot:"+source+":"+accessID+":"+uuid.NewString(), true, false, false), lk.NewRoomCallback())
 	screen, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000}, uuid.NewString(), "screen")
@@ -157,6 +184,7 @@ func TestLocalBroadcast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	frame := media.Sample{Data: []byte{0x10, 0, 0, 0x9d, 1, 0x2a, 16, 0, 16, 0}, Duration: 20 * time.Millisecond}
 	deadline := time.After(10 * time.Second)
 	for n := 0; n < 75; n++ {
 		select {
@@ -166,7 +194,7 @@ func TestLocalBroadcast(t *testing.T) {
 			if n == 0 || n == 30 {
 				_ = watcher.LocalParticipant.PublishData([]byte("test"))
 			}
-			if err = screen.WriteSample(media.Sample{Data: []byte{0x10, 0, 0, 0x9d, 1, 0x2a, 16, 0, 16, 0}, Duration: 20 * time.Millisecond}); err != nil {
+			if err = screen.WriteSample(frame); err != nil {
 				t.Fatal(err)
 			}
 			if marker != 0xf8 {
@@ -221,8 +249,20 @@ func TestLocalBroadcast(t *testing.T) {
 	if len(peers) != 1 || len(peers[0].TrackPublications()) != 1 || peers[0].TrackPublications()[0].Source() != livekit.TrackSource_SCREEN_SHARE {
 		t.Fatal("departed streamer track still present or slides missing")
 	}
-	pipe.Close()
-	if err := cmd.Wait(); err != nil {
+	// An eligible publisher returning after departure must be forwarded again.
+	for len(got) > 0 {
+		<-got
+	}
+	publish("stream:place:"+accessID+":"+uuid.NewString(), 0xf8)
+	select {
+	case marker := <-got:
+		if marker != 0xf8 {
+			t.Fatal("unexpected republished audio")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("republished audio missing")
+	}
+	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
 	result, err = client.ListParticipants(context.Background(), &livekit.ListParticipantsRequest{Room: audience})
@@ -233,5 +273,16 @@ func TestLocalBroadcast(t *testing.T) {
 		if p.Identity == "relay" {
 			t.Fatal("publisher remained after EOF")
 		}
+	}
+}
+
+func TestAudienceKeyframeRequestsTargetSource(t *testing.T) {
+	var calls []webrtc.SSRC
+	handle := keyframeRequests(42, func(ssrc webrtc.SSRC) { calls = append(calls, ssrc) })
+	handle(&rtcp.PictureLossIndication{MediaSSRC: 12})
+	handle(&rtcp.FullIntraRequest{MediaSSRC: 13})
+	handle(&rtcp.ReceiverReport{})
+	if len(calls) != 2 || calls[0] != 42 || calls[1] != 42 {
+		t.Fatalf("unexpected PLI targets %v", calls)
 	}
 }

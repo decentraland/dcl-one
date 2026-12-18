@@ -171,13 +171,17 @@ func run(done context.Context, stop func(int)) int {
 	}
 }
 
-func forward(output *lk.Room, t *webrtc.TrackRemote, pub *lk.RemoteTrackPublication, p *lk.RemoteParticipant, register func(lk.TrackPublication, *lk.LocalTrackPublication) func()) {
-	track, err := lk.NewLocalTrack(t.Codec().RTPCodecCapability, lk.WithRTCPHandler(func(packet rtcp.Packet) {
+func keyframeRequests(source webrtc.SSRC, writePLI func(webrtc.SSRC)) func(rtcp.Packet) {
+	return func(packet rtcp.Packet) {
 		switch packet.(type) {
 		case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-			p.WritePLI(t.SSRC())
+			writePLI(source)
 		}
-	}))
+	}
+}
+
+func forward(output *lk.Room, t *webrtc.TrackRemote, pub *lk.RemoteTrackPublication, p *lk.RemoteParticipant, register func(lk.TrackPublication, *lk.LocalTrackPublication) func()) {
+	track, err := lk.NewLocalTrack(t.Codec().RTPCodecCapability, lk.WithRTCPHandler(keyframeRequests(t.SSRC(), p.WritePLI)))
 	if err != nil {
 		os.Stderr.WriteString("cast-relay: track creation failed\n")
 		return
