@@ -485,7 +485,7 @@ pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
     // Recovery can finish a provider-confirmed result even after the relay
     // is disabled. It never submits a transaction or reads a signing key.
     let recovery = state.clone();
-    jobs.register_delivery_with_delay(
+    jobs.register_claimed_delivery(
         "approval-settlement-recovery",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(15)),
         move |ctx| {

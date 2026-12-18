@@ -31,6 +31,18 @@ async fn recover(state: &SharedState) {
     assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 }
 
+async fn untouched_due_row(pool: &PgPool, id: &str) {
+    let untouched: bool = sqlx::query_scalar(
+        "SELECT attempts=0 AND next_attempt <= timezone('UTC',now())
+         FROM explore_api.auth_relay_recovery WHERE request_id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(untouched, "an incapable worker delayed the recovery");
+}
+
 async fn approval(pool: &PgPool) -> (String, String, String) {
     seed_collection(pool, COLLECTION).await;
     let key = PrivateKeySigner::random();
@@ -45,6 +57,62 @@ async fn approval(pool: &PgPool) -> (String, String, String) {
     )
     .await;
     (user, id, signed_split_calldata(&key, FS))
+}
+
+#[tokio::test]
+async fn incompatible_rows_do_not_fill_the_page_before_an_accepted_hash() {
+    use crate::shared::auth_relays::recovery::{ClaimRef, Evidence, LIMIT, take_due};
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let mut ids = vec![];
+    for _ in 0..=LIMIT {
+        let id = seed_auth_request(
+            &pool,
+            VICTIM,
+            COLLECTION,
+            FS,
+            "pending",
+            chrono::TimeDelta::minutes(5),
+        )
+        .await;
+        sqlx::query("INSERT INTO explore_api.auth_request_relays (request_id,call_hash,reviewed_call,verified_as,token,state,claimed_at,in_flight_until)
+          VALUES ($1,'call','review','verified','session','in_flight',timezone('UTC',now()),timezone('UTC',now())+interval '5 minutes')")
+            .bind(&id).execute(&pool).await.unwrap();
+        let claim = ClaimRef {
+            pool: &pool,
+            request_id: &id,
+            token: "session",
+        };
+        if ids.len() == LIMIT {
+            claim
+                .save(Evidence::Accepted(&format!("0x{:064x}", 1)))
+                .await
+                .unwrap();
+        } else {
+            claim
+                .save(Evidence::Oz {
+                    provider: &[2; 32],
+                    id: "external",
+                })
+                .await
+                .unwrap();
+        }
+        ids.push(id);
+    }
+    sqlx::query(
+        "UPDATE explore_api.auth_relay_recovery SET next_attempt=timezone('UTC',now()) -
+        CASE WHEN accepted_hash IS NULL THEN interval '2 minutes' ELSE interval '1 minute' END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let page = take_due(&pool, Default::default()).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].request_id, ids.pop().unwrap());
+    for id in ids {
+        untouched_due_row(&pool, &id).await;
+    }
 }
 
 #[tokio::test]
@@ -84,6 +152,21 @@ async fn replacement_requires_positive_evidence_for_a_direct_send() {
     assert!(post.await.unwrap_err().is_cancelled());
     gate.release.notify_one();
 
+    due(&pool).await;
+    recover(&state(pool.clone(), Settings::for_tests())).await;
+    untouched_due_row(&pool, &id).await;
+    recover(&state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain.clone()),
+            collections_chain_id: 80_002,
+            ..Settings::for_tests()
+        },
+    ))
+    .await;
+    untouched_due_row(&pool, &id).await;
+
+    // The correct worker can claim the original page without waiting a minute.
     // The replacement needs read access only. Missing or mismatched RPC
     // evidence can never turn a signed candidate into an app result.
     let replacement = state(
@@ -99,8 +182,8 @@ async fn replacement_requires_positive_evidence_for_a_direct_send() {
         json!({"hash":hash, "from":VICTIM, "nonce":"0x5"}),
     ] {
         *gate.lookup.lock().unwrap() = reply;
-        due(&pool).await;
         recover(&replacement).await;
+        due(&pool).await;
         assert!(confirmed_hash(&pool, &user).await.is_none());
         assert_eq!(
             post_for_request(&app, &user, COLLECTION, &call, &id)
@@ -129,7 +212,7 @@ async fn replacement_requires_positive_evidence_for_a_direct_send() {
     .unwrap();
     assert_eq!(result, hash);
     assert!(
-        crate::shared::auth_relays::recovery::take_due(&pool)
+        crate::shared::auth_relays::recovery::take_due(&pool, Default::default())
             .await
             .unwrap()
             .is_empty()
@@ -304,9 +387,11 @@ async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
     ))
     .await;
     assert!(confirmed_hash(&pool, &user).await.is_none());
+    untouched_due_row(&pool, &id).await;
+    recover(&state(pool.clone(), Settings::for_tests())).await;
+    untouched_due_row(&pool, &id).await;
     let replacement = state(pool.clone(), settings);
     *gate.lookup.lock().unwrap() = reply("unrelated");
-    due(&pool).await;
     recover(&replacement).await;
     assert!(confirmed_hash(&pool, &user).await.is_none());
     *gate.lookup.lock().unwrap() = reply("original-1");
@@ -448,14 +533,19 @@ async fn only_matching_evidence_can_replace_a_checkpoint_and_retention_bounds_re
     );
     claim.save(Evidence::Accepted(&hash)).await.unwrap();
     due(&pool).await;
-    let page = take_due(&pool).await.unwrap();
+    let page = take_due(&pool, Default::default()).await.unwrap();
     assert_eq!(page[0].accepted_hash.as_ref(), Some(&hash));
     assert!(page[0].signed_hash.is_none());
     // Missing quota evidence retires the lookup without fabricating success.
     due(&pool).await;
     recover(&state(pool.clone(), Settings::for_tests())).await;
     due(&pool).await;
-    assert!(take_due(&pool).await.unwrap().is_empty());
+    assert!(
+        take_due(&pool, Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_ne!(relay_claim_row(&pool, &id).await.unwrap().0, "sent");
     claim
         .save(Evidence::Oz {
@@ -465,7 +555,23 @@ async fn only_matching_evidence_can_replace_a_checkpoint_and_retention_bounds_re
         .await
         .unwrap();
     due(&pool).await;
-    let pending = take_due(&pool).await.unwrap().pop().unwrap();
+    assert!(
+        take_due(&pool, Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let pending = take_due(
+        &pool,
+        crate::shared::auth_relays::recovery::Providers {
+            hosted: Some([1; 32]),
+            direct_chain: None,
+        },
+    )
+    .await
+    .unwrap()
+    .pop()
+    .unwrap();
     claim.save(Evidence::Accepted(&hash)).await.unwrap();
     let mut locked = crate::shared::auth_relays::begin_settlement(&pool, &id, "session")
         .await
@@ -475,5 +581,10 @@ async fn only_matching_evidence_can_replace_a_checkpoint_and_retention_bounds_re
     sqlx::query("UPDATE explore_api.auth_requests SET expiration=timezone('UTC',now())-interval '2 hours' WHERE request_id=$1").bind(&id).execute(&pool).await.unwrap();
     sqlx::query("UPDATE explore_api.auth_request_relays SET in_flight_until=timezone('UTC',now())-interval '2 hours' WHERE request_id=$1").bind(&id).execute(&pool).await.unwrap();
     due(&pool).await;
-    assert!(take_due(&pool).await.unwrap().is_empty());
+    assert!(
+        take_due(&pool, Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

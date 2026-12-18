@@ -130,10 +130,18 @@ pub struct Pending {
 
 pub const LIMIT: usize = 8;
 
+/// Accepted hashes need no external lookup. Missing capabilities match
+/// nothing in the other two evidence columns.
+#[derive(Default)]
+pub struct Providers {
+    pub direct_chain: Option<i64>,
+    pub hosted: Option<[u8; 32]>,
+}
+
 /// Claim a bounded page without holding any locks during provider reads.
 /// An interrupted page is eligible again in one minute. Only unsettled
 /// claims inside their retention window can be picked up.
-pub async fn take_due(pool: &PgPool) -> sqlx::Result<Vec<Pending>> {
+pub async fn take_due(pool: &PgPool, providers: Providers) -> sqlx::Result<Vec<Pending>> {
     sqlx::query_as(
         "WITH due AS (
             SELECT q.request_id, r.token, r.claimed_at
@@ -141,6 +149,7 @@ pub async fn take_due(pool: &PgPool) -> sqlx::Result<Vec<Pending>> {
             JOIN explore_api.auth_request_relays r USING (request_id)
             JOIN explore_api.auth_requests a USING (request_id)
             WHERE q.next_attempt <= timezone('UTC', now()) AND r.state IN ('in_flight','unknown')
+              AND (q.accepted_hash IS NOT NULL OR q.chain_id = $2 OR q.oz_provider = $3)
               AND timezone('UTC', now()) <= greatest(a.expiration, r.in_flight_until) + interval '1 hour'
             ORDER BY q.next_attempt, q.request_id LIMIT $1 FOR UPDATE OF q SKIP LOCKED
          )
@@ -150,6 +159,8 @@ pub async fn take_due(pool: &PgPool) -> sqlx::Result<Vec<Pending>> {
          RETURNING q.*, due.token, due.claimed_at",
     )
     .bind(i64::try_from(LIMIT).expect("small page"))
+    .bind(providers.direct_chain)
+    .bind(providers.hosted.as_ref().map(|digest| digest.as_slice()))
     .fetch_all(pool)
     .await
 }

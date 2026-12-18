@@ -20,13 +20,16 @@ const NAME: &str = "notification-dispatch";
 const EXPIRY: &str = "expiry-dispatch";
 const EXPIRY_DEADLINE: Duration = Duration::from_secs(60);
 
-/// Local work runs on every process. Shared work takes a lease, either
+/// Local work runs on every process. Row-claimed work runs independently
+/// on enabled fleet workers. Shared work takes a lease, either
 /// on fleet workers alone or on any replica with the resource configured.
 /// Both shared scopes report `fleet_wide`, even with leases disabled. In
 /// that case every eligible process runs independently without a fence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
     Local,
+    // Every enabled fleet worker may claim different rows in PostgreSQL.
+    Worker,
     Fleet,
     AnyReplica,
 }
@@ -117,6 +120,26 @@ impl Jobs {
         );
     }
 
+    /// Run on each enabled fleet worker when SQL claims individual rows.
+    /// A single route lease would strand work needing a different provider.
+    pub fn register_claimed_delivery<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        cfg: PeriodicCfg,
+        body: F,
+    ) where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        self.register_route(
+            &self.deliveries,
+            Scope::Worker,
+            name.into(),
+            cfg,
+            boxed_body(body),
+        );
+    }
+
     /// Register idempotent SQL cleanup. Each pass must be safe to drop between
     /// polls. An issued statement may still complete under the pool timeout.
     pub fn register_expiry<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, mut body: F)
@@ -165,8 +188,12 @@ impl Jobs {
         cfg: PeriodicCfg,
         body: JobBody<Duration>,
     ) {
-        let fleet_wide = scope != Scope::Local;
-        let eligible = scope != Scope::Fleet || self.eligible_for_lease(&name);
+        let fleet_wide = matches!(scope, Scope::Fleet | Scope::AnyReplica);
+        let eligible = match scope {
+            Scope::Fleet => self.eligible_for_lease(&name),
+            Scope::Worker => self.fleet_jobs,
+            Scope::Local | Scope::AnyReplica => true,
+        };
         let leased = fleet_wide && self.leases.is_some();
         let mut routes = group.lock();
         assert!(!routes.started, "dispatcher already started");
@@ -945,8 +972,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn row_claims_can_run_on_two_workers_with_route_leases_enabled() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("claimed-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(50),
+            keepalive: Duration::from_secs(60),
+        };
+        let first = Jobs::with_leases(pool.clone(), settings.clone());
+        let second = Jobs::with_leases(pool, settings);
+        let (tx, mut rx) = unbounded_channel();
+        for (id, jobs) in [(1, &first), (2, &second)] {
+            let tx = tx.clone();
+            jobs.register_claimed_delivery(
+                "claimed",
+                PeriodicCfg::every(Duration::from_secs(60)),
+                move |ctx| {
+                    assert!(ctx.lease().is_none());
+                    tx.send(id).unwrap();
+                    async { Ok(Duration::from_secs(60)) }
+                },
+            );
+            jobs.start_notification_dispatcher();
+        }
+        let workers = tokio::time::timeout(Duration::from_secs(5), async {
+            (rx.recv().await.unwrap(), rx.recv().await.unwrap())
+        })
+        .await
+        .unwrap();
+        assert_ne!(workers.0, workers.1);
+        for jobs in [&first, &second] {
+            assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn api_only_replicas_start_no_dispatcher() {
         let jobs = Jobs::new().with_fleet_jobs(false);
+        jobs.register_claimed_delivery(
+            "claimed",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            |_| async { panic!("ineligible claimed route") },
+        );
         jobs.register_delivery(
             "test",
             PeriodicCfg::every(Duration::from_secs(60)),

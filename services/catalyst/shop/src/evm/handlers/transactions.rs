@@ -690,7 +690,10 @@ pub(crate) async fn recover_approvals(
     ctx: &crate::jobs::JobContext,
 ) -> anyhow::Result<std::time::Duration> {
     use std::time::Duration;
-    let pending = recovery::take_due(&state.pool).await?;
+    let providers = state
+        .transaction
+        .recovery_providers(state.settings.collections_chain_id);
+    let pending = recovery::take_due(&state.pool, providers).await?;
     let mut unresolved = 0;
     let mut oldest = 0;
     for item in &pending {

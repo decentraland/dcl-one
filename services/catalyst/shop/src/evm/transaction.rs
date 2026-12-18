@@ -29,7 +29,7 @@ use super::signer::DirectSigner;
 use super::transfer_shortfall;
 use super::upstream::UpstreamForwarder;
 use super::{QUOTA_WINDOW_SECS, Settings};
-use crate::shared::auth_relays::recovery::{ClaimRef, Pending};
+use crate::shared::auth_relays::recovery::{ClaimRef, Pending, Providers};
 use crate::types::is_hex_address;
 
 #[derive(Debug, Clone)]
@@ -422,6 +422,16 @@ impl TransactionComponent {
             )),
         };
         Ok(AuthorizedRelay { provider })
+    }
+
+    pub(super) fn recovery_providers(&self, chain_id: u64) -> Providers {
+        Providers {
+            direct_chain: self
+                .chain
+                .as_ref()
+                .and_then(|_| i64::try_from(chain_id).ok()),
+            hosted: self.relayer.as_ref().map(Relayer::recovery_provider),
+        }
     }
 
     /// Never equate local signing, a successful HTTP status or a missing

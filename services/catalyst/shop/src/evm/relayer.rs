@@ -507,7 +507,7 @@ impl Relayer {
         if let Some(claim) = claim
             && valid_lookup_id(&tx_data.id)
         {
-            let provider = alloy_primitives::keccak256(self.transactions_url());
+            let provider = self.recovery_provider();
             let save = claim.save(Evidence::Oz {
                 provider: provider.as_slice(),
                 id: &tx_data.id,
@@ -525,12 +525,14 @@ impl Relayer {
         self.wait_for_broadcast(&tx_data.id, signed, claim).await
     }
 
+    pub(super) fn recovery_provider(&self) -> [u8; 32] {
+        alloy_primitives::keccak256(self.transactions_url()).0
+    }
+
     /// Recovery only reads a matching transaction at the original provider.
     /// In particular it never invokes the live poller's cancellation path.
     pub(super) async fn recover_hash(&self, provider: &[u8], id: &str) -> Option<String> {
-        if provider != alloy_primitives::keccak256(self.transactions_url()).as_slice()
-            || !valid_lookup_id(id)
-        {
+        if provider != self.recovery_provider().as_slice() || !valid_lookup_id(id) {
             return None;
         }
         let reply: OzResponse = self.get_json(self.transaction_url(id)).await.ok()?;

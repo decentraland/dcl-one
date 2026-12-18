@@ -13075,8 +13075,13 @@ lookup data with the accepted hash. Never store a signing key, raw signed
 transaction, provider URL or credentials here.
 
 Shop uses `auth_relay_recovery_due_idx` to reserve up to eight due records
-with `SKIP LOCKED` for one minute. It releases the locks before provider
-reads. A lookup key becomes due at the send ceiling and an accepted hash
+with `SKIP LOCKED` for one minute. Each enabled fleet worker runs one
+due-page query every 15 seconds when idle. Before the page limit, accept
+confirmed hashes on any worker and restrict lookups to that worker's RPC
+chain or hosted endpoint digest. A worker can scan past incompatible rows
+but cannot change their deadlines or attempts. Monitor due rows separately
+from retries because a missing provider can leave rows unattempted.
+The worker releases the locks before provider reads. A lookup key becomes due at the send ceiling and an accepted hash
 after 30 seconds. Recovery checks the claim token under the request lock,
 confirms the matching quota reservation and settles in one transaction.
 Success deletes the checkpoint. Hosted lookups are also retired before

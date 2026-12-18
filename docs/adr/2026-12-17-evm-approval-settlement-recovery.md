@@ -15,8 +15,21 @@ Require a successful read of that ID in a broadcast status on that endpoint.
 For all routes, including forwarded requests, a validated send response
 can be saved independently before the settlement transaction.
 
-Apply the additive schema first. Configure eligible dispatcher replicas
-with the same chain and hosted provider. A missing lookup, provider change
+Apply the additive schema first. Each enabled fleet worker runs the handler
+in its existing notification dispatcher. A single route lease could leave
+the only worker with the matching credentials waiting behind an owner that
+cannot verify those rows. PostgreSQL assigns individual rows under
+`SKIP LOCKED` and a one-minute retry deadline. API-only replicas stand down.
+
+Any enabled worker can settle a provider-confirmed hash. For a signed hash,
+require a configured RPC for the recorded collections chain. For a hosted
+lookup, require the digest of the configured transaction endpoint including
+the relayer ID. Apply these filters before the eight-row limit. A skipped
+row keeps its attempt count and original deadline. After claiming, still
+verify the actual RPC chain ID or hosted response before settlement.
+
+Keep at least one matching worker for each active provider and chain.
+A missing lookup, provider change
 or lost response before a hosted ID or forwarded hash is saved can leave
 the outcome unknown. Watch unresolved age in dispatcher progress and logs.
 Never infer acceptance from a signed hash or resubmit on timeout. Evidence
