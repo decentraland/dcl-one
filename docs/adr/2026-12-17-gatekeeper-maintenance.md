@@ -55,9 +55,19 @@ Generated rooms try deletion immediately after commit. The dispatcher
 retries after a minute if that attempt fails or the process exits.
 Generated cleanup holds no PostgreSQL connection while awaiting LiveKit.
 A failed or interrupted delete remains due and a successful delete acknowledges
-only its own revision. The worker takes a background room permit first.
-The six permits apply to one serving process. Interactive grants and webhooks
-do not need them. The expiry loop still allows at most four concurrent deletes.
+only its own revision. Each serving process shares four voice
+delete permits among expiry, explicit ends and webhook deletes. These
+are independent of metadata inventory and repair capacity. Acquire a
+permit before claiming work or opening the deletion transaction.
+An explicit end or webhook authorization that waits five seconds for
+a slot returns a retryable error. Interactive grants need no permits.
+
+A webhook retires a generated room when it records the first authorized
+delete attempt, before contacting LiveKit. Retries target the same physical
+room. If an old token recreates it, webhook intake queues cleanup and
+tries the delete immediately with any free slot. The dispatcher covers
+saturation, failure and process exit. Legacy names remain vulnerable
+to delayed provider responses until all old sessions drain.
 No new scheduled job is needed.
 
 ### Deployment and rollback

@@ -250,8 +250,13 @@ impl PreparedPrivateJoin<'_> {
     }
 }
 
+pub(super) const VOICE_DELETE_SLOTS: usize = 4;
+
 #[derive(Clone)]
 pub struct VoiceDb {
+    // Shared by explicit ends, webhook deletes and expiry on this replica.
+    // Metadata inventory and due repairs never compete for these permits.
+    pub(super) deletes: std::sync::Arc<tokio::sync::Semaphore>,
     pool: PgPool,
     cfg: VoiceDbConfig,
 }
@@ -283,7 +288,11 @@ pub(super) async fn locked_generation(
 
 impl VoiceDb {
     pub fn new(pool: PgPool, cfg: VoiceDbConfig) -> Self {
-        Self { pool, cfg }
+        Self {
+            pool,
+            cfg,
+            deletes: std::sync::Arc::new(tokio::sync::Semaphore::new(VOICE_DELETE_SLOTS)),
+        }
     }
 
     /// Test setup only: insert a pending call without the busy check.
@@ -732,7 +741,11 @@ impl VoiceDb {
         })
     }
 
-    pub async fn delete_private_call(&self, call_id: Uuid) -> Result<(), sqlx::Error> {
+    #[cfg(test)]
+    pub(in crate::gatekeeper) async fn delete_private_call(
+        &self,
+        call_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM social.private_voice_chats WHERE id = $1")
             .bind(call_id)
             .execute(&self.pool)
@@ -1313,6 +1326,51 @@ mod tests {
         })
         .await
         .expect("the production writer must reach the database barrier")
+    }
+
+    #[tokio::test]
+    async fn generated_pending_acceptance_and_empty_community_end() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            db.retire_community(CommunityId::new())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        let caller = Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let callee = Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        let id = db
+            .seed_pending_private_call(caller.as_str(), callee.as_str())
+            .await
+            .unwrap();
+        let (tx, room) = db
+            .prepare_pending_call(id, &caller, &callee)
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        let generation: Uuid = sqlx::query_scalar(
+            "SELECT room_generation FROM social.private_voice_chats WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(room, crate::rooms::private_room(id, Some(generation)));
     }
 
     #[tokio::test]

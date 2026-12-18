@@ -123,14 +123,14 @@ pub use community::{
 };
 pub(super) use community::{merge_metadata, patch, set_speaker};
 mod lifecycle;
-#[cfg(test)]
-pub(super) use lifecycle::delete_webhook_room;
 pub(super) use lifecycle::destroy_community_voice_chat;
 #[cfg(any(test, feature = "test-support"))]
 pub use lifecycle::handle_private_participant_joined;
 pub use lifecycle::{
     DisconnectReason, expire_community_voice_chats, expire_private_voice_chats, expire_voice_chats,
 };
+#[cfg(test)]
+pub(super) use lifecycle::{delete_webhook_room, deletion_slot};
 #[cfg(test)]
 pub use lifecycle::{
     handle_community_participant_joined, handle_community_participant_left,

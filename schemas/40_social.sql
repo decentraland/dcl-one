@@ -182,11 +182,11 @@ CREATE INDEX friend_messages_pair_idx
 -- participant rows) keeps its parties busy until the expiry sweep deletes it,
 -- including after PRIVATE_VOICE_CHAT_EXPIRATION_TIME. An accepted call lives until ended.
 CREATE TABLE social.private_voice_chats (
-    room_generation uuid,
     id uuid NOT NULL,
     caller_address text NOT NULL,
     callee_address text NOT NULL,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    room_generation uuid,
     CONSTRAINT private_voice_chats_pkey PRIMARY KEY (id),
     CONSTRAINT private_voice_chats_no_self_call_check CHECK (caller_address <> callee_address)
 );
@@ -979,7 +979,6 @@ CREATE TABLE social.voice_room_generation_mode (
 -- community_id and optionally a generation UUID); presence is not permission. Participant/moderator counts and
 -- "has an active voice chat" derive from this table.
 CREATE TABLE social.community_voice_chat_users (
-    room_generation uuid,
     community_id uuid NOT NULL REFERENCES social.communities (id) ON DELETE CASCADE,
     address text NOT NULL,
     is_moderator boolean NOT NULL DEFAULT false,
@@ -989,6 +988,7 @@ CREATE TABLE social.community_voice_chat_users (
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    room_generation uuid,
     CONSTRAINT community_voice_chat_users_pkey PRIMARY KEY (community_id, address),
     CONSTRAINT community_voice_chat_users_status_check
         CHECK (status IN ('connected', 'connection_interrupted', 'disconnected', 'not_connected'))
@@ -996,13 +996,13 @@ CREATE TABLE social.community_voice_chat_users (
 
 -- The expiry statement saves the provider obligation before forgetting the room.
 CREATE TABLE social.voice_room_cleanup (
-    -- Generated rooms use the immutable generation as room_id. Legacy rooms
-    -- and calls leave logical_scope null and retain their old key.
-    logical_scope uuid,
     community boolean NOT NULL,
     room_id uuid NOT NULL,
     revision uuid NOT NULL DEFAULT gen_random_uuid(),
     due_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    -- Generated rooms use the immutable generation as room_id. Legacy rooms
+    -- and calls leave logical_scope null and retain their old key.
+    logical_scope uuid,
     PRIMARY KEY (community, room_id)
 );
 CREATE INDEX voice_room_cleanup_due ON social.voice_room_cleanup (community, due_at, room_id);

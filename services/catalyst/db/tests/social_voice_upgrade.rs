@@ -1511,3 +1511,21 @@ async fn the_release_guard_counts_sessions_of_roles_it_cannot_inspect() {
     }
     db.close().await;
 }
+
+#[test]
+fn generated_admission_trigger_matches_fresh_schema() {
+    fn definition(sql: &str) -> &str {
+        sql.split_once("FUNCTION social.lock_voice_admission()")
+            .unwrap()
+            .1
+            .split_once("$$;")
+            .unwrap()
+            .0
+    }
+    assert_eq!(
+        definition(include_str!("../../../../schemas/99_voice_admission.sql")),
+        definition(include_str!(
+            "../../../../schemas/migrations/0142_voice_room_generations.sql"
+        )),
+    );
+}

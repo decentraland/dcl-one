@@ -70,22 +70,38 @@ impl DisconnectReason {
     }
 }
 
+// Wait before opening a transaction. Busy callers can retry without
+// holding a checkout or an admission lock while queued for LiveKit.
+pub(super) async fn deletion_slot(
+    state: &CommsState,
+) -> Result<tokio::sync::SemaphorePermit<'_>, ApiError> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.voice_db.deletes.acquire(),
+    )
+    .await
+    .map_err(|_| ApiError::http(503, "Voice deletion busy"))?
+    .map_err(|_| ApiError::http(503, "Voice deletion stopped"))
+}
+
 async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), ApiError> {
     if !state.livekit.configured {
         return Ok(());
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    let concurrency = KICK_CONCURRENCY.min(crate::gatekeeper::ROOM_PASS_CONCURRENCY);
+    let concurrency = KICK_CONCURRENCY.min(db::VOICE_DELETE_SLOTS);
     let mut remaining = state.voice_db.config().expired_batch_size;
     while remaining > 0 && tokio::time::Instant::now() < deadline {
         // Wait for one slot without holding any other resource. Only claim
         // additional work when its slot is immediately available.
-        let Ok(first) = tokio::time::timeout_at(deadline, state.background_room()).await else {
+        let Ok(Ok(first)) =
+            tokio::time::timeout_at(deadline, state.voice_db.deletes.acquire()).await
+        else {
             break;
         };
         let mut slots = vec![first];
         while slots.len() < concurrency && crate::casts::len_i64(slots.len()) < remaining {
-            let Ok(slot) = state.background_rooms.try_acquire() else {
+            let Ok(slot) = state.voice_db.deletes.try_acquire() else {
                 break;
             };
             slots.push(slot);
@@ -332,6 +348,7 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
     community_id: CommunityId,
     what: &'static str,
 ) -> Result<(), ApiError> {
+    let permit = deletion_slot(state).await?;
     let Some(db::RetiredCommunity {
         members: participant_count,
         generation,
@@ -367,6 +384,7 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
         }
         tx.commit().await?;
     }
+    drop(permit);
     notify_community_streaming_ended(state, &[(community_id, participant_count)]).await;
     state.social.community_voice_rooms_closed().await;
     Ok(())

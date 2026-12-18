@@ -5795,6 +5795,16 @@ pool. The workload is verified events per second, short per-room admission
 transactions, independent effect checkpoints, and bounded due-work/retention
 passes. No SQL checkout is retained across a media request.
 
+A voice webhook compares the full physical name with the generation in
+the current membership. A generated DeleteRoom authorization removes
+that generation in the same transaction as its first `voice_delete`
+attempt. Retries use the recorded physical name even if the logical
+call or community has reopened. A stale grant can recreate a retired
+room. Admission records cleanup in `social.voice_room_cleanup` and a
+`voice_plan` effect for an immediate attempt if capacity is available.
+See [Private voice pending and media workload](#private-voice-pending-and-media-workload)
+for cleanup revisions and deployment constraints.
+
 The event ID primary key protects the immutable normalized payload while its
 receipt remains. Room and identity keys serialize participant authority.
 Webhook emission time, session connection milliseconds and room creation
@@ -5966,8 +5976,9 @@ ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
 outside a transaction and successful completion removes only its own revision.
 Legacy entries keep a null scope. A transaction advisory lock excludes legacy
 admissions until each deletion returns. A reoccupied name discards the stale
-obligation. Up to four legacy transactions may wait for the five-second
-provider deadline. Unconfigured
+obligation. Voice expiry, explicit ends and webhook deletions share four
+slots per serving process. Up to four legacy transactions per process
+may wait for the five-second provider deadline. Unconfigured
 workers leave queue entries for a configured successor. Failed deletions
 roll back individually without delaying the next database expiry pass.
 After five seconds the current page starts no more provider calls.

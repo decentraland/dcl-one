@@ -320,6 +320,7 @@ pub async fn end_private_call(
     call_id: Option<Uuid>,
     address: &Address,
 ) -> Result<Option<EndedPrivateCall>, ApiError> {
+    let _permit = super::lifecycle::deletion_slot(state).await?;
     let ended = match state
         .voice_db
         .delete_private_call_if_member(call_id, address)
