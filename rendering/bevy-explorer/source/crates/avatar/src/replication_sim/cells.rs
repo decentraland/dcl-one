@@ -725,6 +725,7 @@ cells! {
 
     zigzag_clean: Scenario::zigzag(), Net::N0 => [Latency(185.0), LagPeak(206.0), Yaw(6.52), ClipMismatch(3.01), WeightsP95(0.500), ClipOffset(333.3), MissedChanges(1.0)];
     zigzag_n1: Scenario::zigzag(), Net::N1 => [Latency(160.0), Yaw(7.94), VelocityJumps(1.58), ClipMismatch(3.03), WeightsP95(0.462), ClipOffset(300.0)];
+    #[allow(clippy::approx_constant, reason = "a recorded velocity jump, not a turn")]
     zigzag_n2: Scenario::zigzag(), Net::N2 => [Yaw(16.7), VelocityJumps(6.28), WeightsP95(0.542), ClipOffset(300.0), MissedChanges(1.0)];
     zigzag_n3: Scenario::zigzag(), Net::N3 => [Latency(205.0), Yaw(22.0), VelocityJumps(7.30), WeightsP95(0.542), ClipOffset(316.7), MissedChanges(1.0)];
     zigzag_n6: Scenario::zigzag(), Net::N6 => [PosP95(73.9), Yaw(41.7), VelocityJumps(6.99), WeightsP95(0.479), ClipOffset(291.7)];
