@@ -1377,7 +1377,9 @@ mod tests {
             .bind(id).bind(&first).fetch_one(&pool).await.unwrap();
         assert_eq!(sid, "PA_target");
         let mut missing = raw_event("missing", &room, "PA_missing", true, now + 1, 0);
-        missing["participant"]["identity"] =
+        *missing
+            .pointer_mut("/participant/identity")
+            .expect("participant identity in test event") =
             serde_json::json!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         admit(
             &listener,
