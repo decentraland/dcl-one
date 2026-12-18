@@ -1045,6 +1045,17 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
             return;
         }
 
+        // quickly fail everything remote that is not to be downloaded
+        loading_mips.retain(|key, v| {
+            let fail = matches!(v, ImposterSpecLoadState::PendingRemote(_))
+                && !self.plugin.downloads(key.0, key.1);
+            if fail {
+                debug!("auto-failing remote for mip {key:?}");
+                mips.insert(*key, ImposterSpecResolveState::Missing);
+            }
+            !fail
+        });
+
         if self.plugin.download {
             // count current downloads
             let active = loading_mips
@@ -1103,17 +1114,6 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
 
                 free -= 1;
             }
-        } else {
-            // quickly fail everything remote
-            loading_mips.retain(|key, v| {
-                if matches!(v, ImposterSpecLoadState::PendingRemote(_)) {
-                    debug!("auto-failing remote for mip {key:?}");
-                    mips.insert(*key, ImposterSpecResolveState::Missing);
-                    false
-                } else {
-                    true
-                }
-            });
         }
     }
 }

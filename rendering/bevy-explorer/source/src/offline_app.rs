@@ -134,6 +134,7 @@ pub fn offline_app_with_comms(
         .add_plugins(DclImposterPlugin {
             zip_output: None,
             download: false,
+            asked: None,
         })
         .add_plugins(SystemBridgePlugin { bare: true });
 

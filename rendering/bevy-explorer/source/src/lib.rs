@@ -866,6 +866,7 @@ impl DecentralandApp {
             app.add_plugins(DclImposterPlugin {
                 zip_output: None,
                 download: true,
+                asked: None,
             });
         }
         if !decentraland_app_config.arguments.no_avatar {

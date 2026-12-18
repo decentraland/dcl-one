@@ -255,6 +255,7 @@ fn main() -> AppExit {
     app.insert_resource(DclImposterPlugin {
         zip_output: args.zip_output,
         download: !args.no_download,
+        asked: (args.expect_key.as_ref()).map(|expected| (expected.parcel(), expected.level())),
     });
     app.insert_resource(DegradedImposters::new(degraded, args.degraded))
         .insert_resource(ExpectedArchive(expected_archive));
