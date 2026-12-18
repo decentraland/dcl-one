@@ -63,7 +63,7 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
         (STREAMING_CLEANUP_JOB, 60, Workflow::Cleanup),
     ] {
         let (state, cursor) = (state.clone(), Arc::new(parking_lot::Mutex::default()));
-        jobs.spawn_periodic_leased(
+        jobs.register_media(
             name,
             PeriodicCfg::every(Duration::from_secs(interval))
                 .with_error_backoff(Duration::from_secs(600)),
