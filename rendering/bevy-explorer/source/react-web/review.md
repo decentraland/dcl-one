@@ -841,9 +841,10 @@ Not yet baselined: the Auto Graphics toast (tier-1.5 visual baseline). Its contr
 
 The notifications open one at a time with the rail's own panels. Expectations:
 
-- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions, Nearby Voice,
-  Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the notifications closes
-  whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide while they are open.
+- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions while shown,
+  Nearby Voice, Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the
+  notifications closes whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide
+  while they are open.
 - **Lobby**: opening anything over the lobby closes them, and the bell closes the profile menu
   (`features/lobby/LobbyHome.tsx`).
 - **Drawn or closed**: in the world the panel is drawn only with the rail, so it is never open while undrawn,
@@ -971,8 +972,12 @@ transparent, and focusing it makes the chat active. From the keyboard or a scree
 focus moves to the first row; Up, Down, Home and End move between rows, Right turns to the
 Notification Ping page and Left back, Space toggles Auto-Translate, Cancel gives the focus back to
 the ⋮ and Tab closes the menu and moves on from it (§7). A pointer click leaves no focus, and a press
-inside a menu never focuses the chat input. Tests: `library/ui/test/hud-menus.browser.build.test.ts`
-(real browser) and `library/ui/apps/hud/test/hosted/communityChat.render.test.tsx`.
+inside a menu never focuses the chat input. One Cancel on a menu the pointer opened closes only the
+menu: with the pointer away from the chat, the chat stays active (a cancel layer of its own) until the
+next Cancel, another action the session acts on (a hotkey or gamepad button, through
+`dispatchOtherAction`, never a DOM key), a press outside it or the pointer leaving it. Tests:
+`library/ui/test/hud-menus.browser.build.test.ts` (real browser) and
+`library/ui/apps/hud/test/hosted/communityChat.render.test.tsx`.
 
 Every message (another user's, the local user's, a system line) has its options
 (`features/chat/MessageMenu.tsx`): the dots in the bubble's top right corner, shown while the

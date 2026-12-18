@@ -978,6 +978,17 @@ CREATE TABLE social.community_voice_chat_users (
         CHECK (status IN ('connected', 'connection_interrupted', 'disconnected', 'not_connected'))
 );
 
+-- The expiry statement saves the provider obligation before forgetting the room.
+CREATE TABLE social.voice_room_cleanup (
+    community boolean NOT NULL,
+    room_id uuid NOT NULL,
+    revision uuid NOT NULL DEFAULT gen_random_uuid(),
+    due_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    PRIMARY KEY (community, room_id)
+);
+CREATE INDEX voice_room_cleanup_due ON social.voice_room_cleanup (community, due_at, room_id);
+
+
 -- The sweep and the active-rooms/moderator-count aggregates.
 CREATE INDEX community_voice_chat_users_status_idx
     ON social.community_voice_chat_users (status, status_updated_at);
