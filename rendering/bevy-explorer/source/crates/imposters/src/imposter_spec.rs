@@ -123,6 +123,14 @@ pub(crate) fn floor_path(
 /// a bake makes of the same scenes bumps this: every tile then misses once and is baked again.
 pub const STORE_VERSION: &str = "v1";
 
+/// An archive's name in a store, below its root's `imposters/`.
+pub fn archive_name(level: usize, parcel: IVec2, crc: u128) -> String {
+    format!(
+        "{STORE_VERSION}/{level}/{},{}.{crc:032x}.zip",
+        parcel.x, parcel.y
+    )
+}
+
 /// Where a store keeps a tile's archive. The key names the tile's scenes, so every realm with
 /// those scenes there shares it; the unpacked cache has no key in its names and stays per realm.
 pub(crate) fn zip_path(
@@ -133,14 +141,7 @@ pub(crate) fn zip_path(
 ) -> PathBuf {
     let mut path = root.map(ToOwned::to_owned).unwrap_or_default();
     path.push("imposters");
-    path.push(STORE_VERSION);
-    path.push(format!("{level}"));
-    path.push(format!(
-        "{},{}.{:032x}.zip",
-        parcel.x,
-        parcel.y,
-        crc.unwrap()
-    ));
+    path.push(archive_name(level, parcel, crc.unwrap()));
     path
 }
 
