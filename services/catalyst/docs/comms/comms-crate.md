@@ -105,6 +105,13 @@ UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
 redeploy of the same place keeps the admins, their stream key access and their
 presenter control. A scene on a different place starts without them.
 
+LiveKit webhook initialization and periodic room refresh project current
+scene admins and bans. A World with no current owner keeps its applicable
+deployment and streaming grantees. A Genesis parcel with no LAND document
+or an invalid owner still keeps valid operators, lease holders and explicit
+admins. A failed authority read or a missing LAND reader leaves the projection
+pending for retry. Room initialization sends no streaming notice.
+
 Streaming notices retain one normalized recipient snapshot: owner, applicable
 LAND/World permission holders and explicit scene admins. Explore captures the
 Genesis admins, and each World scene admin with its granter, in the catalogue
