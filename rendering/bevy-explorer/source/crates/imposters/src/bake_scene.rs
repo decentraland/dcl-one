@@ -82,7 +82,8 @@ impl Plugin for DclImposterBakeScenePlugin {
 pub struct ImposterOven {
     /// When the region being baked was started.
     start_tick: u32,
-    /// A camera was made to bake before all it sees could be drawn: no later one waits.
+    /// A camera was made to bake before all it sees could be drawn. No later one waits: the wait is
+    /// for asset uploads and pipelines, which the scene's cameras share, so it has been had.
     forced: bool,
     hash: String,
     unbaked_parcels: Vec<BoundRegion>,
