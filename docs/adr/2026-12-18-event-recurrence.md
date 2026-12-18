@@ -1,4 +1,6 @@
-# Event occurrence windows
+# Install the window index before moving event renewal to the expiry dispatcher
+
+## Decision
 
 Explore computes occurrence dates when a local event is created or edited. Public, operator and signed writes share this logic. Mirrored events retain the source schedule.
 

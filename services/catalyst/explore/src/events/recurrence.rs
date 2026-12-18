@@ -268,7 +268,8 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
                 // The failing write rolled back its check time. Rotate this series
                 // independently so later pages can advance across restarts.
                 if let Err(stamp_error) = sqlx::query(
-                    "UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()) WHERE id=$1 AND origin='local'",
+                    "UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()) WHERE id IN \
+                     (SELECT id FROM explore.event WHERE id=$1 AND origin='local' FOR UPDATE SKIP LOCKED)",
                 )
                 .bind(&id)
                 .execute(pool)
@@ -324,7 +325,7 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<boo
     let mut tx = pool.begin().await?;
     let raw: Option<Value> = sqlx::query_scalar(
         "SELECT raw FROM explore.event \
-         WHERE id = $1 AND origin = 'local' AND NOT rejected AND NOT deleted FOR UPDATE",
+         WHERE id = $1 AND origin = 'local' AND NOT rejected AND NOT deleted FOR UPDATE SKIP LOCKED",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -536,9 +537,25 @@ mod tests {
         assert!(jobs.report().is_empty());
     }
 
-    /// Run with --nocapture against a disposable database. The write samples
+    #[test]
+    fn the_window_index_matches_the_expansion_limit() {
+        let schema = include_str!(concat!(env!("DCL_ONE_ROOT"), "/schemas/10_explore.sql"));
+        let index = schema
+            .split_once("CREATE INDEX event_window_expiry_idx")
+            .unwrap()
+            .1
+            .split(';')
+            .next()
+            .unwrap();
+        assert!(index.trim_end().ends_with(&format!(
+            "cardinality(recurrence_dates) >= {MAX_OCCURRENCES}"
+        )));
+    }
+
+    /// Run with --ignored --nocapture against a disposable database. The write samples
     /// include PostgreSQL's generated columns and triggers, but exclude HTTP.
     #[tokio::test]
+    #[ignore = "prints measurements; run with --ignored --nocapture"]
     async fn measure_schedule_materialization() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
@@ -722,6 +739,33 @@ mod tests {
             due_series(&pool, now).await.unwrap(),
             ["b-valid", "a-too-old"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_locked_first_series_stays_due_while_the_next_one_advances() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let written = parse_rfc3339("2099-01-01T00:00:00Z").unwrap();
+        let now = parse_rfc3339("2099-07-10T12:30:00Z").unwrap();
+        let mut raw = hourly_year();
+        recompute(&mut raw, written).unwrap();
+        for id in ["a-locked", "b-ready"] {
+            insert(&pool, id, "local", &raw).await;
+        }
+        let mut editor = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM explore.event WHERE id='a-locked' FOR UPDATE")
+            .execute(&mut *editor)
+            .await
+            .unwrap();
+        let changed = tokio::time::timeout(std::time::Duration::from_secs(5), run_once(&pool, now))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert_eq!(due_series(&pool, now).await.unwrap(), ["a-locked"]);
+        editor.rollback().await.unwrap();
+        assert_eq!(run_once(&pool, now).await.unwrap(), 1);
     }
 
     #[tokio::test]
