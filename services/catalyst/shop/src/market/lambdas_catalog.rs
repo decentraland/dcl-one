@@ -4,7 +4,8 @@
 //! synced content entities. On-chain URNs use the published collections
 //! projection or a complete mirror pass. While waiting for that pass,
 //! a node can query the configured subgraphs if no network belongs to
-//! the index or is awaiting its first publication.
+//! the index and none in scope is awaiting its first publication.
+//! Only Polygon supplies emotes. Wearables can come from either network.
 //!
 //! The wearables catalogue ignores `collectionType`, `category`, `rarity`,
 //! `name`, `orderBy` and `direction` unless `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`
@@ -459,7 +460,7 @@ async fn fetch_item_urns(
     let item_type_clause = if wearable {
         "i.item_type IN ('wearable_v1', 'wearable_v2', 'smart_wearable_v1')"
     } else {
-        "i.item_type = 'emote_v1'"
+        "i.network = 'matic' AND i.item_type = 'emote_v1'"
     };
     let mut sql = format!("SELECT i.urn FROM shop.items i WHERE {item_type_clause}");
     let mut binds: Vec<Bind> = Vec::new();
@@ -575,12 +576,15 @@ impl UrnSource {
 /// Where the URNs come from: the catalogue, read through its gate; the
 /// subgraphs only where the mirrors refused and no network belongs to the
 /// collections index or is waiting for its first native publication.
-async fn urn_source(state: &MarketplaceState) -> Result<UrnSource, Response> {
+async fn urn_source(
+    state: &MarketplaceState,
+    scope: Option<Network>,
+) -> Result<UrnSource, Response> {
     match catalogue::begin_checked(
         state,
         Purpose::Describe,
         &[Mirror::Items],
-        None,
+        scope,
         Access::ReadOnly,
     )
     .await
@@ -590,7 +594,11 @@ async fn urn_source(state: &MarketplaceState) -> Result<UrnSource, Response> {
         // index owns, so no subgraph stands in; lamb2's own 500.
         Err(refusal) if refusal.refused.is_none() => Err(lambdas_internal_error()),
         Err(refusal)
-            if refusal.may_fall_back_to_graph && graph::any_collections_reader(&state.index) =>
+            if refusal.may_fall_back_to_graph
+                && match scope {
+                    Some(network) => network.url(&state.index).is_some(),
+                    None => graph::any_collections_reader(&state.index),
+                } =>
         {
             Ok(UrnSource::Subgraphs)
         }
@@ -659,6 +667,9 @@ fn subgraph_where(
     filters: &CatalogFilters,
     last_id: &Option<String>,
 ) -> Option<String> {
+    if !wearable && network != Network::Matic {
+        return None;
+    }
     let mut clauses = vec![if wearable {
         "{ itemType_in: [wearable_v1, wearable_v2, smart_wearable_v1] }".to_string()
     } else {
@@ -978,7 +989,7 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     // index is rebuilding. An exact fit still needs one on-chain result.
     let remaining = limit - crate::market::casts::len_i64(off_chain.len());
     let on_chain_defs = if want_on_chain && remaining >= 0 {
-        let mut source = match urn_source(state).await {
+        let mut source = match urn_source(state, None).await {
             Ok(source) => source,
             Err(envelope) => return envelope,
         };
@@ -1017,20 +1028,13 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     )
 }
 
-async fn catalog(
-    state: &MarketplaceState,
-    query: CatalogQuery,
-    item_type_prefix: &str,
-    id_param_name: &str,
-    items_key: &str,
-    extract: fn(&Value, &str) -> Option<Value>,
-) -> Response {
-    let mut source = match urn_source(state).await {
+async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Response {
+    let mut source = match urn_source(state, Some(Network::Matic)).await {
         Ok(s) => s,
         Err(envelope) => return envelope,
     };
     let key = format!(
-        "{item_type_prefix}|{}|{}|{}|{:?}",
+        "emote|{}|{}|{}|{:?}",
         source.key(),
         query.limit,
         query.last_id.as_deref().unwrap_or(""),
@@ -1049,7 +1053,7 @@ async fn catalog(
             let urns = match item_urns(
                 state,
                 &mut source,
-                item_type_prefix,
+                "emote",
                 &query.filters,
                 query.limit,
                 &query.last_id,
@@ -1063,7 +1067,7 @@ async fn catalog(
             let q = &query;
             super::readers::shared_response(&state.lambdas.catalog, key, || async move {
                 let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
-                let definitions = definitions_for(state, pointers, extract).await;
+                let definitions = definitions_for(state, pointers, extract_emote_definition).await;
                 let Ok(definitions) = definitions else {
                     return Err(lambdas_internal_error());
                 };
@@ -1080,13 +1084,13 @@ async fn catalog(
     let items = page["items"].as_array().cloned().unwrap_or_default();
     let next_last_id = page["next"].as_str().map(str::to_string);
     catalog_response(
-        items_key,
+        "emotes",
         items,
         &query.filters,
         query.limit,
         query.last_id.as_deref(),
         next_last_id,
-        id_param_name,
+        "emoteId",
     )
 }
 
@@ -1122,17 +1126,7 @@ pub async fn collections_emotes_catalog(
 ) -> Response {
     let p = catalog_params_from_query(request.uri().query().unwrap_or(""));
     match parse_catalog_query(&p, &p.emote_id, "emoteId", ExtendedFilters::default()) {
-        Ok(query) => {
-            catalog(
-                &state,
-                query,
-                "emote",
-                "emoteId",
-                "emotes",
-                extract_emote_definition,
-            )
-            .await
-        }
+        Ok(query) => catalog_emotes(&state, query).await,
         Err(resp) => *resp,
     }
 }

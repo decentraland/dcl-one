@@ -12634,6 +12634,11 @@ its mirrors and serves their last complete passes until then: descriptive
 reads at any age, priced reads only while the items pass is fresh. Warm the
 index first, as the runbook below describes.
 
+The Lambdas emote catalogue scopes the publication check and the
+`shop.items` read to Polygon (`network = 'matic'`). Its fallback reads only
+the Polygon subgraph. Wearables can read both networks. Both catalogues
+keep the lowercased URN cursor and fetch one extra row for pagination.
+
 The lambdas catalogue can read a configured collections subgraph when
 the local mirror gate refuses and the snapshot has no owned networks
 and the reader expects no native takeover in the request's scope. A
