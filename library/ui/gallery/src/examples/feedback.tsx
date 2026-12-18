@@ -603,6 +603,11 @@ export const feedbackEntries: GalleryEntry[] = [
               avatar={<ProfilePic name="PlayerName" size={40} />}
               name="PlayerName"
               description="0x0000000000000000000000000000000000000001"
+              cta={
+                <Button variant="secondaryLight" size="sm" viewport="desktop">
+                  View profile
+                </Button>
+              }
             />
           </div>
         )

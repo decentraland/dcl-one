@@ -224,8 +224,7 @@ struct Found {
     animation: Value,
     metadata_url: Value,
     standard: &'static str,
-    /// Built without a fact this node could not read (a LAND's data
-    /// document): served, never stored.
+    /// An unresolved LAND or Estate document can be served but never stored.
     provisional: bool,
 }
 
@@ -452,18 +451,15 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>
         let Some(grid) = state.map.snapshot() else {
             return Ok(None);
         };
-        let (nft, provisional) = if req.contract == s.land_contract_address {
+        let nft = if req.contract == s.land_contract_address {
             let Some((x, y)) = meta::decode_land_token_id(&req.id) else {
                 return Ok(None);
             };
-            match meta::parcel_nft(state, &grid, x, y).await {
-                Some((nft, read)) => (Some(nft), !read),
-                None => (None, false),
-            }
+            meta::parcel_nft(state, &grid, x, y).await
         } else {
-            (meta::estate_nft(state, &grid, &req.id), false)
+            meta::estate_nft(state, &grid, &req.id)
         };
-        return Ok(nft.map(|n| Found {
+        return Ok(nft.map(|(n, resolved)| Found {
             name: Value::String(n.name),
             description: if n.description.is_empty() {
                 Value::Null
@@ -476,7 +472,7 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>
                 s.public_url, req.contract, req.id
             )),
             standard: "erc721",
-            provisional,
+            provisional: !resolved,
             ..Found::default()
         }));
     }
@@ -791,7 +787,11 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
             if !r.cacheable {
                 // A stored answer, even stale, was built from every fact.
                 let doc = cached.as_ref().map_or(&r.document, |c| &c.document);
-                return json_response(StatusCode::OK, doc.clone());
+                return (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    json_response(StatusCode::OK, doc.clone()),
+                )
+                    .into_response();
             }
             if let Err(e) = write_cache(&state.pool, req, &r.document, r.source).await {
                 tracing::warn!(error = %e, "writing explore.opensea_nft");
@@ -1048,21 +1048,24 @@ mod tests {
         .unwrap();
         let tiles: std::collections::HashMap<String, crate::api::map::tiles::Tile> =
             [("1,1".to_string(), tile)].into();
-        let descriptions: std::collections::HashMap<String, String> =
-            [("500".to_string(), "Estate description".to_string())].into();
+        let documents = crate::api::map::build::EstateDocuments {
+            names: [("500".into(), "Estate name".into())].into(),
+            descriptions: [("500".into(), "Estate description".into())].into(),
+        };
         state
             .map
             .set(crate::api::map::Grid::from_tiles_with_estates(
                 tiles.clone(),
-                descriptions,
+                documents,
                 1,
                 chrono::Utc::now().naive_utc(),
             ));
         let req =
             NftRequest::parse("ethereum", &state.settings.estate_contract_address, "500").unwrap();
         let found = local(&state, &req).await.unwrap().unwrap();
-        assert_eq!(found.name, json!("Kept"));
+        assert_eq!(found.name, json!("Estate name"));
         assert_eq!(found.description, json!("Estate description"));
+        assert!(!found.provisional);
 
         state.map.set(crate::api::map::Grid::from_tiles(
             tiles,
@@ -1071,5 +1074,6 @@ mod tests {
         ));
         let found = local(&state, &req).await.unwrap().unwrap();
         assert_eq!(found.description, Value::Null);
+        assert!(found.provisional);
     }
 }

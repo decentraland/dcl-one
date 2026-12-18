@@ -406,8 +406,17 @@ refuses a service given some of its settings without the others
 `NEWSLETTER_SERVICE_URL` or `FORUM_URL` that is not a public `https://` URL,
 because each carries a token or key. It also refuses the forum without
 `BUILDER_SERVER_URL`, the origin of the thumbnails a topic shows, and a
-`NEWSLETTER_PUBLICATION_ID` other than letters, digits, `_` and `-`. `SLACK_BOT_TOKEN` is also the bot social's Slack notices
-use: set alone, it leaves the curators' notices off.
+`NEWSLETTER_PUBLICATION_ID` other than letters, digits, `_` and `-`.
+
+`BUILDER_SERVER_URL` is the public base of this node's own builder API,
+without `/v1` (`https://<node>/builder-api`): a thumbnail's URL is that base
+followed by `/v1/storage/contents/{hash}`. It does not name the
+builder-server this node replaces, and it is not the `BUILDER_SERVER_URL` of
+Decentraland's creators website, which is the API that site calls and ends in
+`/v1`.
+
+`SLACK_BOT_TOKEN` is also the bot social's Slack notices use: set alone, it
+leaves the curators' notices off.
 `SLACK_CURATION_CHANNEL` turns them on; set without the token, the node
 refuses to start.
 

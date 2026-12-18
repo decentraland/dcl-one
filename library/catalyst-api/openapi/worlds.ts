@@ -31,6 +31,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/account-holdings/{wallet}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["account_holdings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/access-log": {
         parameters: {
             query?: never;
@@ -1311,6 +1327,52 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ServerAboutResponse"];
                 };
+            };
+        };
+    };
+    account_holdings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                wallet: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Wallet storage contributions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            /** @description LAND parcels, including parcels held in estates. */
+                            ownedLands: number;
+                            ownedMana: number;
+                            ownedNames: number;
+                            owner: string;
+                            /** @description Storage allowance in MiB */
+                            spaceAllowance: number;
+                        };
+                    };
+                };
+            };
+            /** @description Invalid wallet address */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Account holdings unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
