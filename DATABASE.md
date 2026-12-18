@@ -11250,9 +11250,7 @@ correctly indexed view of the same Polygon deployment.
   collections subgraph URL ends the repair, so it must refuse while
   `RepairCounts::complete()` is false: while any candidate
   is row-less, unresolved or unchecked (`rowless`, `unresolved`, `unchecked`
-  below all 0). That refusal counts live (`repair_counts`), or reads the
-  status summary below only while it is fresh and counted on the current
-  walk: a stale, foreign or absent summary never satisfies it. The Builder's
+  below all 0). That refusal uses live counts (`repair_counts`). The Builder's
   curation queue needs no such bound — a collection the repair has not
   proven is listed without a curation ("Builder curation queue workload") —
   but the verdicts a dropped source leaves unproven stay unproven.
@@ -11276,51 +11274,26 @@ correctly indexed view of the same Polygon deployment.
   - `deferred`;
   - the scan.
 
-  A job of its own, `curation-status-summary` (fleet-wide, on a node that
-  runs the Polygon mainnet collections index), counts them every thirty
-  seconds into one row (`shop.curation_status`), counted and written on one
-  snapshot with the walk it counted (owner generation, epoch) and when. All
-  of a refresh, from the wait for a connection to the commit, runs within
-  ten seconds of one deadline. The collections walk never waits for it, and
-  an RPC outage that stops the walk's gate doesn't stop it: the counts are
-  the database's alone. A pass that fails or panics is logged and the next
-  one runs on time. The public route never reads the history:
-  `/v1/indexes` reads that row and adds `computedAt`, `ageSeconds` and
-  `stale`. A summary older than five minutes (compared on the timestamps;
-  only `ageSeconds` is whole seconds), or counted on another walk, is
-  served with every count unknown and `stale` set; the next refresh
-  rewrites one counted on another walk, without waiting out the thirty
-  seconds. There is no fallback to counting the history once a summary
-  exists: a summary goes stale only when its refresh keeps failing, which
-  means the database is failing, and a read of the history would fail the
-  same way. Every answer carries `stale`,
-  `computedAt` and `ageSeconds`, whichever way it was read: `stale` is true
-  whenever the counts are unknown, and the time and age are null when the
-  counts were read live or could not be read. The summary is for display:
-  no decision reads it.
+  Each API process computes this display on demand from a read-only
+  PostgreSQL snapshot. Requests for one database and role share a single in-flight
+  read. A successful read serves for up to 30 seconds. The API checks the
+  collection walk's owner, chain, epoch and height on every cache hit. A handoff,
+  rewind or missing cursor invalidates the cached counts. The response
+  includes `computedAt`, `ageSeconds` and `stale`. Missing evidence or a
+  failed read returns unknown counts (null) and `stale` set. A failed read
+  is reused for five seconds. One two-second deadline includes waiting for
+  a read, acquiring a connection and all statements. PostgreSQL statement
+  and lock timeouts use the remaining budget.
 
-  A count that cannot be read is null, never 0; so is every count while the
-  collections walk has no cursor. A `/v1/indexes` call has two seconds in
-  all, on one deadline: the summary's read, then, on a node with no summary
-  yet, the wait on a read of the history in flight and that read itself. A
-  summary that can't be read in time, or at all, answers null counts; the
-  history is read only when there is no summary. That read serves the calls
-  of thirty seconds for its database (host, port, socket and name, which is
-  the user's own when the connection names none), and a call waits only on
-  the read in flight for its own database. One that runs out of time
-  answers null counts and serves only five seconds.
-
-  Both the refresh and the status reads set PostgreSQL's statement and lock
-  timeouts to the time left before every statement, since a timeout restarts
-  with each statement. A statement still running at the deadline is
-  cancelled by the server, so a call that gave up leaves no connection
-  waiting on a lock behind it. The refresh commits with
-  `synchronous_commit = local`: no timeout ends a wait for a synchronous
-  standby, and the summary is for display and counted again by the next
-  refresh, so its commit waits for none.
+  Upgrade API replicas before retiring the old index writer so older APIs
+  can continue reading `shop.curation_status` during rollout. Keep the table
+  for rollback. Upgraded replicas ignore it. To roll back, restore the old
+  writer first. No API write access is required. Reproduce the query timings
+  on a scratch database with `cargo test -p catalyst-shop --lib --
+  benchmark_curation_status --ignored --nocapture` from `services/catalyst`.
 
   The Builder's queue reads per-collection readiness, not these counts.
-- **Repair reads.** The status job publishes the unsettled candidate positions
+- **Repair reads.** The Polygon mainnet collections gate publishes the unsettled candidate positions
   for its chain's rescue-start block into `shop.curation_repair_debt`. Each
   position carries its collection and reason (rowless, unresolved or unchecked).
   Counts filter these positions by the caller's height. Repair pages fetch the
@@ -11331,7 +11304,7 @@ correctly indexed view of the same Polygon deployment.
     Readers resolve receipt positions to their current collection in their
     own snapshot. Settlement therefore needs only its receipt lock. A change
     to an earlier add or rescue can change the eligibility
-    of a later rescue. The job replaces the debt of the whole marked collection
+    of a later rescue. The gate replaces the debt of the whole marked collection
     using the item history in chain order. Each source transaction inserts its
     own mark per changed key. The publisher consumes the marks visible in its
     snapshot, and a concurrent writer can commit a mark for the same key
@@ -11341,14 +11314,17 @@ correctly indexed view of the same Polygon deployment.
     different rescue-start block, or truncation of either source requires full
     replay until publication. Truncating a source also truncates the publication
     marker so older snapshots observe the same visibility for both. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)). Repair
-    reads and status publication take shared relation locks on the sources
+    reads and debt publication take shared relation locks on the sources
     before opening the marker. Ordinary event and receipt writes can proceed.
     The schema object pass installs the tables,
-    functions and triggers on existing databases. The first status refresh fills
+    functions and triggers on existing databases. The first gate refresh fills
     all heights from existing history.
   - **Callers.** The collections gate reads rowless positions up to finality.
-    The status summary job reads counts every thirty seconds, and a node without
-    that summary can count on a status request. A Polygon owner without a
+    Before taking walk locks or calling RPC, the mainnet gate checks for
+    unpublished work at most once every 30 seconds per gate instance. The
+    refresh has a ten-second deadline. A failure logs a warning and readers
+    still replay outstanding changes. With the walk disabled, pending changes
+    accumulate until indexing resumes. API requests never publish debt. A Polygon owner without a
     subgraph reads counts at startup.
   - **The idle check.** Every gate attempt first reads the repair's row
     alone. If an attempt found nothing to do less than a minute ago

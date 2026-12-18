@@ -2856,16 +2856,10 @@ async fn save(
     }))
 }
 
-/// How long one read of the repair's status serves `/v1/indexes`: its
-/// counts scan the candidates' whole history (100 to 160 ms on mainnet's
-/// volume), so the calls in that window share one read, and a call waits on
-/// the read in flight instead of starting its own.
+/// Reuse counts briefly. A missing projection can require a full replay.
 const STATUS_FOR: Duration = Duration::from_secs(30);
 
-/// How long a status call may take, all of it on one deadline: the summary's
-/// read, the wait on a read in flight, and a read of the history, each from
-/// waiting for a connection to its last statement, every statement bounded
-/// server side by the time left ([`bound`]). Past it, the counts are unknown.
+/// One deadline covers the slot, pool acquisition and all SQL.
 const STATUS_WITHIN: Duration = Duration::from_secs(2);
 
 /// How long a status read that failed (unknown counts) serves: a brief
@@ -2878,67 +2872,52 @@ const STATUS_FAILED_FOR: Duration = Duration::from_secs(1);
 /// One database's last status read, when, and for how long it serves,
 /// behind its own lock: a call waits on the read in flight for its database
 /// only.
-type StatusSlot = std::sync::Arc<tokio::sync::Mutex<Option<(Instant, Duration, Value)>>>;
+struct Snapshot {
+    at: Instant,
+    walk: (i64, i64, Option<i64>),
+    value: Value,
+}
 
-/// The status slots, by database endpoint (host, port, socket) and name.
+#[derive(Default)]
+struct StatusCache {
+    last: Option<Snapshot>,
+    failed: Option<Instant>,
+}
+
+type StatusSlot = std::sync::Arc<tokio::sync::Mutex<StatusCache>>;
 static STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, StatusSlot>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// The repair's state for `/v1/indexes`, within [`STATUS_WITHIN`] in all: the
-/// gate's summary (`shop.curation_status`, [`summary`]), one row. Only a node
-/// with no summary yet reads the history itself
-/// ([`read_status_or_unknown`]), at most once every [`STATUS_FOR`] per
-/// database (a read that failed, once every [`STATUS_FAILED_FOR`]), in what
-/// is left of the call's time.
+/// Coalesce concurrent status reads per database. Each successful answer
+/// checks the current walk in PostgreSQL, including on a cache hit.
 pub async fn status(pool: &PgPool) -> Value {
     let deadline = Instant::now() + STATUS_WITHIN;
-    match tokio::time::timeout_at(deadline, summary(pool, deadline)).await {
-        Ok(Ok(Some(status))) => return status,
-        Ok(Ok(None)) => {}
-        Ok(Err(e)) => {
-            tracing::warn!(
-                error = %format!("{e:#}"),
-                "collections matic: the curation repair's status summary could not be read"
-            );
-            return unknown_status();
-        }
-        Err(_) => {
-            tracing::warn!(
-                "collections matic: the curation repair's status summary was not read within {STATUS_WITHIN:?}"
-            );
-            return unknown_status();
-        }
-    }
     let slot = STATUS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry(status_key(&pool.connect_options()))
         .or_default()
         .clone();
-    let Ok(mut last) = tokio::time::timeout_at(deadline, slot.lock()).await else {
-        tracing::warn!(
-            "collections matic: the curation repair's status read in flight did not answer within {STATUS_WITHIN:?}"
-        );
+    let Ok(mut cache) = tokio::time::timeout_at(deadline, slot.lock()).await else {
         return unknown_status();
     };
-    if let Some((at, serves, status)) = last.as_ref()
-        && at.elapsed() < *serves
+    if cache
+        .failed
+        .is_some_and(|at| at.elapsed() < STATUS_FAILED_FOR)
     {
-        return status.clone();
+        return unknown_status();
     }
-    let (status, read) = read_status_or_unknown(pool, deadline).await;
-    let serves = if read { STATUS_FOR } else { STATUS_FAILED_FOR };
-    *last = Some((Instant::now(), serves, status.clone()));
-    status
+    read_status_or_unknown(pool, deadline, &mut cache).await
 }
 
 /// The database a pool's connections reach, as a status slot's key: the
-/// endpoint (host, port, socket directory) and the database's name. With no
+/// endpoint (host, port, socket directory), role and database name. With no
 /// name given, the driver sends none and PostgreSQL connects to the
 /// database named after the user, so that is the name.
 fn status_key(options: &sqlx::postgres::PgConnectOptions) -> String {
     format!(
-        "{}:{}{}/{}",
+        "{:?}@{}:{}{}/{}",
+        options.get_username(),
         options.get_host(),
         options.get_port(),
         options
@@ -2951,37 +2930,29 @@ fn status_key(options: &sqlx::postgres::PgConnectOptions) -> String {
     )
 }
 
-/// [`read_status_or_unknown`] for tests, uncached, without whether it was
-/// read.
 #[cfg(test)]
 pub(super) async fn read_status(pool: &PgPool) -> Value {
-    read_status_or_unknown(pool, Instant::now() + STATUS_WITHIN)
-        .await
-        .0
+    read_status_or_unknown(
+        pool,
+        Instant::now() + STATUS_WITHIN,
+        &mut StatusCache::default(),
+    )
+    .await
 }
 
-/// The repair's state, read in one snapshot by `deadline` (the wait for a
-/// connection included): the counts at or below the collections walk's
-/// cursor, the disagreements, the deferred events, and the scan, and whether
-/// it was read. A count it cannot read (in time) is unknown (null), never 0:
-/// so is every count while the walk has no cursor.
-async fn read_status_or_unknown(pool: &PgPool, deadline: Instant) -> (Value, bool) {
-    let read = match tokio::time::timeout_at(deadline, status_snapshot(pool, deadline)).await {
-        Ok(read) => read,
-        Err(_) => Err(anyhow::anyhow!(
-            "no answer within the call's {STATUS_WITHIN:?}"
-        )),
-    };
-    match read {
-        Ok(status) => (status, true),
-        Err(e) => {
-            tracing::warn!(
-                error = %format!("{e:#}"),
-                "collections matic: the curation repair's status could not be read"
-            );
-            (unknown_status(), false)
-        }
+async fn read_status_or_unknown(
+    pool: &PgPool,
+    deadline: Instant,
+    cache: &mut StatusCache,
+) -> Value {
+    match tokio::time::timeout_at(deadline, status_snapshot(pool, deadline, cache)).await {
+        Ok(Ok(value)) => return value,
+        Ok(Err(e)) => tracing::warn!(error = %e, "curation status unavailable"),
+        Err(_) => tracing::warn!("curation status timed out"),
     }
+    cache.failed = Some(Instant::now());
+    cache.last = None;
+    unknown_status()
 }
 
 /// The status with every count unknown, and so `stale`: every answer
@@ -2995,14 +2966,55 @@ fn unknown_status() -> Value {
     })
 }
 
-async fn status_snapshot(pool: &PgPool, deadline: Instant) -> anyhow::Result<Value> {
+async fn status_snapshot(
+    pool: &PgPool,
+    deadline: Instant,
+    cache: &mut StatusCache,
+) -> anyhow::Result<Value> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let counted = count(&mut tx, deadline).await?;
+    bound_by(&mut tx, deadline).await?;
+    let at = Instant::now();
+    let Some((owner, epoch, through, chain, computed)) =
+        sqlx::query_as::<_, (i64, i64, Option<i64>, Option<i64>, String)>(
+            r#"SELECT c.owner_generation, COALESCE(w.epoch, 0), c.last_block, c.chain_id,
+             to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+           FROM shop.chain_cursor c LEFT JOIN shop.collection_walk w ON w.network=c.network
+           WHERE c.indexer='collections' AND c.network='matic'"#,
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        cache.last = None;
+        return Ok(unknown_status());
+    };
+    let walk = (owner, epoch, chain);
+    if let Some(last) = &cache.last
+        && last.walk == walk
+        && last.at.elapsed() < STATUS_FOR
+        && through.is_some_and(|height| last.value["through"].as_i64().is_some_and(|n| n <= height))
+    {
+        tx.commit().await?;
+        let mut value = last.value.clone();
+        value["ageSeconds"] = json!(last.at.elapsed().as_secs());
+        return Ok(value);
+    }
+    cache.last = None;
+    let chain = chain.unwrap_or_else(|| ChainNet::Matic.chain_id());
+    let mut value = count(&mut tx, deadline, through, chain).await?.json();
     tx.commit().await?;
-    Ok(counted.json())
+    if through.is_some() {
+        value["computedAt"] = json!(computed);
+        value["ageSeconds"] = json!(at.elapsed().as_secs());
+        cache.last = Some(Snapshot {
+            at,
+            walk,
+            value: value.clone(),
+        });
+    }
+    Ok(value)
 }
 
 /// Everything the status counts, read on one snapshot: the collections
@@ -3019,17 +3031,12 @@ struct Counted {
     settlement: Value,
 }
 
-async fn count(tx: &mut PgConnection, deadline: Instant) -> anyhow::Result<Counted> {
-    bound_by(&mut *tx, deadline).await?;
-    let cursor: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT last_block, chain_id FROM shop.chain_cursor WHERE indexer = 'collections' AND network = 'matic'",
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
-    let through = cursor.and_then(|(last_block, _)| last_block);
-    let chain = cursor
-        .and_then(|(_, chain_id)| chain_id)
-        .unwrap_or_else(|| ChainNet::Matic.chain_id());
+async fn count(
+    tx: &mut PgConnection,
+    deadline: Instant,
+    through: Option<i64>,
+    chain: i64,
+) -> anyhow::Result<Counted> {
     let counts = match through {
         Some(through) => {
             bound_by(&mut *tx, deadline).await?;
@@ -3089,218 +3096,26 @@ impl Counted {
     }
 }
 
-/// How often the gate rewrites the status summary, at most.
-const SUMMARY_EVERY: Duration = Duration::from_secs(30);
+const PROJECTION_WITHIN: Duration = Duration::from_secs(10);
 
-/// How old a summary may be and still be served: past it, every count is
-/// unknown, with the summary's time and age. Compared on the timestamps, to
-/// the microsecond; only the age served (`ageSeconds`) is whole seconds.
-const SUMMARY_STALE: Duration = Duration::from_secs(5 * 60);
-
-/// How long one refresh of the summary may take, all of it on one deadline:
-/// from waiting for a connection to its commit, every statement bounded
-/// server side by the time left ([`bound`]).
-const SUMMARY_WITHIN: Duration = Duration::from_secs(10);
-
-/// Spawns the status summary's own job, `curation-status-summary`: a
-/// fleet-wide periodic [`refresh_status`] every [`SUMMARY_EVERY`], apart from
-/// the walk. The walk never waits for it, and an RPC outage that stops the
-/// collections gate does not stop it, since the counts are the database's
-/// alone. The job runner logs a pass that fails or panics, and the next one
-/// runs on time: nothing but shutdown ends the job.
-pub fn spawn_summary(jobs: &crate::jobs::Jobs, pool: PgPool) {
-    spawn_summary_every(jobs, pool, SUMMARY_EVERY);
-}
-
-pub(super) fn spawn_summary_every(
-    jobs: &crate::jobs::Jobs,
-    pool: PgPool,
-    every: Duration,
-) -> tokio_util::sync::CancellationToken {
-    jobs.spawn_periodic_leased(
-        "curation-status-summary",
-        crate::jobs::PeriodicCfg::every(every),
-        move |_| {
-            let pool = pool.clone();
-            async move { refresh_status(&pool).await.map(|_| ()) }
-        },
-    )
-}
-
-/// The status summary of the walk as it stands, served as the status with
-/// when it was counted (`computedAt`) and its age (`ageSeconds`), and every
-/// count unknown (`stale`) once older than [`SUMMARY_STALE`] or counted on
-/// another walk (a rewind, a new owner). `None` with no summary. Every
-/// statement ends by `deadline`, server side ([`bound`]). It is served for
-/// display only, as JSON: no decision reads it, and step B's refusal
-/// ([`curations::RepairCounts::complete`]) counts live.
-async fn summary(pool: &PgPool, deadline: Instant) -> anyhow::Result<Option<Value>> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    bound_by(&mut tx, deadline).await?;
-    let walk = reads_token(&mut *tx, ChainNet::Matic).await?;
-    bound_by(&mut tx, deadline).await?;
-    let row = sqlx::query(
-        "SELECT walk_owner, walk_epoch, \
-                to_char(computed_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS computed_at, \
-                floor(extract(epoch FROM timezone('UTC', now()) - computed_at))::bigint AS age, \
-                computed_at < timezone('UTC', now()) - make_interval(secs => $2) AS expired, \
-                through, rowless, unresolved, unchecked, unknown_collections, disagreed, deferred, \
-                reasons, recheck, scan \
-         FROM shop.curation_status WHERE network = $1",
-    )
-    .bind(ChainNet::Matic.db_name())
-    .bind(SUMMARY_STALE.as_secs_f64())
-    .fetch_optional(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let counted_on: (i64, i64) = (row.try_get("walk_owner")?, row.try_get("walk_epoch")?);
-    let age: i64 = row.try_get("age")?;
-    let computed_at: String = row.try_get("computed_at")?;
-    let stale = walk != Some(counted_on) || row.try_get::<bool, _>("expired")?;
-    let mut status = if stale {
-        unknown_status()
-    } else {
-        json!({
-            "through": row.try_get::<Option<i64>, _>("through")?,
-            "rowless": row.try_get::<Option<i64>, _>("rowless")?,
-            "unresolved": row.try_get::<Option<i64>, _>("unresolved")?,
-            "unchecked": row.try_get::<Option<i64>, _>("unchecked")?,
-            "unknownCollections": row.try_get::<Option<i64>, _>("unknown_collections")?,
-            "reasons": row.try_get::<Option<Value>, _>("reasons")?,
-            "recheck": row.try_get::<Option<Value>, _>("recheck")?,
-            "disagreed": row.try_get::<Option<i64>, _>("disagreed")?,
-            "deferred": row.try_get::<Option<i64>, _>("deferred")?,
-            "scan": row.try_get::<Option<Value>, _>("scan")?,
-        })
-    };
-    status["computedAt"] = json!(computed_at);
-    status["ageSeconds"] = json!(age);
-    status["stale"] = json!(stale);
-    Ok(Some(status))
-}
-
-/// Rewrites the status summary (`shop.curation_status`), at most every
-/// [`SUMMARY_EVERY`] on the same walk: its own job calls it
-/// ([`spawn_summary`]). Everything is counted ([`count`]) and written in one
-/// transaction on one snapshot, with the walk it was counted on; counting
-/// the whole history may take its time here, off the public route, but all
-/// of it within [`SUMMARY_WITHIN`]. Whether it wrote: not when the summary
-/// is recent, when the walk has no cursor row, or when another worker
-/// rewrote it meanwhile (that refresh stands).
-pub(super) async fn refresh_status(pool: &PgPool) -> anyhow::Result<bool> {
-    let deadline = Instant::now() + SUMMARY_WITHIN;
-    tokio::time::timeout_at(deadline, refresh_status_by(pool, deadline))
-        .await
-        .unwrap_or_else(|_| {
-            Err(anyhow::anyhow!(
-                "the curation status summary was not refreshed within {SUMMARY_WITHIN:?}"
-            ))
-        })
-}
-
-fn refresh_conflict(error: &sqlx::Error) -> bool {
-    matches!(
-        error.as_database_error().and_then(|d| d.code()).as_deref(),
-        Some("40001" | "40P01")
-    )
-}
-
-async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<bool> {
-    let net = ChainNet::Matic.db_name();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
-    // The summary is for display, and the next refresh counts it again, so
-    // its commit waits for no synchronous standby: no timeout cuts that wait
-    // short, and one cancelled there leaves the row committed locally anyway.
-    sqlx::query("SET LOCAL synchronous_commit = local")
-        .execute(&mut *tx)
-        .await?;
-    bound_by(&mut tx, deadline).await?;
-    let Some(walk) = reads_token(&mut *tx, ChainNet::Matic).await? else {
-        tx.rollback().await?;
-        return Ok(false);
-    };
-    // Recent on this walk only: one counted on another (a rewind, a new
-    // owner), which its readers serve as stale, is rewritten at once.
-    bound_by(&mut tx, deadline).await?;
-    let recent: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM shop.curation_status \
-                        WHERE network = $1 AND walk_owner = $3 AND walk_epoch = $4 \
-                          AND computed_at > timezone('UTC', now()) - make_interval(secs => $2))",
-    )
-    .bind(net)
-    .bind(SUMMARY_EVERY.as_secs_f64())
-    .bind(walk.0)
-    .bind(walk.1)
-    .fetch_one(&mut *tx)
-    .await?;
-    if recent {
-        tx.rollback().await?;
-        return Ok(false);
-    }
-    if let Err(e) =
+/// Keep the independent live repair projection current even when nobody
+/// requests diagnostics. Readers replay dirty collections on any failure.
+pub(super) async fn publish_debt(pool: &PgPool) -> anyhow::Result<()> {
+    let deadline = Instant::now() + PROJECTION_WITHIN;
+    tokio::time::timeout_at(deadline, async {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL synchronous_commit = local")
+            .execute(&mut *tx)
+            .await?;
         curations::refresh_repair_debt(&mut tx, ChainNet::Matic.chain_id(), deadline.into_std())
-            .await
-    {
-        // A concurrent refresh or source write owns the newer snapshot. Its
-        // dirty marks will also be visible to readers before the next refresh.
-        if refresh_conflict(&e) {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-        return Err(e.into());
-    }
-    let counted = count(&mut tx, deadline).await?;
-    bound_by(&mut tx, deadline).await?;
-    let counts = counted.counts;
-    let through = counted.through;
-    let written = sqlx::query(
-        "INSERT INTO shop.curation_status AS s (network, walk_owner, walk_epoch, computed_at, through, \
-             rowless, unresolved, unchecked, unknown_collections, disagreed, deferred, reasons, recheck, scan) \
-         VALUES ($1, $2, $3, timezone('UTC', now()), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
-         ON CONFLICT (network) DO UPDATE SET walk_owner = EXCLUDED.walk_owner, walk_epoch = EXCLUDED.walk_epoch, \
-             computed_at = EXCLUDED.computed_at, through = EXCLUDED.through, rowless = EXCLUDED.rowless, \
-             unresolved = EXCLUDED.unresolved, unchecked = EXCLUDED.unchecked, \
-             unknown_collections = EXCLUDED.unknown_collections, disagreed = EXCLUDED.disagreed, \
-             deferred = EXCLUDED.deferred, reasons = EXCLUDED.reasons, recheck = EXCLUDED.recheck, \
-             scan = EXCLUDED.scan",
-    )
-    .bind(net)
-    .bind(walk.0)
-    .bind(walk.1)
-    .bind(through)
-    .bind(counts.map(|c| c.rowless))
-    .bind(counts.map(|c| c.unresolved))
-    .bind(counts.map(|c| c.unchecked))
-    .bind(counts.map(|c| c.unknown_collections))
-    .bind(through.map(|_| counted.disagreed))
-    .bind(through.map(|_| counted.deferred))
-    .bind(through.map(|_| counted.settlement["reasons"].clone()))
-    .bind(through.map(|_| counted.settlement["recheck"].clone()))
-    .bind(&counted.scan)
-    .execute(&mut *tx)
-    .await;
-    // Another worker's refresh committed since this snapshot: it stands.
-    // Under repeatable read the conflict surfaces here, at the write, and
-    // never at the commit.
-    match written {
-        Ok(_) => {}
-        Err(e) if refresh_conflict(&e) => {
-            tx.rollback().await?;
-            return Ok(false);
-        }
-        Err(e) => return Err(e.into()),
-    }
-    tx.commit().await?;
-    Ok(true)
+            .await?;
+        tx.commit().await
+    })
+    .await??;
+    Ok(())
 }
 
 /// Whether a node must warn at startup that nothing repairs pre-upgrade
@@ -3386,7 +3201,7 @@ mod tests {
                 curations::refresh_repair_debt(
                     &mut tx,
                     chain,
-                    (Instant::now() + SUMMARY_WITHIN).into_std(),
+                    (Instant::now() + PROJECTION_WITHIN).into_std(),
                 )
                 .await
                 .unwrap();
@@ -3575,7 +3390,7 @@ mod tests {
         curations::refresh_repair_debt(
             &mut publisher,
             137,
-            (Instant::now() + SUMMARY_WITHIN).into_std(),
+            (Instant::now() + PROJECTION_WITHIN).into_std(),
         )
         .await
         .unwrap();
@@ -3648,7 +3463,7 @@ mod tests {
         curations::refresh_repair_debt(
             &mut publisher,
             137,
-            (Instant::now() + SUMMARY_WITHIN).into_std(),
+            (Instant::now() + PROJECTION_WITHIN).into_std(),
         )
         .await
         .unwrap();
@@ -3764,7 +3579,7 @@ mod tests {
             curations::refresh_repair_debt(
                 &mut publishing,
                 137,
-                (Instant::now() + SUMMARY_WITHIN).into_std(),
+                (Instant::now() + PROJECTION_WITHIN).into_std(),
             )
             .await
             .unwrap();
@@ -4032,14 +3847,16 @@ mod tests {
             .port(5432);
         let alice = endpoint.clone().username("alice");
         let bob = endpoint.clone().username("bob");
-        match endpoint.get_database() {
-            // The environment names no database (no `PGDATABASE`).
-            None => {
-                assert_ne!(status_key(&alice), status_key(&bob));
-                assert_eq!(status_key(&alice), status_key(&bob.database("alice")));
-            }
-            // It names one, which both reach.
-            Some(_) => assert_eq!(status_key(&alice), status_key(&bob)),
+        assert_ne!(status_key(&alice), status_key(&bob));
+        assert_ne!(
+            status_key(&alice.clone().database("same")),
+            status_key(&bob.database("same"))
+        );
+        if endpoint.get_database().is_none() {
+            assert_eq!(
+                status_key(&alice),
+                status_key(&alice.clone().database("alice"))
+            );
         }
     }
 }

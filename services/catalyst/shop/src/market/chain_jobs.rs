@@ -1543,10 +1543,31 @@ fn visit_projections(
         }
         let url = state.polygon_index_rpc_url();
         let gate: Gate = {
+            let next = Arc::new(std::sync::Mutex::new(Instant::now()));
             let (state, url) = (state.clone(), url.clone().unwrap_or_default());
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
+                let next = next.clone();
                 async move {
+                    // Run before acquiring any walk locks, including on RPC failure.
+                    let due = mainnet && {
+                        let mut next = next
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let now = Instant::now();
+                        if now >= *next {
+                            *next = now + Duration::from_secs(30);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if due
+                        && let Err(error) =
+                            super::curation_attestation::publish_debt(&state.pool).await
+                    {
+                        tracing::warn!(%error, "curation repair projection refresh failed");
+                    }
                     let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                     let graph = state
@@ -1730,13 +1751,6 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 portal: admission,
             },
         );
-    }
-    // The curation repair's status summary that `/v1/indexes` serves, on a
-    // job of its own: the collections walk never waits for it, and an RPC
-    // outage that stops the walk's gate doesn't stop it.
-    let indexes = &state.settings.market.indexes;
-    if indexes.collections_enabled && indexes.serves_mainnet(ChainNet::Matic) {
-        super::curation_attestation::spawn_summary(jobs, state.pool.clone());
     }
 }
 
