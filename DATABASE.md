@@ -13190,9 +13190,9 @@ window. This changes future page allocation and does not rewrite the table.
 Legacy tokens have no mapping and retain their finite deadlines. New
 tokens use PostgreSQL `infinity` for the legacy deadline so an older replica
 cannot overlook a live peer. The generation deadline controls new readers.
-A legacy expiry leader cannot clean up crashed generations. Older readers
-can conservatively keep a call ringing until its ordinary expiry during this
-transition. Complete the rollout so the new expiry sweep owns cleanup.
+A legacy expiry leader cannot clean up crashed generations. Legacy readers
+can keep a call ringing until its ordinary expiry when an expired generation
+still has tokens. Generation cleanup requires a generation-aware expiry leader.
 
 To roll back, stop accepting new generation-backed connections, drain these
 replicas and wait two minutes after their final heartbeat. With no such owners

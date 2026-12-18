@@ -67,6 +67,30 @@ fn unavailable() -> sqlx::Error {
     sqlx::Error::Protocol("Social voice generation unavailable".into())
 }
 
+// A cancelled operation may have an unanswered PostgreSQL message. The
+// normal pool return path pings that transport and could hold the permit
+// until TCP times out. Disconnect only the socket operation we cancelled.
+struct SocketConnection(Option<sqlx::pool::PoolConnection<Postgres>>);
+
+impl Drop for SocketConnection {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            drop(connection.detach());
+        }
+    }
+}
+
+async fn socket_io<T>(
+    pool: &PgPool,
+    operation: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
+) -> sqlx::Result<T> {
+    let mut connection = SocketConnection(Some(pool.acquire().await?));
+    let result = operation(connection.0.as_mut().expect("connection just acquired")).await;
+    // Completed operations, including server error replies, reuse the pool.
+    drop(connection.0.take());
+    result
+}
+
 impl Presence {
     pub(super) fn drain(&self) {
         self.state.lock().draining = true;
@@ -105,12 +129,16 @@ impl Presence {
         }
         let id = Uuid::new_v4();
         let confirmed = Instant::now();
-        sqlx::query(
-            "INSERT INTO social.voice_generation(id,valid_until)
-            VALUES ($1,timezone('UTC',clock_timestamp()) + interval '2 minutes')",
-        )
-        .bind(id)
-        .execute(pool)
+        socket_io(pool, async |connection| {
+            sqlx::query(
+                "INSERT INTO social.voice_generation(id,valid_until)
+                VALUES ($1,timezone('UTC',clock_timestamp()) + interval '2 minutes')",
+            )
+            .bind(id)
+            .execute(connection)
+            .await?;
+            Ok(())
+        })
         .await?;
         let mut state = self.state.lock();
         if state.draining || close.is_ended() || confirmed.elapsed() >= STOP_AFTER {
@@ -296,7 +324,18 @@ async fn clean_tokens(mut tx: Transaction<'_, Postgres>, expired: &[Uuid]) -> sq
 }
 
 async fn renew(pool: &PgPool, id: Uuid, abandoned: &[Uuid]) -> sqlx::Result<bool> {
-    let mut tx = begin_presence(pool).await?;
+    socket_io(pool, async |connection| {
+        renew_generation(connection, id, abandoned).await
+    })
+    .await
+}
+
+async fn renew_generation(
+    connection: &mut PgConnection,
+    id: Uuid,
+    abandoned: &[Uuid],
+) -> sqlx::Result<bool> {
+    let mut tx = configure_presence(connection.begin().await?).await?;
     // An exclusive advisory waiter queues ahead of later shared requests.
     // Read the deadline only after all in-flight admissions have committed.
     lock_generation_exclusive(&mut tx, id).await?;
@@ -354,39 +393,42 @@ impl Context {
             generation,
             ctx: self.clone(),
         };
-        let mut tx = serialized(self.db().pool().begin().await?, &membership.address).await?;
-        lock_generation_shared(&mut tx, generation).await?;
-        // Legacy owners still read valid_until, so they see every new token
-        // as a peer until it is removed. New readers check the owner row.
-        if sqlx::query(
-            "WITH admitted AS (
-               INSERT INTO social.voice_socket(token,address,valid_until)
-               SELECT $1,$2,'infinity' FROM social.voice_generation
-               WHERE id=$3 AND valid_until > timezone('UTC',clock_timestamp())
-               RETURNING token
+        socket_io(self.db().pool(), async |connection| {
+            let mut tx = serialized(connection.begin().await?, &membership.address).await?;
+            lock_generation_shared(&mut tx, generation).await?;
+            // Legacy owners still read valid_until, so they see every new token
+            // as a peer until it is removed. New readers check the owner row.
+            if sqlx::query(
+                "WITH admitted AS (
+                   INSERT INTO social.voice_socket(token,address,valid_until)
+                   SELECT $1,$2,'infinity' FROM social.voice_generation
+                   WHERE id=$3 AND valid_until > timezone('UTC',clock_timestamp())
+                   RETURNING token
+                )
+                INSERT INTO social.voice_socket_owner(token,generation) SELECT token,$3 FROM admitted",
             )
-            INSERT INTO social.voice_socket_owner(token,generation) SELECT token,$3 FROM admitted",
-        )
-        .bind(token)
-        .bind(&membership.address)
-        .bind(generation)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            != 1
-        {
-            // A successful query with no owner is definitive. Stop that
-            // generation immediately, even when its heartbeat was idle.
-            let mut state = presence.state.lock();
-            if state.current.as_ref().is_some_and(|g| g.id == generation) {
-                state.fence();
+            .bind(token)
+            .bind(&membership.address)
+            .bind(generation)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                != 1
+            {
+                // A successful query with no owner is definitive. Stop that
+                // generation immediately, even when its heartbeat was idle.
+                let mut state = presence.state.lock();
+                if state.current.as_ref().is_some_and(|g| g.id == generation) {
+                    state.fence();
+                }
+                return Err(unavailable());
             }
-            return Err(unavailable());
-        }
-        // Earlier failures roll back with the transaction. Once commit
-        // starts we must account for a lost acknowledgement.
-        membership.commit_started = true;
-        tx.commit().await?;
+            // Earlier failures roll back with the transaction. Once commit
+            // starts we must account for a lost acknowledgement.
+            membership.commit_started = true;
+            tx.commit().await
+        })
+        .await?;
         if !presence.current(generation) || close.is_ended() {
             return Err(unavailable());
         }
@@ -507,11 +549,16 @@ impl Membership {
         let mut connection = tokio::time::timeout_at(deadline, self.ctx.db().pool().acquire())
             .await
             .map_err(timed_out)??;
-        let Some((tx, call)) =
-            tokio::time::timeout_at(deadline, self.prepare_release(&mut connection))
-                .await
-                .map_err(timed_out)??
-        else {
+        let prepared =
+            tokio::time::timeout_at(deadline, self.prepare_release(&mut connection)).await;
+        if prepared.is_err() {
+            drop(prepared);
+            drop(connection.detach());
+            return Err(sqlx::Error::Protocol(
+                "Social voice release timed out".into(),
+            ));
+        }
+        let Some((tx, call)) = prepared.map_err(timed_out)?? else {
             return Ok(None);
         };
         // Give COMMIT its own acknowledgement budget. On a blackholed
@@ -654,6 +701,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_replaces_only_the_in_use_socket_connection() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let pid = async || {
+            sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let original = pid().await;
+        socket_io(&pool, async |connection| {
+            sqlx::query("SELECT 1").execute(connection).await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(pid().await, original);
+        // Cancel after acquisition, with a PostgreSQL operation pending.
+        let started = tokio::sync::Notify::new();
+        tokio::select! {
+            biased;
+            _ = started.notified() => {}
+            _ = socket_io(&pool, async |connection| {
+                started.notify_one();
+                sqlx::query("SELECT pg_sleep(1)").execute(connection).await?;
+                Ok(())
+            }) => panic!("the in-flight operation should have been cancelled"),
+        }
+        assert_ne!(pid().await, original);
+    }
+
+    #[tokio::test]
     async fn an_ambiguous_commit_frees_the_pool_slot_and_queues_cleanup() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
@@ -718,9 +798,9 @@ mod tests {
         sqlx::raw_sql("CREATE FUNCTION social.delay_disconnect() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN PERFORM pg_sleep(TG_ARGV[0]::float8); RETURN OLD; END $$;
             CREATE TRIGGER slow_delete BEFORE DELETE ON social.private_voice_chats
-              FOR EACH ROW EXECUTE FUNCTION social.delay_disconnect(0.75);
+              FOR EACH ROW EXECUTE FUNCTION social.delay_disconnect(0.9);
             CREATE CONSTRAINT TRIGGER slow_commit AFTER DELETE ON social.private_voice_chats
-              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION social.delay_disconnect(1.35);")
+              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION social.delay_disconnect(1.2);")
             .execute(&pool).await.unwrap();
         let started = Instant::now();
         ctx.leave_voice_presence(member).await;

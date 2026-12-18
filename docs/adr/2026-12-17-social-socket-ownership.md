@@ -35,6 +35,12 @@ discards the connection to free the pool slot and queues token cleanup.
 A confirmed commit still triggers ENDED. A lost acknowledgement or a process
 crash before publication can still prevent delivery.
 
+If a client deadline interrupts registration, renewal or release with a
+checked-out connection, the socket handler discards that connection. This
+frees the pool slot without waiting for a ping on an unresponsive transport.
+Pool acquisition can time out before the handler receives a connection.
+Completed queries retain normal pooling, including PostgreSQL error replies.
+
 For admission, renewal and release, PostgreSQL limits each lock wait to
 500 milliseconds, each statement to 1.5 seconds and transaction idle time
 to two seconds. Stricter settings still apply. A blocked call must release
