@@ -142,6 +142,21 @@ describe("NotificationsSettings", () => {
         await loaded();
       });
 
+      it("should keep one category open at a time", async () => {
+        const user = userEvent.setup();
+        const [first, second] = screen.getAllByRole("button").filter((button) => button.hasAttribute("aria-expanded"));
+
+        await user.click(first!);
+        expect(first!.getAttribute("aria-expanded")).toBe("true");
+
+        await user.click(second!);
+        expect(first!.getAttribute("aria-expanded")).toBe("false");
+        expect(second!.getAttribute("aria-expanded")).toBe("true");
+
+        await user.click(second!);
+        expect(second!.getAttribute("aria-expanded")).toBe("false");
+      });
+
       it("should show the address as confirmed", () => {
         expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("jane.doe@example.com");
         expect(screen.getByText("confirmed")).toBeTruthy();

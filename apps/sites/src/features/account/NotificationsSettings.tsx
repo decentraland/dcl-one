@@ -9,6 +9,7 @@ import {
   setTypeEmail,
   SUBSCRIPTION_GROUP_COLUMNS,
   type SubscriptionDetails,
+  type SubscriptionGroupKey,
 } from "@/data/lib/account/notifications";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
@@ -139,6 +140,7 @@ export function NotificationsSettings({ identity }: { identity: AuthIdentity }) 
   const subscription = useSubscription(identity);
   const update = useUpdateSubscription();
   const setEmail = useSetEmail();
+  const [openGroup, setOpenGroup] = useState<SubscriptionGroupKey | null>(null);
   // Saving any address but the confirmed one sends a confirmation email, so the accepted save says so.
   const savedBeforeReadError =
     subscription.isRefetchError && setEmail.awaitingRead && setEmail.variables?.identity.signer === identity.signer
@@ -211,6 +213,8 @@ export function NotificationsSettings({ identity }: { identity: AuthIdentity }) 
                     group={group}
                     details={details}
                     disabled={typesLocked}
+                    expanded={openGroup === group}
+                    onToggle={() => setOpenGroup((open) => (open === group ? null : group))}
                     onToggleType={(type, enabled) => save(setTypeEmail(details, type, enabled))}
                   />
                 ))}
