@@ -17,6 +17,8 @@ type EngineWindow = Window & {
   __bevyLoadProgress?: number
   __bevyLoadStep?: string | null
   __bevyPanic?: { message: string }
+  __bevyBootFailure?: { message: string }
+  __engineFirstFrame?: boolean
   __rearmCrashWatchdog?: () => void
 }
 
@@ -46,6 +48,17 @@ export class EngineRpc {
    *  that reaches us is only a generic "unreachable" trap; the readable message is stashed here. */
   enginePanic(): { message: string } | null {
     return this.win?.__bevyPanic ?? null
+  }
+
+  /** A start-up failure the page saw before the engine could run: the boot module not loading
+   *  (EngineHost), or its initialisation or the GPU set-up rejecting (boot.js). Null while none. */
+  bootFailure(): string | null {
+    return this.win?.__bevyBootFailure?.message ?? null
+  }
+
+  /** True once the launched engine drew its first frame (boot.js, on its first heartbeat). */
+  engineFirstFrame(): boolean {
+    return this.win?.__engineFirstFrame === true
   }
 
   /** Drop the stashed panic once consumed — it's set on every "panicked at" log and never cleared by

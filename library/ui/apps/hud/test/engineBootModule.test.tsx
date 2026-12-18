@@ -1,0 +1,56 @@
+// DOMAIN: the engine's boot module, as the HUD injects it (features/engine/EngineHost). When the module
+// or one it imports cannot be downloaded, or it downloads and does not run, nothing of the engine's
+// is left to say so: the host records the failure itself (window.__bevyBootFailure), which the
+// session's start-up watch turns into the crash screen. Before, the loading bar stayed up for ever.
+
+import { describe, expect, it, vi } from 'vitest'
+import { render } from '@testing-library/react'
+import { EngineRpc } from '@explorer-core/engine/engineRpc'
+
+vi.mock('@hud-host', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  engineLaunch: () => ({ options: {}, engineDir: 'https://cdn.example/v1/engine' })
+}))
+
+const { EngineHost } = await import('../features/engine/EngineHost')
+
+type BootWindow = Window & { __bevyBootFailure?: { message: string }; __bevyLoadProgress?: number }
+const page = window as BootWindow
+
+function bootScript(): HTMLScriptElement {
+  const script = [...document.head.querySelectorAll('script')].find((s) => s.src.endsWith('engine/boot.js'))
+  if (script == null) throw new Error('no boot module injected')
+  return script
+}
+
+describe('the engine boot module', () => {
+  it('is a start-up failure when it, or a module it imports, cannot be downloaded', () => {
+    const rpc = new EngineRpc()
+    render(<EngineHost rpc={rpc} />)
+    expect(rpc.bootFailure()).toBeNull()
+
+    bootScript().dispatchEvent(new Event('error'))
+
+    expect(rpc.bootFailure()).toMatch(/could not be downloaded/)
+  })
+
+  it('is a start-up failure when it downloads and does not run', () => {
+    const rpc = new EngineRpc()
+    rpc.setWindow(window)
+    delete page.__bevyBootFailure
+    delete page.__bevyLoadProgress
+    // the same page: the boot module was injected once, by the test above
+    bootScript().dispatchEvent(new Event('load'))
+    expect(rpc.bootFailure()).toMatch(/did not run/)
+  })
+
+  it('is no failure when it ran', () => {
+    const rpc = new EngineRpc()
+    rpc.setWindow(window)
+    delete page.__bevyBootFailure
+    // what boot.js publishes as it is evaluated
+    page.__bevyLoadProgress = 0
+    bootScript().dispatchEvent(new Event('load'))
+    expect(rpc.bootFailure()).toBeNull()
+  })
+})

@@ -153,6 +153,14 @@ export class EngineDriver implements LoginDriver {
     this.rpc.clearEnginePanic()
   }
 
+  bootFailure(): string | null {
+    return this.rpc.bootFailure()
+  }
+
+  engineFirstFrame(): boolean {
+    return this.rpc.engineFirstFrame()
+  }
+
   rearmCrashWatchdog(): void {
     this.rpc.rearmCrashWatchdog()
   }

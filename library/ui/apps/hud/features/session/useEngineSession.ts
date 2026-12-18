@@ -21,6 +21,7 @@ import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
 import type { FatalError } from '@explorer-core/features/error/fatalError'
+import { createStartupWatch, type StartupState } from '@explorer-core/engine/startupWatch'
 import { createLoadingProgress } from '@explorer-core/features/session/loadingProgress'
 import { MOCK_HOLD_LOADING_PROGRESS, mockHold } from '@explorer-core/engine/mockBridge'
 import { useConnectivity } from './useConnectivity'
@@ -3531,7 +3532,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Watch engine boot: the engine autostarts on mount, so poll until it can take commands, then stop.
+  // Watch engine boot: the engine autostarts on mount, so poll until it can take commands, then
+  // (for a driver that tells its first frame) until the launched engine draws it. A start-up that
+  // fails, stalls or never draws ends on the start-up error (startupWatch), never on a bar left up.
   // Drivers without an engine (mock/tests) report ready immediately.
   useEffect(() => {
     const driver = driverRef.current
@@ -3541,23 +3544,47 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setLoadProgress(100)
       return
     }
-    if (driver.engineReady()) {
-      setEngineReady(true)
-      setLoadProgress(100)
-      return
-    }
-    const id = setInterval(() => {
+    const watch = createStartupWatch()
+    let ready = false
+    // false once there is nothing left to watch
+    const poll = (): boolean => {
       const d = driverRef.current
-      setLoadProgress(d?.loadProgress?.() ?? 0)
-      setLoadStep(d?.loadStep?.() ?? null)
-      if (d?.engineReady?.() === true) {
+      if (d == null) return false
+      if (!ready && d.engineReady?.() === true) {
+        ready = true
         setEngineReady(true)
         setLoadProgress(100)
         setLoadStep(null)
-        clearInterval(id)
+      } else if (!ready) {
+        setLoadProgress(d.loadProgress?.() ?? 0)
+        setLoadStep(d.loadStep?.() ?? null)
       }
+      const firstFrame = d.engineFirstFrame?.()
+      const state: StartupState = {
+        failure: d.bootFailure?.() ?? null,
+        panic: d.enginePanic?.()?.message ?? null,
+        progress: d.loadProgress?.() ?? 0,
+        step: d.loadStep?.() ?? null,
+        ready,
+        launched: launchedRef.current,
+        firstFrame: firstFrame === true,
+        visible: document.visibilityState !== 'hidden'
+      }
+      const message = watch.check(state, Date.now())
+      if (message != null) {
+        setFatalError((prev) => prev ?? { message, source: 'launch' })
+        return false
+      }
+      // a driver that cannot tell its first frame is watched up to its readiness, as before
+      return firstFrame === undefined ? !ready : !watch.settled(state)
+    }
+    if (!poll()) return
+    const id = setInterval(() => {
+      if (!poll()) clearInterval(id)
     }, 200)
     return () => clearInterval(id)
+    // launchedRef is read at each poll
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Runtime engine crashes (heartbeat stall) are detected by the bundle's watchdog and surfaced to us

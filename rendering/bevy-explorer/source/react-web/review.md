@@ -1290,3 +1290,22 @@ Expectations:
 - Tests: `library/ui/apps/hud/test/hosted/gift*.test.tsx`, `library/explorer-core/test/gift*.test.ts`,
   `src/test/bridgeGifting.test.ts`; the shell's side in `apps/bevy-explorer/src/play/test/giftShell.test.ts`, `giftGuard.test.ts`
   and `giftProtocol.test.ts`. The picker shows in `?mock=1`; the transfer panels are drawn by the `/play` shell.
+
+## Engine start-up failure
+
+A web engine that cannot start ends on the crash screen's start-up error (`launch`: "The 3D engine
+couldn't start", Reload, no Dismiss), never on a loading bar left up. The crash watchdog in
+`../deploy/web/engine/boot.js` arms only on the engine's first heartbeat, so the session watches
+the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot poll). Expectations:
+
+- **Boot module**: `EngineHost` records a boot module that, or one it imports, does not download
+  (its `error` event), or that downloads and does not run (`load` with no boot progress published).
+- **Initialisation**: a rejected `initEngine` or GPU set-up (`prepareRender`) is recorded by boot.js
+  (`window.__bevyBootFailure`) with the error's text; a panic before the first frame is shown as is.
+- **Stall**: a boot whose progress and step stay unchanged for `ENGINE_BOOT_STALL_MS` while the page
+  is shown, and a launched engine with no first frame (`window.__engineFirstFrame`, set on its first
+  heartbeat) within `ENGINE_FIRST_FRAME_MS`. A ready engine waiting for the player never times out;
+  hidden time and long gaps between checks (a sleeping laptop) do not count.
+- Tests: `library/explorer-core/test/startupWatch.test.ts`,
+  `library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx`,
+  `library/ui/apps/hud/test/engineBootModule.test.tsx`, `src/test/bootStartupFailure.test.ts`.

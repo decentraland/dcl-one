@@ -26,6 +26,13 @@
 //     __bevyReadyToLaunch / __bevyLaunch(realm?, position?, host?) — deferred engine_run; `host`
 //                            carries the host's own options (holdWorld, sessionId, campaignAnonUserId) for this launch
 //     __bevyPanic — readable Rust panic text (the JS throw is a generic "unreachable" trap)
+//     __bevyBootFailure — { message }, set when the boot fails before the engine can run: its
+//       initialisation or the render worker's GPU set-up rejected. The crash watchdog is not armed
+//       before the first heartbeat, so the host shows its start-up error for it
+//       (library/explorer-core/engine/startupWatch.ts); the host sets it too when this module does
+//       not load (EngineHost)
+//     __engineFirstFrame — true from the launched engine's first heartbeat: the host's sign of life
+//       after a launch
 //     __perfAppend / __perfPanic / __perfEnd / __perfStream — the benchmark stream's page side,
 //       defined only when the host set window.__bevyPerfStream (above) with a path perf_stream.js
 //       accepts: the engine's log and CSV bytes go to the harness through it. The engine's panic
@@ -264,6 +271,7 @@ publish()
   }
 
   window.__engineHeartbeat = () => {
+    if (!beatsSeen) window.__engineFirstFrame = true
     lastBeat = nowMs()
     beatsSeen = true
     beatCount++
@@ -557,4 +565,7 @@ initEngine()
   .catch((e) => {
     console.error('[boot] engine init failed', e)
     window.reportEngineError?.(e, 'boot')
+    // the watchdog is not armed before the first heartbeat: the host shows its start-up error for this
+    const why = typeof e === 'string' ? e : e?.message || String(e)
+    window.__bevyBootFailure ??= { message: `The engine could not start: ${why}` }
   })
