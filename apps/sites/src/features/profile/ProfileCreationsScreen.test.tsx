@@ -24,6 +24,7 @@ import type { ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-co
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { PROFILE_COLLECTIBLES_PAGE, profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileShell } from "./ProfileShell";
 import { ProfileCreationsScreen } from "./ProfileCreationsScreen";
 
 const A = "0x09bc69a986e1b37fb01ef36124f4c2e14fa0ab6b";
@@ -56,7 +57,9 @@ function profile(over: Partial<ProfileVM> = {}): ProfileVM {
 function show(vm: ProfileVM = profile(), { own = false } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileCreationsScreen profile={vm} own={own} tabs={tabs} onTab={vi.fn()} /> }],
+    [{ path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="creations" onTab={vi.fn()}>
+      <ProfileCreationsScreen profile={vm} own={own} />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}/creations`] },
   );
   render(

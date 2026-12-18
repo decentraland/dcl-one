@@ -1,7 +1,9 @@
 import {
   Button,
+  CloseButton,
   CopyFeedback,
   Modal,
+  NavArrow,
   ProfilePic,
   ScrollThumb,
   SearchBar,
@@ -66,6 +68,7 @@ type FriendLink = ComponentType<{
 function useLoadOnScroll(
   list: RefObject<HTMLElement | null>,
   end: RefObject<HTMLElement | null>,
+  rows: number,
   enabled: boolean,
   onMore: () => void
 ) {
@@ -78,15 +81,20 @@ function useLoadOnScroll(
     const root = list.current
     const target = end.current
     if (!supported || !enabled || !root || !target) return
+    // A fast page can leave the end visible between samples. Observe it afresh as rows arrive.
+    let active = true
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) more.current()
+        if (active && entries.some((entry) => entry.isIntersecting)) more.current()
       },
       { root, rootMargin: '0px 0px 120px 0px' }
     )
     observer.observe(target)
-    return () => observer.disconnect()
-  }, [list, end, enabled, supported])
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+  }, [list, end, rows, enabled, supported])
   return supported
 }
 
@@ -123,10 +131,14 @@ export function ProfileFriendsDialog({
   onMore,
   returnFocusRef,
   returnFocusFallbackRef,
+  profileView,
+  onViewProfile,
   linkComponent: Link
 }: {
   mutual?: boolean
   total: number
+  profileView?: { title: string; content: ReactNode; onBack: () => void }
+  onViewProfile?: (address: string) => void
   friends?: readonly Friend[]
   pending: boolean
   failed: boolean
@@ -141,6 +153,13 @@ export function ProfileFriendsDialog({
   linkComponent: FriendLink
 }) {
   const [search, setSearch] = useState('')
+  const back = useRef<HTMLButtonElement>(null)
+  const opener = useRef<HTMLAnchorElement>(null)
+  const showingProfile = Boolean(profileView)
+  useEffect(() => {
+    if (showingProfile) back.current?.focus({ preventScroll: true })
+    else opener.current?.focus({ preventScroll: true })
+  }, [showingProfile])
   const listRef = useRef<HTMLUListElement>(null)
   const endRef = useRef<HTMLLIElement>(null)
   const needle = search.trim().toLowerCase()
@@ -160,21 +179,39 @@ export function ProfileFriendsDialog({
   const autoLoad = useLoadOnScroll(
     listRef,
     endRef,
-    showMore && !loadingMore && !moreFailed && !needle,
+    matches,
+    !showingProfile && showMore && !loadingMore && !moreFailed && !needle,
     onMore
   )
   const moreBelow = useMoreBelow(listRef, matches)
 
   return (
     <Modal
-      layout="titled"
-      className={styles.friendsDialog}
-      title={title}
+      layout={profileView ? 'gallery' : 'titled'}
+      closeButton={!profileView}
+      className={profileView ? styles.profileDialog : styles.friendsDialog}
+      title={profileView?.title ?? title}
       returnFocusRef={returnFocusRef}
       returnFocusFallbackRef={returnFocusFallbackRef}
       onClose={close}
     >
-      <div className={styles.friendsBody}>
+      {profileView && (
+        <>
+          <div className={styles.profileBar}>
+            <NavArrow
+              ref={back}
+              direction="left"
+              appearance="none"
+              viewport="responsive"
+              aria-label={mutual ? 'Back to mutual friends' : 'Back to friends'}
+              onClick={profileView.onBack}
+            />
+            <CloseButton variant="thick" onClick={close} />
+          </div>
+          <div className={styles.profileScroll}>{profileView.content}</div>
+        </>
+      )}
+      <div className={styles.friendsBody} hidden={showingProfile}>
         <SearchBar
           appearance="semiTransparent"
           label="Search friends"
@@ -218,7 +255,20 @@ export function ProfileFriendsDialog({
                     appearance="web"
                     href={friend.href}
                     linkComponent={Link}
-                    onOpen={close}
+                    onOpen={(event) => {
+                      if (
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey ||
+                        event.button !== 0
+                      )
+                        return
+                      if (!onViewProfile) return close()
+                      event.preventDefault()
+                      opener.current = event.currentTarget
+                      onViewProfile(friend.key)
+                    }}
                     cta={
                       <Button variant="secondaryLight" size="sm" viewport="desktop">
                         View profile

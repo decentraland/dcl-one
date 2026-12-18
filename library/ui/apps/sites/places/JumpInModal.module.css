@@ -15,6 +15,13 @@
     overflow: hidden;
   }
 
+  .dialog.overList[data-layout='detail'] {
+    --list-inset: min(25dvh, calc(var(--site-header-h, 0px) + var(--dcl-space-96)));
+    margin-top: var(--list-inset);
+    height: calc(100dvh - var(--list-inset));
+    border-radius: var(--dcl-radius-xl) var(--dcl-radius-xl) 0 0;
+  }
+
   /* Scroll the place content between the navigation and travel controls. */
   .dialog[data-layout='detail'] > div:has(> [data-web]) {
     flex: 1;

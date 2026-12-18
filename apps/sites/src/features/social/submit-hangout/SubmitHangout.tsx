@@ -24,7 +24,6 @@ import type { TrackContext } from "@/core/lib/telemetry/track";
 import { isStepValid, toEventSchedule, type EventScheduleSource, type HangoutDraft } from "@/data/lib/catalyst/landings/submit-hangout";
 import type { HangoutOptions } from "@/data/lib/catalyst/landings/hangout-options";
 import { heroWhen, scheduleLine } from "../../components/event-schedule";
-import scroll from "@dcl/one-ui/components/ScrollThumb/ScrollThumb.module.css";
 import styles from "./SubmitHangout.module.css";
 import HangoutAssociations from "./HangoutAssociations";
 import SubmitSuccess from "./SubmitSuccess";
@@ -254,20 +253,17 @@ function SubmitHangoutInner({
     const actionBar = actionBarRef.current;
     if (!(scroller instanceof HTMLElement) || !actionBar) return;
 
-    const hadScrollbarStyle = scroller.classList.contains(scroll.nativeWeb);
     const padding = "scroll-padding-block-end";
     const previousPadding = scroller.style.getPropertyValue(padding);
     const previousPriority = scroller.style.getPropertyPriority(padding);
     // Let native focus scrolling account for the space obscured by the bar.
     const reserveActionSpace = () => scroller.style.setProperty(padding, `calc(${actionBar.offsetHeight}px + var(--dcl-space-8))`);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reserveActionSpace);
-    scroller.classList.add(scroll.nativeWeb);
     reserveActionSpace();
     observer?.observe(actionBar, { box: "border-box" });
 
     return () => {
       observer?.disconnect();
-      if (!hadScrollbarStyle) scroller.classList.remove(scroll.nativeWeb);
       scroller.style.setProperty(padding, previousPadding, previousPriority);
     };
   }, [editingInline, isForm]);
