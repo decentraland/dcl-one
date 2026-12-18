@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router";
+import { useNavigate, useRouteLoaderData } from "react-router";
 
 import {
   OWNER_EMPTY_TITLE,
@@ -18,11 +18,12 @@ import {
 import { track } from "@/core/lib/telemetry/track";
 import { useAuth } from "@/data/lib/auth/index";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
-import { sceneJumpUrl, worldJumpUrl } from "@/data/lib/catalyst/places/presence";
+import { sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
 import { placeHref } from "@/data/lib/catalyst/places/place-path";
 import { placeLocation, type ProfilePlace } from "@/data/lib/catalyst/places/profile-places";
 import { normalizeAddress, type ProfileVM } from "@/data/lib/catalyst/social/profile";
-import { loadWorldScenes, sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
+import { worldScenesQuery } from "@/data/lib/catalyst/places/discover";
+import { usePlaceScenes } from "../places/usePlaceScenes";
 import { usePlaceDetailCreator } from "../explorer/place-detail-profiles";
 import { usePlaceDetailViewer } from "../places/usePlaceViewer";
 import { openSignIn } from "../components/auth/signin-store";
@@ -44,31 +45,26 @@ export type ProfilePlacesScreenProps = {
   sid: string;
 };
 
-function ProfilePlaceDialog({ place, href, sid, close }: { place: ProfilePlace; href: string; sid: string; close: () => void }) {
+function ProfilePlaceDialog({ place, href, sid, playBase, close }: { place: ProfilePlace; href: string; sid: string; playBase?: string; close: () => void }) {
   const { identity, isConnected } = useAuth();
   const viewer = usePlaceDetailViewer(isConnected ? identity : null, place.id);
   const creator = usePlaceDetailCreator({ title: place.title, contact_name: place.contactName ?? null, owner: place.owner ?? null });
   const navigate = useNavigate();
-  const [sceneId, setSceneId] = useState<string>();
   const world = place.world ? place.worldName : undefined;
-  const { data } = useQuery({
-    queryKey: ["profile-world-scenes", world],
-    queryFn: ({ signal }) => world ? loadWorldScenes(world, { signal }) : null,
-    enabled: Boolean(world),
-  });
-  const scenes = data ?? [];
-  // As on the place page, use the world entry until the visitor chooses a scene.
-  const selected = scenes.find((scene) => scene.entityId === sceneId);
+  const { data } = useQuery(worldScenesQuery(world));
   const location = placeLocation(place);
-  const launch = selected ? sceneTravelHref(world, selected.base) : location ? jumpHref(place, location) : undefined;
+  const { image, jumpHref: launch, scenePicker } = usePlaceScenes(
+    world, data ?? [], place.image, location ? jumpHref(place, location, playBase) : undefined, playBase,
+  );
 
   return (
     <PlaceDetail
       overlayShareUrl={new URL(href, window.location.origin).href}
+      mobileBackLabel="Back to Profile"
       place={{
         id: place.id,
         title: place.title,
-        image: place.image,
+        image,
         coords: location ?? "",
         world: place.world,
         worldName: world,
@@ -80,18 +76,14 @@ function ProfilePlaceDialog({ place, href, sid, close }: { place: ProfilePlace; 
       onCreator={(address) => navigate(profileHref(address))}
       jumpHref={launch}
       onJumpIn={launch ? () => trackJumpIn(sid, place.id, launch) : undefined}
-      scenePicker={{
-        options: scenes.map((scene) => ({ value: scene.entityId, label: `${scene.title} (${scene.base})` })),
-        value: selected?.entityId ?? scenes[0]?.entityId ?? "",
-        onChange: setSceneId,
-      }}
+      scenePicker={scenePicker}
       {...viewer}
     />
   );
 }
 
-function jumpHref(place: ProfilePlace, location: string): string {
-  return place.world ? worldJumpUrl(location) : sceneJumpUrl(location);
+function jumpHref(place: ProfilePlace, location: string, playBase?: string): string {
+  return place.world ? sceneTravelHref(location, "", playBase) : sceneTravelHref(null, location, playBase);
 }
 
 /** A ready Jump In link is a completed handoff on the same click, as the place page records it. */
@@ -109,6 +101,7 @@ function countLabel(shown: number, total: number): string {
 
 /** The profile's Places tab: owned places and worlds, and for the owner also their saved ones. */
 export function ProfilePlacesScreen({ profile, profileReady, own, sid }: ProfilePlacesScreenProps) {
+  const playBase = useRouteLoaderData<{ playBase: string }>("root")?.playBase;
   const [view, setView] = useState<PlacesView>("places");
   const [detail, setDetail] = useState<{ place: ProfilePlace; href: string; view: PlacesView } | null>(null);
   // Saved places belong to the signed caller, so only the owner gets the switch.
@@ -201,7 +194,7 @@ export function ProfilePlacesScreen({ profile, profileReady, own, sid }: Profile
   } else {
     const cards = list.data.places.map((place) => {
       const location = placeLocation(place);
-      const launchUrl = location ? jumpHref(place, location) : undefined;
+      const launchUrl = location ? jumpHref(place, location, playBase) : undefined;
       const href = placeHref({ id: place.id, world: place.world, world_name: place.worldName ?? null });
       return {
         id: place.id,
@@ -226,7 +219,7 @@ export function ProfilePlacesScreen({ profile, profileReady, own, sid }: Profile
     <>
       <ProfilePlaces own={own} view={view} onView={setView} state={state} />
       {detail && (detail.view === "places" || (showFavorites && identity)) && (
-        <ProfilePlaceDialog place={detail.place} href={detail.href} sid={sid} close={() => setDetail(null)} />
+        <ProfilePlaceDialog playBase={playBase} place={detail.place} href={detail.href} sid={sid} close={() => setDetail(null)} />
       )}
     </>
   );

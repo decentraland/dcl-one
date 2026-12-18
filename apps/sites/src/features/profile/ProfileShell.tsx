@@ -30,6 +30,10 @@ function TabLink({ href, ...props }: TabsLinkProps) {
   return <Link to={href} prefetch="intent" {...props} />;
 }
 
+function DialogTabLink(props: TabsLinkProps) {
+  return <a {...props} />;
+}
+
 type ProfileShellProps = {
   profile: ProfileVM;
   own: boolean;
@@ -73,14 +77,15 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
 
   const frame = (
     <ProfileFrame
+      key={profile.address}
       tabs={tabs}
       active={active}
       inDialog={Boolean(dialog)}
       onTab={(id) => {
-        onTab(id);
         if (dialog) dialog.selectTab(readProfileTab(id, false) ?? "overview");
+        else onTab(id);
       }}
-      linkComponent={TabLink}
+      linkComponent={dialog ? DialogTabLink : TabLink}
       aside={aside}
       header={
         <ProfileHeader

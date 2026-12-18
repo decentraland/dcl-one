@@ -15,6 +15,7 @@ vi.hoisted(() => {
 });
 
 const net = vi.hoisted(() => ({
+  track: vi.fn(),
   count: vi.fn(),
   list: vi.fn(),
   summaries: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("@/data/lib/catalyst/social/member-profiles", async (importOriginal) => 
   fetchMemberProfiles: net.summaries,
 }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => ({ identity }) }));
+vi.mock("@/core/lib/telemetry/track", () => ({ track: net.track }));
 vi.mock("./ProfileMemberActions", () => ({ ProfileMemberActions: () => null }));
 vi.mock("../wearable-preview/WearablePreview", () => ({ default: () => null }));
 vi.mock("./hooks", () => ({
@@ -41,6 +43,7 @@ vi.mock("./hooks", () => ({
 }));
 
 import { emptyProfile } from "@/data/lib/catalyst/social/profile";
+import { ProfileDialogHost } from "./ProfilePage";
 import { ProfileFriendsCount, ProfileInviteFriends } from "./ProfileOwnerActions";
 
 const ME = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -51,7 +54,7 @@ const profile = { ...emptyProfile(ME), name: "Alice", hasClaimedName: true };
 
 function show(node: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createMemoryRouter([{ path: "*", element: node }]);
+  const router = createMemoryRouter([{ path: "*", element: <ProfileDialogHost sid="owner-session">{node}</ProfileDialogHost> }]);
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
   return router;
 }
@@ -123,7 +126,12 @@ describe("Profile owner's Friends dialog", () => {
     ]);
     const places = screen.getByRole("tab", { name: "Places" });
     expect(places.getAttribute("href")).toBe("/profile/" + FIRST + "/places");
+    expect(places.hasAttribute("data-discover")).toBe(false);
+    const observed = vi.fn();
+    document.addEventListener("click", (event) => observed(event.defaultPrevented), { once: true });
     await user.click(places);
+    expect(observed).toHaveBeenCalledWith(true);
+    expect(net.track).not.toHaveBeenCalledWith("profile_tab_changed", expect.anything(), expect.anything());
     expect(router.state.location).toBe(outer);
     expect(screen.getByText("This member has not registered any places yet.")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back to friends" }));

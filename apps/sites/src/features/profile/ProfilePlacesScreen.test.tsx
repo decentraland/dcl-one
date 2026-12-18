@@ -68,10 +68,10 @@ function profile(over: Partial<ProfileVM> = {}): ProfileVM {
 function show(vm: ProfileVM, { own = false, profileReady = true } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="places" onTab={vi.fn()}>
+    [{ id: "root", path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="places" onTab={vi.fn()}>
       <ProfilePlacesScreen profile={vm} profileReady={profileReady} own={own} sid="sid-1" />
     </ProfileShell> }],
-    { initialEntries: [`/profile/${A}/places`] },
+    { initialEntries: [`/profile/${A}/places`], hydrationData: { loaderData: { root: { playBase: "https://explorer.example/app/" } } } },
   );
   render(
     <QueryClientProvider client={client}>
@@ -114,10 +114,23 @@ describe("ProfilePlacesScreen", () => {
     expect(router.state.location).toBe(initial);
     expect(card.isConnected).toBe(true);
     expect(within(dialog).getByText("Welcome")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Back to Profile" })).toBeTruthy();
     await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(router.state.location).toBe(initial);
     expect(screen.getByRole("link", { name })).toBe(card);
+  });
+
+  it("omits the map placeholder and does not load world scenes for a parcel", async () => {
+    const image = "https://example.com/v2/map.png";
+    net.fetchProfilePlaces.mockResolvedValue(page([{ ...scene, image }]));
+    show(profile());
+    await userEvent.click(await screen.findByRole("link", { name: scene.title }));
+    const dialog = await screen.findByRole("dialog", { name: scene.title });
+    expect(dialog.innerHTML).not.toContain(image);
+    expect(within(dialog).getByRole("link", { name: /Jump in/i }).getAttribute("href"))
+      .toBe("https://explorer.example/app/?position=-31%2C-27");
+    expect(net.loadWorldScenes).not.toHaveBeenCalled();
   });
 
   it("preserves a modified click on a place as a normal link", async () => {
@@ -147,11 +160,11 @@ describe("ProfilePlacesScreen", () => {
     const dialog = within(await screen.findByRole("dialog"));
     const picker = await dialog.findByLabelText("Scene");
     const entry = dialog.getByRole("link", { name: /Jump in/i }).getAttribute("href");
-    expect(entry).toContain("realm=abcdcl.dcl.eth");
+    expect(entry).toBe("https://explorer.example/app/?realm=abcdcl.dcl.eth");
     expect(entry).not.toContain("position=");
     await userEvent.selectOptions(picker, "second");
     const jump = dialog.getByRole("link", { name: /Jump in/i });
-    expect(jump.getAttribute("href")).toContain("position=2%2C3");
+    expect(jump.getAttribute("href")).toBe("https://explorer.example/app/?realm=abcdcl.dcl.eth&position=2%2C3");
     expect(router.state.location).toBe(initial);
   });
 
@@ -188,7 +201,7 @@ describe("ProfilePlacesScreen", () => {
         expect(screen.getByText("-31,-27")).toBeTruthy();
         expect(screen.getByText("abcdcl.dcl.eth")).toBeTruthy();
         const [sceneJump, worldJump] = screen.getAllByRole("link", { name: "Jump in" });
-        expect(sceneJump?.getAttribute("href")).toContain("position=-31%2C-27");
+        expect(sceneJump?.getAttribute("href")).toBe("https://explorer.example/app/?position=-31%2C-27");
         expect(worldJump?.getAttribute("href")).toContain("realm=abcdcl.dcl.eth");
       });
 

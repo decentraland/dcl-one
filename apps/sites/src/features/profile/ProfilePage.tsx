@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import type { StoryId } from "@/core/lib/telemetry/story-id";
@@ -11,6 +11,7 @@ import { ProfileRouteError } from "./errors";
 import { ProfileAssetsScreen } from "./ProfileAssetsScreen";
 import { ProfileCommunitiesScreen } from "./ProfileCommunitiesScreen";
 import { ProfileCreationsScreen } from "./ProfileCreationsScreen";
+import { RenderMemberProfile } from "./profile-dialog";
 import { ProfileShell } from "./ProfileShell";
 import { ProfileOverviewScreen, ProfilePortrait } from "./ProfileOverviewScreen";
 import { ProfilePhotosScreen } from "./ProfilePhotosScreen";
@@ -72,19 +73,39 @@ export function ProfilePage({ address: rawAddress, tabSegment, ownOnServer, sid 
   useProfileViewed(sid, address, own, query.isSuccess ? (query.data ? "live" : "fallback") : null, profile);
 
   return (
-    <ProfileContent
-      profile={profile}
-      hasProfile={Boolean(query.data)}
-      profileReady={query.data !== undefined}
-      activeTab={tab ?? "overview"}
-      own={own}
-      referral={referral}
-      sid={sid}
-    />
+    <ProfileDialogHost sid={sid}>
+      <ProfileContent
+        profile={profile}
+        hasProfile={Boolean(query.data)}
+        profileReady={query.data !== undefined}
+        activeTab={tab ?? "overview"}
+        own={own}
+        referral={referral}
+        sid={sid}
+      />
+    </ProfileDialogHost>
   );
 }
 
-export function ProfileContent({
+export function ProfileDialogHost({ sid, children }: { sid: string; children: ReactNode }) {
+  return (
+    <RenderMemberProfile.Provider value={(profile, hasProfile, activeTab) => (
+      <ProfileContent
+        profile={profile}
+        hasProfile={hasProfile}
+        profileReady
+        activeTab={activeTab}
+        own={false}
+        referral={false}
+        sid={sid}
+      />
+    )}>
+      {children}
+    </RenderMemberProfile.Provider>
+  );
+}
+
+function ProfileContent({
   profile, hasProfile, profileReady, activeTab, own, referral, sid,
 }: {
   profile: ProfileVM;
@@ -102,7 +123,6 @@ export function ProfileContent({
   // The same tab nodes must survive selection for the outgoing and incoming underlines to animate together.
   return (
     <ProfileShell
-      key={address}
       profile={profile}
       own={own}
       tabs={tabs}

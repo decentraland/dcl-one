@@ -17,13 +17,23 @@ vi.hoisted(() => {
 const EMBED_BOOT = '(function(){try{if(self!==top)document.documentElement.setAttribute("data-embed","1")}catch(e){}})()';
 
 describe("root document head", () => {
-  it.each(["/profile/me", "/profile/me/places", "/profile/0xabc/photos", "/profiles", "/account"])(
-    "applies the shared document scrollbar only to Profile at %s",
-    (path) => {
+  it.each([
+    ["/profile/me", true],
+    ["/profile/me/places", true],
+    ["/profile/0xabc/photos", true],
+    ["/events/new-event", true],
+    ["/events/edit-event/123", true],
+    ["/events", false],
+    ["/events/new-eventual", false],
+    ["/profiles", false],
+    ["/account", false],
+  ] as const)(
+    "sets the shared document scrollbar for the profile and event editor at %s",
+    (path, expected) => {
       const Stub = createRoutesStub([{ id: "root", path: "*", Component: () => <Layout>{null}</Layout> }]);
       const html = renderToString(<Stub initialEntries={[path]} />);
       const element = new DOMParser().parseFromString(html, "text/html").documentElement;
-      expect(element.classList.contains(webScrollbarClassName)).toBe(path.startsWith("/profile/"));
+      expect(element.classList.contains(webScrollbarClassName)).toBe(expected);
     },
   );
 

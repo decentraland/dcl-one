@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider, useParams } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -76,6 +76,16 @@ afterEach(() => {
 });
 
 describe("the profile page's Referral Rewards tab", () => {
+  it("keeps the site layout and resets the profile frame on an address change", async () => {
+    const router = open(`/profile/${A}`);
+    const overview = await screen.findByRole("tab", { name: "Overview" });
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    await act(() => router.navigate(`/profile/${B}`));
+    await screen.findByRole("tab", { name: "Creations" });
+    expect(screen.getByRole("link", { name: "Skip to content" })).toBe(skip);
+    expect(screen.getByRole("tab", { name: "Overview" })).not.toBe(overview);
+  });
+
   it("keeps both tab elements mounted across Overview and a routed panel", async () => {
     const router = open(`/profile/${A}`);
     const overview = await screen.findByRole("tab", { name: "Overview" });

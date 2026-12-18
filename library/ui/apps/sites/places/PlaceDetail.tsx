@@ -36,6 +36,7 @@ type PlaceDetailProps = {
   notFound?: boolean
   /** Open over the current list and share the destination URL instead of the list URL. */
   overlayShareUrl?: string
+  mobileBackLabel?: string
   /** Players in the scene now; with none (or on a phone) the page is the jump-in card. */
   livePlayers?: number
   mobile?: boolean
@@ -319,6 +320,7 @@ function PlaceDetail({
   creator,
   notFound = false,
   overlayShareUrl,
+  mobileBackLabel,
   livePlayers = 0,
   mobile = false,
   jumpHref,
@@ -364,6 +366,7 @@ function PlaceDetail({
       <JumpInModal
         pageContent={!overlayShareUrl}
         overList={Boolean(overlayShareUrl)}
+        mobileBackLabel={mobileBackLabel}
         labels={detailLabels}
         place={{
           ...place,

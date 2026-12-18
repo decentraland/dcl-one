@@ -1,6 +1,6 @@
-import { lazy, Suspense, useContext, useRef, useState, type RefObject } from "react";
+import { useContext, useRef, useState, type RefObject } from "react";
 import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
-import { Link, useRouteLoaderData } from "react-router";
+import { Link } from "react-router";
 
 import { Button, ProfileFriendsButton, ProfileFriendsDialog, Spinner } from "@dcl/one-ui";
 import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avatarColor";
@@ -11,17 +11,15 @@ import { emptyProfile } from "@/data/lib/catalyst/social/profile";
 import { friendProfilesQuery, friendsListQuery } from "@/data/lib/friends/queries";
 
 import { useProfile } from "./hooks";
-import { ProfileDialogNavigation } from "./profile-dialog";
+import { ProfileDialogNavigation, RenderMemberProfile } from "./profile-dialog";
 import { profileHref, type ProfileTab } from "./tabs";
-
-const ProfileContent = lazy(() => import("./ProfilePage").then(({ ProfileContent }) => ({ default: ProfileContent })));
 
 function FriendProfile({ address, showMutual }: {
   address: string;
   showMutual: (address: string, count: number) => void;
 }) {
   const { data: profile, isPending, isError, refetch } = useProfile(address);
-  const root = useRouteLoaderData("root") as { sid?: string } | undefined;
+  const renderMember = useContext(RenderMemberProfile);
   const [tab, setTab] = useState<ProfileTab>("overview");
   if (isPending) return <Spinner label="Loading profile" />;
   if (isError && !profile) {
@@ -34,19 +32,9 @@ function FriendProfile({ address, showMutual }: {
   }
 
   return (
-    <Suspense fallback={<Spinner label="Loading profile" />}>
-      <ProfileDialogNavigation.Provider value={{ showMutual, selectTab: setTab }}>
-        <ProfileContent
-          profile={profile ?? emptyProfile(address)}
-          hasProfile={Boolean(profile)}
-          profileReady
-          own={false}
-          referral={false}
-          sid={root?.sid ?? ""}
-          activeTab={tab}
-        />
-      </ProfileDialogNavigation.Provider>
-    </Suspense>
+    <ProfileDialogNavigation.Provider value={{ showMutual, selectTab: setTab }}>
+      {renderMember?.(profile ?? emptyProfile(address), Boolean(profile), tab)}
+    </ProfileDialogNavigation.Provider>
   );
 }
 
@@ -65,6 +53,7 @@ function ProfileFriendsList({
   triggerRef: RefObject<HTMLButtonElement | null>;
   fallbackFocusRef?: RefObject<HTMLButtonElement | null>;
 }) {
+  const renderMember = useContext(RenderMemberProfile);
   const [selected, setSelected] = useState<string | null>(null);
   const [mutual, setMutual] = useState<{ address: string; count: number } | null>(null);
   const mutualOf = mutual?.address ?? initialMutualOf;
@@ -120,7 +109,7 @@ function ProfileFriendsList({
       onMore={() => void list.fetchNextPage()}
       returnFocusRef={triggerRef}
       returnFocusFallbackRef={fallbackFocusRef}
-      onViewProfile={setSelected}
+      onViewProfile={renderMember ? setSelected : undefined}
       linkComponent={Link}
     />
   );

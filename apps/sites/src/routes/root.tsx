@@ -51,7 +51,7 @@ import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page
 import { sitesSegmentPublicConfig } from "@/core/lib/telemetry/public-config.server";
 import { installSigningIntentReporter } from "@/data/lib/auth/signing-intent-report";
 import { readWallet } from "@/data/lib/auth/wallet-cookie";
-import { browserCatalystBase } from "@/data/lib/catalyst/bases";
+import { browserCatalystBase, playUrl } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
 import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
 import { followsNodeNetwork } from "@/data/lib/creators/config/env";
@@ -115,6 +115,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     /** The address the node serves lambdas at, which a collection it publishes names as its token metadata base. */
     nodeLambdasUrl: about?.lambdasUrl,
     catalystBase,
+    playBase: playUrl(),
     publicPageBase: catalystBase || requestUrl.origin,
     shopApiMode,
     wallet,
@@ -260,7 +261,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     // The docs theme boot script sets data-docs-theme* on <html> before hydration.
     <html
       lang={localized ? locale : "en"}
-      className={/^\/profile(?:\/|$)/.test(path) ? webScrollbarClassName : undefined}
+      className={/^\/(?:profile|events\/(?:new-event|edit-event))(?:\/|$)/.test(path) ? webScrollbarClassName : undefined}
       suppressHydrationWarning
     >
       <head>
