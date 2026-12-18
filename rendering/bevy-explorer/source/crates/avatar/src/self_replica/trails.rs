@@ -18,7 +18,7 @@ pub(super) const BODY_CENTRE_M: f32 = 0.9;
 pub(super) const DEFAULT_WIDTH_PX: f32 = 4.0;
 const MIN_WIDTH_PX: f32 = 1.0;
 const MAX_WIDTH_PX: f32 = 32.0;
-pub(super) const DEFAULT_SECS: f64 = 3.0;
+const DEFAULT_SECS: f64 = 3.0;
 const MIN_SECS: f64 = 0.1;
 const MAX_SECS: f64 = 30.0;
 
@@ -38,6 +38,10 @@ pub(super) fn gizmo_config(width_px: f32) -> GizmoConfig {
         ..default()
     }
 }
+
+/// A step longer than this between two frames is a teleport or a snap, not a path: the trail
+/// starts over there rather than draw a line across it, metres.
+const JUMP_M: f32 = 5.0;
 
 /// How wide and how long the trails are, kept from one run to the next.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,9 +92,18 @@ pub(super) fn secs(value: &str) -> Result<f64, String> {
 pub(super) struct Trail(VecDeque<(f64, Vec3)>);
 
 impl Trail {
-    /// Take in the avatar's root at `now` (real seconds) and forget what is older than `secs`.
+    /// Take in the avatar's root at `now` (real seconds) and forget what is older than `secs`, or
+    /// all of it past a jump ([`JUMP_M`]).
     pub(super) fn sample(&mut self, now: f64, root: Vec3, secs: f64) {
-        self.0.push_back((now, root + Vec3::Y * BODY_CENTRE_M));
+        let at = root + Vec3::Y * BODY_CENTRE_M;
+        if self
+            .0
+            .back()
+            .is_some_and(|(_, last)| last.distance(at) > JUMP_M)
+        {
+            self.0.clear();
+        }
+        self.0.push_back((now, at));
         while self.0.front().is_some_and(|(at, _)| *at < now - secs) {
             self.0.pop_front();
         }
@@ -148,6 +161,11 @@ pub(super) fn sample_trails(
     }
 }
 
+/// Whether the trails are drawn: only then are they styled and drawn.
+pub(super) fn drawn(replica: Res<SelfReplica>) -> bool {
+    replica.view.trails
+}
+
 /// Give the trails' gizmos the width set, when it changed.
 pub(super) fn style_trails(replica: Res<SelfReplica>, mut store: ResMut<GizmoConfigStore>) {
     let width = replica.view.trail.width_px;
@@ -156,11 +174,8 @@ pub(super) fn style_trails(replica: Res<SelfReplica>, mut store: ResMut<GizmoCon
     }
 }
 
-/// Draw both trails while they are on.
+/// Draw both trails.
 pub(super) fn draw_trails(mut gizmos: Gizmos<TrailGizmos>, replica: Res<SelfReplica>) {
-    if !replica.view.trails {
-        return;
-    }
     let Some(run) = replica.run.as_ref() else {
         return;
     };
@@ -190,6 +205,11 @@ mod tests {
         trail.sample(4.25, Vec3::X * 4.25, 0.5);
         let kept: Vec<f32> = trail.points().map(|at| at.x).collect();
         assert_eq!(kept, vec![3.75, 4.0, 4.25]);
+
+        // a teleport: the trail starts over where it lands
+        trail.sample(4.5, Vec3::X * 40.0, 0.5);
+        let kept: Vec<f32> = trail.points().map(|at| at.x).collect();
+        assert_eq!(kept, vec![40.0]);
         trail.clear();
         assert!(trail.points().next().is_none());
     }

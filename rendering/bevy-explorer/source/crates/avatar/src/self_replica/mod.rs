@@ -175,8 +175,9 @@ const INPUTS: &[DebugInput<'static>] = &[
         label: "Trail length (s)",
         field: "view.trailSecs",
         command: "/self_replica trail-secs {value}",
+        // on whole and half seconds, the default among them
         kind: DebugInputKind::Number {
-            min: 0.1,
+            min: 0.5,
             max: 30.0,
             step: 0.5,
         },
@@ -339,7 +340,8 @@ impl Plugin for SelfReplicaPlugin {
                     gizmos::draw_trajectory.after(gizmos::trace_ghost),
                     (trails::style_trails, trails::draw_trails)
                         .chain()
-                        .after(trails::sample_trails),
+                        .after(trails::sample_trails)
+                        .run_if(trails::drawn),
                 )
                     .run_if(running),
             );
@@ -740,8 +742,14 @@ fn set_view(
     action: &str,
     value: Option<&str>,
 ) -> Result<Value, String> {
-    let value =
-        value.ok_or_else(|| format!("{action}: give its value, /self_replica {action} on"))?;
+    let value = value.ok_or_else(|| {
+        let example = match action {
+            "trail-width" => "8",
+            "trail-secs" => "3",
+            _ => "on",
+        };
+        format!("{action}: give its value, /self_replica {action} {example}")
+    })?;
     let SelfReplica { view, run, .. } = replica;
     match action {
         "gizmos" => {
@@ -971,7 +979,7 @@ fn stop(
 struct SelfReplicaCommand {
     /// `start`, `stop`, `status`, `drain`, or a setting
     action: String,
-    /// The setting's value: `on` or `off`, a delay mode, milliseconds, seconds, metres
+    /// The setting's value: `on` or `off`, a delay mode, milliseconds, seconds, metres, pixels
     #[arg(allow_negative_numbers = true)]
     value: Option<String>,
     /// start: metres east of where it plays the ghost is drawn (0 by default, where it plays)
