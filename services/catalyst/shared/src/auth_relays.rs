@@ -13,7 +13,7 @@
 //! claimed request's outcome for the app is the node's, stored as it settles.
 //! The auth API stores a page's outcome ([`store_outcome`]), which waits while
 //! the call is relayed, and ends claims whose session stopped
-//! ([`expire_stale`]).
+//! ([`RelayExpiry::sweep`]).
 //!
 //! Every transition runs in a READ COMMITTED transaction ([`begin`]), whatever
 //! the database's default isolation, takes the request row's lock
@@ -838,7 +838,8 @@ pub struct RelayBatch {
 }
 
 /// The owner keeps a keyset cursor through one fixed set of stale claims.
-/// A lease transfer can safely start from the beginning. A failed request
+/// A new replica starts at the beginning. A returning owner resumes its
+/// existing cursor and cutoff before starting a fresh round. A failed request
 /// remains in flight for a later round without hiding newer requests.
 #[derive(Default)]
 pub struct RelayExpiry {
@@ -903,11 +904,6 @@ impl RelayExpiry {
         }
         Ok(RelayBatch { ended, more })
     }
-}
-
-/// End one batch without retaining a continuation cursor.
-pub async fn expire_stale(pool: &PgPool) -> sqlx::Result<usize> {
-    Ok(RelayExpiry::default().sweep(pool).await?.ended)
 }
 
 /// [`expire_if_stale`] for one request, in its own transaction: whether it ended the claim.
