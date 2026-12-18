@@ -65,6 +65,7 @@ camera_reel = [
   "worlds.worlds",
 ]
 chain_index = [
+  "meta.index_head",
   "shop.chain_cursor",
   "shop.collection_event",
   "shop.collection_event_tx",
@@ -174,6 +175,7 @@ price = [
   "economy.price_snapshots",
 ]
 root = [
+  "meta.index_head",
   "camera_reel.withheld_blobs",
   "content.denylist",
   "content.deployments",
