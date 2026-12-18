@@ -49,6 +49,47 @@ crate::shared::send_sync_once! {
 pub type AppState = Arc<AppStateInner>;
 
 impl AppStateInner {
+    /// Routing probes must also check candidacy. A former holder may still
+    /// have a locally open term until the next lease keepalive.
+    pub async fn connector_ready(&self) -> bool {
+        self.listener_ready()
+            && self.lock_upgrade().await.is_ok()
+            && self.listener_ready()
+            && (!self.gatekeeper.bus.is_enabled() || self.gatekeeper.bus.is_ready())
+    }
+
+    /// Limit the cost of a probe or unauthenticated upgrade, including pool
+    /// acquisition. A timeout or stale generation must refuse admission.
+    pub(super) async fn lock_upgrade(
+        &self,
+    ) -> anyhow::Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>> {
+        anyhow::ensure!(!self.restart.is_cancelled(), "connector term closed");
+        let guard = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            self.lock_registration(),
+        )
+        .await??;
+        anyhow::ensure!(!self.restart.is_cancelled(), "connector term closed");
+        Ok(guard)
+    }
+
+    /// Keep the shared generation lock through synchronous registry insertion.
+    /// Dropping the read-only transaction releases it before any socket I/O.
+    pub(super) async fn lock_registration(
+        &self,
+    ) -> anyhow::Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>> {
+        let Some(role) = self.gatekeeper.connector_term.get() else {
+            return Ok(None);
+        };
+        let fence = role
+            .lock()
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("connector term closed"))?;
+        let mut tx = self.gatekeeper.pool.begin().await?;
+        fence.check(&mut tx).await?;
+        Ok(Some(tx))
+    }
+
     /// The serve listener has started and has not begun draining.
     pub fn listener_ready(&self) -> bool {
         self.started.load(std::sync::atomic::Ordering::Acquire) && !self.restart.shutting_down()

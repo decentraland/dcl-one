@@ -574,6 +574,63 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn registration_rejects_the_previous_generation_before_local_cancellation() {
+        use crate::jobs::{Jobs, LeaseSettings, Leases};
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let settings =
+            LeaseSettings::from_millis(uuid::Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
+        let jobs = Jobs::new();
+        let gatekeeper = Arc::new(
+            super::test_support::comms_state(pool).with_bus(Arc::new(InProcessBus::new())),
+        );
+        let state = super::build_state(
+            Settings::for_tests(),
+            gatekeeper,
+            Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            &jobs,
+        )
+        .await
+        .unwrap();
+        assert!(state.lock_registration().await.unwrap().is_none());
+        let role = state
+            .gatekeeper
+            .connector_term
+            .get_or_init(Default::default);
+        assert!(state.lock_registration().await.is_err());
+        state
+            .started
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(!state.connector_ready().await);
+        let old = leases
+            .try_acquire(super::CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        *role.lock() = Some(old.fence().clone());
+        assert!(state.lock_registration().await.unwrap().is_some());
+        assert!(state.connector_ready().await);
+        old.release().await;
+        let current = leases
+            .try_acquire(super::CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!state.restart.is_cancelled());
+        assert!(state.lock_registration().await.is_err());
+        assert!(state.lock_upgrade().await.is_err());
+        assert!(!state.connector_ready().await);
+        assert!(state.listener_ready());
+        *role.lock() = Some(current.fence().clone());
+        assert!(state.connector_ready().await);
+        assert!(state.lock_registration().await.unwrap().is_some());
+        current.release().await;
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+
     /// A term's sockets hear its end, the next term waits for them, and the listener stays
     /// ready throughout: only a shutdown ends it.
     #[tokio::test]
@@ -1022,7 +1079,7 @@ mod tests {
 
 /// The lease of the connector role (`CONNECTOR_ROLE_LEASED`): its holder admits the connector
 /// sockets and runs the island subscriber.
-pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
+pub use crate::gatekeeper::CONNECTOR_ROLE_JOB;
 
 /// How long a closing term or a shutdown waits for its sockets.
 const SOCKET_DRAIN: std::time::Duration = std::time::Duration::from_secs(18);
@@ -1060,11 +1117,24 @@ pub async fn end_term(state: &AppState) {
 
 #[async_trait::async_trait]
 impl crate::gatekeeper::admission::cluster::ConnectorTerm for AppStateInner {
-    async fn open(self: Arc<Self>) {
-        begin_term(&self).await;
+    async fn open(self: Arc<Self>, fence: crate::jobs::Fence) {
+        sockets_gone(&self).await;
+        *self
+            .gatekeeper
+            .connector_term
+            .get()
+            .expect("leased subscriber")
+            .lock() = Some(fence);
+        self.restart.open_term();
     }
 
     async fn close(self: Arc<Self>) {
+        *self
+            .gatekeeper
+            .connector_term
+            .get()
+            .expect("leased subscriber")
+            .lock() = None;
         end_term(&self).await;
     }
 }

@@ -16,11 +16,22 @@ pub use island::{LivekitCredentials, island_occupant, mint_island_connection_str
 
 pub struct StateGateway {
     state: SharedState,
+    leased_connector: bool,
 }
 
 impl StateGateway {
     pub fn new(state: SharedState) -> Self {
-        Self { state }
+        Self {
+            state,
+            leased_connector: false,
+        }
+    }
+
+    pub(crate) fn leased(state: SharedState) -> Self {
+        Self {
+            state,
+            leased_connector: true,
+        }
     }
 
     async fn checked_lease(
@@ -32,7 +43,8 @@ impl StateGateway {
         if !self.state.verify_island_stamp(admission).await {
             return Err(GatewayError::Unknown);
         }
-        self.state
+        let mut lease = self
+            .state
             .island_safety
             .authorize_stamp(
                 admission,
@@ -40,8 +52,22 @@ impl StateGateway {
                 fence,
                 unowned,
             )
-            .await
-            .map(Some)
+            .await?;
+        // Only the leased subscriber is tied to connector ownership.
+        // Independent refresh requests continue on every API replica.
+        if self.leased_connector {
+            let fence = self
+                .state
+                .connector_term
+                .get()
+                .and_then(|term| term.lock().clone())
+                .ok_or(GatewayError::Unknown)?;
+            fence
+                .check(&mut lease.tx)
+                .await
+                .map_err(|_| GatewayError::Unknown)?;
+        }
+        Ok(Some(lease))
     }
 
     fn credentials(&self) -> LivekitCredentials<'_> {

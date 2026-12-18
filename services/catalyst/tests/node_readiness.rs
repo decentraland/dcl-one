@@ -133,10 +133,9 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// The Cast presenter keeps its sessions in one process's memory, so only the
-/// primary mounts its routes; an API replica has none.
+/// Cast defaults to the fleet primary and can move to a dedicated API replica.
 #[tokio::test]
-async fn only_the_primary_serves_the_cast_presenter() {
+async fn cast_presenter_defaults_to_the_primary_and_accepts_a_dedicated_host() {
     let Some(db) = OwnedDatabase::new("cast_primary", Schema::Full, 2).await else {
         return;
     };
@@ -145,17 +144,25 @@ async fn only_the_primary_serves_the_cast_presenter() {
         .timeout(Duration::from_secs(4))
         .build()
         .unwrap();
-    for primary in [true, false] {
-        let role = if primary { "primary" } else { "replica" };
-        let path = root.join(role);
+    for (primary, setting, hosts_cast) in [
+        (true, None, true),
+        (false, None, false),
+        (true, Some(false), false),
+        (false, Some(true), true),
+    ] {
+        let role = format!("primary-{primary}-cast-{hosts_cast}");
+        let path = root.join(&role);
         std::fs::create_dir_all(&path).unwrap();
         let mut cmd = serve_command(&db, &path);
         cmd.env("SERVE_STANDALONE", "true")
             .env("FLEET_JOBS_ENABLED", primary.to_string())
             .env("JOB_LEASE_NAMESPACE", db.name());
+        if let Some(enabled) = setting {
+            cmd.env("CAST_PRESENTER_ENABLED", enabled.to_string());
+        }
         let (mut child, base) = crate::serve::start(
             cmd,
-            role,
+            &role,
             &path.join("serve.log"),
             crate::serve::free_port(),
         )
@@ -166,15 +173,19 @@ async fn only_the_primary_serves_the_cast_presenter() {
             .await
             .unwrap()
             .status();
-        if primary {
+        if hosts_cast {
             // The handler answers: this node has no Cast presenter configured.
             assert_eq!(
                 status,
                 StatusCode::SERVICE_UNAVAILABLE,
-                "the primary has the route"
+                "the designated host has the route"
             );
         } else {
-            assert_eq!(status, StatusCode::NOT_FOUND, "a replica has no such route");
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "other processes have no such route"
+            );
         }
         child.kill().await.unwrap();
     }
@@ -750,6 +761,152 @@ async fn a_leased_connector_role_closes_its_sockets_when_the_lease_is_lost() {
     );
 
     serve.kill().await.unwrap();
+    db.drop().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Two API replicas share a connector lease without owning fleet jobs. During
+/// withdrawal the old listener stays live before closing sockets with 1012.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_draining_connector_hands_admission_to_an_api_peer() {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::{Error, Message, protocol::frame::coding::CloseCode};
+
+    let broker = std::env::var("PULSE_NATS_SERVER_BIN")
+        .ok()
+        .map(|binary| nats_broker::Broker::start(&binary, None));
+    let nats_url = broker
+        .as_ref()
+        .map(nats_broker::Broker::url)
+        .or_else(|| std::env::var("PULSE_NATS_TEST_URL").ok());
+    let Some(nats_url) = nats_url else {
+        assert_ne!(
+            std::env::var("GITHUB_ACTIONS").as_deref(),
+            Ok("true"),
+            "provide an isolated NATS broker"
+        );
+        return;
+    };
+    let Some(db) = OwnedDatabase::new("connector_roll", Schema::Full, 4).await else {
+        assert_ne!(
+            std::env::var("GITHUB_ACTIONS").as_deref(),
+            Ok("true"),
+            "set CATALYST_TEST_DATABASE_URL"
+        );
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("connector-role-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+
+    let session = uuid::Uuid::new_v4().simple().to_string();
+    let spawn = async |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        let mut cmd = serve_command(&db, &path);
+        cmd.env("SESSION_SECRET", &session)
+            .env("CONNECTOR_ENABLED", "true")
+            .env("CONNECTOR_ROLE_LEASED", "true")
+            .env("FLEET_API_PROCESSES", "2")
+            .env("SERVE_DRAIN_DELAY_MS", "2000")
+            .env("NATS_URL", &nats_url)
+            .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
+            .env("JOB_LEASE_NAMESPACE", db.name())
+            .env("JOB_LEASE_KEEPALIVE_MS", "3000")
+            .env("JOB_LEASE_POLL_MS", "3000");
+        crate::serve::start(
+            cmd,
+            name,
+            &path.join("serve.log"),
+            crate::serve::free_port(),
+        )
+        .await
+    };
+    async fn status(client: &reqwest::Client, url: &str, probe: &str) -> StatusCode {
+        client
+            .get(format!("{url}/health/{probe}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+    async fn await_status(client: &reqwest::Client, url: &str, probe: &str, expected: StatusCode) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let code = status(client, url, probe).await;
+                if code == expected {
+                    break;
+                }
+                assert!(matches!(
+                    code,
+                    StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
+                ));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("probe failed to converge");
+    }
+    let (mut a, first) = spawn("first").await;
+    await_status(&client, &first, "connector", StatusCode::OK).await;
+    let (mut b, second) = spawn("second").await;
+    assert_eq!(status(&client, &second, "ready").await, StatusCode::OK);
+    assert_eq!(
+        status(&client, &second, "connector").await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let ws = |url: &str| format!("{}/ws", url.replacen("http", "ws", 1));
+    assert!(
+        matches!(tokio_tungstenite::connect_async(ws(&second)).await,
+        Err(Error::Http(response)) if response.status() == StatusCode::SERVICE_UNAVAILABLE)
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(ws(&first)).await.unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &a.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    await_status(&client, &first, "ready", StatusCode::SERVICE_UNAVAILABLE).await;
+    assert_eq!(
+        status(&client, &first, "connector").await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(status(&client, &first, "live").await, StatusCode::OK);
+    assert_eq!(status(&client, &second, "ready").await, StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => {
+                    assert_eq!(frame.code, CloseCode::Restart);
+                    break;
+                }
+                Some(Ok(Message::Close(None))) => panic!("missing restart code"),
+                Some(Ok(_)) => {}
+                other => panic!("socket ended before restart: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("old connector failed to drain");
+    drop(socket);
+    await_status(&client, &second, "connector", StatusCode::OK).await;
+    let (successor, _) = tokio_tungstenite::connect_async(ws(&second)).await.unwrap();
+    drop(successor);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(60), a.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    b.kill().await.unwrap();
     db.drop().await;
     let _ = std::fs::remove_dir_all(root);
 }

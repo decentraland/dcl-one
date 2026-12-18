@@ -205,19 +205,15 @@ pub struct NodeConfig {
 
     /// Run the fleet-wide jobs in this process: sync, the upstream mirrors,
     /// the chain indexers, the prunes, everything that changes the shared
-    /// database, the storage tree or an upstream. Every API replica must set
-    /// it false: a process with it true also serves comms' /ws, /ws/v4 and the
-    /// socket-reading connector routes and runs the island subscriber, which
-    /// mints every cluster change. False, the process runs only the
-    /// per-process jobs, the fleet-wide jobs if FLEET_JOBS_STANDBY is set, and
-    /// explicitly enabled Comms cleanup leases.
+    /// database, the storage tree or an upstream. Cast presentation hosting
+    /// and connector candidacy default to this setting.
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
 
     /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for eligible
     /// fleet-wide job leases, so those jobs can resume here when the primary
-    /// stops. It serves no /ws and runs no island subscriber. Those
-    /// stay with the primary. Needs job leases and NATS, and the settings,
+    /// stops. Connector candidacy is separate.
+    /// Needs job leases and NATS, and the settings,
     /// keys and storage mounts of the primary: a job that takes its lease
     /// here runs with this process's configuration.
     #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
@@ -229,13 +225,21 @@ pub struct NodeConfig {
     #[arg(long, env = "FLEET_JOBS_REQUIRE", value_delimiter = ',')]
     pub fleet_jobs_require: Vec<FleetRequirement>,
 
-    /// Hold the connector role of the primary under a job lease
-    /// (`comms-connector-primary`): the process admits /ws and /ws/v4 sockets
+    /// Mount the Cast routes on exactly one process. Defaults to FLEET_JOBS_ENABLED.
+    /// Point GATEWAY_PRIMARY_UPSTREAMS at that process for the life of its sessions.
+    #[arg(long, env = "CAST_PRESENTER_ENABLED", action = clap::ArgAction::Set)]
+    pub cast_presenter_enabled: Option<bool>,
+    /// Override connector candidacy independently of fleet work. Defaults to
+    /// FLEET_JOBS_ENABLED. API candidates require CONNECTOR_ROLE_LEASED.
+    #[arg(long, env = "CONNECTOR_ENABLED", action = clap::ArgAction::Set)]
+    pub connector_enabled: Option<bool>,
+    /// Hold the connector role under a job lease
+    /// (`comms-connector-primary`): the process admits /ws sockets
     /// and runs the island subscriber only while it holds the lease. When it
     /// loses the lease session it closes its sockets with 1012, answers 503 to
     /// upgrades and admits again once it has the lease back. Off, the primary
     /// admits sockets from startup to shutdown whatever happens to its lease
-    /// session. Needs FLEET_JOBS_ENABLED=true, job leases and NATS.
+    /// session. Needs connector candidacy, job leases and NATS.
     #[arg(long, env = "CONNECTOR_ROLE_LEASED", default_value_t = false, action = clap::ArgAction::Set)]
     pub connector_role_leased: bool,
 
@@ -375,10 +379,16 @@ impl NodeConfig {
         Ok(())
     }
 
-    /// Whether this `serve` is the one process that holds the connector
-    /// sockets and runs the island subscriber. A fleet-jobs standby is not.
+    /// Whether this process can own the connector. A candidate only
+    /// admits sockets during its lease term when leases are configured.
     pub fn connector_primary(&self) -> bool {
-        self.fleet_jobs_enabled
+        self.connector_enabled.unwrap_or(self.fleet_jobs_enabled)
+    }
+
+    /// Cast sessions and their slide pictures live on a single configured host.
+    pub fn hosts_cast(&self) -> bool {
+        self.cast_presenter_enabled
+            .unwrap_or(self.fleet_jobs_enabled)
     }
 
     /// Whether this `serve` opens the sync pool: only a process that can hold
@@ -675,6 +685,22 @@ mod tests {
         assert!(!replica.runs_fleet_jobs() && !replica.connector_primary());
         assert!(primary.runs_fleet_jobs() && primary.connector_primary());
         assert_eq!(standby.serve_pg_connections(), 81);
+        assert!(primary.hosts_cast());
+        assert!(!standby.hosts_cast() && !replica.hosts_cast());
+        let presenter = super::NodeConfig {
+            cast_presenter_enabled: Some(true),
+            ..replica.clone()
+        };
+        assert!(
+            presenter.hosts_cast()
+                && !presenter.runs_fleet_jobs()
+                && !presenter.connector_primary()
+        );
+        let jobs = super::NodeConfig {
+            cast_presenter_enabled: Some(false),
+            ..primary.clone()
+        };
+        assert!(!jobs.hosts_cast() && jobs.runs_fleet_jobs());
         assert_eq!(replica.index_pg_connections(), 64);
         // One primary and three replicas: 81 + 3 * 65.
         let primary = super::NodeConfig {

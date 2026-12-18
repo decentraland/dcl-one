@@ -1287,19 +1287,13 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         live_presence.clone(),
     )
     .await?;
-    // One process holds every connector socket: the primary mounts /ws, /ws/v4
-    // and the routes that read them, and runs the island subscriber that mints
-    // for them; an API replica keeps the feed job (/core-status, /about).
     let primary = config.node.connector_primary();
-    if primary {
-        tracing::info!(
-            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4, the socket-reading connector routes and /cast-presenter-service and runs the island subscriber; run exactly one such process per node"
-        );
-    } else {
-        tracing::info!(
-            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4, socket-reading connector route or /cast-presenter-service and mints no island; the primary serves them"
-        );
-    }
+    tracing::info!(
+        connector_candidate = primary,
+        connector_leased = config.node.connector_role_leased,
+        cast_presenter = config.node.hosts_cast(),
+        "serve role configuration"
+    );
     // The gatekeeper's room events feed the worlds access log. The badge
     // and Credits stores enqueue their own facts before webhook acknowledgement.
     let presence_badges = config.writes.social_writes_enabled;

@@ -174,21 +174,25 @@ const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
 const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
 const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
 
+pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
+
 const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
 
-/// Every serve can compact shared webhook receipts. The other cleanup leases
+/// Every serve can compact shared webhook receipts. Connector candidates
+/// alone spawn CONNECTOR_ROLE_JOB, including those with fleet jobs disabled. The other cleanup leases
 /// also need a replica configured to perform their media operations.
 pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
     if media_cleanup {
         &[
             WEBHOOK_COMPACTION_JOB,
+            CONNECTOR_ROLE_JOB,
             BAN_REMOVAL_JOB,
             STREAMING_CLEANUP_JOB,
             PLACE_REMOVAL_JOB,
             VOICE_EXPIRATION_JOB,
         ]
     } else {
-        &[WEBHOOK_COMPACTION_JOB]
+        &[WEBHOOK_COMPACTION_JOB, CONNECTOR_ROLE_JOB]
     }
 }
 
@@ -487,6 +491,8 @@ crate::shared::send_sync_once! {
     pub struct CommsState {
         pub deny_list: Arc<crate::deny_list::DenyList>,
         pub pool: PgPool,
+        /// Set once before starting the leased subscriber. Empty between terms.
+        pub(crate) connector_term: std::sync::OnceLock<parking_lot::Mutex<Option<crate::jobs::Fence>>>,
         /// The guarded client: the LAND operators and the lease authorizations
         /// (user-influenced URLs).
         pub http: Outbound,
@@ -602,6 +608,7 @@ impl CommsState {
             world_access_cursor: parking_lot::Mutex::new(None),
             cluster: admission::cluster::ClusterConfig::default(),
             bus: Arc::new(bus::DisabledBus),
+            connector_term: Default::default(),
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
@@ -1105,8 +1112,9 @@ impl CommsState {
         role: &'static str,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
     ) {
-        let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> =
-            Arc::new(admission::cluster::gateway::StateGateway::new(self.clone()));
+        let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> = Arc::new(
+            admission::cluster::gateway::StateGateway::leased(self.clone()),
+        );
         self.start_island_feed_leased_through(jobs, sockets, gateway, role, term);
     }
 
@@ -1125,6 +1133,7 @@ impl CommsState {
             self.assignments.clone(),
         );
         runtime.subscriber.attach_sockets(sockets);
+        self.connector_term.get_or_init(Default::default);
         runtime.start_leased(jobs, role, term);
         *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
     }

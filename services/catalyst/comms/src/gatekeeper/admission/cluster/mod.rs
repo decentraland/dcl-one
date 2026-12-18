@@ -155,7 +155,7 @@ pub fn fence_for(
 pub trait ConnectorTerm: Send + Sync + 'static {
     /// Admit sockets. Resolves once the previous term's sockets are gone; dropped before that,
     /// it admits none.
-    async fn open(self: Arc<Self>);
+    async fn open(self: Arc<Self>, fence: crate::jobs::Fence);
     /// Refuse upgrades and close this term's sockets.
     async fn close(self: Arc<Self>);
 }
@@ -231,9 +231,12 @@ impl ClusterRuntime {
             let subscriber = subscriber.clone();
             let term = term.clone();
             async move {
+                let Some(fence) = ctx.fence().cloned() else {
+                    anyhow::bail!("connector requires a fenced lease");
+                };
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => return Ok(()),
-                    _ = term.clone().open() => {},
+                    _ = term.clone().open(fence) => {},
                 }
                 subscriber.start();
                 tracing::info!("connector role held: admitting sockets");
