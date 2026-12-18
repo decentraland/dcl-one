@@ -76,6 +76,9 @@ impl Drop for SocketConnection {
     fn drop(&mut self) {
         if let Some(connection) = self.0.take() {
             drop(connection.detach());
+            crate::metrics::VOICE_CONNECTION_DETACHES
+                .handle([])
+                .increment(1);
         }
     }
 }
@@ -130,14 +133,15 @@ impl Presence {
         let id = Uuid::new_v4();
         let confirmed = Instant::now();
         socket_io(pool, async |connection| {
+            let mut tx = configure_presence(connection.begin().await?).await?;
             sqlx::query(
                 "INSERT INTO social.voice_generation(id,valid_until)
                 VALUES ($1,timezone('UTC',clock_timestamp()) + interval '2 minutes')",
             )
             .bind(id)
-            .execute(connection)
+            .execute(&mut *tx)
             .await?;
-            Ok(())
+            tx.commit().await
         })
         .await?;
         let mut state = self.state.lock();
@@ -533,46 +537,43 @@ impl Membership {
     }
 
     async fn release(&self) -> sqlx::Result<Option<PrivateVoiceChatRow>> {
-        self.release_with_commit_timeout(DB_TIMEOUT).await
+        self.release_with_timeouts(RELEASE_TIMEOUT, DB_TIMEOUT)
+            .await
     }
 
-    async fn release_with_commit_timeout(
+    async fn release_with_timeouts(
         &self,
+        prepare_timeout: Duration,
         commit_timeout: Duration,
     ) -> sqlx::Result<Option<PrivateVoiceChatRow>> {
         // A fenced generation can shed thousands of sockets at once.
         if !self.still_owned() {
             return Ok(None);
         }
-        let deadline = Instant::now() + RELEASE_TIMEOUT;
+        let deadline = Instant::now() + prepare_timeout;
         let timed_out = |_| sqlx::Error::Protocol("Social voice release timed out".into());
-        let mut connection = tokio::time::timeout_at(deadline, self.ctx.db().pool().acquire())
+        let acquired = tokio::time::timeout_at(deadline, self.ctx.db().pool().acquire())
             .await
             .map_err(timed_out)??;
-        let prepared =
-            tokio::time::timeout_at(deadline, self.prepare_release(&mut connection)).await;
-        if prepared.is_err() {
-            drop(prepared);
-            drop(connection.detach());
-            return Err(sqlx::Error::Protocol(
-                "Social voice release timed out".into(),
-            ));
-        }
-        let Some((tx, call)) = prepared.map_err(timed_out)?? else {
+        let mut connection = SocketConnection(Some(acquired));
+        let conn = connection.0.as_mut().expect("connection just acquired");
+        // Keep the guard armed across both awaits, including task cancellation.
+        // A lost COMMIT acknowledgement leaves cleanup to Membership::drop.
+        let result = match tokio::time::timeout_at(deadline, self.prepare_release(conn))
+            .await
+            .map_err(timed_out)?
+        {
+            Ok(Some((tx, call))) => tokio::time::timeout(commit_timeout, tx.commit())
+                .await
+                .map_err(|_| sqlx::Error::Protocol("Social voice commit timed out".into()))?
+                .map(|()| Some(call)),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
+        drop(connection.0.take());
+        let Some(call) = result? else {
             return Ok(None);
         };
-        // Give COMMIT its own acknowledgement budget. On a blackholed
-        // connection, drop the transport instead of waiting for a pool ping.
-        // Membership::drop queues the ambiguous token without sending ENDED.
-        match tokio::time::timeout(commit_timeout, tx.commit()).await {
-            Ok(result) => result?,
-            Err(_) => {
-                drop(connection.detach());
-                return Err(sqlx::Error::Protocol(
-                    "Social voice commit timed out".into(),
-                ));
-            }
-        }
         if let Some(g) = &mut self.ctx.0.voice_presence.state.lock().current {
             g.sockets.remove(&self.token);
         }
@@ -701,10 +702,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_replaces_only_the_in_use_socket_connection() {
+    async fn cancellation_replaces_the_connection_while_completed_queries_reuse_it() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
+        let recorder = dcl_metrics::Registry::new(&[crate::SERVICE_FAMILIES])
+            .unwrap()
+            .build_recorder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let pid = async || {
             sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
                 .fetch_one(&pool)
@@ -731,6 +737,60 @@ mod tests {
             }) => panic!("the in-flight operation should have been cancelled"),
         }
         assert_ne!(pid().await, original);
+        let scrape = recorder.handle().render();
+        assert!(
+            scrape.contains("social_voice_connection_detaches_total 1"),
+            "{scrape}"
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupted_release_preparation_replaces_the_connection_and_queues_cleanup() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let ctx = voice_context(&pool);
+        let close = Arc::new(SocketClose::default());
+        let member = ctx
+            .enter_voice_presence("alice", &close)
+            .await
+            .unwrap()
+            .unwrap();
+        let token = member.token;
+        sqlx::raw_sql(
+            "CREATE FUNCTION social.slow_prepare() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN PERFORM pg_sleep(1); RETURN OLD; END $$;
+            CREATE TRIGGER slow_prepare BEFORE DELETE ON social.voice_socket
+            FOR EACH ROW EXECUTE FUNCTION social.slow_prepare();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let pid = async || {
+            sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let original = pid().await;
+        let result = member
+            .release_with_timeouts(Duration::from_millis(200), DB_TIMEOUT)
+            .await;
+        assert!(
+            matches!(result, Err(sqlx::Error::Protocol(reason)) if reason == "Social voice release timed out")
+        );
+        drop(member);
+        assert!(
+            ctx.0
+                .voice_presence
+                .state
+                .lock()
+                .live()
+                .unwrap()
+                .abandoned
+                .contains(&token)
+        );
+        assert_ne!(pid().await, original);
     }
 
     #[tokio::test]
@@ -756,7 +816,7 @@ mod tests {
         .await
         .unwrap();
         let result = member
-            .release_with_commit_timeout(Duration::from_millis(50))
+            .release_with_timeouts(RELEASE_TIMEOUT, Duration::from_millis(50))
             .await;
         assert!(
             matches!(result, Err(sqlx::Error::Protocol(reason)) if reason == "Social voice commit timed out")

@@ -13164,6 +13164,13 @@ per-token batch measured 797,468 bytes. With the advisory lock and commit, the
 new transaction generated 112 bytes by WAL insert position, about 0.32 MB
 per active replica per day. This projection excludes connection churn, cleanup,
 checkpoints and replication. Admission and disconnect still write per socket.
+
+`social_voice_connection_detaches_total` counts discarded database connections
+when cancellation or a deadline interrupts voice presence work. Watch its rate
+alongside PostgreSQL connection counts. Replacement connections can overlap
+with old backends until PostgreSQL detects the disconnect or cancels the
+statement. Generation creation uses the same transaction limits as admission.
+
 The call expiry pass checks up to 32 expired generations, retires empty
 ones and releases their advisory locks before scanning and deleting up to
 1,024 expired tokens. Expired generations cannot admit new sockets or
