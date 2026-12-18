@@ -80,9 +80,10 @@ impl Plugin for DclImposterBakeScenePlugin {
 
 #[derive(Component)]
 pub struct ImposterOven {
-    start_tick: u32,
     /// When the region being baked was started.
-    region_tick: u32,
+    start_tick: u32,
+    /// A camera was made to bake before all it sees could be drawn: no later one waits.
+    forced: bool,
     hash: String,
     unbaked_parcels: Vec<BoundRegion>,
     /// Parcels we've consumed from `unbaked_parcels` so far. Includes empties
@@ -195,7 +196,7 @@ fn make_scene_oven(
                 };
                 commands.spawn(ImposterOven {
                     start_tick: tick.0,
-                    region_tick: tick.0,
+                    forced: false,
                     hash: hash.clone(),
                     unbaked_parcels: vec![BoundRegion::new(*parcel, *parcel, 1)],
                     processed_parcels: Vec::new(),
@@ -348,7 +349,7 @@ fn make_scene_oven(
         // spawn oven
         commands.spawn(ImposterOven {
             start_tick: tick.0,
-            region_tick: tick.0,
+            forced: false,
             hash: hash.clone(),
             unbaked_parcels,
             processed_parcels: Vec::new(),
@@ -442,7 +443,7 @@ fn bake_scene_imposters(
             };
 
             debug!("baking region: {:?}", region);
-            oven.region_tick = tick.0;
+            oven.start_tick = tick.0;
             oven.processed_parcels.push(region.parcel_min());
 
             // region bounds
@@ -636,13 +637,14 @@ fn bake_scene_imposters(
             }
 
             // force failed
-            if oven.start_tick + 200 < tick.0 {
+            if oven.forced || oven.start_tick + 200 < tick.0 {
                 for (_, mut cam) in all_baking_cams.iter_mut() {
                     if cam.wait_for_render {
                         debug!("forcing failed bake ...");
-                        // a later region's cameras are forced as they start, and miss nothing
-                        let waited = oven.region_tick + 100 < tick.0;
-                        oven.degraded |= force(&mut cam) && waited;
+                        if force(&mut cam) {
+                            oven.forced = true;
+                            oven.degraded = true;
+                        }
                     }
                 }
             }
