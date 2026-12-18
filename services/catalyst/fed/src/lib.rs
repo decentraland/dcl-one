@@ -190,14 +190,34 @@ pub async fn check_and_record(
     Ok(())
 }
 
-/// Deletes the nonces whose window closed (`expires_at < now`, unix seconds).
+/// Delete up to 100,000 expired nonces per pass. Each statement commits
+/// separately. Keep a fixed, strict cutoff even if the pass spans seconds.
 pub async fn sweep_nonces(pool: &PgPool, table: &'static str, now: i64) -> sqlx::Result<u64> {
-    let sql = format!("DELETE FROM {table} WHERE expires_at < $1");
-    Ok(sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(now)
-        .execute(pool)
-        .await?
-        .rows_affected())
+    const BATCH: i64 = 1_000;
+    const MAX_BATCHES: usize = 100;
+    let sql = format!(
+        "WITH expired AS MATERIALIZED (
+             SELECT signer, nonce FROM {table}
+             WHERE expires_at < $1 ORDER BY expires_at
+             LIMIT $2 FOR UPDATE SKIP LOCKED
+         )
+         DELETE FROM {table} n USING expired e
+         WHERE n.signer = e.signer AND n.nonce = e.nonce AND n.expires_at < $1"
+    );
+    let mut deleted = 0;
+    for _ in 0..MAX_BATCHES {
+        let count = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(now)
+            .bind(BATCH)
+            .execute(pool)
+            .await?
+            .rows_affected();
+        deleted += count;
+        if count < BATCH.unsigned_abs() {
+            break;
+        }
+    }
+    Ok(deleted)
 }
 
 pub type Cursor = i64;

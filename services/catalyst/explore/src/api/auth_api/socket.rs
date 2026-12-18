@@ -18,7 +18,7 @@ use super::{
     HttpOutcomeMessage, RelayJson, claim_outcome, create_request, get_request_v2, naive,
     now_micros, post_request_validation, submit_outcome,
 };
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::shared::cors::{decentraland_cors, is_decentraland_origin};
 
 const SESSIONS: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
@@ -40,9 +40,13 @@ pub const SOCKET_FAMILIES: &[dcl_metrics::Descriptor] = &[SESSIONS.descriptor, E
 
 const PATH: &str = "/auth-api/socket.io/";
 const PUSH_INTERVAL: Duration = Duration::from_millis(500);
+const IDLE_CHECK: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
-pub(crate) struct SocketBindings(DashMap<String, Binding>);
+pub(crate) struct SocketBindings {
+    bindings: DashMap<String, Binding>,
+    bound: std::sync::Arc<tokio::sync::Notify>,
+}
 
 struct Binding {
     socket: SocketRef,
@@ -53,16 +57,21 @@ struct Binding {
 impl SocketBindings {
     pub(crate) fn spawn(&self, state: &AppState, jobs: &Jobs) {
         let state = std::sync::Arc::downgrade(state);
-        jobs.spawn_periodic(
+        jobs.spawn_periodic_with_local_wake(
             "auth-api-socket-push",
-            PeriodicCfg::every(PUSH_INTERVAL),
-            move |_| {
+            PUSH_INTERVAL,
+            self.bound.clone(),
+            move |ctx| {
                 let state = state.clone();
                 async move {
-                    if let Some(state) = state.upgrade() {
-                        state.auth_sockets.push(&state).await?;
+                    if let Some(app) = state.upgrade()
+                        && !app.auth_sockets.bindings.is_empty()
+                    {
+                        app.auth_sockets.push(&app).await?;
+                        return Ok(PUSH_INTERVAL);
                     }
-                    Ok(())
+                    ctx.progress("no socket bindings");
+                    Ok(IDLE_CHECK)
                 }
             },
         );
@@ -70,10 +79,10 @@ impl SocketBindings {
 
     pub(super) async fn push(&self, state: &AppState) -> sqlx::Result<()> {
         let now = now_micros();
-        self.0
+        self.bindings
             .retain(|_, binding| binding.expiration >= now && binding.socket.connected());
         let ids: Vec<_> = self
-            .0
+            .bindings
             .iter()
             .map(|entry| (entry.key().clone(), !entry.validation_sent))
             .collect();
@@ -100,10 +109,10 @@ impl SocketBindings {
 
             for (id, code, needs_validation, status) in ready {
                 if status == "fulfilled" {
-                    self.0.remove(&id);
+                    self.bindings.remove(&id);
                     continue;
                 }
-                let Some(mut binding) = self.0.get_mut(&id) else {
+                let Some(mut binding) = self.bindings.get_mut(&id) else {
                     continue;
                 };
                 if needs_validation && !binding.validation_sent {
@@ -144,7 +153,7 @@ impl SocketBindings {
         }
 
         // An enqueued outcome must not be sent again on this socket if commit fails.
-        self.0.remove(id);
+        self.bindings.remove(id);
         tx.commit().await
     }
 }
@@ -265,7 +274,7 @@ fn register(socket: SocketRef, state: AppState) {
                     && ack.send(&body).is_ok()
                     && socket.connected()
                 {
-                    state.auth_sockets.0.insert(
+                    state.auth_sockets.bindings.insert(
                         created.request_id,
                         Binding {
                             socket,
@@ -273,6 +282,7 @@ fn register(socket: SocketRef, state: AppState) {
                             validation_sent: false,
                         },
                     );
+                    state.auth_sockets.bound.notify_one();
                 }
             }
         },

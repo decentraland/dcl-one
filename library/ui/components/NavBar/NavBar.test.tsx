@@ -49,6 +49,37 @@ describe('NavBar', () => {
     vi.resetAllMocks()
   })
 
+  describe('when the host explicitly supplies no mobile sections', () => {
+    it('should keep the light signed-out bar limited to home and sign-in when the drawer would be empty', () => {
+      render(<NavBar sections={[]} mobileSections={[]} theme="light" signIn={{ href: '/login' }} />)
+      expect(screen.getByRole('navigation')).toHaveAttribute('data-theme', 'light')
+      expect(screen.getByRole('link', { name: 'Decentraland home' })).toBeVisible()
+      expect(screen.getByRole('link', { name: 'Sign in' })).toBeVisible()
+      expect(screen.queryByRole('button', { name: 'Open menu' })).not.toBeInTheDocument()
+    })
+
+    it('should keep desktop links reachable when the mobile list is empty', async () => {
+      render(<NavBar sections={sections} mobileSections={[]} signIn={{ href: '/login' }} />)
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      const drawer = within(screen.getByRole('dialog'))
+      expect(drawer.getByRole('link', { name: 'Shop' })).toHaveAttribute('href', '/shop')
+      expect(drawer.getByRole('link', { name: 'Jump in' })).toHaveAttribute('href', '/play/')
+    })
+
+    it('should still open the drawer for app-owned links', async () => {
+      render(
+        <NavBar
+          sections={[]}
+          mobileSections={[]}
+          signIn={{ href: '/login' }}
+          mobileSecondaryNavigation={<a href="/more">More</a>}
+        />
+      )
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      expect(within(screen.getByRole('dialog')).getByRole('link', { name: 'More' })).toBeVisible()
+    })
+  })
+
   describe('when signed out with a sign-in action', () => {
     let onSignIn: Mock<() => void>
     beforeEach(() => {
@@ -274,6 +305,25 @@ describe('NavBar', () => {
     it('should not render them', () => {
       expect(screen.queryByText(/Credits/)).not.toBeInTheDocument()
     })
+  })
+
+  it('should only show presence while the host supplies a status', () => {
+    const { rerender } = render(
+      <NavBar sections={sections} account={{ ...account, status: 'online' }} />
+    )
+    const trigger = screen.getByRole('button', { name: 'Account: Ada, Online' })
+    expect(trigger).toBeVisible()
+    expect(trigger.querySelector('[data-status="online"]')).toHaveAttribute('aria-hidden', 'true')
+    rerender(
+      <NavBar
+        sections={sections}
+        account={{ ...account, status: 'away' }}
+        labels={{ presence: status => status === 'away' ? 'Ausente' : 'En línea' }}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Account: Ada, Ausente' })).toBeVisible()
+    rerender(<NavBar sections={sections} account={account} />)
+    expect(screen.getByRole('button', { name: 'Account: Ada' })).toBeVisible()
   })
 
   describe('when the account has an avatar', () => {

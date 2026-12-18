@@ -64,7 +64,7 @@ jobs:
       # A disposable cluster for the scratch databases of the benchmark's phases. It listens on the
       # runner's loopback only and holds nothing, so it takes connections without a password.
       postgres:
-        image: postgres:18
+        image: public.ecr.aws/docker/library/postgres:18
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:

@@ -9,7 +9,7 @@ import type { AiAssetMention } from '/shared/types/ai';
 import type { RecordedEvent } from '/shared/types/recording';
 import { PACKAGES } from '/shared/types/pkg';
 import { getPath, getWritablePath } from '../';
-import type { Severity } from '../../store/snackbar/types';
+import type { Severity, SmartItemsNotice } from '../../store/snackbar/types';
 import { store } from '../../store';
 import { getOpenProject } from '/@/lib/open-project';
 import { actions as aiActions } from '../../store/ai';
@@ -52,6 +52,7 @@ export enum Method {
   RECORD_EVENTS = 'record_events',
   GET_TEXTURE_TOOLS = 'get_texture_tools',
   RESIZE_TEXTURES = 'resize_textures',
+  NOTIFY_SMART_ITEMS = 'notify_smart_items',
 }
 
 export type Params = {
@@ -77,6 +78,7 @@ export type Params = {
   [Method.RECORD_EVENTS]: { events: RecordedEvent[] };
   [Method.GET_TEXTURE_TOOLS]: Record<string, never>;
   [Method.RESIZE_TEXTURES]: { textures: TextureResizeRequest[] };
+  [Method.NOTIFY_SMART_ITEMS]: SmartItemsNotice;
 };
 
 export type Result = {
@@ -105,6 +107,7 @@ export type Result = {
   [Method.RECORD_EVENTS]: void;
   [Method.GET_TEXTURE_TOOLS]: { installed: boolean; downloadSizeMb: number };
   [Method.RESIZE_TEXTURES]: { textures: Uint8Array[] };
+  [Method.NOTIFY_SMART_ITEMS]: void;
 };
 
 // The AI assistant's quick actions (its "Plan Game" and "Promote Game" buttons).
@@ -243,6 +246,10 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
           }),
         ),
       );
+    });
+
+    this.handle('notify_smart_items', async notice => {
+      store.dispatch(snackbarActions.setSmartItemsNotice({ path: project.path, notice }));
     });
 
     this.handle('broadcast_mobile_debug_command', async ({ cmd, args }) => {

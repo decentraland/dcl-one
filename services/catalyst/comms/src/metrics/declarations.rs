@@ -157,6 +157,12 @@ pub(crate) const STATISTICS_MEMBER_RECORDS_DROPPED: CounterFamily<0> = CounterFa
     Some(Unit::Count),
     &[],
 );
+pub(crate) const STATISTICS_UPDATES_REFUSED: CounterFamily<0> = CounterFamily::new(
+    "comms_statistics_updates_refused_total",
+    "Complete statistics updates refused because they do not decode or are not valid, such as an old producer's heartbeat change in a retired form.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const WS_PENDING_EVICTED: CounterFamily<0> = CounterFamily::new(
     "comms_ws_pending_evictions_total",
     "Pending connector handshakes evicted to admit newer sockets.",
@@ -252,24 +258,6 @@ pub(crate) const PRESENCE_REHOMED_ROOMS: CounterFamily<1> = CounterFamily::new(
     "Listed LiveKit rooms no node answered for that the gatekeeper asked LiveKit to re-home, by result.",
     Some(Unit::Count),
     &["result"],
-);
-pub(crate) const WORLD_PRESENCE_DROPPED: CounterFamily<1> = CounterFamily::new(
-    "comms_world_presence_dropped_total",
-    "World presence updates discarded at a capacity limit.",
-    Some(Unit::Count),
-    &["reason"],
-);
-pub(crate) const WORLD_PRESENCE_SESSIONS: GaugeFamily<0> = GaugeFamily::new(
-    "comms_world_presence_sessions",
-    "Live world presence sessions in the local topology.",
-    None,
-    &[],
-);
-pub(crate) const WORLD_PRESENCE_WALLETS: GaugeFamily<0> = GaugeFamily::new(
-    "comms_world_presence_wallets",
-    "Distinct wallets present in the world topology view.",
-    None,
-    &[],
 );
 pub(crate) const POPULATION_STATE: GaugeFamily<1> = GaugeFamily::new(
     "comms_population_state",
@@ -402,6 +390,7 @@ pub const FAMILIES: &[Descriptor] = &[
     FEED_OVERSIZED.descriptor,
     FEED_INVALID_SUBJECT.descriptor,
     STATISTICS_MEMBER_RECORDS_DROPPED.descriptor,
+    STATISTICS_UPDATES_REFUSED.descriptor,
     WS_PENDING_EVICTED.descriptor,
     WS_PENDING_HELD.descriptor,
     WS_UNATTRIBUTED.descriptor,
@@ -418,9 +407,6 @@ pub const FAMILIES: &[Descriptor] = &[
     PRESENCE_REFUSED_ROOMS.descriptor,
     PRESENCE_RECOVERY_PASSES.descriptor,
     PRESENCE_REHOMED_ROOMS.descriptor,
-    WORLD_PRESENCE_DROPPED.descriptor,
-    WORLD_PRESENCE_SESSIONS.descriptor,
-    WORLD_PRESENCE_WALLETS.descriptor,
     ISLAND_CLEANUP_UNCERTAIN.descriptor,
     POPULATION_STATE.descriptor,
     POPULATION_KNOWN.descriptor,

@@ -2,7 +2,7 @@ import { Button, ShopCard, ShopCardPrice, type ShopCardProps } from '../../../in
 import { GeneralName } from '../../../foundations/icons'
 
 import type { MouseEvent } from 'react'
-import { categoryGlyph, collectibleBadges } from './collectibles'
+import { categoryGlyph, collectibleBadges, ViewItemAction } from './collectibles'
 
 type Navigate = (href: string) => (event: MouseEvent<HTMLAnchorElement>) => void
 
@@ -83,9 +83,7 @@ export function AssetCard({
         asset.category === 'ens' ? (
           <NameActions name={asset.name} view={href} navigate={navigate} />
         ) : (
-          <Button href={href} onClick={navigate(href)} size="md" aria-label={`View ${asset.name}`}>
-            View
-          </Button>
+          <ViewItemAction href={href} onNavigate={navigate(href)} name={asset.name} />
         )
       }
     />

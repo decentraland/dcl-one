@@ -4,6 +4,7 @@ import type { LandTile } from "@shop/land/tiles";
 import { landNetwork, landTokenId } from "@shop/land/contracts";
 import { serviceHref } from "@web-core/catalyst/client";
 import { landChainId } from "@/data/lib/shop/land-chain";
+import { HoveredAccountName } from "../components/AccountName";
 import { Mana } from "./format";
 import { EnsureQueryClient } from "../market/components/kit";
 import { useSatelliteImagery } from "./satelliteImagery";
@@ -14,7 +15,7 @@ export function tileHref(tile: LandTile, chainId?: number): string {
   return tile.estateId ? `/shop/token/${net.estate}/${tile.estateId}` : `/shop/token/${net.land}/${landTokenId(tile.x, tile.y)}`;
 }
 
-type LandMapProps = Omit<InteractiveParcelMapProps, "onOpen" | "mapBase" | "renderPrices" | "imagery"> & {
+type LandMapProps = Omit<InteractiveParcelMapProps, "onOpen" | "mapBase" | "renderPrices" | "renderOwner" | "imagery"> & {
   chainId?: number;
   onOpen?(href: string, tile: LandTile): void;
   /** Lay the satellite photos the in-world map shows over the atlas, where the node serves them (`satelliteImagery.ts`). */
@@ -28,9 +29,11 @@ function renderPrices(tile: LandTile) {
   </>;
 }
 
+const renderOwner = (address: string) => <HoveredAccountName address={address} />;
+
 export default function LandMap({ onOpen, chainId, satellite = false, ...props }: LandMapProps) {
   const map = (imagery?: InteractiveParcelMapProps["imagery"]) => (
-    <InteractiveParcelMap {...props} mapBase={serviceHref("map")} renderPrices={renderPrices} imagery={imagery}
+    <InteractiveParcelMap {...props} mapBase={serviceHref("map")} renderPrices={renderPrices} renderOwner={renderOwner} imagery={imagery}
       onOpen={onOpen ? (tile) => onOpen(tileHref(tile, chainId), tile) : undefined} />
   );
   return satellite ? (

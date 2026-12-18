@@ -108,6 +108,8 @@ export async function processDraftFile(
     patch.utility = (loaded.wearable.utility ?? '').trim()
     patch.tags = loaded.wearable.data.tags ?? []
     patch.blockVrmExport = loaded.wearable.data.blockVrmExport ?? false
+    const { useVertexColor } = loaded.wearable.data
+    patch.useVertexColor = useVertexColor === undefined ? true : useVertexColor === true
   } else if (loaded.emote) {
     if (loaded.emote.name) patch.name = loaded.emote.name.slice(0, ITEM_NAME_MAX_LENGTH)
     if (loaded.emote.category) patch.category = loaded.emote.category

@@ -4,5 +4,6 @@
   "category": "utils",
   "tags": ["wind", "force", "gravity", "push", "kick", "float"],
   "description": "Applies a continuous upwards force while a player is inside the area. Change direction by rotating the item.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

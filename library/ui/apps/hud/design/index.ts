@@ -13,6 +13,7 @@ export { Icon, type IconName } from './icons'
 
 // Ported from eordano/dcl-react-ui (reimplemented in TS + CSS Modules + our tokens).
 export { Modal, ModalTitle, ModalActions, ModalShell } from './Modal'
+export { ExplorerDialog, type ExplorerDialogProps } from './ExplorerDialog'
 export { ConfirmationDialog, type ConfirmationDialogProps, type ConfirmationUser } from './ConfirmationDialog'
 export { SearchField } from './SearchField'
 export { TextInput, type TextInputProps } from './TextInput'
@@ -26,6 +27,7 @@ export { PopupHost, openPopup, closeTopPopup, requestCloseAllPopups, hasOpenPopu
 export * from './Glyphs'
 export { preloadRarityPanels, rarityOf, rarityPanel, rarityTile } from './rarityArt'
 export { Chip } from './Chip'
+export { Slot, type SlotLabels, type SlotProps } from './Slot'
 export { Pager } from './Pager'
 export { OptionMenu, type OptionSection } from './OptionMenu'
 export { HintsButton, type Hint } from './HintsButton'

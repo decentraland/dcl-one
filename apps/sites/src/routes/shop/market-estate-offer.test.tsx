@@ -25,6 +25,7 @@ let posted: { received: { extra: string }[] }[];
 beforeEach(() => {
   resetShopQueries();
   posted = [];
+  made = 0;
   vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint: FINGERPRINT, asShown: true } as never);
   restore = fakeChain({
     contracts: {
@@ -35,7 +36,8 @@ beforeEach(() => {
 });
 afterEach(() => restore());
 
-const bids: FakeRoute = { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) };
+let made = 0;
+const bids: FakeRoute = { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: made, page: 0, pages: 0, limit: 1000 } } }) };
 const trades: FakeRoute = {
   method: "POST",
   path: /^\/v1\/trades$/,
@@ -98,6 +100,12 @@ describe("a wallet's offer on an Estate", () => {
     expect(within(screen.getByRole("dialog", { name: "Make an offer" })).queryByRole("button", { name: SEND })).toBeNull();
     expect(screen.queryByLabelText("Price")).toBeNull();
     expect(readEstateAsShown).not.toHaveBeenCalled();
+  });
+
+  it("should still point to the bid the account has on one that lost its parcels", async () => {
+    made = 1;
+    show(estate, []);
+    expect(await screen.findByText(/You already have a bid on this item/)).toHaveTextContent("You can still cancel from My items.");
   });
 
   it("should read no fingerprint for a parcel", async () => {

@@ -60,6 +60,7 @@ export type WatchJoin = { roomId: string; refused?: undefined } | { refused: Wat
 
 /** A real LiveKit session behind the watcher page; the story page leaves it out. */
 export type WatchLive = {
+  isolated?: boolean;
   /** `auto`: the page joins again by itself, with a short bound. */
   join: (auto: boolean) => Promise<WatchJoin>;
   chooseScene?: {
@@ -301,6 +302,7 @@ export default function CastWatch({
           streamName={placeName}
           state={shown}
           showLive={signal === "live"}
+          isolated={live?.isolated ?? false}
           sidebarOpen={shown === "live" && sidebarOpen}
           isTabMuted={isTabMuted}
           chatFooter={chatFooter}

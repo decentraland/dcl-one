@@ -421,7 +421,9 @@ fn a_tuft_is_two_crossed_cards() {
 #[test]
 #[ignore = "needs a GPU; run with --ignored"]
 fn grass_wind_compiles() {
-    use pipeline_test::{compile_pipelines, fragment_pipelines, spawn_prepass_cameras};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, spawn_prepass_cameras,
+    };
 
     use crate::landscape_textures::LandscapeTexturesPlugin;
 
@@ -469,6 +471,7 @@ fn grass_wind_compiles() {
 
     spawn_prepass_cameras(&mut app, Vec3::new(0.0, 2.0, 12.0), Vec3::ZERO);
     compile_pipelines(&mut app);
+    assert_web_binding_budget::<GrassMaterial>(&app);
     let ShaderRef::Path(path) = grass_shader() else {
         unreachable!("the grass shader is embedded");
     };

@@ -72,10 +72,12 @@ cursor (`after`) up to its head, after releasing the producer's row; a run witho
 
 A notification's id is derived from its log (`notice_cursor::notification_id`: the
 transaction and the log's place in it, or the token and its identical predecessors for
-`shop.nft_event`), and `shared::notifications::insert_notifications_without_wake` upserts by that id: a
-notice already stored is refreshed in place, keeps its read state and gets no new email
-delivery row. A rewind over notices this node already emitted therefore stores and emails
-nothing twice.
+`shop.nft_event`). On first insert, `shared::notifications::queue_shop_notifications`
+checks the wallet's global and per-type inbox preferences independently of email.
+The inbox-only seller notice for a signed bid uses `insert_in_app_notifications`
+with the same visibility rules. Both upsert by id. A rewind refreshes an existing
+notice in place, keeps its original visibility and read state and creates no
+additional email delivery.
 
 That does not hold for notices another system delivered. Notifications imported from
 notifications-workers keep that service's ids

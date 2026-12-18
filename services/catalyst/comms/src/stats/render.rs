@@ -1,9 +1,9 @@
 //! Public JSON retains field order and JavaScript number/parcel semantics.
 use crate::population::{Population, Realm, State, classify};
-use crate::protocol::bus::statistics::{Member, Peer, Snapshot};
-use crate::protocol::pulse::decentraland::kernel::comms::v3::{
-    IslandStatusMessage, ServiceDiscoveryMessage,
-};
+use crate::protocol::bus::statistics::{Member, Snapshot};
+use crate::protocol::pulse::decentraland::kernel::comms::v3::IslandStatusMessage;
+#[cfg(test)]
+use crate::protocol::pulse::decentraland::kernel::comms::v3::ServiceDiscoveryMessage;
 use prost::Message;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -124,6 +124,34 @@ pub fn json<T: Serialize>(value: &T) -> String {
     out
 }
 
+/// One listed peer as the legacy routes render it, in the shape the archipelago statistics
+/// service gave its heartbeat peers (the routes' pinned shape), built from a population member.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Peer {
+    /// The lower-cased wallet.
+    pub address: String,
+    pub position: [f64; 3],
+    /// Rendered as `lastPing`: the member's last write, in milliseconds.
+    pub time: i64,
+}
+/// What the people routes render: the listed peers, in order, and the island topology whose
+/// rosters they fill.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Roster {
+    pub peers: Vec<Peer>,
+    /// Exact protobuf topology.
+    pub islands: Vec<u8>,
+}
+impl Roster {
+    /// The Genesis members of one retained snapshot and the islands that hold one of them:
+    /// members and topology come from the same update, so a roster is never matched against
+    /// members of another.
+    pub fn genesis(snapshot: &Snapshot, genesis: &str) -> Self {
+        let peers = genesis_peers(&snapshot.members, genesis);
+        let islands = islands_of_listed(&snapshot.islands, &peers);
+        Self { peers, islands }
+    }
+}
 #[derive(Serialize)]
 pub struct PublicPeer<'a> {
     pub id: &'a str,
@@ -157,11 +185,11 @@ struct OnePeer<'a> {
     ok: bool,
     peer: Option<PublicPeer<'a>>,
 }
-pub fn peers(snapshot: &Snapshot, ids: &[String]) -> String {
+pub fn peers(roster: &Roster, ids: &[String]) -> String {
     let ids: HashSet<_> = ids.iter().map(String::as_str).collect();
     json(&Peers {
         ok: true,
-        peers: snapshot
+        peers: roster
             .peers
             .iter()
             .filter(|p| ids.is_empty() || ids.contains(p.address.as_str()))
@@ -169,8 +197,8 @@ pub fn peers(snapshot: &Snapshot, ids: &[String]) -> String {
             .collect(),
     })
 }
-pub fn peer(snapshot: &Snapshot, id: &str) -> (u16, String) {
-    let peer = snapshot
+pub fn peer(roster: &Roster, id: &str) -> (u16, String) {
+    let peer = roster
         .peers
         .iter()
         .find(|p| p.address == id)
@@ -198,10 +226,10 @@ struct ParcelCount {
 struct Parcels {
     parcels: Vec<ParcelCount>,
 }
-pub fn parcels(snapshot: &Snapshot) -> String {
+pub fn parcels(roster: &Roster) -> String {
     let mut index = HashMap::new();
     let mut parcels: Vec<ParcelCount> = Vec::new();
-    for peer in &snapshot.peers {
+    for peer in &roster.peers {
         let [x, y] = parcel(peer);
         let key = format!("{}:{}", number(x), number(y));
         let i = *index.entry(key).or_insert_with(|| {
@@ -215,10 +243,10 @@ pub fn parcels(snapshot: &Snapshot) -> String {
     }
     json(&Parcels { parcels })
 }
-pub fn tiles(snapshot: &Snapshot) -> Vec<(String, usize)> {
+pub fn tiles(roster: &Roster) -> Vec<(String, usize)> {
     let mut index = HashMap::new();
     let mut tiles: Vec<(String, usize)> = Vec::new();
-    for peer in &snapshot.peers {
+    for peer in &roster.peers {
         let [x, y] = parcel(peer);
         let key = format!("{},{}", number(x), number(y));
         let i = *index.entry(key.clone()).or_insert_with(|| {
@@ -240,8 +268,8 @@ pub struct Island<'a> {
 }
 /// Count the islands in the topology (every realm, unlike `/islands`, which lists the islands of
 /// Genesis members only) without constructing peer projections.
-pub(crate) fn public_island_count(snapshot: &Snapshot) -> usize {
-    IslandStatusMessage::decode(snapshot.islands.as_slice())
+pub(crate) fn public_island_count(islands: &[u8]) -> usize {
+    IslandStatusMessage::decode(islands)
         .unwrap_or_default()
         .data
         .iter()
@@ -249,13 +277,13 @@ pub(crate) fn public_island_count(snapshot: &Snapshot) -> usize {
         .count()
 }
 
-pub fn public_islands(snapshot: &Snapshot) -> Vec<Island<'_>> {
-    let peers: HashMap<_, _> = snapshot
+pub fn public_islands(roster: &Roster) -> Vec<Island<'_>> {
+    let peers: HashMap<_, _> = roster
         .peers
         .iter()
         .map(|p| (p.address.as_str(), p))
         .collect();
-    IslandStatusMessage::decode(snapshot.islands.as_slice())
+    IslandStatusMessage::decode(roster.islands.as_slice())
         .unwrap_or_default()
         .data
         .into_iter()
@@ -275,7 +303,7 @@ pub fn public_islands(snapshot: &Snapshot) -> Vec<Island<'_>> {
         })
         .collect()
 }
-pub fn islands(snapshot: &Snapshot) -> String {
+pub fn islands(roster: &Roster) -> String {
     #[derive(Serialize)]
     struct Islands<'a> {
         ok: bool,
@@ -283,17 +311,23 @@ pub fn islands(snapshot: &Snapshot) -> String {
     }
     json(&Islands {
         ok: true,
-        islands: public_islands(snapshot),
+        islands: public_islands(roster),
     })
 }
-pub fn island(snapshot: &Snapshot, id: &str) -> Option<String> {
-    public_islands(snapshot)
+pub fn island(roster: &Roster, id: &str) -> Option<String> {
+    public_islands(roster)
         .into_iter()
         .find(|island| island.id == id)
         .map(|island| json(&island))
 }
-pub fn core_status(snapshot: &Snapshot, now: i64) -> String {
-    json(&core(snapshot, now))
+/// The archipelago statistics service's `/core-status` rule, kept for the shape tests and the
+/// source fixtures: healthy while the discovery beacon is this recent. Production renders
+/// [`population_core`].
+#[cfg(test)]
+const BEACON_FRESH_WITHIN_MS: f64 = 90_000.;
+#[cfg(test)]
+pub fn core_status(discovery: &[u8], now: i64) -> String {
+    json(&core(discovery, now))
 }
 #[derive(Serialize)]
 pub struct Core {
@@ -301,13 +335,15 @@ pub struct Core {
     #[serde(rename = "userCount")]
     pub user_count: u32,
 }
-pub fn core(snapshot: &Snapshot, now: i64) -> Core {
-    let status = ServiceDiscoveryMessage::decode(snapshot.discovery.as_slice())
+#[cfg(test)]
+pub fn core(discovery: &[u8], now: i64) -> Core {
+    let status = ServiceDiscoveryMessage::decode(discovery)
         .ok()
         .and_then(|d| d.status);
     Core {
         healthy: status.as_ref().is_some_and(|s| {
-            (crate::casts::i64_f64(now) - crate::casts::u64_f64(s.current_time)).abs() < 90000.
+            (crate::casts::i64_f64(now) - crate::casts::u64_f64(s.current_time)).abs()
+                < BEACON_FRESH_WITHIN_MS
         }),
         user_count: status.map_or(0, |s| s.user_count),
     }

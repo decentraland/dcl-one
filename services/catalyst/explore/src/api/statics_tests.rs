@@ -629,12 +629,22 @@ async fn a_failed_satellite_pass_resumes_from_its_stamps_and_pruning_has_a_fuse(
     let node = node_at(settings, db.pool.clone(), &dir.0).await;
     let (jobs, ctx) = job_ctx().await;
 
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
     let t0 = now();
     let err = satellite::run_pass(&node, &ctx, t0)
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("1 region fetches failed"), "{err}");
+    let hint = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .expect("a partially committed pass should wake the other replicas")
+        .unwrap();
+    assert_eq!(hint.payload(), "explorer-satellite-reload");
+    drop(listener);
     let (passes, started, completed, last_error) = pass_row(&db.pool, satellite::MIRROR).await;
     assert_eq!((passes, completed), (0, None));
     assert!(last_error.unwrap().contains("51,0 full"));
@@ -1259,6 +1269,16 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
 
     // The expiry job drops rows past twice the freshness window.
     sqlx::query("UPDATE explore.opensea_nft SET resolved_at = resolved_at - interval '61 days' WHERE token_id = '9'").execute(&db.pool).await.unwrap();
+    let mut refresh = db.pool.begin().await.unwrap();
+    sqlx::query("UPDATE explore.opensea_nft SET resolved_at = $1 WHERE token_id = '9'")
+        .bind(now())
+        .execute(&mut *refresh)
+        .await
+        .unwrap();
+    assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 0);
+    refresh.commit().await.unwrap();
+    assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 0);
+    sqlx::query("UPDATE explore.opensea_nft SET resolved_at = resolved_at - interval '61 days' WHERE token_id = '9'").execute(&db.pool).await.unwrap();
     assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 1);
     let left: Vec<String> =
         sqlx::query_scalar("SELECT token_id FROM explore.opensea_nft ORDER BY token_id")
@@ -1311,14 +1331,18 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
             serde_json::from_value::<map::tiles::Tile>(t).unwrap(),
         )
     };
-    node.map.set(map::Grid::from_tiles(
+    node.map.set(map::Grid::from_tiles_with_estates(
         [
             tile(-3, 7, None, Some("Corner")),
-            tile(5, 5, Some("42"), Some("Estate Town")),
+            tile(5, 5, Some("42"), Some("Parcel label")),
             tile(5, 6, Some("42"), None),
         ]
         .into_iter()
         .collect(),
+        map::build::EstateDocuments {
+            names: [("42".into(), "Estate Town".into())].into(),
+            descriptions: [("42".into(), "Town square".into())].into(),
+        },
         1,
         now(),
     ));
@@ -1378,10 +1402,9 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
         &[],
     )
     .await;
-    assert_eq!(
-        serde_json::from_slice::<Value>(&body).unwrap()["nft"]["name"],
-        "Estate Town"
-    );
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["nft"]["name"], "Estate Town");
+    assert_eq!(v["nft"]["description"], "Town square");
 
     sqlx::query(
         "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
@@ -1425,6 +1448,52 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
             .unwrap();
     assert_eq!(sources, vec!["local".to_string()]);
 
+    db.teardown().await;
+}
+
+/// A legacy grid must not seed the 30-day cache with a temporary empty name.
+#[tokio::test]
+async fn opensea_waits_for_estate_names_before_caching() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let path = format!(
+        "/opensea/api/v2/chain/ethereum/contract/{}/nfts/42",
+        node.settings.estate_contract_address
+    );
+    let mut grid = json!({"ok": true, "data": {"5,5": {
+        "id": "5,5", "x": 5, "y": 5, "type": "owned", "top": false, "left": false,
+        "topLeft": false, "updatedAt": 1, "estateId": "42", "name": "Parcel label"
+    }}, "estateDescriptions": {"42": "Town square"}});
+    for (revision, expected, stored) in [(1, "", 0_i64), (2, "Estate Town", 1)] {
+        if revision == 2 {
+            grid["estateNames"] = json!({"42": expected});
+        }
+        node.map.set(
+            map::Grid::from_json(&serde_json::to_vec(&grid).unwrap(), revision, now(), None)
+                .unwrap(),
+        );
+        let (status, headers, body) = call(&app, &path, &[]).await;
+        if revision == 1 {
+            assert_eq!(headers["cache-control"], "no-store");
+        }
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["nft"]["name"], expected);
+        assert_eq!(v["nft"]["description"], "Town square");
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM explore.opensea_nft WHERE token_id = '42'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(count, stored);
+    }
+    assert_eq!(stub.hits("/rpc"), 0);
     db.teardown().await;
 }
 
