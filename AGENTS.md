@@ -162,6 +162,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - Prefer the smallest readable implementation: no forwarding layers, internal HTTP hops or per-service pools; direct SQL and a passed transaction for atomic writes.
 - A new crate needs an independent consumer or a concrete build requirement.
 - Preserve external API paths and room names when code moves.
+- Shop owns rental offer deadlines and `signatures.rental_recheck` (listing ID, chain, revision and queue time). The LAND index invokes Shop's [ownership checks](docs/adr/2026-12-18-rental-offer-lifecycle.md) after publishing. LAND triggers identify affected assets. Only Shop decides a listing's status.
 - Shop absorbs every Marketplace feature (resales, bids, LAND, NAME resale, listing, owners and sales, lists) behind
   the `dapps-shop-marketplace-features` rollout, each for its audience (`library/shop/market/access-rule.ts`):
   `everyone` (rankings, accounts, favorites lists, LAND's page, an item's owners and sales, transferring what one
