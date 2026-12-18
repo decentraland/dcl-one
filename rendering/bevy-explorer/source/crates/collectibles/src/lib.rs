@@ -3,12 +3,13 @@
 pub mod base_wearables;
 pub mod emotes;
 pub mod ext;
+mod pointer_requests;
 pub mod smart_wearables;
 pub mod spring_bones;
 pub mod urn;
 pub mod wearables;
 
-use std::{marker::PhantomData, path::PathBuf};
+use std::{marker::PhantomData, path::PathBuf, time::Duration};
 
 use bevy::{
     diagnostic::FrameCount,
@@ -23,7 +24,7 @@ pub use emotes::*;
 use ipfs::{
     bevy_variants::VariantEntityKind,
     ipfs_path::{IpfsPath, IpfsType},
-    ActiveEntityTask, ContentMap, IpfsAssetServer, IpfsModifier,
+    ActiveEntityTask, ContentMap, EntityDefinition, IpfsAssetServer, IpfsModifier,
 };
 use serde::Deserialize;
 use urn::CollectibleUrn;
@@ -341,150 +342,134 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
     }
 }
 
+/// A round of active-entities requests in flight, one per batch of its [`pointer_requests::plan`],
+/// all sent at once and settled together once every one has answered.
+pub struct PointerRound<T: CollectibleType> {
+    requested: HashSet<CollectibleUrn<T>>,
+    started: Instant,
+    batches: Vec<(Vec<CollectibleUrn<T>>, BatchRequest)>,
+}
+
+enum BatchRequest {
+    Waiting(ActiveEntityTask),
+    Done(Result<Vec<EntityDefinition>, anyhow::Error>, Duration),
+}
+
+impl<T: CollectibleType> PointerRound<T> {
+    /// Collects the answers that have come in; true once every request has answered.
+    fn poll(&mut self) -> bool {
+        let mut done = true;
+        for (_, request) in &mut self.batches {
+            if let BatchRequest::Waiting(task) = request {
+                match task.complete() {
+                    Some(result) => {
+                        *request = BatchRequest::Done(result, self.started.elapsed());
+                    }
+                    None => done = false,
+                }
+            }
+        }
+        done
+    }
+}
+
 pub fn request_collectibles<T: CollectibleType>(
     mut collectibles: ResMut<Collectibles<T>>,
-    mut active_task: Local<Option<(ActiveEntityTask, HashSet<CollectibleUrn<T>>, Instant, usize)>>,
+    mut active_round: Local<Option<PointerRound<T>>>,
     ipfas: IpfsAssetServer,
     mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
-    if let Some((mut task, mut requested_entities, started, count)) = active_task.take() {
-        match task.complete() {
-            Some(Ok(entities)) => {
-                let elapsed = started.elapsed();
-                ipfas.ipfs().record_attachment_batch(entities.len());
-                debug!("got results: {:?}", entities.len());
-
-                for entity in entities {
-                    let collection = T::with_content_aliases(entity.content)
-                        .with(format!("collectible.{}", T::extension()), entity.id.clone())
-                        .with(
-                            format!("collectible.{}", T::data_extension()),
-                            entity.id.clone(),
-                        );
-
-                    ipfas.ipfs().add_collection(
-                        entity.id.clone(),
-                        collection,
-                        Some(IpfsModifier {
-                            base_url: Some(base_wearables::content_url()),
-                        }),
-                        entity.metadata.as_ref().map(ToString::to_string),
-                    );
-                    // abgen's variants of the wearable's or emote's files, as for a scene: its
-                    // models, textures and sounds read as their variants once the manifest is in
-                    ipfas
-                        .ipfs()
-                        .request_bevy_variants(&entity.id, T::variant_entity_kind());
-
-                    let Some(metadata) = entity.metadata else {
-                        warn!("no metadata on wearable");
-                        continue;
-                    };
-                    debug!("loaded collectible {:?} -> {:?}", entity.pointers, metadata);
-                    for pointer in entity.pointers.into_iter() {
-                        let Ok(pointer) = CollectibleUrn::<T>::try_from(pointer.as_str()) else {
-                            warn!("bad pointer: {}", pointer);
-                            continue;
-                        };
-
-                        debug!("{} -> {}", pointer, entity.id);
-                        requested_entities.remove(&pointer);
-                        collectibles
-                            .pointers
-                            .insert(pointer, PointerResult::Hash(entity.id.clone()));
-                    }
-                }
-
-                // any urns left in the hashset were requested but not returned
-                let failed_count = requested_entities
-                    .iter()
-                    .filter(|urn| urn.unknown_source_name().is_none())
-                    .count();
-                analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
-                    count,
-                    failed_count,
-                    elapsed,
-                    success: true,
-                });
-                for urn in &requested_entities {
-                    debug!("missing {urn}");
-                    collectibles
-                        .pointers
-                        .insert(urn.clone(), PointerResult::Missing);
-                }
-
-                // an unknown-source urn is never returned, so it always lands here: resolve it to
-                // whichever source collection has the name
-                for urn in requested_entities {
-                    let found = source_urns::<T>(&urn).find_map(|source| {
-                        match collectibles.pointers.get(&source) {
-                            Some(PointerResult::Hash(hash)) => Some((source, hash.clone())),
-                            _ => None,
-                        }
-                    });
-                    if let Some((source, hash)) = found {
-                        debug!("{urn} -> {source}");
-                        collectibles
-                            .pointers
-                            .insert(urn.clone(), PointerResult::Hash(hash));
-                        collectibles.aliases.insert(urn, source);
-                    }
-                }
-            }
-            Some(Err(e)) => {
-                analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
-                    count,
-                    failed_count: count,
-                    elapsed: started.elapsed(),
-                    success: false,
-                });
-                warn!("failed to resolve entities: {e}");
-            }
-            None => {
-                debug!("waiting for collectible resolve");
-                *active_task = Some((task, requested_entities, started, count));
-            }
-        }
-    } else {
-        let requested = std::mem::take(&mut collectibles.pointer_request);
-
-        let mut requested = requested
+    let Some(mut round) = active_round.take() else {
+        let Some(plan) = pointer_requests::plan(&mut collectibles) else {
+            return;
+        };
+        debug!(
+            "requesting {} urns in {} requests",
+            plan.requested.len(),
+            plan.batches.len()
+        );
+        // ask the catalyst the entities' files are fetched from (`base_url` below), not the
+        // realm's content server: a realm on another environment resolves the same pointer
+        // to a hash that catalyst doesn't have
+        let base_url = base_wearables::base_url();
+        let batches = plan
+            .batches
             .into_iter()
-            .filter(|r| !collectibles.pointers.contains_key(r))
-            .collect::<HashSet<_>>();
-
-        // fetch an unknown-source name under every source collection, in the same round trip
-        let sources = requested
-            .iter()
-            .flat_map(source_urns::<T>)
-            .filter(|s| !collectibles.pointers.contains_key(s))
-            .collect::<Vec<_>>();
-        requested.extend(sources);
-
-        // an unknown-source urn stays in the set (to be resolved from the results) but isn't a
-        // pointer any server knows
-        let pointers = requested
-            .iter()
-            .filter(|urn| urn.unknown_source_name().is_none())
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-
-        if !pointers.is_empty() {
-            let count = pointers.len();
-            debug!("requesting: {:?} ({:?})", requested, pointers);
-            // ask the catalyst the entities' files are fetched from (`base_url` above), not the
-            // realm's content server: a realm on another environment resolves the same pointer
-            // to a hash that catalyst doesn't have
-            *active_task = Some((
-                ipfas.ipfs().active_entities(
+            .map(|batch| {
+                let pointers = batch.iter().map(ToString::to_string).collect();
+                let task = ipfas.ipfs().active_entities(
                     ipfs::ActiveEntitiesRequest::Pointers(pointers),
-                    Some(base_wearables::base_url().as_str()),
-                ),
-                requested,
-                Instant::now(),
-                count,
-            ));
-        }
+                    Some(base_url.as_str()),
+                );
+                (batch, BatchRequest::Waiting(task))
+            })
+            .collect();
+        *active_round = Some(PointerRound {
+            requested: plan.requested,
+            started: Instant::now(),
+            batches,
+        });
+        return;
+    };
+
+    if !round.poll() {
+        debug!("waiting for collectible resolve");
+        *active_round = Some(round);
+        return;
+    }
+
+    let mut elapsed = Vec::with_capacity(round.batches.len());
+    let results = round
+        .batches
+        .into_iter()
+        .map(|(batch, request)| match request {
+            BatchRequest::Done(result, time) => {
+                if let Ok(entities) = &result {
+                    ipfas.ipfs().record_attachment_batch(entities.len());
+                    debug!("got results: {:?}", entities.len());
+                }
+                elapsed.push(time);
+                (batch, result)
+            }
+            // `poll` answered true, so every request is done
+            BatchRequest::Waiting(_) => {
+                elapsed.push(round.started.elapsed());
+                (batch, Err(anyhow::anyhow!("request still in flight")))
+            }
+        })
+        .collect();
+
+    let outcomes =
+        pointer_requests::settle(&mut collectibles, round.requested, results, |entity| {
+            let collection = T::with_content_aliases(std::mem::take(&mut entity.content))
+                .with(format!("collectible.{}", T::extension()), entity.id.clone())
+                .with(
+                    format!("collectible.{}", T::data_extension()),
+                    entity.id.clone(),
+                );
+
+            ipfas.ipfs().add_collection(
+                entity.id.clone(),
+                collection,
+                Some(IpfsModifier {
+                    base_url: Some(base_wearables::content_url()),
+                }),
+                entity.metadata.as_ref().map(ToString::to_string),
+            );
+            // abgen's variants of the wearable's or emote's files, as for a scene: its
+            // models, textures and sounds read as their variants once the manifest is in
+            ipfas
+                .ipfs()
+                .request_bevy_variants(&entity.id, T::variant_entity_kind());
+        });
+
+    for (outcome, elapsed) in outcomes.into_iter().zip(elapsed) {
+        analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
+            count: outcome.count,
+            failed_count: outcome.failed_count,
+            elapsed,
+            success: outcome.success,
+        });
     }
 }
 
