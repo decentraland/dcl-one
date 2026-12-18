@@ -6,7 +6,7 @@ use crate::comms::gatekeeper::voice::db::{PrivateVoiceChatRow, voice_row};
 use crate::shared::rpc::ws::SocketClose;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 const STOP_AFTER: Duration = Duration::from_secs(110);
 const PERIOD: Duration = Duration::from_secs(30);
+const CLEANUP_BATCH: usize = 1024;
 const DB_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -34,7 +35,7 @@ struct Generation {
     id: Uuid,
     confirmed: Instant,
     sockets: HashMap<Uuid, Weak<SocketClose>>,
-    abandoned: Vec<Uuid>,
+    abandoned: VecDeque<Uuid>,
 }
 
 impl State {
@@ -89,6 +90,11 @@ impl Presence {
                     || !g.abandoned.is_empty()
                     || g.confirmed.elapsed() < PERIOD)
             {
+                // Only existing reservations can add to a full backlog.
+                // Never discard an unknown token to make room for another.
+                if g.abandoned.len() >= CLEANUP_BATCH {
+                    return Err(unavailable());
+                }
                 g.sockets.insert(token, Arc::downgrade(close));
                 return Ok(g.id);
             }
@@ -110,7 +116,7 @@ impl Presence {
             id,
             confirmed,
             sockets: HashMap::from([(token, Arc::downgrade(close))]),
-            abandoned: Vec::new(),
+            abandoned: VecDeque::new(),
         });
         Ok(id)
     }
@@ -125,6 +131,7 @@ pub(super) struct Membership {
     address: String,
     token: Uuid,
     generation: Uuid,
+    commit_started: bool,
     ctx: Context,
 }
 
@@ -138,8 +145,9 @@ impl Drop for Membership {
         if let Some(g) = &mut state.current
             && g.id == self.generation
             && g.sockets.remove(&self.token).is_some()
+            && self.commit_started
         {
-            g.abandoned.push(self.token);
+            g.abandoned.push_back(self.token);
             presence.wake.notify_one();
         }
     }
@@ -213,7 +221,8 @@ impl Context {
         let token = Uuid::new_v4();
         let presence = &self.0.voice_presence;
         let generation = presence.reserve(self.db().pool(), token, close).await?;
-        let membership = Membership {
+        let mut membership = Membership {
+            commit_started: false,
             address,
             token,
             generation,
@@ -248,6 +257,9 @@ impl Context {
             }
             return Err(unavailable());
         }
+        // Earlier failures roll back with the transaction. Once commit
+        // starts we must account for a lost acknowledgement.
+        membership.commit_started = true;
         tx.commit().await?;
         if !presence.current(generation) || close.is_ended() {
             return Err(unavailable());
@@ -293,7 +305,11 @@ impl Context {
                 if g.sockets.is_empty() && g.abandoned.is_empty() {
                     continue;
                 }
-                g.abandoned.clone()
+                g.abandoned
+                    .iter()
+                    .take(CLEANUP_BATCH)
+                    .copied()
+                    .collect::<Vec<_>>()
             };
             let started = Instant::now();
             let result = tokio::time::timeout_at(
@@ -416,7 +432,7 @@ mod tests {
                 id: Uuid::new_v4(),
                 confirmed: Instant::now() - Duration::from_secs(80),
                 sockets: HashMap::from([(Uuid::new_v4(), Arc::downgrade(&close))]),
-                abandoned: vec![],
+                abandoned: VecDeque::new(),
             }),
         };
         let g = state.live().unwrap();
@@ -483,6 +499,45 @@ mod tests {
         let recovered = open(crashed).await;
         assert_ne!(recovered.generation, restarted.generation);
         assert!(recovered.release().await.unwrap().is_none());
+        // A failed or cancelled pre-commit attempt leaves no work. A
+        // full backlog blocks admission without losing any queued token.
+        {
+            let pressure = context();
+            let mut pending = open(pressure.clone()).await;
+            let token = pending.token;
+            sqlx::query("DELETE FROM social.voice_socket WHERE token=$1")
+                .bind(token)
+                .execute(&pool)
+                .await
+                .unwrap();
+            pending.commit_started = false;
+            drop(pending);
+            {
+                let mut state = pressure.0.voice_presence.state.lock();
+                let g = state.current.as_mut().unwrap();
+                assert!(g.abandoned.is_empty());
+                g.abandoned.resize(CLEANUP_BATCH, token);
+            }
+            assert!(
+                pressure
+                    .enter_voice_presence("Alice", &close)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                pressure
+                    .0
+                    .voice_presence
+                    .state
+                    .lock()
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .abandoned
+                    .len(),
+                CLEANUP_BATCH
+            );
+        }
         let first = open(a.clone()).await;
         let second = open(a.clone()).await;
         assert_eq!(first.generation, second.generation);
@@ -498,7 +553,11 @@ mod tests {
                 .abandoned
                 .clone();
         assert_eq!(ids, vec![abandoned]);
-        assert!(renew(&pool, first.generation, &ids).await.unwrap());
+        assert!(
+            renew(&pool, first.generation, ids.as_slices().0)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM social.voice_socket_owner WHERE generation=$1"

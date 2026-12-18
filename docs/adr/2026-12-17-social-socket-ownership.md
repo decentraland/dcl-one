@@ -25,8 +25,12 @@ cannot be renewed. Recovery requires a new random generation. Admission and
 release use shared owner locks to serialize against renewal and cleanup.
 The release transaction uses the database clock.
 
-A dropped admission or failed release queues its token for removal under the
-next heartbeat lock. Cleanup never cancels calls. Legacy token owners remain
+A failed admission before commit simply rolls back. After commit begins,
+an abandoned token stays queued until the heartbeat confirms removal or
+the generation retires. Each renewal deletes at most 1,024 abandoned tokens.
+At that backlog, new admissions receive 1013 until the queue falls below
+the threshold. Only existing reservations can grow the queue further.
+Cleanup never cancels calls. Legacy token owners remain
 visible through their individual deadlines. See the [migration and rollback
 steps](../../DATABASE.md#rolling-upgrade-from-independent-socket-deadlines).
 
