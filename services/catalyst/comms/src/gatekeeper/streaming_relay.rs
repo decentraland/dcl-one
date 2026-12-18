@@ -193,8 +193,8 @@ where
 {
     let mut unavailable = false;
     loop {
-        let batch =
-            futures::future::join_all(viewers.by_ref().take(VIEWER_BATCH).map(&verify)).await;
+        let mut batch: FuturesUnordered<_> =
+            viewers.by_ref().take(VIEWER_BATCH).map(&verify).collect();
         if batch.is_empty() {
             return Err(if unavailable {
                 Decision::Wait
@@ -202,13 +202,18 @@ where
                 Decision::Stop
             });
         }
-        if batch.contains(&Viewer::RemovalFailed) {
-            return Err(Decision::Stop);
+        let mut approved = false;
+        while let Some(result) = batch.next().await {
+            match result {
+                Viewer::RemovalFailed => return Err(Decision::Stop),
+                Viewer::Approved => approved = true,
+                Viewer::Unverified => unavailable = true,
+                Viewer::Removed => {}
+            }
         }
-        if batch.contains(&Viewer::Approved) {
+        if approved {
             return Ok(());
         }
-        unavailable |= batch.contains(&Viewer::Unverified);
     }
 }
 
@@ -685,6 +690,22 @@ mod tests {
         let mut viewers = std::iter::repeat_n(Viewer::Approved, 5000);
         assert!(authorize(&mut viewers, std::future::ready).await.is_ok());
         assert_eq!(viewers.len(), 5000 - VIEWER_BATCH);
+    }
+
+    #[tokio::test]
+    async fn failed_removal_stops_renewal_even_when_another_lookup_stalls() {
+        let mut viewers = [Viewer::Unverified, Viewer::Approved, Viewer::RemovalFailed].into_iter();
+        let decision = authorize(&mut viewers, |viewer| async move {
+            if viewer == Viewer::Unverified {
+                std::future::pending::<()>().await;
+            }
+            tokio::task::yield_now().await;
+            viewer
+        });
+        assert!(matches!(
+            timeout(Duration::from_secs(1), decision).await,
+            Ok(Err(Decision::Stop))
+        ));
     }
 
     #[tokio::test]
