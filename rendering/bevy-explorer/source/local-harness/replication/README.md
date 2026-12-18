@@ -8,7 +8,7 @@ web client) and two live sessions through a deployed Pulse server.
 | --- | --- |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
-| `self-replica-table.py` | Turns those recordings, or a live pair's, into the self-replica table and its events |
+| `self-replica-table.py` | Turns those recordings, or a live pair's, into the self-replica table, its events and the perception metrics |
 
 Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
@@ -129,6 +129,35 @@ playhead, each defined exactly in `--help`:
   player's, cm, below zero when lower) and apex time error (ms).
 
 It prints a summary row per recording (with `--before`, `before → after`) and one row per event.
+Stops also give the ghost's fastest speed back (`v_back`) and, once it has settled, how often it
+moves and how far it drifts while the player stands; jumps give the take-off's lag, the dip under
+it and the ghost's gravity against the player's.
+
+`--perception` adds the perception metrics M1–M13 with their bars. Each column is one edges
+mode (`/remote_playback edges`, from the recording's `playback`), so `shared` and `two-piece` stand
+side by side, whether one run switches mode or `--before` holds the other mode's run. The first
+second of the ghost (and after a gap or a hard reset) is measured apart from the steady frames,
+and the steady frames split into smooth motion and the windows around take-offs, landings,
+starts, stops, turns and impulses. A value past its bar is marked ✗ at the network levels the bar
+holds at. `--help` defines each row.
+
+| Metric | What it measures | Bar |
+| --- | --- | --- |
+| M1 | Δv over 0.1 s, off the player's own: smooth, events, start | P99 ≤ 0.4 m/s |
+| M2 | episodes of Δv above 0.13 and 0.4 m/s per second of smooth motion | < 0.5/s; 0/s |
+| M3 | the ghost's speed swing over 1 s of smooth motion, and its share at 10 Hz | ≤ 12 % (strict 5 %) |
+| M4 | the velocities through a 40 ms low-pass, as the eye smooths them | max ≤ 0.4 m/s |
+| M5 | the receiver's pairs | n/a: needs the receiver's per-pair class, step and arrival times |
+| M6 | stops: overshoot, return, `v_back`, settle | ≤ 5 cm; ≤ 5 cm (2); ≤ 0.4 m/s |
+| M7 | take-off lag, dip, gravity ratio, `peak_cm` | ≤ 1 frame; ≤ 1 cm; 0.92–1.30 |
+| M8 | backward, freeze ≥ 100 ms, ghost_move, rest drift | 0 at N0–N2 |
+| M9 | heading off by > 45°, yaw overshoot and lag, corner cut E⊥ | 0 at N0–N1; ≤ 5°; ≤ 30 ms |
+| M10 | rate change per frame, tempo C3 P1/P99, hard resets | 0.90–1.06 |
+| M11 | sideways speed of the ghost and the player; foot slip | comparative; slip n/a: needs each clip's stride |
+| M12 | LDLJ and SPARC of smooth motion, player against ghost | comparative |
+| M13 | position error at the playhead, horizontal and vertical apart | P95 ≤ 10 cm at N0–N1 |
+
+The dip assumes a level floor, as the recordings carry no floor height.
 
 To judge a change, record the same matrix on the build before it and print both with
 `--before`. The profiles with loss vary from run to run, so compare their rows over several runs.
@@ -189,5 +218,5 @@ The self-test checks the four metrics on synthetic recordings (a ghost that play
 exactly reads L at its delay and no error), finds the events of a recording with one stop, turn and
 jump, and merges back a live pair split from one recording; the dry run checks the options and the
 timelines. `tooling/tests/test_bevy_self_replica_table.py` runs the self-test, measures each event
-metric on recordings with known errors, and holds the table of a fixed self-replica matrix to the
-same bytes, so the other options cannot move the self replica's numbers.
+and perception metric on recordings with known errors, and holds the table of a fixed self-replica
+matrix to the same bytes, so the other options cannot move the self replica's numbers.
