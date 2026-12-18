@@ -91,7 +91,7 @@ use super::write_deployer::{
 };
 use crate::auth::{AuthChain, AuthLinkType, hash_bytes_v1};
 use crate::config::Config;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::storage::{Storage, gc};
 
 /// The entity file cap on both paths: a resume reads it back from the store.
@@ -2144,14 +2144,18 @@ fn run_result(removed: usize, failed: usize) -> anyhow::Result<usize> {
 pub fn spawn(jobs: &Jobs, pool: PgPool, storage: Arc<Storage>, limits: Limits) {
     // `Limits::from_config` keeps it positive.
     let interval = Duration::from_millis(limits.cleanup_interval_ms.unsigned_abs());
-    jobs.register_file_sweep(JOB_NAME, PeriodicCfg::every(interval), move |ctx| {
-        let (pool, storage, limits) = (pool.clone(), storage.clone(), limits.clone());
-        async move {
-            let removed = cleanup_expired(&pool, &storage, &limits).await?;
-            ctx.progress(format!("{removed} expired partial uploads reclaimed"));
-            Ok(())
-        }
-    });
+    jobs.register_file_sweep(
+        JOB_NAME,
+        crate::jobs::file_maintenance::partial_upload_schedule(interval),
+        move |ctx| {
+            let (pool, storage, limits) = (pool.clone(), storage.clone(), limits.clone());
+            async move {
+                let removed = cleanup_expired(&pool, &storage, &limits).await?;
+                ctx.progress(format!("{removed} expired partial uploads reclaimed"));
+                Ok(())
+            }
+        },
+    );
 }
 
 #[cfg(test)]

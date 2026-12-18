@@ -550,9 +550,9 @@ impl CoreState {
         let state = self.clone();
         jobs.register_file_sweep(
             "worlds-partial-upload-cleanup",
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_millis(
-                self.settings.partial_uploads.cleanup_interval_ms,
-            )),
+            crate::jobs::file_maintenance::partial_upload_schedule(
+                std::time::Duration::from_millis(self.settings.partial_uploads.cleanup_interval_ms),
+            ),
             move |ctx| {
                 let state = state.clone();
                 async move {

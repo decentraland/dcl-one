@@ -344,6 +344,9 @@ deadlines and reports. A slow mount delays only its own next pass.
   - `ab-cdn-holding-sweep` retires obsolete published files after its
     first hourly interval and startup jitter, then hourly.
 
+  On lease acquisition the two partial-upload operations independently add
+  up to 10% of their configured interval, capped at 15 seconds, before the
+  first pass. Storage staging still checks its durable deadline immediately.
   These operations still run when there are no requests. They keep
   their own deadlines so a long storage walk can overlap another sweep.
   The dispatcher starts all eligible operations, including cache, bake

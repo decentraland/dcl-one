@@ -7,6 +7,12 @@ use crate::{JobBody, JobContext, Jobs, PeriodicCfg, boxed_body, fixed_periodic_b
 
 pub(super) const NAME: &str = "file-maintenance";
 
+/// Spread the first Content and Worlds walks on acquisition. Keep the
+/// configured cadence and limit the extra delay for short custom intervals.
+pub fn partial_upload_schedule(interval: Duration) -> PeriodicCfg {
+    PeriodicCfg::every(interval).with_jitter((interval / 10).min(Duration::from_secs(15)))
+}
+
 #[derive(Default)]
 pub struct FileMaintenance {
     work: Vec<Operation>,
@@ -135,6 +141,17 @@ mod tests {
     async fn tick(duration: Duration) {
         advance(duration).await;
         tokio::task::yield_now().await;
+    }
+
+    #[test]
+    fn partial_upload_jitter_is_bounded_and_leaves_cadence_unchanged() {
+        for (seconds, maximum) in [(10, 1), (300, 15), (3600, 15)] {
+            let interval = Duration::from_secs(seconds);
+            let cfg = partial_upload_schedule(interval);
+            assert_eq!(cfg.interval, interval);
+            assert_eq!(cfg.jitter, Duration::from_secs(maximum));
+            assert!(cfg.first_delay("partial") <= cfg.jitter);
+        }
     }
 
     #[tokio::test(start_paused = true)]
