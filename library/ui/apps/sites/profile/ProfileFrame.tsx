@@ -80,7 +80,8 @@ export function ProfileFrame({
     const reveal = () => {
       const tab = document.getElementById(activeTabId)
       // The first tab goes back to the bar's own start, past the gutter a revealed tab gets.
-      if (first) tab?.closest('[role="tablist"]')?.scrollTo({ left: 0 })
+      const bar = tab?.closest<HTMLElement>('[role="tablist"]')
+      if (first && bar) bar.scrollLeft = 0
       else revealTab(tab)
     }
     reveal()

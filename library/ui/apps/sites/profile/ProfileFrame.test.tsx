@@ -102,9 +102,7 @@ describe('ProfileFrame tab bar', () => {
     expect(bar.querySelector('[role="presentation"]')).not.toBeNull()
   })
 
-  it('returns the bar to its start for the first tab and reveals any other', () => {
-    const scrollTo = vi.fn()
-    Element.prototype.scrollTo = scrollTo
+  it('returns the bar to its start for the first tab', () => {
     const view = (active: string) => (
       <ProfileFrame
         header={null}
@@ -118,9 +116,10 @@ describe('ProfileFrame tab bar', () => {
       </ProfileFrame>
     )
     const { rerender } = render(view('places'))
-    expect(scrollTo).not.toHaveBeenCalled()
+    const bar = screen.getByRole('tablist', { name: 'Profile sections' })
+    bar.scrollLeft = 120
     rerender(view('overview'))
-    expect(scrollTo).toHaveBeenCalledWith({ left: 0 })
+    expect(bar.scrollLeft).toBe(0)
   })
 })
 
