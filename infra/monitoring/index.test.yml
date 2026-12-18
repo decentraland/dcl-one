@@ -496,23 +496,73 @@ tests:
         values: '1x20'
       - series: 'catalyst_index_sample_timestamp_seconds{job="catalyst-index"}'
         values: '0+60x20'
-      - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="nft"}'
+      - series: 'catalyst_index_last_block{job="catalyst-index",source="nft",network="matic"}'
+        values: '100x20'
+      - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="nft",network="matic"}'
         values: '0+60x20'
-      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="nft"}'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="nft",network="matic"}'
         values: '37x20'
-      - series: 'catalyst_index_lag_blocks{job="catalyst-index",source="nft"}'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",source="nft",network="matic"}'
         values: '0x3 NaN+0x16'
-      - series: 'catalyst_index_source_observed{job="catalyst-index",source="nft"}'
+      - series: 'catalyst_index_source_observed{job="catalyst-index",source="nft",network="matic"}'
         values: '1x3 0x16'
+      - series: 'catalyst_index_last_block{job="catalyst-index",source="held"}'
+        values: '100x20'
       - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="held"}'
         values: 'NaN+0x20'
       - series: 'catalyst_index_held_at_stop{job="catalyst-index",source="held"}'
         values: '1x20'
       - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="held"}'
         values: '37x20'
+    alert_rule_test:
+      - alertname: CatalystIndexHeadUnavailable
+        eval_time: 18m
+        exp_alerts: []
+      - alertname: CatalystIndexHeadUnavailable
+        eval_time: 19m
+        exp_alerts:
+          - exp_labels: {job: catalyst-index, source: nft, network: matic, severity: critical, team: operators}
+            exp_annotations:
+              summary: 'No usable head comparison for nft on matic'
     promql_expr_test:
       - expr: 'sum by (alertname,source) (ALERTS{alertname=~"CatalystIndex.*",alertstate="firing"})'
         eval_time: 20m
         exp_samples:
           - {labels: '{alertname="CatalystIndexSourceMetricsMissing",source="nft"}', value: 1}
           - {labels: '{alertname="CatalystIndexHeadUnavailable",source="nft"}', value: 1}
+
+  - name: distinguish missing cursors, quarantine and first LAND replay from a lost head
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="sales"}'
+        values: '1x40'
+      - series: 'catalyst_index_last_block{job="catalyst-index",source="sales"}'
+        values: 'NaN+0x40'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",source="sales"}'
+        values: 'NaN+0x40'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",source="sales"}'
+        values: '37x40'
+      - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="rentals"}'
+        values: 'NaN+0x40'
+      - series: 'catalyst_index_last_block{job="catalyst-index",source="rentals"}'
+        values: '80x40'
+      - series: 'catalyst_index_quarantined{job="catalyst-index",source="rentals"}'
+        values: '1x40'
+      - series: 'catalyst_index_head_age_seconds{job="catalyst-index",source="land_authz"}'
+        values: '300+60x40'
+      - series: 'catalyst_index_last_block{job="catalyst-index",source="land_authz"}'
+        values: '0+10x19 200x20'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="land_authz"}'
+        values: 'NaN+0x19 200x20'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",source="land_authz"}'
+        values: 'NaN+0x40'
+    promql_expr_test:
+      - expr: 'sum by (alertname,source) (ALERTS{alertname=~"CatalystIndex(HeadUnavailable|SourceMetricsMissing|Quarantined)",alertstate="firing"})'
+        eval_time: 19m
+        exp_samples:
+          - {labels: '{alertname="CatalystIndexQuarantined",source="rentals"}', value: 1}
+          - {labels: '{alertname="CatalystIndexSourceMetricsMissing",source="sales"}', value: 1}
+      - expr: 'sum by (source) (ALERTS{alertname="CatalystIndexHeadUnavailable",alertstate="firing"})'
+        eval_time: 35m
+        exp_samples:
+          - {labels: '{source="land_authz"}', value: 1}

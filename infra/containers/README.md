@@ -552,6 +552,8 @@ do not contend for these jobs.
 - For a collection-only Credits index with `CREDITS_USAGE_INDEX_ENABLED=true`
   and `OPS_WRITES_ENABLED=false`, declare `credits-usage-collect`.
 
+Run `catalyst schema migrate` before rolling out index workers to create `meta.index_head`. Deploy the [index alerts](../monitoring/README.md#index-alerts) and verify that an upgraded worker has recorded a head for each active endpoint and chain. Older writers leave observations empty. A rollback can retain the table.
+
 Event poster upgrade: run `catalyst schema migrate` before deploying the API. Step `0050_explore_poster_avif` allows mirrored AVIF posters to be stored with their detected media type and preserves existing poster rows.
 
 Sign-in identity upgrade: run `catalyst schema migrate` before deploying the API. Step `0051_explore_auth_identity_request_id` adds the nullable `auth_request_id` that binds a parked identity to its deep-link request; parked identities stay unbound. Sites binds only Creator Hub sign-ins, whose pickup must then send `x-identity-verifier`.

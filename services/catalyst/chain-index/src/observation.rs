@@ -2,7 +2,10 @@
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 /// Keep provider credentials out of the database and metric labels.
 pub fn endpoint(url: &str) -> Vec<u8> {
@@ -11,7 +14,8 @@ pub fn endpoint(url: &str) -> Vec<u8> {
 
 /// One recorder per walk, bound to a single RPC source.
 pub struct Recorder<'a> {
-    pub(crate) pool: &'a PgPool,
+    pool: &'a PgPool,
+    last_attempt: Mutex<Option<Instant>>,
     pub(crate) chain: OnceLock<u64>,
 }
 
@@ -19,8 +23,33 @@ impl<'a> Recorder<'a> {
     pub fn new(pool: &'a PgPool) -> Self {
         Self {
             pool,
+            last_attempt: Mutex::default(),
             chain: OnceLock::new(),
         }
+    }
+
+    /// The same walk can check the head again after folding. Skip redundant
+    /// writes inside the database throttle window, but allow long walks to
+    /// report a later head. The walk never awaits a metrics connection.
+    pub(crate) fn observe(&self, url: &str, head: u64, at: DateTime<Utc>) {
+        let Some(&chain) = self.chain.get() else {
+            return;
+        };
+        {
+            let mut last = self
+                .last_attempt
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let pool = self.pool.clone();
+        let key = endpoint(url);
+        crate::shared::task::spawn(async move {
+            write(&pool, key, chain, head, at).await;
+        });
     }
 }
 
@@ -33,6 +62,10 @@ pub async fn record(
     head: u64,
     observed_at: DateTime<Utc>,
 ) {
+    write(pool, endpoint(url), chain_id, head, observed_at).await;
+}
+
+async fn write(pool: &PgPool, key: Vec<u8>, chain_id: u64, head: u64, observed_at: DateTime<Utc>) {
     let (Ok(chain), Ok(height)) = (i64::try_from(chain_id), i64::try_from(head)) else {
         return;
     };
@@ -44,7 +77,7 @@ pub async fn record(
          WHERE h.observed_at <= excluded.observed_at - interval '15 seconds'
             OR h.observed_at > timezone('UTC',now()) + interval '1 minute'",
     )
-    .bind(endpoint(url))
+    .bind(key)
     .bind(chain)
     .bind(height)
     .bind(observed_at.naive_utc())
