@@ -353,15 +353,11 @@ fn run_loop(
                             _permit: permit,
                         });
                         // Counted as sent by the stream writer once the write completes.
-                        match quic.send_stream_bytes(connection, bytes) {
-                            SendOutcome::Sent | SendOutcome::NoPeer => {}
-                            SendOutcome::Refused => {
-                                quic.disconnect(connection, DisconnectReason::Graceful.code());
-                                metrics
-                                    .send_failures_rejected
-                                    .fetch_add(1, Ordering::Relaxed);
-                            }
+                        let outcome = quic.send_stream_bytes(connection, bytes);
+                        if outcome == SendOutcome::Refused {
+                            quic.disconnect(connection, DisconnectReason::Graceful.code());
                         }
+                        count_queued(&metrics, outcome);
                     } else {
                         let outcome = quic.send_datagram(connection, &packet.data);
                         count_send(&metrics, outcome, packet.data.len());
@@ -395,13 +391,8 @@ fn run_loop(
                             );
                         } else {
                             // Counted as sent by the stream writer once the write completes.
-                            if quic.send_stream(qid, &stream_frame(&packet.data))
-                                == SendOutcome::Refused
-                            {
-                                metrics
-                                    .send_failures_rejected
-                                    .fetch_add(1, Ordering::Relaxed);
-                            }
+                            let outcome = quic.send_stream(qid, &stream_frame(&packet.data));
+                            count_queued(&metrics, outcome);
                         }
                     } else if packet.data.len() > config.max_datagram_bytes {
                         metrics
@@ -463,12 +454,27 @@ fn run_loop(
     }
 }
 
-/// Counts a packet handed to a session, or the refusal of one. A peer with no session (one that
-/// is leaving) is not counted, as ENet does not count a send to a peer that is not connected.
+/// Counts a datagram handed to a session, or the failure of one. A peer with no session is
+/// `unknown_peer`, as when the thread has already released it; a session that refuses is
+/// `rejected`.
 fn count_send(metrics: &WtMetrics, outcome: SendOutcome, payload_bytes: usize) {
+    if outcome == SendOutcome::Sent {
+        metrics.sent(payload_bytes);
+    } else {
+        count_queued(metrics, outcome);
+    }
+}
+
+/// Counts the failure of a send, if any. A reliable frame that was queued is counted as sent by
+/// the stream writer once its write completes, so `Sent` counts nothing here.
+fn count_queued(metrics: &WtMetrics, outcome: SendOutcome) {
     match outcome {
-        SendOutcome::Sent => metrics.sent(payload_bytes),
-        SendOutcome::NoPeer => {}
+        SendOutcome::Sent => {}
+        SendOutcome::NoPeer => {
+            metrics
+                .send_failures_unknown_peer
+                .fetch_add(1, Ordering::Relaxed);
+        }
         SendOutcome::Refused => {
             metrics
                 .send_failures_rejected
@@ -668,17 +674,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_refusal_counts_as_a_rejected_send() {
+    fn a_send_to_a_peer_with_no_session_is_counted_as_unknown_peer() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let quic = QuicHost::new(QuicConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            cert_pem: cert.cert.pem(),
+            key_pem: cert.signing_key.serialize_pem(),
+            idle_timeout: QUIC_IDLE_TIMEOUT,
+            stream_counters: StreamCounters::default(),
+        })
+        .unwrap();
+        let metrics = WtMetrics::default();
+
+        count_send(&metrics, quic.send_datagram(5, b"datagram"), 8);
+        count_queued(&metrics, quic.send_stream(5, b"frame"));
+        count_queued(
+            &metrics,
+            quic.send_stream_bytes(5, bytes::Bytes::from_static(b"frame")),
+        );
+
+        assert_eq!(
+            metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
+            3
+        );
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_missing_peer_is_unknown_and_a_refusal_is_rejected() {
         let metrics = WtMetrics::default();
 
         count_send(&metrics, SendOutcome::Sent, 10);
-        count_send(&metrics, SendOutcome::NoPeer, 10);
         assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 1);
         assert_eq!(metrics.sent_bytes.load(Ordering::Relaxed), 10);
+        count_queued(&metrics, SendOutcome::Sent);
+        assert_eq!(
+            metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
+            0
+        );
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 0);
+
+        count_send(&metrics, SendOutcome::NoPeer, 10);
+        count_queued(&metrics, SendOutcome::NoPeer);
+        assert_eq!(
+            metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
+            2
+        );
         assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 0);
 
         count_send(&metrics, SendOutcome::Refused, 10);
-        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 1);
+        count_queued(&metrics, SendOutcome::Refused);
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
+            2
+        );
         assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 1);
     }
 }

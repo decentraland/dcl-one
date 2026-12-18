@@ -593,6 +593,54 @@ mod tests {
     }
 
     #[test]
+    fn frames_queued_for_a_session_that_never_opens_a_stream_fail_when_it_closes() {
+        let counters = StreamCounters::default();
+        let (mut host, hash) = listen_counting(IDLE_TIMEOUT, counters.clone());
+        let address = host.local_addr();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let session = runtime.block_on(connect(address, hash));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let peer_id = loop {
+            assert!(std::time::Instant::now() < deadline, "no connect event");
+            if let Some(Event::Connect { peer_id, .. }) = host.service(Duration::from_millis(50)) {
+                break peer_id;
+            }
+        };
+        // The client never opens the reliable stream, so these wait in the queue.
+        for payload in [1, 2, 3] {
+            assert_eq!(
+                host.send_stream(peer_id, &frame(payload)),
+                SendOutcome::Sent
+            );
+        }
+        session.close(0, b"");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while counters.failures.load(Ordering::Relaxed) < 3 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "queued frames were not counted: {}",
+                counters.failures.load(Ordering::Relaxed)
+            );
+            host.service(Duration::from_millis(50));
+        }
+        assert_eq!(counters.failures.load(Ordering::Relaxed), 3);
+        assert_eq!(counters.sent_packets.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_send_to_a_peer_with_no_session_has_no_peer_as_its_outcome() {
+        let (host, _hash) = listen();
+        assert_eq!(host.send_stream(99, b"frame"), SendOutcome::NoPeer);
+        assert_eq!(
+            host.send_stream_bytes(99, Bytes::from_static(b"frame")),
+            SendOutcome::NoPeer
+        );
+        assert_eq!(host.send_datagram(99, b"datagram"), SendOutcome::NoPeer);
+    }
+
+    #[test]
     fn the_transport_config_carries_every_pulse_limit() {
         // quinn exposes no getters, so read the values back from its field-by-field Debug.
         let config = format!("{:?}", transport_config(IDLE_TIMEOUT).unwrap());
@@ -613,6 +661,10 @@ mod tests {
     }
 
     fn listen_with_idle_timeout(idle_timeout: Duration) -> (Host, Vec<u8>) {
+        listen_counting(idle_timeout, StreamCounters::default())
+    }
+
+    fn listen_counting(idle_timeout: Duration, stream_counters: StreamCounters) -> (Host, Vec<u8>) {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let hash = Sha256::digest(cert.cert.der()).to_vec();
         let host = Host::new(HostConfig {
@@ -620,7 +672,7 @@ mod tests {
             cert_pem: cert.cert.pem(),
             key_pem: cert.signing_key.serialize_pem(),
             idle_timeout,
-            stream_counters: StreamCounters::default(),
+            stream_counters,
         })
         .unwrap();
         (host, hash)

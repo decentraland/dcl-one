@@ -111,11 +111,14 @@ failed on the wire, or a reliable frame was queued behind a failed write and dro
 (the ENet socket had no room for a datagram; ENet may still retry and deliver the packet),
 `unknown_peer` (the WebTransport host had no session for the peer), `host_stopped` (the
 WebTransport thread had stopped) or `application` (an application relay delivery
-could not be queued; counted once there, not again under another kind). A player message to a peer
-that is not connected is not a send and is not counted: for ENet, a peer that is not connected; for
-WebTransport, a peer whose session is already gone, as when it is leaving. Only a session that
-exists and refuses the packet is `rejected`. An application relay delivery to a peer that is not
-connected is counted, as `application`.
+could not be queued; counted once there, not again under another kind).
+
+A WebTransport peer that is leaving can add to two kinds. Frames still queued when its session
+closes, and a datagram sent to a session that is closing, are `rejected`. A send that finds no
+session for the peer, because the host has already released it, is `unknown_peer`. ENet counts
+nothing for a player message to a peer that is not connected. A relay delivery to a peer that is
+not connected is counted as `application` on ENet. On WebTransport it is `application` when the
+peer is already unknown at queue time and `unknown_peer` when the thread finds no session.
 
 `pulse_outgoing_drain_cycle_seconds{loop}` is a histogram of the time to drain outgoing messages,
 for non-empty passes only: `server` is one flush of the server's outbox to the transports, and
