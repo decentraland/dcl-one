@@ -2121,9 +2121,8 @@ mod tests {
                 sup.settings.idle_backoff = enabled;
                 let job = &sup.projections[0];
                 let mut slot = slot(job, Some(checkpoint(99)), Instant::now());
-                let mut series = Vec::new();
-                for _ in 0..4 {
-                    let attempt = Attempt::Ran(Ok(PassOutcome {
+                let idle = || {
+                    Attempt::Ran(Ok(PassOutcome {
                         stable_tip: true,
                         published: true,
                         folded: true,
@@ -2131,12 +2130,9 @@ mod tests {
                         from_block: 100,
                         head: 101,
                         ..Default::default()
-                    }));
-                    let finish = if grouped {
-                        Done::Closed
-                    } else {
-                        Done::Attempted
-                    };
+                    }))
+                };
+                let mut poll = async |done: Done| {
                     slot.phase = Phase::Running;
                     let now = Instant::now();
                     settle_one(
@@ -2145,13 +2141,44 @@ mod tests {
                         std::slice::from_ref(&job.cfg),
                         &mut slot,
                         0,
-                        finish(attempt, Some(checkpoint(99)), alone),
+                        done,
                         &None,
                         false,
                     )
                     .await;
-                    series.push((slot.due - now).as_secs());
+                    let delay = slot.due - now;
                     tokio::time::sleep_until(slot.due).await;
+                    delay.as_secs()
+                };
+                let finish = if grouped {
+                    Done::Closed
+                } else {
+                    Done::Attempted
+                };
+                let mut series = Vec::new();
+                for _ in 0..4 {
+                    series.push(poll(finish(idle(), Some(checkpoint(99)), alone)).await);
+                }
+                if enabled && !grouped && !alone && !registry {
+                    // Start each interruption at the cap. Check the next idle passes
+                    // too: the interruption alone can set due without clearing cadence.
+                    for interruption in [
+                        Done::Attempted(
+                            Attempt::Ran(Err(anyhow::anyhow!("RPC failed"))),
+                            None,
+                            false,
+                        ),
+                        Done::Attempted(Attempt::Waiting("gate".into()), None, false),
+                        Done::Closed(idle(), Some(checkpoint(99)), false),
+                    ] {
+                        assert_eq!(poll(interruption).await, 5);
+                        for expected in [5, 5, 10, 15] {
+                            assert_eq!(
+                                poll(Done::Attempted(idle(), Some(checkpoint(99)), false)).await,
+                                expected
+                            );
+                        }
+                    }
                 }
                 delays.push(series);
             }
