@@ -52,7 +52,7 @@ impl RemoteTimeline {
             .pose
             .velocity
             .is_some_and(|velocity| velocity.length() >= REST_SPEED);
-        // a far-tier state carries no velocity, so never moves here
+        // a far-tier delta carries no velocity, so never moves here
         if !moving {
             return None;
         }

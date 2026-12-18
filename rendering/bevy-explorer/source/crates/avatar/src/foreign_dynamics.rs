@@ -86,9 +86,10 @@ const CADENCE_GAPS: usize = 6;
 /// The far tier sends a delta every 200 ms, the nearer ones every 100 ms, and a lost delta leaves
 /// one 200 ms gap among 100 ms ones. A delta is stamped when its input reached the server, up to a
 /// sender's interval (100 ms) before the tick that sends it, so one far pair can be under 140 ms
-/// apart, but never two in a row: they span at least 300 ms. So the far tier is taken once the
-/// last [`CADENCE_GAPS`] gaps average over the first bound with none under the second, and left
-/// on two gaps in a row under the second, or on a delta that carries a velocity or a gait blend.
+/// apart, but never two in a row: they span at least 300 ms, and six at least 1.1 s. So the far
+/// tier is taken once the last [`CADENCE_GAPS`] gaps average over the first bound with none under
+/// the second, and left once they average no more than the first bound, on two gaps in a row
+/// under the second, or on a delta that carries a velocity or a gait blend.
 const FAR_CADENCE_ABOVE_SECS: f64 = 0.17;
 const NEAR_CADENCE_BELOW_SECS: f64 = 0.14;
 
@@ -567,11 +568,16 @@ impl RemoteTimeline {
         if self.cadence.tier() != tier {
             self.buffer.set_tier(self.cadence.tier());
         }
-        if self.cadence.tier() == Tier::Far && received.carries_motion == Some(false) {
+        if self.cadence.tier() == Tier::Far {
             // The far tier sends neither velocity nor gait blend: what the decoder holds is from
-            // the last nearer state.
-            sample.pose.velocity = None;
-            sample.pose.movement_blend = None;
+            // the last nearer state. A change's pose brings a velocity of its own, never a blend.
+            let held = received.carries_motion == Some(false);
+            if held {
+                sample.pose.velocity = None;
+            }
+            if held || sample.kind == SampleKind::Change {
+                sample.pose.movement_blend = None;
+            }
         }
 
         self.delay.observe(&sample, theta, frame_dt_real);
@@ -791,15 +797,16 @@ impl Cadence {
         self.filled = (self.filled + 1).min(CADENCE_GAPS);
         let short = gap < NEAR_CADENCE_BELOW_SECS;
         let two_short = std::mem::replace(&mut self.short, short) && short;
-        if carries_motion {
+        let Some(shortest) = self.interval().filter(|_| !carries_motion) else {
             return;
-        }
-        if self.far {
-            self.far = !two_short;
-        } else if let Some(shortest) = self.interval() {
-            let mean = self.gaps.iter().sum::<f64>() / CADENCE_GAPS as f64;
-            self.far = mean > FAR_CADENCE_ABOVE_SECS && shortest >= NEAR_CADENCE_BELOW_SECS;
-        }
+        };
+        let mean = self.gaps.iter().sum::<f64>() / CADENCE_GAPS as f64;
+        self.far = mean > FAR_CADENCE_ABOVE_SECS
+            && if self.far {
+                !two_short
+            } else {
+                shortest >= NEAR_CADENCE_BELOW_SECS
+            };
     }
 
     /// The shortest of the last [`CADENCE_GAPS`] gaps between regular deltas, server seconds,
@@ -820,6 +827,7 @@ impl Cadence {
     /// distance to the avatar did not change.
     fn restart(&mut self) {
         self.previous = None;
+        self.short = false;
     }
 }
 
@@ -2377,7 +2385,7 @@ mod tests {
         assert_eq!(cadence.tier(), Tier::Mid);
     }
 
-    /// Far gaps jittered by up to 60 ms either way average over 170 ms, and none is under 140 ms:
+    /// Far gaps jittered by up to 50 ms either way average over 170 ms, and none is under 140 ms:
     /// the far tier.
     #[test]
     fn a_jittered_fifth_of_a_second_cadence_is_the_far_tier() {
@@ -2392,13 +2400,41 @@ mod tests {
     fn two_short_gaps_in_a_row_leave_the_far_tier() {
         let mut cadence = cadence_of((0..7).map(|k| 0.2 * k as f64));
         assert_eq!(cadence.tier(), Tier::Far);
-        // short pairs apart are the far tier's jitter
-        for s in [1.3, 1.5, 1.6, 1.8, 1.9] {
+        // short pairs apart, each after a long one, are the far tier's jitter
+        for s in [1.3, 1.6, 1.7, 2.0, 2.1] {
             cadence.observe(&received_far(s).sample, false);
             assert_eq!(cadence.tier(), Tier::Far, "at {s}");
         }
-        cadence.observe(&received_far(2.0).sample, false);
+        cadence.observe(&received_far(2.2).sample, false);
         assert_eq!(cadence.tier(), Tier::Mid);
+    }
+
+    /// A nearer tier that losses took to the far tier leaves it once its gaps average 170 ms or
+    /// less, short gaps in a row or not; six far gaps span at least 1.1 s.
+    #[test]
+    fn gaps_that_average_under_the_far_bound_leave_the_far_tier() {
+        let mut cadence = cadence_of((0..7).map(|k| 0.2 * k as f64));
+        assert_eq!(cadence.tier(), Tier::Far);
+        for s in [1.3, 1.5] {
+            cadence.observe(&received_far(s).sample, false);
+            assert_eq!(cadence.tier(), Tier::Far, "at {s}");
+        }
+        cadence.observe(&received_far(1.6).sample, false);
+        assert_eq!(cadence.tier(), Tier::Mid);
+    }
+
+    /// A new clock measures its first gap afresh: a short gap on the old one does not make a
+    /// pair with it.
+    #[test]
+    fn a_new_clock_forgets_the_last_short_gap() {
+        // 300 ms gaps, then a short one
+        let mut cadence = cadence_of((0..7).map(|k| 0.3 * k as f64).chain([1.9]));
+        assert_eq!(cadence.tier(), Tier::Far);
+        cadence.restart();
+        for s in [50.0, 50.1] {
+            cadence.observe(&received_far(s).sample, false);
+        }
+        assert_eq!(cadence.tier(), Tier::Far);
     }
 
     /// A delta that answers a resync, or one held and replayed, leaves the far tier when it

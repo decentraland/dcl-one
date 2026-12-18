@@ -616,7 +616,8 @@ struct SubjectState {
     jump_count: i32,
     /// Absolute world point-at target; only meaningful when `POINTING_AT` is set in `state_flags`.
     point_at: Vec3,
-    /// Whether `velocity` and `movement_blend` are this state's own ([`PulseReceipt::carries_motion`]).
+    /// Whether `velocity` and `movement_blend` are this state's own
+    /// ([`PulseReceipt::carries_motion`]).
     carries_motion: bool,
 }
 
@@ -1374,6 +1375,9 @@ impl PulseDecoder {
             && self.received_reliable;
         let answers_resync = self.pending_resync.remove(&delta.subject_id).is_some() || probed;
         subject.apply_delta(&delta);
+        // A held delta replayed after this one may carry neither; this one's are still the
+        // sender's, a nearer tier's.
+        let carried = subject.baseline.carries_motion;
         subject.heard_at = self.received_at;
         let sample_kind = if subject.replay_pending_delta() {
             PulseSampleKind::Replay
@@ -1384,7 +1388,7 @@ impl PulseDecoder {
         };
         let tick = subject.last_tick;
         let seq = subject.last_seq;
-        let carries_motion = subject.baseline.carries_motion;
+        let carries_motion = carried || subject.baseline.carries_motion;
         let address = subject.wallet;
         let realm = subject.realm.clone();
         let (mut events, rider) = self.take_animation_news(delta.subject_id, true);
