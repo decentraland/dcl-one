@@ -344,7 +344,7 @@ pub struct Jobs {
     leased: Mutex<Vec<String>>,
     nested_parents: Mutex<HashMap<String, String>>,
     fleet_jobs: bool,
-    standby_jobs: &'static [&'static str],
+    standby_jobs: Vec<&'static str>,
     first_pass_now: bool,
     wakes: wake::Wakes,
     caches: Mutex<shared_cache::Caches>,
@@ -372,7 +372,7 @@ impl Jobs {
             nested_parents: Mutex::default(),
             leases: None,
             fleet_jobs: true,
-            standby_jobs: &[],
+            standby_jobs: Vec::new(),
             first_pass_now: false,
             wakes: wake::Wakes::default(),
             caches: Mutex::default(),
@@ -397,7 +397,7 @@ impl Jobs {
             nested_parents: Mutex::default(),
             leases: Some(leases.clone()),
             fleet_jobs: true,
-            standby_jobs: &[],
+            standby_jobs: Vec::new(),
             first_pass_now: false,
             wakes: wake::Wakes::default(),
             caches: Mutex::default(),
@@ -429,10 +429,10 @@ impl Jobs {
         self
     }
 
-    /// A fleet-disabled replica can compete for these named jobs when using
+    /// Add named jobs a fleet-disabled replica can compete for when using
     /// real leases. The single-process, unleased fallback never applies here.
-    pub fn with_standby_jobs(mut self, names: &'static [&'static str]) -> Self {
-        self.standby_jobs = names;
+    pub fn with_standby_jobs(mut self, names: &[&'static str]) -> Self {
+        self.standby_jobs.extend_from_slice(names);
         self
     }
 
@@ -2289,6 +2289,20 @@ mod tests {
             assert_eq!(expiry_batch_delay(false, idle), idle);
             assert_eq!(expiry_batch_delay(true, idle), Duration::from_millis(10));
         }
+    }
+
+    #[tokio::test]
+    async fn independent_standby_roles_compose_without_enabling_other_jobs() {
+        let pool = PgPool::connect_lazy("postgres:///unused").unwrap();
+        let jobs = Jobs::with_leases(pool, LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["cleanup"]);
+        assert!(!jobs.eligible_for_lease("connector"));
+        let jobs = jobs.with_standby_jobs(&["connector"]);
+        assert!(jobs.eligible_for_lease("connector"));
+        assert!(jobs.eligible_for_lease("cleanup"));
+        assert!(!jobs.eligible_for_lease("sync"));
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
     #[tokio::test]

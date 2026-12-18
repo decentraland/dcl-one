@@ -174,10 +174,12 @@ const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
 const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
 const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
 
+pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
+
 const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
 
-/// Every serve can compact shared webhook receipts. The other cleanup leases
-/// also need a replica configured to perform their media operations.
+/// Every serve can compact shared webhook receipts. The other cleanup
+/// leases also need a replica configured to perform their media operations.
 pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
     if media_cleanup {
         &[
@@ -492,6 +494,8 @@ crate::shared::send_sync_once! {
     pub struct CommsState {
         pub deny_list: Arc<crate::deny_list::DenyList>,
         pub pool: PgPool,
+        /// Set once before starting the leased subscriber. Empty between terms.
+        pub(crate) connector_term: std::sync::OnceLock<parking_lot::Mutex<Option<crate::jobs::Fence>>>,
         /// The guarded client: the LAND operators and the lease authorizations
         /// (user-influenced URLs).
         pub http: Outbound,
@@ -618,6 +622,7 @@ impl CommsState {
             world_access_cursor: parking_lot::Mutex::new(None),
             cluster: admission::cluster::ClusterConfig::default(),
             bus: Arc::new(bus::DisabledBus),
+            connector_term: Default::default(),
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
@@ -1100,9 +1105,8 @@ impl CommsState {
 
     /// Starts the island subscriber (`comms-cluster-subscriber`) with `sockets`, the `/ws`
     /// connector's, attached: what it mints from Pulse's cluster feed reaches them by call, and
-    /// [`Self::announce_session`] reaches it. `serve` calls this once the connector is built, in
-    /// the primary only: the one process that holds the sockets. Without `NATS_URL` the
-    /// subscriber stays idle and no island is minted.
+    /// [`Self::announce_session`] reaches it. Test harnesses run the subscriber directly.
+    /// Production candidates always use [`Self::start_island_feed_leased`].
     pub fn start_island_feed(
         self: &Arc<Self>,
         jobs: &Jobs,
@@ -1121,8 +1125,9 @@ impl CommsState {
         role: &'static str,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
     ) {
-        let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> =
-            Arc::new(admission::cluster::gateway::StateGateway::new(self.clone()));
+        let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> = Arc::new(
+            admission::cluster::gateway::StateGateway::leased(self.clone()),
+        );
         self.start_island_feed_leased_through(jobs, sockets, gateway, role, term);
     }
 
@@ -1141,6 +1146,7 @@ impl CommsState {
             self.assignments.clone(),
         );
         runtime.subscriber.attach_sockets(sockets);
+        self.connector_term.get_or_init(Default::default);
         runtime.start_leased(jobs, role, term);
         *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
     }
