@@ -339,6 +339,10 @@ across workers:
   it: an avatar scaled to nothing shows no tag.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
+  `animate_targets` resolves the ordered blend operations, active clips and weights once per
+  player each frame. Targets still apply their own masks, trigger events, sample curves and
+  blend the results in parallel. The prepared steps borrow the current graph and clips only
+  for the duration of the system.
   `AnimationTransitions` fades a new clip in linearly over the current pose, also over a
   transition that is still running, so the pose does not jump. A paused main clip leaves the
   blend at once: its weight drops to 0 and it stays in the player at its position, so the
