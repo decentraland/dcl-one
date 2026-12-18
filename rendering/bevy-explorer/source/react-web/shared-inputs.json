@@ -14103,7 +14103,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "ad1753cb24c9ce9994b6a144a4580846d999d5d6c592ab24c121e29637903906"
+      "sha256": "45ced23de53c56a95668db8ce25262e3a01a8dd88155adec9ab4399fbfc055ff"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -14803,7 +14803,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "f69400bb0823cf84db00c7a62dcce17ab17207f6c3803d30b8a2371ef0e67710"
+      "sha256": "d52a9c68e7b448797937790aa6482185dbedbe416d13679b2816329212ef9fe9"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -18595,7 +18595,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "700932c2144bac945e3e2ac9cdbc5bd569ea263223b1da41d7d30bbbe35f4c2e"
+      "sha256": "a736b8f9b87c647e60eab778092df9d11775e43bf635859c3c423714d95b6191"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19439,7 +19439,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
-      "sha256": "95035a003dc20e60509d7cc62d9a716c74647a8ecb7e26789ddd1461b8aea6f3"
+      "sha256": "fafb4d826efacec62032f444dc7db63ad9f67405c545f0b6a409829324757151"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",

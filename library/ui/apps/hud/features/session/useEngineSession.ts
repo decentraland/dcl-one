@@ -1239,7 +1239,10 @@ const MAX_REVEAL_MS = 1500
 // While loading, the engine streams scenes and `visible` can briefly drop between one finishing
 // and the next starting. Revealing the world in that gap flashes the HUD (chat + sidebar) in and
 // out, so we only drop the loader once loading has been stably clear for this long.
-const REVEAL_DEBOUNCE_MS = 600
+export const REVEAL_DEBOUNCE_MS = 600
+// The engine answers an in-realm teleport in the frame it reads it. A bridge restart can
+// lose that reply, so release input after a short wait if scene loading never starts.
+export const TELEPORT_REPLY_TIMEOUT_MS = 3000
 // The longest the Backpack's preview stays shut waiting for the engine's avatarPreviewReady: a bridge
 // that never sends it must not hide the preview for good.
 const AVATAR_PREVIEW_READY_TIMEOUT_MS = 3000
@@ -1806,11 +1809,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // the latest counts: an earlier one is answered as superseded when a newer one replaces it.
   const travelSeq = useRef(0)
   const [travellingTo, setTravellingTo] = useState<string | null>(null)
-  // Chat's /goto answers once its request ends: the line for each outcome, by travel id. A teleport
-  // inside the realm takes its id from below zero, apart from the realm changes' own. One of each
-  // waits at a time: a realm change replaces the one before it, which is told so, and a teleport
-  // inside the realm is answered in the frame the engine reads it, so one still waiting when the
-  // next is asked for has lost its answer (the bridge scene started again).
+  // Only /goto records chat replies. Menu and /goto teleports share negative ids inside a
+  // realm. Realm changes use positive ids. A new /goto replaces an unanswered one of its kind.
   const gotoReplies = useRef(new Map<number, { ok: string; failed: (reason: string) => string }>())
   const teleportSeq = useRef(0)
   // A menu closes when it sends a teleport. Cover the world until the scene stream takes over.
@@ -1818,7 +1818,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [pendingTeleport, setPendingTeleport] = useState<{ id: number; accepted: boolean } | null>(null)
   useEffect(() => {
     if (pendingTeleport == null) return
-    const timeout = pendingTeleport.accepted ? REVEAL_DEBOUNCE_MS : BRIDGE_CALL_TIMEOUT_MS
+    const timeout = pendingTeleport.accepted ? REVEAL_DEBOUNCE_MS : TELEPORT_REPLY_TIMEOUT_MS
     const timer = setTimeout(() => setPendingTeleport((current) => current === pendingTeleport ? null : current), timeout)
     return () => clearTimeout(timer)
   }, [pendingTeleport])

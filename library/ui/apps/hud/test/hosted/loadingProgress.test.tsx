@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { SceneLoadingOverlay } from '../../features/session/SceneLoadingOverlay'
 import { createLoadingProgress, type LoadingInput } from '@explorer-core/features/session/loadingProgress'
-import { BRIDGE_CALL_TIMEOUT_MS } from '../../features/session/useEngineSession'
+import { REVEAL_DEBOUNCE_MS, TELEPORT_REPLY_TIMEOUT_MS } from '../../features/session/useEngineSession'
 import { enterAsGuest, FakeDriver, renderSession } from '../harness'
 
 const scene = (pendingAssets: number | null, visible = true, realmConnected = true) => ({ visible, realmConnected, title: '', pendingAssets })
@@ -53,13 +53,72 @@ describe('teleport loading screen', () => {
     expect(h.session().phase).toBe('world')
   })
 
+  it('lets a realm change replace an unanswered menu teleport', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().map.teleport(5, -3))
+    expect(h.session().phase).toBe('entering')
+    act(() => h.session().map.changeRealm('boedo.dcl.eth'))
+    const { travelId, realm } = h.driver.last('changeRealm')!
+    h.driver.emit({ kind: 'travelResult', travelId: travelId!, realm, ok: true })
+    expect(h.session().phase).toBe('world')
+  })
+
+  it('cancels the outstanding teleport timer on logout', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const start = vi.spyOn(globalThis, 'setTimeout')
+    const clear = vi.spyOn(globalThis, 'clearTimeout')
+    try {
+      act(() => h.session().map.teleport(5, -3))
+      const index = start.mock.calls.findIndex(([, ms]) => ms === TELEPORT_REPLY_TIMEOUT_MS)
+      expect(index).toBeGreaterThanOrEqual(0)
+      const timer = start.mock.results[index].value
+      expect(clear).not.toHaveBeenCalledWith(timer)
+      act(() => h.session().logout())
+      expect(h.session().phase).toBe('login')
+      expect(clear).toHaveBeenCalledWith(timer)
+    } finally {
+      start.mockRestore()
+      clear.mockRestore()
+    }
+  })
+
+  it('keeps the scene covered while the renderer is busy and until the reveal delay ends', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const renderBusy = vi.fn(() => true)
+    Object.assign(h.driver, { renderBusy })
+    vi.useFakeTimers()
+    try {
+      act(() => h.session().map.teleport(5, -3))
+      h.driver.emit({ kind: 'sceneLoading', state: scene(12) })
+      h.driver.emit({ kind: 'sceneLoading', state: scene(null, false) })
+      act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS))
+      expect(renderBusy).toHaveBeenCalled()
+      expect(h.session().phase).toBe('entering')
+      renderBusy.mockReturnValue(false)
+      act(() => vi.advanceTimersToNextTimer())
+      expect(renderBusy).toHaveLastReturnedWith(false)
+      act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS - 1))
+      expect(h.session().phase).toBe('entering')
+      act(() => vi.advanceTimersByTime(1))
+      expect(h.session().phase).toBe('world')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('returns to the world if the bridge loses the request', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     vi.useFakeTimers()
     try {
       act(() => h.session().map.teleport(5, -3))
-      act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      expect(h.session().phase).toBe('entering')
+      act(() => vi.advanceTimersByTime(TELEPORT_REPLY_TIMEOUT_MS - 1))
+      expect(h.session().phase).toBe('entering')
+      act(() => vi.advanceTimersByTime(1))
       expect(h.session().phase).toBe('world')
     } finally {
       vi.useRealTimers()
@@ -72,10 +131,13 @@ describe('teleport loading screen', () => {
     vi.useFakeTimers()
     try {
       act(() => h.session().map.teleport(5, -3))
+      act(() => vi.advanceTimersByTime(TELEPORT_REPLY_TIMEOUT_MS - 1))
       const travelId = h.driver.last('teleport')!.travelId!
       h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
       expect(h.session().phase).toBe('entering')
-      act(() => vi.advanceTimersByTime(600))
+      act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS - 1))
+      expect(h.session().phase).toBe('entering')
+      act(() => vi.advanceTimersByTime(1))
       expect(h.session().phase).toBe('world')
     } finally {
       vi.useRealTimers()
