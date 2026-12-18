@@ -1,0 +1,1 @@
+export { TitleBarReload } from './component';
