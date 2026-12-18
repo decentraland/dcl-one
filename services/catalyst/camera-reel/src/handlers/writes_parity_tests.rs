@@ -187,21 +187,15 @@ async fn check_upload_hint(inline_receipt: bool) {
     .await
     .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let hint = async {
-        while listener.recv().await.unwrap().payload()
-            != crate::shared::notifications::wake::PHOTO_TAKEN
-        {}
-    };
+    let topic = crate::shared::notifications::wake::PHOTO_GOALS;
     if inline_receipt {
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(250), hint)
-                .await
-                .is_err()
-        );
+        crate::jobs::assert_no_hint(state.db.pool(), &mut listener, topic).await;
     } else {
-        tokio::time::timeout(std::time::Duration::from_secs(3), hint)
-            .await
-            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while listener.recv().await.unwrap().payload() != topic {}
+        })
+        .await
+        .unwrap();
     }
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }

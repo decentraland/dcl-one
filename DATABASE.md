@@ -8603,14 +8603,17 @@ row per finalised upload, written in the transaction that sets
 statement that changes it. `payload` is the upstream body `{type: "camera",
 subType, key, timestamp, metadata}`. Writes follow the upload rate.
 
-Outside trials, a successful upload signals `photo_taken` on `catalyst_jobs`
-after commit. The `credits-photo-goals` handler in `notification-dispatch`
+Unless an upload recorded an inline trial receipt, a successful upload signals
+`photo_taken` on `catalyst_jobs` after commit. The `credits-photo-goals`
+handler in `notification-dispatch`
 batches signals and scans every five seconds to cover missed signals,
 older uploaders and repairs. It reads committed `photo-taken` rows lacking a
 receipt in `credits.photo_goal_receipts`. Receipt and effects commit together;
 the outbox holds no consumer state. This anti-join also sees transactions
 that commit after a higher event ID has already been processed. A sequence
-ID alone is not a safe consumer watermark. The community photo counts are
+ID alone is not a safe consumer watermark. Each new pass revisits the last
+100 IDs for recent late commits. Older gaps use the periodic reconciliation.
+The community photo counts are
 applied directly in the upload's finalising transaction and do not read the
 outbox.
 

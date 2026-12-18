@@ -18,8 +18,8 @@ pub const RECOVERY: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const SIGNAL_GAP: Duration = Duration::from_secs(1);
 
-// Keep cache callers on the same bounded queue as other wake producers.
-pub use crate::hint;
+// Keep one public entry point, including for mixed-version cache callers.
+pub use crate::hints::hint;
 
 /// The probe can only skip a read. A signal, absent marker or mismatch
 /// always checks the domain's current value before anything is installed.

@@ -59,6 +59,32 @@ impl HintSender {
     }
 }
 
+/// Drain this pool's sends, then read every message through a unique marker.
+#[cfg(feature = "test-support")]
+pub async fn assert_no_hint(pool: &PgPool, listener: &mut sqlx::postgres::PgListener, topic: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while SENDERS
+            .lock()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .any(|sender| std::ptr::eq(sender.pool.options(), pool.options()))
+        {
+            tokio::task::yield_now().await;
+        }
+        let marker = uuid::Uuid::new_v4().to_string();
+        crate::notify(pool, &marker).await;
+        loop {
+            let message = listener.recv().await.expect("read hint");
+            if message.payload() == marker {
+                break;
+            }
+            assert_ne!(message.payload(), topic);
+        }
+    })
+    .await
+    .expect("notification barrier");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

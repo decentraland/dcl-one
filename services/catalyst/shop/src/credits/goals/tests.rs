@@ -444,12 +444,7 @@ async fn completion_rolls_back_without_signer_and_late_commits_are_not_skipped()
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 1);
     late.commit().await.unwrap();
     assert!(older < newer);
-    // The late commit sits behind the cursor; the next reconcile round, five
-    // minutes after the last one, picks it up.
-    assert_eq!(process_batch(&signed, 100).await.unwrap(), 0);
-    signed
-        .goal_scan_reconcile_at_ms
-        .store(0, std::sync::atomic::Ordering::Relaxed);
+    // A late receipt inside the overlapping tail is visible on the next pass.
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 1);
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 0);
     assert_eq!(
@@ -1747,7 +1742,7 @@ async fn photo_hint_advances_a_pass_before_the_recovery_deadline() {
     spawn_job(&state, &jobs);
     assert_early_goal_pass(&jobs, async {
         photo(&db.pool, OWNER).await;
-        crate::jobs::hint(&db.pool, crate::shared::notifications::wake::PHOTO_TAKEN);
+        crate::jobs::shared_cache::hint(&db.pool, crate::shared::notifications::wake::PHOTO_GOALS);
         while count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts").await == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

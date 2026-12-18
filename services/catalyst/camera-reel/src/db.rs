@@ -326,7 +326,10 @@ impl Database {
     /// can prompt a pass after commit. Lost hints are covered by the scan.
     pub(crate) fn wake_photo_goals(&self) {
         if self.photo_receipt.is_none() {
-            crate::jobs::hint(&self.pool, crate::shared::notifications::wake::PHOTO_TAKEN);
+            crate::jobs::shared_cache::hint(
+                &self.pool,
+                crate::shared::notifications::wake::PHOTO_GOALS,
+            );
         }
     }
 

@@ -113,12 +113,13 @@ pub async fn store(
     }
     tx.commit().await?;
     if inserted {
-        crate::jobs::hint(&state.credits.pool, ROOM_EVENT);
+        crate::jobs::shared_cache::hint(
+            &state.credits.pool,
+            crate::shared::notifications::wake::ROOM_EVENT,
+        );
     }
     Ok(())
 }
-
-const ROOM_EVENT: &str = "credits-room-event";
 
 // from: credits-server@d9c6a261fb7acf3beb926e10f03d1aed33e9771b:src/logic/goals-handlers/visit-location-handler/utils.ts
 pub(super) fn weekly_world(week: i32) -> Option<&'static str> {
@@ -294,7 +295,7 @@ where
     jobs.register_delivery(
         "credits-room-goals",
         PeriodicCfg::every(Duration::from_secs(5))
-            .with_wake(ROOM_EVENT)
+            .with_wake(crate::shared::notifications::wake::ROOM_EVENT)
             .with_batched_wakes(),
         move |ctx| {
             let state = goal_state.clone();

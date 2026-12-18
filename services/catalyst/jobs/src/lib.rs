@@ -45,7 +45,8 @@ mod hints;
 mod instrumentation;
 pub mod shared_cache;
 mod wake;
-pub use hints::hint;
+#[cfg(feature = "test-support")]
+pub use hints::assert_no_hint;
 pub use instrumentation::FAMILIES;
 pub use wake::notify;
 

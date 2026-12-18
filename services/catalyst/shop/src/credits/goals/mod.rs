@@ -324,27 +324,23 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     let select = |after, horizon| {
         sqlx::query_scalar::<_,i64>("SELECT e.id FROM camera_reel.photo_events e WHERE e.id>$2 AND e.id<=$3 AND e.kind='photo-taken' AND NOT EXISTS(SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id=e.photo_id) ORDER BY e.id LIMIT $1").bind(limit).bind(after).bind(horizon).fetch_all(&state.credits.pool)
     };
-    if horizon == 0 && state.goal_scan_retry.swap(false, Ordering::Relaxed) {
-        // Retry the events a previous round failed, even while new photos
-        // keep arriving above the cursor.
-        after = 0;
-        horizon = current_horizon;
-    } else if horizon == 0 && current_horizon > after {
-        horizon = current_horizon;
-    } else if horizon == 0 {
+    if horizon == 0 {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let reconciled_at = state.goal_scan_reconcile_at_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(reconciled_at) < RECONCILE_INTERVAL_MS {
-            return Ok(0);
+        if state.goal_scan_retry.swap(false, Ordering::Relaxed)
+            || now_ms.saturating_sub(reconciled_at) >= RECONCILE_INTERVAL_MS
+        {
+            // Retry failed events and reconcile older gaps even under steady uploads.
+            after = 0;
+            state
+                .goal_scan_reconcile_at_ms
+                .store(now_ms, Ordering::Relaxed);
+        } else {
+            // Sequence values can commit out of order. Revisit a bounded tail
+            // once per new round without rewinding a partially consumed page.
+            after = after.saturating_sub(100).max(0);
         }
-        // Sequence values may commit out of order. Revisit old unreceipted
-        // events periodically, without rescanning the full retention window
-        // on every five-second worker tick.
-        after = 0;
         horizon = current_horizon;
-        state
-            .goal_scan_reconcile_at_ms
-            .store(now_ms, Ordering::Relaxed);
     }
     if horizon == 0 {
         return Ok(0);
@@ -701,7 +697,7 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     jobs.register_delivery(
         "credits-photo-goals",
         PeriodicCfg::every(Duration::from_secs(5))
-            .with_wake(crate::shared::notifications::wake::PHOTO_TAKEN)
+            .with_wake(crate::shared::notifications::wake::PHOTO_GOALS)
             .with_batched_wakes(),
         move |ctx| {
             let state = state.clone();

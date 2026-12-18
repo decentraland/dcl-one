@@ -785,30 +785,7 @@ async fn committed_room_events_wake_once_and_dispatch_recovers_without_the_hint(
     };
     let first = seed_room_goals(&db.pool).await;
     let state = fixture_state(db.pool.clone(), true);
-    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
-        .await
-        .unwrap();
-    listener.listen("catalyst_jobs").await.unwrap();
-    let room_hint = async |listener: &mut sqlx::postgres::PgListener| {
-        while listener.recv().await.unwrap().payload() != "credits-room-event" {}
-    };
-    enqueue(&state, world("join", "sid", WEEKLY_WORLD, first)).await;
-    tokio::time::timeout(Duration::from_secs(3), room_hint(&mut listener))
-        .await
-        .unwrap();
-    assert_eq!(
-        count(&db.pool, "SELECT count(*) FROM credits.goal_room_events").await,
-        1
-    );
-    enqueue(&state, world("join", "sid", WEEKLY_WORLD, first)).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(250), room_hint(&mut listener))
-            .await
-            .is_err()
-    );
-    drop(listener);
-
-    // The dispatcher starts after publication, with no listener or pending hint.
+    // No wake pool. Only the five-second recovery pass can see this fact.
     let jobs = Jobs::new();
     rooms::spawn(&state, &jobs, None, |_, _, _| None);
     assert_eq!(jobs.delivery_names(), ["credits-room-goals"]);
@@ -819,6 +796,39 @@ async fn committed_room_events_wake_once_and_dispatch_recovers_without_the_hint(
             .any(|job| job.name == "credits-room-goals")
     );
     jobs.start_notification_dispatcher();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while jobs.delivery_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let room_hint = async |listener: &mut sqlx::postgres::PgListener| {
+        while listener.recv().await.unwrap().payload()
+            != crate::shared::notifications::wake::ROOM_EVENT
+        {}
+    };
+    enqueue(&state, world("join", "sid", WEEKLY_WORLD, first)).await;
+    tokio::time::timeout(Duration::from_secs(3), room_hint(&mut listener))
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM credits.goal_room_events").await,
+        1
+    );
+    enqueue(&state, world("join", "sid", WEEKLY_WORLD, first)).await;
+    crate::jobs::assert_no_hint(
+        &db.pool,
+        &mut listener,
+        crate::shared::notifications::wake::ROOM_EVENT,
+    )
+    .await;
+    drop(listener);
+
     tokio::time::timeout(Duration::from_secs(10), async {
         while count(
             &db.pool,

@@ -21,7 +21,8 @@ pub mod wake {
     pub const DEPLOYMENT: &str = "new_deployment";
     pub const PROFILE: &str = "profile_deployment";
     pub const MODERATION: &str = "moderation_hook";
-    pub const PHOTO_TAKEN: &str = "photo_taken";
+    pub const PHOTO_GOALS: &str = "photo_taken";
+    pub const ROOM_EVENT: &str = "credits-room-event";
     pub const RECEIPTS: &str = "credits-receipts";
     pub const ALERTS: &str = "credits-alerts";
     pub const AVAILABILITY: &str = "shop-availability-delivery";
