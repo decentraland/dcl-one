@@ -255,17 +255,30 @@ async fn verify(
             Ok(false) => {}
         }
     }
-    for identity in identities {
-        if state
-            .room_service()
-            .remove_participant_with_cutoff(room, &identity, Some(now_ms() / 1000))
-            .await
-            .is_err()
-        {
-            // A viewer already gone is Ok(Removal::Absent), not an error.
-            tracing::warn!(room, "Cast viewer removal failed, stopping broadcast");
-            return Viewer::RemovalFailed;
+    // Bound total time even when the barred wallet holds many sessions. A
+    // timeout or transient failure gets one retry with the same token cutoff.
+    let remove = async {
+        use crate::shared::livekit::RoomServiceError;
+        let service = state.room_service();
+        let cutoff = Some(now_ms() / 1000);
+        for identity in identities {
+            let request = || service.remove_participant_with_cutoff(room, &identity, cutoff);
+            match timeout(Duration::from_secs(1), request()).await {
+                // A viewer already gone is Ok(Removal::Absent).
+                Ok(Ok(_)) => continue,
+                Err(_)
+                | Ok(Err(RoomServiceError::Request | RoomServiceError::Status(429 | 500..=599))) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    request().await?;
+                }
+                Ok(Err(error)) => return Err(error),
+            }
         }
+        Ok(())
+    };
+    if !matches!(timeout(Duration::from_secs(3), remove).await, Ok(Ok(()))) {
+        tracing::warn!(room, "Cast viewer removal failed, stopping broadcast");
+        return Viewer::RemovalFailed;
     }
     Viewer::Removed
 }
