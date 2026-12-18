@@ -24,7 +24,8 @@
 //! be published is skipped, and one that conflicts
 //! with a healthy archive published under its key is dropped and logged. A
 //! bake that kept nothing for either reason is not counted against the tile
-//! nor as its success, but still waits out the cooldown. The queue is then
+//! nor as its success, but still waits out the cooldown. One that kept others
+//! and not the archive asked for is no success either. The queue is then
 //! rows of `ops.imposter_bakes` ([`super::bake_rows`]), not the markers
 //! below, and `IMPOSTER_BAKES_DIR`, which is required, holds only each
 //! bake's staging. Without publications, `IMPOSTER_BAKES_DIR` moves the
@@ -229,20 +230,24 @@ impl std::fmt::Display for BakeConflict {
 
 impl std::error::Error for BakeConflict {}
 
-/// A bake whose renderer ran out of time or failed. The archives it had
-/// finished are kept.
+/// A bake that did not make the archive it was asked for: its renderer ran
+/// out of time or failed, or ended without it. The archives it had finished
+/// are kept.
 #[derive(Debug)]
 pub struct Unfinished {
     pub baked: Baked,
     pub timed_out: bool,
+    /// The renderer ended well and zips of it could not be published.
+    pub unpublished: bool,
     error: anyhow::Error,
 }
 
 impl Unfinished {
-    /// Whether the bake only needs more time: it ran out of it having
-    /// published archives that were not there, which the next one downloads.
-    pub fn progressed(&self) -> bool {
-        self.timed_out && self.baked.placed > 0
+    /// Whether the bake is no failure of the archive: it only needs more time
+    /// (it ran out of it having published archives that were not there, which
+    /// the next one downloads), or the publications failed.
+    pub fn uncounted(&self) -> bool {
+        self.unpublished || (self.timed_out && self.baked.placed > 0)
     }
 }
 
@@ -873,7 +878,7 @@ impl BakeQueue {
                         tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake failed");
                         if !e
                             .downcast_ref::<Unfinished>()
-                            .is_some_and(Unfinished::progressed)
+                            .is_some_and(Unfinished::uncounted)
                         {
                             self.quarantine.record_failure(&archive);
                         }
@@ -978,7 +983,8 @@ impl From<Harvested> for Baked {
 /// missing request named) and harvests what it wrote. `cancel` stops
 /// the bake only while the renderer runs (its process group is killed, the
 /// answer is [`Cancelled`]). A renderer that fails or outlives the timeout
-/// answers [`Unfinished`], with what it had finished harvested all the same.
+/// answers [`Unfinished`], with what it had finished harvested all the same,
+/// and so does one that ends without `archive`.
 /// A harvest that has started runs to its end, also
 /// when this future is dropped, so what it published is what is answered.
 pub async fn run_bake(
@@ -1136,6 +1142,7 @@ pub async fn run_bake(
         return Err(Unfinished {
             baked: harvested.into(),
             timed_out,
+            unpublished: false,
             error,
         }
         .into());
@@ -1154,6 +1161,15 @@ pub async fn run_bake(
             ));
         }
         return Err(anyhow!("bake produced no harvestable zips"));
+    }
+    if !target.holds(&archive).await {
+        return Err(Unfinished {
+            unpublished: harvested.unpublished > 0,
+            baked: harvested.into(),
+            timed_out: false,
+            error: anyhow!("bake did not make the archive it was asked for"),
+        }
+        .into());
     }
     Ok(harvested.into())
 }
@@ -1774,6 +1790,37 @@ mod tests {
         assert_eq!(
             *rows.degraded.lock(),
             std::collections::HashSet::from([inside, outside, asked(tile)])
+        );
+    }
+
+    /// A renderer that ends well without the archive it was asked for has the
+    /// ones it made published and marked, and counts as a failure: a success
+    /// would reset the count, and the tile would be baked for nothing for ever.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bake_without_the_archive_asked_for_is_no_success() {
+        let dir = tempdir("bake-worker-other");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let rows = MemoryBakeRows::shared();
+        let realm = ready_realm().await;
+        // The renderer makes 2,4 and 3,5 of level 0, not the tile above them.
+        let above = asked(TileKey::new(1, 2, 4).unwrap());
+        let made = asked(TileKey::new(0, 2, 4).unwrap());
+        let runs =
+            bake_through_the_worker(&dir, published.clone(), rows.clone(), &realm, above).await;
+        assert_eq!(runs, 1);
+        assert_eq!(rows.row(&above), Some((1, 1)), "a failure");
+        assert!(published.present(&made.rel()).await, "kept all the same");
+        assert_eq!(
+            *rows.degraded.lock(),
+            std::collections::HashSet::from([made])
         );
     }
 
@@ -2978,7 +3025,7 @@ exit 1"#,
             .unwrap_err();
             let unfinished = err.downcast_ref::<Unfinished>().unwrap();
             assert_eq!(unfinished.baked.kept, 1, "{err}");
-            assert_eq!(unfinished.progressed(), progressed);
+            assert_eq!(unfinished.uncounted(), progressed);
             let finished = ImposterKey::new(1, 0, 2, 4, k(777)).unwrap();
             assert!(store.path(&finished.rel()).unwrap().is_file());
             assert!(!store.path(&asked(tile).rel()).unwrap().exists());

@@ -1694,14 +1694,17 @@ Invariants:
   (`explore/src/imposters/scenes.rs`, read before the enqueue), so this is a
   scene deployed while the row was queued, and a client still asking for an
   old key cannot loop the renderer. A bake
-  that kept an archive rests the row for the cooldown (600 seconds) with
+  that made the archive asked for rests the row for the cooldown (600 seconds) with
   `failures = 0`. A bake that kept nothing because its
   archives could not be published, or conflict with healthy published ones,
   rests it for the cooldown with `failures` unchanged. A renderer that fails
   or runs past the timeout has the archives it finished published, and their
   degraded marks recorded. A timeout that published an archive that was not
   there rests the row for the cooldown with `failures` unchanged: the tile
-  only needs more time. Any other failed bake
+  only needs more time. A renderer that ends well without the archive the row
+  asks for is no success either: what it made is published and marked, and it
+  counts as a failure unless zips of it could not be published. Any other
+  failed bake
   adds one to `failures` and rests the row for the cooldown, or for
   `BVIMPOSTERS_BAKE_QUARANTINE_SECS` once `failures` reaches
   `BVIMPOSTERS_BAKE_MAX_FAILURES`. A realm whose `/about` is not a 200 gives

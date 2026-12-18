@@ -39,7 +39,8 @@
 //! conflict with healthy ones, rests without counting. A renderer that fails
 //! or outlives the timeout has the archives it finished published, with their
 //! degraded marks; it counts as a failure unless it timed out having placed
-//! an archive that was not there. A realm that is not
+//! an archive that was not there. So has one that ends without the archive it
+//! was asked for, which counts unless the publications refused zips of it. A realm that is not
 //! ready gives the tile back uncounted, and so does a lost lease or a
 //! shutdown while the renderer runs; once the harvest has started it is
 //! awaited and its own outcome written.
@@ -1174,7 +1175,7 @@ impl RowBakes {
                         }
                         // The next bake of a tile that only needs more time
                         // goes on from what this one published.
-                        let (failures, rest) = if unfinished.is_some_and(Unfinished::progressed) {
+                        let (failures, rest) = if unfinished.is_some_and(Unfinished::uncounted) {
                             (claim.failures, self.policy.cooldown)
                         } else {
                             self.policy.failed(&claim)
