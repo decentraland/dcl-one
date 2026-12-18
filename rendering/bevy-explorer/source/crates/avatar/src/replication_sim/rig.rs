@@ -131,7 +131,7 @@ fn play(
     );
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
-    let mut loopback = Loopback::new(net, seed, SOURCE_WALLET, Instant::now());
+    let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if lose_stops {
         loopback.lose_stops();
     }

@@ -26,8 +26,6 @@ use std::collections::VecDeque;
 
 use common::seeded_draws::SeededDraws;
 
-use crate::self_replica::server::Tier;
-
 /// How far a non-reordering jitter's draws may fall from the mean, in standard deviations.
 pub(crate) const TRUNCATION_STD: f64 = 3.0;
 
@@ -444,9 +442,6 @@ pub struct Net {
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
     /// sends on every frame.
     pub sender_fps: Option<(f64, f64)>,
-    /// Not the network's but the Pulse server's: how often it sends the observer the source,
-    /// which it picks by their distance ([`Tier`]).
-    pub pulse_tier: Tier,
 }
 
 impl Net {
@@ -458,7 +453,6 @@ impl Net {
             observer_stall: None,
             observer_stall_every_ms: None,
             sender_fps: None,
-            pulse_tier: Tier::Near,
         }
     }
 
@@ -534,7 +528,6 @@ impl Net {
         observer_stall: None,
         observer_stall_every_ms: None,
         sender_fps: None,
-        pulse_tier: Tier::Near,
     };
     /// N5: N1 with Pulse 150 ms slower than LiveKit over both hops.
     pub const N5_PULSE_LATE: Net = Net {
@@ -550,7 +543,6 @@ impl Net {
         observer_stall: None,
         observer_stall_every_ms: None,
         sender_fps: None,
-        pulse_tier: Tier::Near,
     };
     /// N6: 150 ± 30 ms each hop.
     pub const N6: Net = Net::both(

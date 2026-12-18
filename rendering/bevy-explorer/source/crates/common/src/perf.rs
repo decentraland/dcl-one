@@ -86,7 +86,7 @@ impl FrameTimeSampleSummary {
         }
         frame_times_ms.sort_by(f32::total_cmp);
         let count = frame_times_ms.len();
-        let percentile = |p: usize| percentile(frame_times_ms, p);
+        let at = |p: usize| percentile(frame_times_ms, p);
         let sum: f64 = frame_times_ms.iter().map(|&ms| f64::from(ms)).sum();
         let over =
             &frame_times_ms[frame_times_ms.partition_point(|&ms| ms <= hiccup_threshold_ms)..];
@@ -95,16 +95,16 @@ impl FrameTimeSampleSummary {
             min_ms: frame_times_ms[0],
             max_ms: frame_times_ms[count - 1],
             mean_ms: (sum / count as f64) as f32,
-            p1_ms: percentile(1),
-            p5_ms: percentile(5),
-            p10_ms: percentile(10),
-            p20_ms: percentile(20),
-            p50_ms: percentile(50),
-            p75_ms: percentile(75),
-            p80_ms: percentile(80),
-            p90_ms: percentile(90),
-            p95_ms: percentile(95),
-            p99_ms: percentile(99),
+            p1_ms: at(1),
+            p5_ms: at(5),
+            p10_ms: at(10),
+            p20_ms: at(20),
+            p50_ms: at(50),
+            p75_ms: at(75),
+            p80_ms: at(80),
+            p90_ms: at(90),
+            p95_ms: at(95),
+            p99_ms: at(99),
             hiccup_threshold_ms,
             frames_over_hiccup_threshold_count: over.len() as u32,
             frames_over_hiccup_threshold_time_sum_ms: over.iter().fold(0.0, |sum, ms| sum + ms),

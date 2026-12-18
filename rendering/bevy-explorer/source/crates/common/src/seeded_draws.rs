@@ -1,8 +1,7 @@
-//! Uniform draws from a seed, for the models and tests that replay a network on a virtual clock:
-//! the Explorer's network paths (`avatar`'s `link_sim`) and the Pulse transport's simulated link
-//! (`comms`). The same seed gives the same draws on every run and platform: the generator is
-//! xorshift64, driven by integer shifts and xors alone, so no library version or platform changes
-//! its stream, and a recorded run stays reproducible.
+//! Uniform draws from a seed, for models and tests that replay a network on a virtual clock. The
+//! same seed gives the same draws on every run and platform: the generator is xorshift64, driven
+//! by integer shifts and xors alone, so no library version or platform changes its stream, and a
+//! recorded run stays reproducible.
 
 /// A stream of uniform draws in `[0, 1)` from a seed.
 #[derive(Debug, Clone)]

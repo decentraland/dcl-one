@@ -257,11 +257,9 @@ mod tests {
         names
     }
 
-    /// The rig runs the receive systems the movement and animation plugins add, in their order.
-    /// A system either plugin gains fails this until the rig runs it or it is left out below with
-    /// its reason.
-    #[test]
-    fn the_rig_runs_the_receive_systems_of_the_plugins_in_their_order() {
+    /// The avatar crate's `Update` systems of the movement and animation plugins and of the rig,
+    /// in the order each runs them, but for those the rig leaves out, each with its reason.
+    fn plugin_and_rig_systems() -> (Vec<String>, Vec<String>) {
         let mut production = App::new();
         production.add_plugins((
             crate::foreign_dynamics::PlayerMovementPlugin,
@@ -297,8 +295,38 @@ mod tests {
                 "avatar::replication_sim::current::end_landing",
             ],
         );
-        assert!(production.iter().any(|name| name.ends_with("::animate")));
+        (production, rig)
+    }
+
+    /// Where the system named `name` (its last path segment) runs among `systems`.
+    fn place(systems: &[String], name: &str) -> usize {
+        systems
+            .iter()
+            .position(|system| system.rsplit("::").next() == Some(name))
+            .unwrap_or_else(|| panic!("{name} does not run: {systems:?}"))
+    }
+
+    /// The rig runs every receive system the movement and animation plugins add. A system either
+    /// plugin gains fails this until the rig runs it or it is left out above with its reason.
+    #[test]
+    fn the_rig_runs_every_receive_system_of_the_plugins() {
+        let (mut production, mut rig) = plugin_and_rig_systems();
+        production.sort();
+        rig.sort();
         assert_eq!(rig, production);
+    }
+
+    /// The rig selects the clip in the frame the playback writes the poses, after it, as the
+    /// animation plugin places `animate` in `SceneSets::PostLoop` and the playback before that set.
+    #[test]
+    fn the_rig_selects_the_clip_after_the_playback_writes_the_poses() {
+        let (production, rig) = plugin_and_rig_systems();
+        for systems in [&production, &rig] {
+            assert!(
+                place(systems, "write_remote_poses") < place(systems, "animate"),
+                "{systems:?}"
+            );
+        }
     }
 
     /// A Pulse state as it came in: its kind, sequence, clock epoch and time of receipt, seconds.

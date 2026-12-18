@@ -64,28 +64,34 @@ pub(crate) const TICK_SECS: f64 = 0.05;
 
 /// How often the server sends an observer a subject, which it picks by their distance: the steps
 /// of `DEFAULT_SIMULATION_STEPS`, 50, 100 and 200 ms, over its [`TICK_SECS`] tick. The self
-/// replica serves at the near tier; the replication rig's cells also take the further ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// replica serves at the tier `/self_replica start --tier` names, the near one by default, and
+/// the replication rig's cells at their scenario's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum Tier {
     /// Every tick, with every field.
     #[default]
     Near,
     /// Every second tick, without the slide blend or the head's turn.
-    #[cfg(test)]
     Mid,
     /// Every fourth tick, also without the velocity or the movement blend.
-    #[cfg(test)]
     Far,
 }
 
 impl Tier {
+    /// The tier's name, as `/self_replica start --tier` takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tier::Near => "near",
+            Tier::Mid => "mid",
+            Tier::Far => "far",
+        }
+    }
+
     /// How many ticks apart the observer is sent the subject.
     fn every(self) -> u32 {
         match self {
             Tier::Near => 1,
-            #[cfg(test)]
             Tier::Mid => 2,
-            #[cfg(test)]
             Tier::Far => 4,
         }
     }
@@ -228,8 +234,9 @@ impl Server {
 
     /// An input from the subject that arrived at `at_ms`. Returns the server time of the state it
     /// makes the newest, seconds, or `None` when the newest state already matches it.
-    pub fn input(&mut self, at_ms: f64, mut state: pulse::PlayerState) -> Option<f64> {
+    pub fn input(&mut self, at_ms: f64, state: pulse::PlayerState) -> Option<f64> {
         self.note_input(at_ms, &state);
+        let mut state = kept(state);
         let held = self.latest.as_ref().map(|latest| &latest.animation);
         let input = state.scene_animation.take();
         // the inputs a wait lasts through change nothing either
@@ -327,7 +334,6 @@ impl Server {
     ) -> f64 {
         let seq = self.latest.as_ref().map_or(1, |latest| latest.seq + 1);
         let tick = tick_at(at_ms);
-        let state = kept(state);
         let held = self.latest.as_ref().map(|latest| &latest.animation);
         if held.is_some_and(|held| *held != animation) {
             self.moments.push(Snapshot {
@@ -640,7 +646,8 @@ fn point_at(state: &pulse::PlayerState) -> Option<(u32, u32, u32)> {
     Some((state.point_at_x?, state.point_at_y?, state.point_at_z?))
 }
 
-/// `state` as the server keeps it: with the pointing target of [`point_at`].
+/// `state` as the server keeps an input's: with the pointing target of [`point_at`]. A teleport's
+/// state keeps the target of the state before it, flag or none ([`Server::teleport`]).
 fn kept(state: pulse::PlayerState) -> pulse::PlayerState {
     let point = point_at(&state);
     pulse::PlayerState {
@@ -654,13 +661,15 @@ fn kept(state: pulse::PlayerState) -> pulse::PlayerState {
 /// Whether an input that leaves the subject at `state` playing `animation` changes nothing the
 /// server keeps of `current`, as its `PeerSnapshot::matches_player_state` decides: never after a
 /// teleport, whose first input always gets through, and otherwise when the animation and the
-/// fields it compares match.
+/// fields it compares match. Each coordinate of the pointing target held is compared with the
+/// input's [`point_at`], as the server compares them.
 fn matches_player_state(
     current: &Snapshot,
     state: &pulse::PlayerState,
     animation: &Animation,
 ) -> bool {
     let held = &current.state;
+    let point = point_at(state);
     !current.teleport
         && current.animation == *animation
         && held.parcel_index == state.parcel_index
@@ -676,7 +685,9 @@ fn matches_player_state(
         && held.slide_blend == state.slide_blend
         && held.head_yaw == state.head_yaw
         && held.head_pitch == state.head_pitch
-        && point_at(held) == point_at(state)
+        && held.point_at_x == point.map(|p| p.0)
+        && held.point_at_y == point.map(|p| p.1)
+        && held.point_at_z == point.map(|p| p.2)
         && held.state_flags == state.state_flags
         && held.glide_state == state.glide_state
 }
@@ -719,14 +730,12 @@ fn delta(
     };
     match tier {
         Tier::Near => delta,
-        #[cfg(test)]
         Tier::Mid => pulse::PlayerStateDeltaTier0 {
             slide_blend: None,
             head_yaw: None,
             head_pitch: None,
             ..delta
         },
-        #[cfg(test)]
         Tier::Far => pulse::PlayerStateDeltaTier0 {
             slide_blend: None,
             head_yaw: None,
@@ -769,6 +778,62 @@ mod tests {
         })
     }
 
+    /// The pointing target a state of `sent` carries, as a joined or teleported subject's.
+    fn sent_target(sent: &[Outgoing]) -> (Option<u32>, Option<u32>, Option<u32>, u32) {
+        let state = sent
+            .iter()
+            .find_map(|(message, _)| match &message.message {
+                Some(Message::PlayerJoined(joined)) => joined.state.as_ref()?.state.as_ref(),
+                Some(Message::Teleported(teleported)) => teleported.state.as_ref(),
+                _ => None,
+            })
+            .expect("a joined or teleported state");
+        (
+            state.point_at_x,
+            state.point_at_y,
+            state.point_at_z,
+            state.state_flags,
+        )
+    }
+
+    /// an input's pointing coordinates go out only with the pointing flag, and a teleport keeps
+    /// the target before it, though its state has no pointing flag, as `publish_teleport` keeps it
+    #[test]
+    fn a_teleport_sends_the_pointing_target_before_it() {
+        let target = |flags: u32| pulse::PlayerState {
+            state_flags: flags,
+            point_at_x: Some(1),
+            point_at_y: Some(2),
+            point_at_z: Some(3),
+            ..moving(10)
+        };
+        let grounded = pulse::PlayerAnimationFlags::Grounded as u32;
+        let pointing = grounded | pulse::PlayerAnimationFlags::PointingAt as u32;
+
+        let mut server = Server::new(WALLET);
+        server.input(0.0, target(grounded));
+        assert_eq!(sent_target(&server.tick()), (None, None, None, grounded));
+
+        server.input(50.0, target(pointing));
+        let delta = delta_of(&server.tick()).expect("a delta").clone();
+        assert_eq!(
+            (delta.point_at_x, delta.point_at_y, delta.point_at_z),
+            (Some(1), Some(2), Some(3))
+        );
+
+        server.teleport(
+            100.0,
+            pulse::TeleportRequest {
+                position_x: 50,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            sent_target(&server.tick()),
+            (Some(1), Some(2), Some(3), grounded)
+        );
+    }
+
     /// a pointing target the server cannot keep whole is kept as none, so an input that changes
     /// only such a target changes nothing
     #[test]
@@ -785,7 +850,9 @@ mod tests {
         assert_eq!(server.input(10.0, pointing(None)), None);
     }
 
-    /// the first input after a teleport gets through even when it states what the teleport left
+    /// the first input after a teleport gets through even when it states what the teleport left,
+    /// as the model already let it through before its teleport test moved into
+    /// `matches_player_state`: this holds that behaviour, it does not add it
     #[test]
     fn the_first_input_after_a_teleport_always_gets_through() {
         let mut server = Server::new(WALLET);
@@ -816,9 +883,10 @@ mod tests {
             let expected: Vec<bool> = (0..16).map(|tick| tick % every == 0).collect();
             assert_eq!(sent, expected, "{tier:?}");
 
-            // a tick off the tier's share
+            // tick 16, on every tier's share, sends the change; the resync is answered at tick
+            // 17, off the mid and far tiers' share
             server.input(800.0, moving(100));
-            server.tick();
+            assert!(delta_of(&server.tick()).is_some(), "{tier:?}");
             server.resync(pulse::ResyncRequest::default());
             let answer = server.tick();
             assert!(

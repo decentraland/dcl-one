@@ -8,7 +8,10 @@ use bevy::prelude::*;
 use common::{movement_clip::ClipMotion, structs::MoveKind};
 
 use super::Clip;
-use crate::animate::{fallback_gait, FALLBACK_TRANSITION, VELOCITY_DAMPING_SECS};
+use crate::{
+    animate::{fallback_gait, FALLBACK_TRANSITION, VELOCITY_DAMPING_SECS},
+    self_replica::server::Tier,
+};
 
 /// Seconds between the source client's frames.
 pub const SOURCE_FRAME: f64 = 1.0 / 60.0;
@@ -104,6 +107,8 @@ pub struct Scenario {
     /// The source's client is on a Pulse server that carries the scene-driven animation: its
     /// scene clips go in its Pulse inputs, and none in the animation packet.
     pub clips_over_pulse: bool,
+    /// How often the Pulse server sends the observer the source, which it picks by their distance.
+    pub tier: Tier,
     /// How long from the start the measures leave out, seconds: a first play that warms the
     /// server and the receiver up.
     pub warm_up: f64,
@@ -301,6 +306,7 @@ impl Scenario {
     pub fn repeated(&self, times: usize) -> Self {
         Self {
             clips_over_pulse: self.clips_over_pulse,
+            tier: self.tier,
             ..Self::play(self.name, self.period, times, self.script.clone())
         }
     }
@@ -321,6 +327,11 @@ impl Scenario {
             clips_over_pulse: true,
             ..self
         }
+    }
+
+    /// This scenario seen by an observer the Pulse server sends the source at `tier`.
+    pub fn at_tier(self, tier: Tier) -> Self {
+        Self { tier, ..self }
     }
 
     /// Run `script`, `period` seconds long, `times` over at the source's frame rate.
@@ -362,6 +373,7 @@ impl Scenario {
             script,
             period,
             clips_over_pulse: false,
+            tier: Tier::Near,
             warm_up: 0.0,
         }
     }
