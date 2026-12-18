@@ -42,6 +42,8 @@ describe('communities domain', () => {
     act(() => h.session().communities.toggle())
     act(() => h.session().communities.toggle())
     expect(h.driver.sentOf('getCommunities')).toHaveLength(2)
+    expect(h.session().communities.failed).toBe(false)
+    expect(h.session().communities.loaded).toBe(false)
     act(() => h.driver.emit({ kind: 'communities', communities: [community] }))
     expect(h.session().communities.failed).toBe(false)
     expect(h.session().communities.loaded).toBe(true)
@@ -49,6 +51,24 @@ describe('communities domain', () => {
     expect(h.session().communities.failed).toBe(true)
     expect(h.session().communities.list.map((c) => c.name)).toEqual(['Builders'])
     expect(h.session().communities.loaded).toBe(true)
+  })
+
+  it('a join request accepted while the page is open reads My Communities again, no longer as failed', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.toggle())
+    act(() => h.driver.emit({ kind: 'requestFailed', request: 'getCommunities', error: 'down' }))
+    expect(h.session().communities.failed).toBe(true)
+    act(() =>
+      h.driver.emit({
+        kind: 'notificationsNew',
+        notifications: [{ id: 'n-acc', type: 'community_request_to_join_accepted', read: false, timestamp: new Date().toISOString(), metadata: { communityId: 'c1', communityName: 'Builders' } }]
+      })
+    )
+    expect(h.driver.sentOf('getCommunities')).toHaveLength(2)
+    expect(h.session().communities.failed).toBe(false)
+    act(() => h.driver.emit({ kind: 'requestFailed', request: 'getCommunities', error: 'down' }))
+    expect(h.session().communities.failed).toBe(true)
   })
 
   it('join / leave post the community id', async () => {

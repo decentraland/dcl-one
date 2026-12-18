@@ -1702,6 +1702,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   })
   const [communitiesLoaded, setCommunitiesLoaded] = useState(false)
   const [communitiesFailed, setCommunitiesFailed] = useState(false)
+  // a read under way is no longer a failed one
+  const requestCommunities = useCallback(() => {
+    setCommunitiesFailed(false)
+    driverRef.current?.send({ kind: 'getCommunities' })
+  }, [])
   const [signinStageReady, setSigninStageReady] = useState(false)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
   const previewOpen = useRef(false)
@@ -2725,7 +2730,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           const joined = fresh.filter((n) => n.type === 'community_request_to_join_accepted').map((n) => n.metadata?.communityId).filter((id): id is string => typeof id === 'string')
           if (joined.length > 0) {
             if (communitiesOpenRef.current) {
-              driverRef.current?.send({ kind: 'getCommunities' })
+              requestCommunities()
               if (communityBrowsePage.current > 0) loadCommunityBrowse(communityBrowseRef.current.search)
             }
           }
@@ -3866,9 +3871,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
       fetchedRef.current.add(kind)
-      driverRef.current?.send({ kind })
+      if (kind === 'getCommunities') requestCommunities()
+      else driverRef.current?.send({ kind })
     },
-    []
+    [requestCommunities]
   )
   const loadLobbyEvents = eventsData.loadLobby
   const warmLobby = useCallback(() => {
