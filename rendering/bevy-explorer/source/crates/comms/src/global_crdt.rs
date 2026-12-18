@@ -3082,6 +3082,7 @@ mod tests {
             seq: 6,
             clock_epoch: 2,
             received_at: startup + Duration::from_millis(1250),
+            carries_motion: true,
         };
         app.world()
             .get::<GlobalCrdtState>(context)

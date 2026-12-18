@@ -278,6 +278,11 @@ pub struct PulseReceipt {
     /// When the transport read the message that carried the state (see
     /// [`transport::PulseInbound`]).
     pub received_at: Instant,
+    /// Whether the state's velocity and gait blend are its own: a full state's, or brought by the
+    /// delta that led to it. A delta that carries neither leaves the last ones the subject sent:
+    /// still the sender's at a nearer tier, which sends both whenever they change, but stale at
+    /// the far tier, which never sends them.
+    pub carries_motion: bool,
 }
 
 impl PulseReceipt {
@@ -611,6 +616,8 @@ struct SubjectState {
     jump_count: i32,
     /// Absolute world point-at target; only meaningful when `POINTING_AT` is set in `state_flags`.
     point_at: Vec3,
+    /// Whether `velocity` and `movement_blend` are this state's own ([`PulseReceipt::carries_motion`]).
+    carries_motion: bool,
 }
 
 impl SubjectState {
@@ -641,6 +648,7 @@ impl SubjectState {
                 s.point_at_y_dequantized().unwrap_or_default(),
                 s.point_at_z_dequantized().unwrap_or_default(),
             ),
+            carries_motion: true,
         }
     }
 
@@ -648,6 +656,10 @@ impl SubjectState {
     /// accessors); absent fields carry forward. Discrete fields (parcel, flags, glide, jump) are
     /// plain; position/velocity/head/point-at are quantized.
     fn apply_delta(&mut self, delta: &pulse::PlayerStateDeltaTier0) {
+        self.carries_motion = delta.velocity_x.is_some()
+            || delta.velocity_y.is_some()
+            || delta.velocity_z.is_some()
+            || delta.movement_blend.is_some();
         if let Some(parcel) = delta.parcel_index {
             self.parcel_index = parcel;
         }
@@ -1140,7 +1152,7 @@ impl PulseDecoder {
                 // wallet's avatar entity through the Pulse departure.
                 teleport: held_wallet != Some(address),
                 timestamp: joined_at,
-                receipt: self.receipt(PulseSampleKind::Join, full.sequence, self.received_at),
+                receipt: self.receipt(PulseSampleKind::Join, full.sequence, self.received_at, true),
             },
         ]);
         // The avatar may be playing the replaced subject's emote, and this one has none yet.
@@ -1225,6 +1237,7 @@ impl PulseDecoder {
         let replayed = subject.replay_pending_delta();
         let tick = subject.last_tick;
         let seq = subject.last_seq;
+        let carries_motion = subject.baseline.carries_motion;
         if subject.last_seq > previous_seq {
             self.pending_resync.remove(&subject_id);
         }
@@ -1249,7 +1262,7 @@ impl PulseDecoder {
             realm,
             teleport,
             timestamp: self.tick_secs(tick),
-            receipt: self.receipt(sample_kind, seq, self.received_at),
+            receipt: self.receipt(sample_kind, seq, self.received_at, carries_motion),
         });
         events.extend(self.resync_buffered_delta(subject_id));
         events
@@ -1365,6 +1378,7 @@ impl PulseDecoder {
         };
         let tick = subject.last_tick;
         let seq = subject.last_seq;
+        let carries_motion = subject.baseline.carries_motion;
         let address = subject.wallet;
         let realm = subject.realm.clone();
         let (mut events, rider) = self.take_animation_news(delta.subject_id, true);
@@ -1376,7 +1390,7 @@ impl PulseDecoder {
             realm,
             teleport: false,
             timestamp: self.tick_secs(tick),
-            receipt: self.receipt(sample_kind, seq, self.received_at),
+            receipt: self.receipt(sample_kind, seq, self.received_at, carries_motion),
         });
         events.extend(self.resync_buffered_delta(delta.subject_id));
         events
@@ -1512,12 +1526,19 @@ impl PulseDecoder {
     }
 
     /// The receipt of a state of `kind` at `seq`, read by the transport at `received_at`.
-    fn receipt(&self, kind: PulseSampleKind, seq: u32, received_at: Instant) -> PulseReceipt {
+    fn receipt(
+        &self,
+        kind: PulseSampleKind,
+        seq: u32,
+        received_at: Instant,
+        carries_motion: bool,
+    ) -> PulseReceipt {
         PulseReceipt {
             kind,
             seq,
             clock_epoch: self.clock_epoch,
             received_at,
+            carries_motion,
         }
     }
 
@@ -1590,6 +1611,7 @@ impl PulseDecoder {
             let realm = subject.realm.clone();
             let last_tick = subject.last_tick;
             let seq = subject.last_seq;
+            let carries_motion = subject.baseline.carries_motion;
             let mut movement = self.to_movement(&subject.baseline);
             movement.scene_driven_animation =
                 NewsRider::clip(subject.animation.clone()).resolve(&self.scene_content);
@@ -1600,7 +1622,7 @@ impl PulseDecoder {
                 realm,
                 teleport: true,
                 timestamp: self.tick_secs(last_tick),
-                receipt: self.receipt(PulseSampleKind::Join, seq, now),
+                receipt: self.receipt(PulseSampleKind::Join, seq, now, carries_motion),
             });
         }
         events
@@ -1704,7 +1726,8 @@ impl PulseDecoder {
                 realm: realm.clone(),
                 teleport: false,
                 timestamp: self.tick_secs(tick),
-                receipt: self.receipt(PulseSampleKind::Change, seq, self.received_at),
+                // A change's pose brings no gait blend: the newest state's rides it.
+                receipt: self.receipt(PulseSampleKind::Change, seq, self.received_at, false),
             });
         }
         let rider = rest
