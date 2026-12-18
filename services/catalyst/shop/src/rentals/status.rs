@@ -70,28 +70,6 @@ pub fn cancel_reason(
     expired.then_some(REASON_EXPIRED)
 }
 
-/// The asset's latest indexed rent at a venue: its lessor (`signer`), block
-/// and block time. The arguments are the SQL for the venue, the asset's
-/// contract and its token id.
-macro_rules! latest_rent_sql {
-    ($venue:literal, $contract:literal, $token:literal, $head:literal, $network:literal) => {
-        concat!(
-            "SELECT lower(x.signer) AS signer, x.block_number, x.log_index, x.block_time FROM shop.rental_event x \
-             WHERE x.network = ",
-            $network,
-            " AND x.rentals_address = ",
-            $venue,
-            " AND x.kind = 'rented' AND x.contract_address = ",
-            $contract,
-            " AND x.token_id = ",
-            $token,
-            " AND x.block_number <= ",
-            $head,
-            " ORDER BY x.block_number DESC, x.log_index DESC LIMIT 1"
-        )
-    };
-}
-
 async fn cancel_on(
     conn: &mut PgConnection,
     cancels: &[(Uuid, &'static str)],
@@ -137,13 +115,12 @@ async fn cancel_on(
 /// rent moves the token into the Rentals contract in its own transaction or
 /// finds it there, so an older rent is not the one the contract holds the
 /// token under.
-const OWNERSHIP_SQL: &str = concat!(
-    "
+const OWNERSHIP_SQL: &str = "
 SELECT r.id, l.lessor, r.rental_contract_address, t.owner,
        (t.updated_block > $3 OR (r.contract_address=$2 AND
           (to_timestamp($5) AT TIME ZONE 'UTC' <= r.created_at OR a.membership_block > $3))) AS waiting,
        COALESCE(to_timestamp(lt.block_time) AT TIME ZONE 'UTC' > r.created_at, false) AS moved,
-       COALESCE(
+       CASE WHEN held.at_venue THEN COALESCE(
            $4::bigint >= lt.block_number
            AND NOT EXISTS (
                SELECT 1 FROM shop.rental_event pending
@@ -152,7 +129,7 @@ SELECT r.id, l.lessor, r.rental_contract_address, t.owner,
                  AND pending.kind='rented'
                  AND pending.block_number > $4::bigint AND pending.block_number >= lt.block_number
            ), false
-       ) AS custody_known,
+       ) ELSE false END AS custody_known,
        (r.contract_address = $2
         AND to_timestamp($5) AT TIME ZONE 'UTC' > r.created_at
         AND NOT EXISTS (SELECT 1 FROM land_authz.estate_land el WHERE el.estate_token_id = r.token_id)) AS dissolved,
@@ -161,24 +138,24 @@ FROM signatures.rentals r
 JOIN signatures.rental_listings l ON l.id = r.id
 JOIN signatures.rental_assets a USING (contract_address,token_id)
 JOIN land_authz.token_right t ON t.token_address = r.contract_address AND t.token_id = r.token_id
+-- Only the Rentals contract can hold an asset on the lessor's behalf.
+-- Keep burns conservative when the index has no owner.
+CROSS JOIN LATERAL (SELECT t.owner IS NULL OR lower(t.owner)=lower(r.rental_contract_address) AS at_venue) held
 LEFT JOIN LATERAL (
     SELECT e.block_number, e.log_index, e.block_time FROM land_authz.authz_event e
     WHERE e.token_address = r.contract_address AND e.token_id = r.token_id AND e.kind = 'transfer'
       AND e.block_number <= $3
     ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1
 ) lt ON true
-LEFT JOIN LATERAL (",
-    latest_rent_sql!(
-        "r.rental_contract_address",
-        "r.contract_address",
-        "r.token_id",
-        "$4::bigint",
-        "$6"
-    ),
-    ") ren ON (ren.block_number,ren.log_index) > (lt.block_number,lt.log_index) AND ren.block_number <= $4::bigint AND r.chain_id=$7
+LEFT JOIN LATERAL (
+    SELECT lower(x.signer) AS signer, x.block_number, x.log_index FROM shop.rental_event x
+    WHERE held.at_venue AND x.network=$6 AND x.rentals_address=r.rental_contract_address
+      AND x.kind='rented' AND x.contract_address=r.contract_address AND x.token_id=r.token_id
+      AND x.block_number <= $4::bigint
+    ORDER BY x.block_number DESC, x.log_index DESC LIMIT 1
+) ren ON (ren.block_number,ren.log_index) > (lt.block_number,lt.log_index)
 WHERE r.status = 'open' AND r.contract_address IN ($1, $2) AND r.chain_id=$7
-  AND r.id=ANY($8) AND r.expiration >= $9"
-);
+  AND r.id=ANY($8) AND r.expiration >= $9";
 
 /// Closes the open listings whose asset changed owner or whose estate was
 /// dissolved, from the land-authz index of `land`; `None` while that index
@@ -213,27 +190,26 @@ async fn cancel_batch(
     };
     // Read revisions in the same snapshot as the evidence. A later
     // publication can safely replace a revision while this batch runs.
-    let keys: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT listing_id,revision FROM signatures.rental_recheck WHERE chain_id=$1
+    // Fetch the batch and its head time in one round trip. The uncorrelated
+    // subquery runs once, inside this publication's repeatable-read snapshot.
+    let keys: Vec<(Uuid, Uuid, Option<i64>)> = sqlx::query_as(
+        "SELECT listing_id,revision,
+                (SELECT block_time FROM land_authz.authz_event WHERE block_number <= $3
+                 ORDER BY block_number DESC,log_index DESC LIMIT 1)
+         FROM signatures.rental_recheck WHERE chain_id=$1
          AND queued_at <= COALESCE($2, 'infinity'::timestamptz)
          ORDER BY queued_at,listing_id LIMIT 256",
     )
     .bind(chain.id())
     .bind(cutoff)
+    .bind(folded)
     .fetch_all(&mut *snapshot.tx)
     .await?;
-    if keys.is_empty() {
+    let Some(&(_, _, head_time)) = keys.first() else {
         return Ok(Some((0, false)));
-    }
+    };
     let full = keys.len() == 256;
-    let (ids, revisions): (Vec<_>, Vec<_>) = keys.into_iter().unzip();
-    let head_time: Option<i64> = sqlx::query_scalar(
-        "SELECT block_time FROM land_authz.authz_event WHERE block_number <= $1 \
-         ORDER BY block_number DESC, log_index DESC LIMIT 1",
-    )
-    .bind(folded)
-    .fetch_optional(&mut *snapshot.tx)
-    .await?;
+    let (ids, revisions): (Vec<_>, Vec<_>) = keys.into_iter().map(|(id, rev, _)| (id, rev)).unzip();
     // LAND establishes a third-party transfer or an empty estate independently.
     let rentals_cursor = if indexed_custody {
         crate::market::chain_walk::cursor(
@@ -776,6 +752,52 @@ mod tests {
             );
             assert_eq!(state_of(pool, id).await, open());
         }
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "manual PostgreSQL timing of takeover pages"]
+    async fn benchmark_recheck_page() {
+        let db = OwnedDatabase::new("rental_page", Schema::Full, 3)
+            .await
+            .unwrap();
+        let pool = &db.pool;
+        for sig in 0..=255 {
+            listing(pool, LAND_REGISTRY_MAINNET, &sig.to_string(), sig).await;
+        }
+        publish_land_index(pool, 5).await;
+        publish_rentals_index(pool).await;
+        sqlx::query("INSERT INTO land_authz.token_right (token_address,token_id,owner,updated_block,updated_log)
+           SELECT contract_address,token_id,$1,5,token_id::int FROM signatures.rentals")
+            .bind(LESSOR).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO land_authz.authz_event (block_number,log_index,block_time,token_address,kind,token_id,account)
+           SELECT 5,token_id::int,$1,contract_address,'transfer',token_id,$2 FROM signatures.rentals")
+            .bind(Utc::now().timestamp()+20).bind(LESSOR).execute(pool).await.unwrap();
+        sqlx::raw_sql("ANALYZE signatures.rentals; ANALYZE land_authz.token_right; ANALYZE land_authz.authz_event; DELETE FROM signatures.rental_recheck")
+            .execute(pool).await.unwrap();
+        let mut samples = vec![];
+        for _ in 0..21 {
+            sqlx::query("INSERT INTO signatures.rental_recheck(listing_id,chain_id,queued_at) SELECT id,1,clock_timestamp()-interval '60 seconds' FROM signatures.rentals")
+                .execute(pool).await.unwrap();
+            let start = std::time::Instant::now();
+            assert_eq!(
+                cancel_batch(pool, LAND_MAINNET, true, Utc::now(), Some(Utc::now()))
+                    .await
+                    .unwrap(),
+                Some((0, true))
+            );
+            samples.push(start.elapsed());
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM signatures.rental_recheck")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+        }
+        samples.remove(0);
+        samples.sort();
+        eprintln!("rental page p50 {:?} p95 {:?}", samples[9], samples[18]);
         db.drop().await;
     }
 
