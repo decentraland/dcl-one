@@ -12,6 +12,16 @@ on:
       - apps/bevy-explorer/e2e/scenes/environment/**
       - library/dcl-scene-build/**
       - library/hashing/**
+      - library/dcl-scene-authoring/**
+      - library/dcl-preview-tunnel/**
+      - library/dcl-preview-tunnel-protocol/**
+      - library/dcl-auth/**
+      - library/dcl-http/**
+      - library/dcl-livekit-token/**
+      - services/catalyst/Cargo.toml
+      - services/catalyst/Cargo.lock
+      - services/catalyst/rust-toolchain.toml
+      - .cargo/**
       - tooling/check-local-hashing.mjs
       - tooling/dev-fmt.sh
       - .github/workflows/sdk.yml
@@ -118,6 +128,13 @@ jobs:
         run: |
           nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete
           .cache/cargo-machete/bin/cargo-machete apps/dcl-scene-cli
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.16.0
+      - name: Scene CLI and support crate tests
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+        run: nix develop .#ci --command make scene-cli-test
   build-test:
     name: Build, test, pack
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
