@@ -428,10 +428,7 @@ pub async fn run_from_env_with_generation_until(
         env_or("PULSE_DISCRETE_BURST", DEFAULT_DISCRETE_BURST)?,
     );
     server.aoi = SpatialAreaOfInterest::new(aoi);
-    if let Some(dir) = env_value("PULSE_GEO_DB_DIR", std::env::var("PULSE_GEO_DB_DIR"))?
-        .filter(|dir| !dir.trim().is_empty())
-    {
-        let dir = std::path::PathBuf::from(dir);
+    if let Some(dir) = geo_dir_from(std::env::var("PULSE_GEO_DB_DIR")) {
         let continents =
             tokio::task::spawn_blocking(move || ContinentResolver::load_or_empty(&dir)).await?;
         server.set_continent_resolver(continents);
@@ -988,6 +985,25 @@ where
 
 /// Unset is the default; a value that is not UTF-8 fails startup naming the key, because reading
 /// it as unset would swap an operator's explicit setting for the default without a trace.
+/// The folder `PULSE_GEO_DB_DIR` names, trimmed; `None` when it is unset, blank or not valid UTF-8.
+/// Bad region configuration never stops startup: a value that cannot be read logs one warning and
+/// every region reads `unknown`.
+fn geo_dir_from(raw: Result<String, VarError>) -> Option<std::path::PathBuf> {
+    match raw {
+        Ok(value) => Some(value.trim())
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from),
+        Err(VarError::NotPresent) => None,
+        Err(VarError::NotUnicode(value)) => {
+            tracing::warn!(
+                value = %value.to_string_lossy(),
+                "PULSE_GEO_DB_DIR is not valid UTF-8; peer region data not loaded, every peer's region reads unknown"
+            );
+            None
+        }
+    }
+}
+
 fn env_value(key: &str, raw: Result<String, VarError>) -> anyhow::Result<Option<String>> {
     match raw {
         Ok(value) => Ok(Some(value)),
@@ -1824,6 +1840,19 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn the_region_data_folder_is_trimmed_and_a_bad_value_does_not_stop_startup() {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            geo_dir_from(Ok("  /data/geo \n".into())),
+            Some(std::path::PathBuf::from("/data/geo"))
+        );
+        assert_eq!(geo_dir_from(Ok(" \t".into())), None);
+        assert_eq!(geo_dir_from(Err(VarError::NotPresent)), None);
+        let raw = std::ffi::OsString::from_vec(vec![b'/', 0xff]);
+        assert_eq!(geo_dir_from(Err(VarError::NotUnicode(raw))), None);
+    }
+
     #[test]
     fn env_value_distinguishes_unset_from_not_unicode() {
         use std::os::unix::ffi::OsStringExt;
