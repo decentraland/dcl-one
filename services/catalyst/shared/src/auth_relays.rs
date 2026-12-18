@@ -915,7 +915,7 @@ impl RelayExpiry {
             }
         }
         if !more {
-            // Other auth categories may resume in 10 ms. They must not
+            // Other auth categories may resume in 10–250 ms. They must not
             // repeatedly retry the same failed relay page at that speed.
             let retry_at = self
                 .failed

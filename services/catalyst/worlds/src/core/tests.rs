@@ -2013,12 +2013,12 @@ async fn eviction_pass_yields_after_a_thousand_scenes_and_idles_when_drained() {
     let week = Duration::from_secs(7 * 24 * 3600);
     assert_eq!(
         super::eviction_pass(&pool, week).await.unwrap(),
-        Duration::from_millis(10)
+        crate::jobs::RetentionBatch::More
     );
     assert_eq!(retired_ids_for_pool(&pool, &world).await.len(), 1);
     assert_eq!(
         super::eviction_pass(&pool, week).await.unwrap(),
-        Duration::from_secs(3600)
+        crate::jobs::RetentionBatch::Idle(Duration::from_secs(3600))
     );
     assert!(retired_ids_for_pool(&pool, &world).await.is_empty());
 }
