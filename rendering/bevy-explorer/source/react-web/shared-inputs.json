@@ -5234,6 +5234,10 @@
           "kind": "directory"
         },
         {
+          "name": "useBaseChunkSource.ts",
+          "kind": "regular"
+        },
+        {
           "name": "useMapCamera.ts",
           "kind": "regular"
         },
@@ -15091,11 +15095,11 @@
     },
     {
       "path": "library/explorer-core/features/map/satellitePyramid.ts",
-      "sha256": "c451579ead3001c7c91f87d6ad54b2b65219ea5a64fc55540d09461ddca2068e"
+      "sha256": "811573a15d634dc943cc6088ce60fc06e5d135d9c46371402390d1b5e0f4a1ee"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
-      "sha256": "b2f2e6a72cebbfee04e6e2d595dbe2b275295f6cd6c1048e2702a6574d878f0b"
+      "sha256": "7abb85b60a1242a35679e7c6f5570882f9ea616d006b31f9000008c82d2e5ecd"
     },
     {
       "path": "library/explorer-core/features/map/shareLinks.ts",
@@ -15363,7 +15367,7 @@
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
-      "sha256": "33a27ab4f1584fcfa9db46c064639d9749e37fffb24a15522bff5c79885a3157"
+      "sha256": "296abc63465a14c017ae5c78dd3e41e0752a2bcb46bced1c656c600534f12e09"
     },
     {
       "path": "library/explorer-core/test/avatarEquip.test.ts",
@@ -15535,7 +15539,7 @@
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
-      "sha256": "a3d80ebc2e1a0dfcd055f488b65c503f0ecdcd6c3d1c9c576e562449a5ab3223"
+      "sha256": "e287ce2cd0c46f4207867149e8893e792480abb9c7a6ad67f550a5078f438d03"
     },
     {
       "path": "library/explorer-core/test/serverReadErrors.test.ts",
@@ -18207,7 +18211,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapCanvas.tsx",
-      "sha256": "6ce0dd705b3ea636060a3d4605e11e3e9ee11745cd923d33e63cf29289764ba8"
+      "sha256": "c24846825c3bef4d366e575d94618d71c526c5e5fd3341a4d5b7ea87a8bea754"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapChrome.module.css",
@@ -18278,6 +18282,10 @@
       "sha256": "0cb52ca24836fb2f36364db7b37e8c6212ad0d666a12b89ff65da10d54fe2c5d"
     },
     {
+      "path": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "sha256": "8315aea0421cd87a88f0a3a023e74fda2ecb283e35665b34a962ca770012392b"
+    },
+    {
       "path": "library/ui/apps/hud/features/map/useMapCamera.ts",
       "sha256": "97f7027b71eb87ce35ef4fe81338d2e3cb5ecae96704851e6439ce88a88709f4"
     },
@@ -18339,7 +18347,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
-      "sha256": "44ac562086c2ff66df1fd8fccc2042d3d877fe56c1692e1cb0a8d74f18c1f4b4"
+      "sha256": "4232fd5717a73a6ab865b090bcc707494048e3821a24cca78e1e1264b2b87604"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/SceneRestrictions.module.css",
@@ -26795,6 +26803,21 @@
     },
     {
       "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
       "to": "library/explorer-core/features/map/satelliteTiles.ts",
       "kind": "native:dynamic"
     },
@@ -43010,6 +43033,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "native:runtime"
     },
@@ -45379,6 +45417,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/map/useMapCamera.ts",
       "to": "library/explorer-core/features/map/atlas.ts",
       "kind": "native:runtime"
@@ -46351,6 +46404,21 @@
     {
       "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
       "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
       "kind": "test:runtime"
     },
     {
@@ -98011,6 +98079,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/map/panel/TextWithLinks.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
       "kind": "type"
     },
     {

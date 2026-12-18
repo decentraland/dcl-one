@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BASE_PX_PER_PARCEL, type ParcelRect, type SatelliteManifest } from '../features/map/atlas'
-import { SatelliteDetail, type DetailView } from '../features/map/satelliteTiles'
+import { BaseChunks, SatelliteDetail, type DetailView } from '../features/map/satelliteTiles'
+import { parseSatelliteManifest } from '../features/map/satellitePyramid'
 
 const BASE = 'https://gateway.example.test/node/satellite-maps'
 const around = (x: number, y: number, half: number): ParcelRect => ({ xMin: x - half, xMax: x + half, yMin: y - half, yMax: y + half })
@@ -16,6 +17,52 @@ function setup(options: { capacity?: number; loadManifest?: () => Promise<Satell
   const store = new SatelliteDetail({ base: BASE, decodeTile, loadManifest, capacity: options.capacity })
   return { store, requests, loadManifest }
 }
+
+describe('BaseChunks', () => {
+  const named = parseSatelliteManifest({ sections: { '3,3': 'v1' }, base: 'base-1' })
+  const unnamed = parseSatelliteManifest({ sections: { '3,3': 'v1' } })
+
+  it('draws the community\'s chunks at once where there is no tile source to read', () => {
+    const chunks = new BaseChunks(null, vi.fn())
+    expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: null })
+    const listener = vi.fn()
+    chunks.subscribe(listener)
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it('waits for the manifest, then names the set it holds', async () => {
+    const readManifest = vi.fn(async () => named)
+    const chunks = new BaseChunks(BASE, readManifest)
+    expect(chunks.getSnapshot()).toEqual({ ready: false, prefix: null })
+    const first = vi.fn()
+    const second = vi.fn()
+    chunks.subscribe(first)
+    chunks.subscribe(second)
+    await vi.waitFor(() => expect(chunks.getSnapshot().ready).toBe(true))
+    expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-1` })
+    expect(readManifest).toHaveBeenCalledOnce()
+    expect(readManifest).toHaveBeenCalledWith(`${BASE}/manifest.json`)
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the community\'s chunks where the manifest names no set, is missing, or fails', async () => {
+    for (const answer of [() => Promise.resolve(unnamed), () => Promise.resolve(null), () => Promise.reject(new Error('down'))]) {
+      const chunks = new BaseChunks(BASE, vi.fn(answer))
+      chunks.subscribe(() => undefined)
+      await vi.waitFor(() => expect(chunks.getSnapshot().ready).toBe(true))
+      expect(chunks.getSnapshot().prefix).toBeNull()
+    }
+  })
+
+  it('tells no listener that has gone', async () => {
+    const chunks = new BaseChunks(BASE, async () => named)
+    const gone = vi.fn()
+    chunks.subscribe(gone)()
+    await vi.waitFor(() => expect(chunks.getSnapshot().ready).toBe(true))
+    expect(gone).not.toHaveBeenCalled()
+  })
+})
 
 describe('SatelliteDetail', () => {
   beforeEach(() => vi.useFakeTimers())

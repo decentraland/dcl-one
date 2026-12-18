@@ -155,10 +155,16 @@ export function rectContains(outer: ParcelRect, inner: ParcelRect): boolean {
   return inner.xMin >= outer.xMin && inner.yMin >= outer.yMin && inner.xMax <= outer.xMax && inner.yMax <= outer.yMax
 }
 
-/** The detail tile versions, by section (`"sx,sy"`). A section it lacks has no tiles. */
+/**
+ * The detail tile versions, by section (`"sx,sy"`). A section it lacks has no tiles. The version of the base chunk set the
+ * tile source publishes, when the manifest names one, is under `BASE_SET_KEY`, which no section key looks like.
+ */
 export type SatelliteManifest = ReadonlyMap<string, string>
 
-/** The manifest's `sections` as a map, or null when the document is not one. */
+const BASE_SET_KEY = 'base'
+const VERSION = /^[A-Za-z0-9._-]{1,64}$/
+
+/** The manifest's `sections` as a map, and its `base` set when it names one, or null when the document is not a manifest. */
 export function parseSatelliteManifest(json: unknown): SatelliteManifest | null {
   if (typeof json !== 'object' || json === null) return null
   const sections = (json as { sections?: unknown }).sections
@@ -166,9 +172,25 @@ export function parseSatelliteManifest(json: unknown): SatelliteManifest | null 
   if (typeof sections !== 'object' || sections === null || Array.isArray(sections)) return null
   const out = new Map<string, string>()
   for (const [key, version] of Object.entries(sections)) {
-    if (/^[0-7],[0-7]$/.test(key) && typeof version === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(version) && !/^\.+$/.test(version)) out.set(key, version)
+    if (/^[0-7],[0-7]$/.test(key) && typeof version === 'string' && VERSION.test(version) && !/^\.+$/.test(version)) out.set(key, version)
   }
+  const base = (json as { base?: unknown }).base
+  if (typeof base === 'string' && VERSION.test(base) && !/^\.+$/.test(base)) out.set(BASE_SET_KEY, base)
   return out
+}
+
+/**
+ * Where a deployment's base chunks are read from: `<tiles>/base/<version>` on its tile source (`tiles`) when its manifest
+ * names a set, or null for the chunks at `TILE_BASE_URL`. A tile source that names no set, or none at all, keeps them.
+ */
+export function baseChunkPrefix(manifest: SatelliteManifest | null, tiles: string | null): string | null {
+  const version = manifest?.get(BASE_SET_KEY)
+  return version === undefined || tiles === null ? null : `${tiles.replace(/\/+$/, '')}/base/${encodeURIComponent(version)}`
+}
+
+/** The base chunk at column `col` and row `row`, from `prefix` (`baseChunkPrefix`) or, with none, from `TILE_BASE_URL`. */
+export function baseChunkUrl(col: number, row: number, prefix: string | null): string {
+  return prefix === null ? tileUrl(col, row) : `${prefix}/${col}%2C${row}.jpg`
 }
 
 /** The tile's path under the tile source, or null when its section has no tiles. */

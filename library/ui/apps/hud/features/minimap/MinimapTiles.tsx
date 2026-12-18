@@ -7,9 +7,10 @@
 // satellite tile arrives.
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
-import { ORIGIN_X, ORIGIN_Y, PARCELS_PER_TILE, PARCEL_METERS, atlasPx, tileUrl, type Chunk, type ParcelRect, type ParcelTile } from '@explorer-core/features/map/atlas'
+import { ORIGIN_X, ORIGIN_Y, PARCELS_PER_TILE, PARCEL_METERS, atlasPx, baseChunkUrl, type Chunk, type ParcelRect, type ParcelTile } from '@explorer-core/features/map/atlas'
 import { useOptionalSession } from '../session/SessionContext'
 import { satelliteDetailForHost } from '@explorer-core/features/map/satelliteTiles'
+import { useBaseChunkSource } from '../map/useBaseChunkSource'
 import styles from './Minimap.module.css'
 
 /** The parcel-space rect the chunks cover together, or null when there are none. */
@@ -41,6 +42,7 @@ export function SatelliteTiles({ chunks }: { chunks: Chunk[] }): React.JSX.Eleme
   const half_a_parcel = BASE_PX_PER_PARCEL / 2
   const reader = useOptionalSession()?.fetchSatelliteTile
   const store = useMemo(() => satelliteDetailForHost(reader), [reader])
+  const baseSource = useBaseChunkSource()
   useEffect(() => () => store.setView(null), [store])
   const rect = useMemo(() => chunksRect(chunks), [chunks])
   // no px per parcel: the store plans level 3, one tile per chunk
@@ -51,11 +53,11 @@ export function SatelliteTiles({ chunks }: { chunks: Chunk[] }): React.JSX.Eleme
   const place = (col: number, row: number): React.CSSProperties => ({ left: col * tilePx + half_a_parcel, top: row * tilePx - half_a_parcel })
   return (
     <>
-      {chunks.map(({ col, row }) => (
+      {baseSource.ready && chunks.map(({ col, row }) => (
         <img
           key={`${col},${row}`}
           className={styles.tile}
-          src={tileUrl(col, row)}
+          src={baseChunkUrl(col, row, baseSource.prefix)}
           alt=""
           draggable={false}
           width={tilePx}

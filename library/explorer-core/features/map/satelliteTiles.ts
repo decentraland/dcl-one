@@ -3,6 +3,7 @@
 
 import { classicSatelliteMap, serviceUrl } from '@hud-host'
 import {
+  baseChunkPrefix,
   DETAIL_BASE_LEVEL,
   parseSatelliteManifest,
   planDetail,
@@ -91,6 +92,63 @@ export function satelliteDetailForHost(reader?: ClassicTileReader): SatelliteDet
   return classicSatelliteMap
     ? new SatelliteDetail({ base: `${serviceUrl('abgenCdn')}/SatelliteMaps`, classicReader: reader ?? null, loadManifest: sharedManifest })
     : new SatelliteDetail({ base: serviceUrl('satelliteMaps'), loadManifest: sharedManifest })
+}
+
+/** Where the base chunks are drawn from. Not `ready` until the deployment's manifest has said, so no chunk loads from the wrong place. */
+export interface BaseChunkSource {
+  ready: boolean
+  /** `baseChunkPrefix`: the tile source's own set, or null for the community chunks (a deployment that has none, or no answer). */
+  prefix: string | null
+}
+
+/**
+ * The base chunks' source: the deployment's own tile source when its manifest names a set of them, else the chunks the
+ * map has always drawn. A classic host keeps those; so does a tile source that is down, which an answer from the
+ * community's host still beats a map with no base layer. Reads the manifest the detail tiles share, once its first
+ * subscriber is in.
+ */
+export class BaseChunks {
+  private snapshot: BaseChunkSource
+  private started = false
+  private readonly listeners = new Set<() => void>()
+
+  constructor(
+    /** The tile source, or null where there is none to read (a classic host). */
+    private readonly tiles: string | null,
+    private readonly readManifest: (url: string) => Promise<SatelliteManifest | null> = sharedManifest
+  ) {
+    this.snapshot = { ready: tiles === null, prefix: null }
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    if (!this.started) {
+      this.started = true
+      void this.read()
+    }
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  getSnapshot = (): BaseChunkSource => this.snapshot
+
+  private async read(): Promise<void> {
+    if (this.tiles === null) return
+    let prefix: string | null = null
+    try {
+      prefix = baseChunkPrefix(await this.readManifest(`${this.tiles}/manifest.json`), this.tiles)
+    } catch {
+      // the community's chunks stand in
+    }
+    this.snapshot = { ready: true, prefix }
+    for (const listener of this.listeners) listener()
+  }
+}
+
+/** Choose once from the selected deployment, as `satelliteDetailForHost` does. */
+export function baseChunksForHost(): BaseChunks {
+  return new BaseChunks(classicSatelliteMap ? null : serviceUrl('satelliteMaps'))
 }
 
 function jpegObjectUrl(base64: string): string {
