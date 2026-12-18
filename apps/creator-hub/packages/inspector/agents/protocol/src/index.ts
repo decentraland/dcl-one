@@ -5,7 +5,7 @@
  *
  * A standalone, dependency-free package (`@dcl/inspector-bevy-protocol`) both
  * sides depend on via `file:` — so neither reaches into the other's source. It
- * MUST stay pure types + constants with ZERO imports: the two sides build with
+ * MUST stay types, constants and pure functions with ZERO imports: the two sides build with
  * different toolchains/SDKs, and only a dependency-free module resolves + bundles
  * cleanly in both (the same reason bevy-editor keeps its bus protocol in a
  * pure-types `@dcl-editor/contract`). Vectors are plain `{x,y,z}`, entity ids are
@@ -15,11 +15,41 @@
 /** The BroadcastChannel name both sides open. */
 export const EDITOR_BUS_CHANNEL = 'dcl-editor-bus';
 
+/** The lowest entity id a scene can use for its own items; the ones below are reserved. */
+export const FIRST_SCENE_ENTITY = 512;
+
+/**
+ * The box that makes an NPC clickable, in metres, standing on the entity's origin: a standing
+ * avatar is about 1.8 m tall.
+ */
+export const AVATAR_HITBOX = { width: 0.8, height: 1.9 };
+
+/**
+ * Whether a `/scene_stats` reply says the engine has frozen the scene. It reports
+ * `status: blocked({"frozen", "gltfs loading"})`, one set of reasons, while frozen,
+ * and `status: running` otherwise. Both sides wait on this reading: the agent after
+ * a reload, the inspector after the first load.
+ */
+export function isFrozenSceneStatus(stats: string): boolean {
+  const blocked = /status:\s*blocked\(([^)]*)\)/i.exec(stats);
+  return blocked !== null && /"frozen"/i.test(blocked[1]);
+}
+
 /** A plain position on the wire (no engine vector type). */
 export interface BusVec3 {
   x: number;
   y: number;
   z: number;
+}
+
+/**
+ * The viewport camera: scene-local position, world rotation (+X right, +Y up, +Z forward)
+ * and vertical field of view in radians.
+ */
+export interface BusCamera {
+  position: BusVec3;
+  rotation: BusQuat;
+  fovY: number;
 }
 
 /** A plain quaternion on the wire (no engine quaternion type). */
@@ -127,6 +157,13 @@ export interface AvatarHitbox {
  */
 export type AgentToPage =
   | { kind: 'pick'; entity: number; shift: boolean; ctrl: boolean }
+  // A viewport press that grabbed no gizmo handle, while editing is on: a click, or the
+  // start of an area selection. The inspector reads the pointer itself and only needs to
+  // know that the press is not a gizmo drag.
+  | { kind: 'area-press' }
+  // That press was released. Sent before the press's own `pick` / `spawn-pick`, with the
+  // camera to project the scene through.
+  | { kind: 'area-release'; camera: BusCamera }
   // A committed gizmo drag. Only the field(s) the active mode changes are sent;
   // the inspector merges them into the entity's existing Transform, preserving
   // the rest. The agent can't read the entity's base transform (separate engine),

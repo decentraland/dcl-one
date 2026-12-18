@@ -587,6 +587,16 @@ pub fn is_metric_name(name: &str) -> bool {
     part_ok(parts.next()) && part_ok(parts.next()) && parts.next().is_none()
 }
 
+/// Epoch-aligned buckets intersecting the half-open interval [from, to).
+fn series_buckets(range: Range, step: i64) -> std::ops::Range<i64> {
+    let width = step * 1000;
+    let first = range.from_ms.div_euclid(width);
+    if range.from_ms >= range.to_ms {
+        return first..first;
+    }
+    first..(range.to_ms - 1).div_euclid(width) + 1
+}
+
 /// The bucket width: `step` (10 to 86400 s), else about [`DEFAULT_BUCKETS`] buckets over the
 /// range; refused when the range holds more than [`MAX_BUCKETS`].
 pub fn series_step(params: &Params, range: Range) -> Result<i64, ApiError> {
@@ -600,9 +610,8 @@ pub fn series_step(params: &Params, range: Range) -> Result<i64, ApiError> {
             .ok_or_else(|| ApiError::bad_request("step must be an integer from 10 to 86400"))?,
         None => ((span_s + DEFAULT_BUCKETS - 1) / DEFAULT_BUCKETS).clamp(MIN_STEP, MAX_STEP),
     };
-    let buckets = range.to_ms.div_euclid(1000).div_euclid(step)
-        - range.from_ms.div_euclid(1000).div_euclid(step)
-        + 1;
+    let bounds = series_buckets(range, step);
+    let buckets = bounds.end - bounds.start;
     if buckets > MAX_BUCKETS {
         return Err(ApiError::bad_request(format!(
             "The range holds {buckets} buckets of {step}s, over the {MAX_BUCKETS} limit; increase step"
@@ -619,11 +628,11 @@ pub fn series_points(
     step: i64,
 ) -> Vec<Value> {
     let by_bucket: HashMap<i64, &queries::BucketRow> = rows.iter().map(|r| (r.bucket, r)).collect();
-    let first = range.from_ms.div_euclid(1000).div_euclid(step);
-    let last = range.to_ms.div_euclid(1000).div_euclid(step);
-    (first..=last)
+    let width = step * 1000;
+    series_buckets(range, step)
         .map(|bucket| {
-            let t = iso_ms(bucket * step * 1000);
+            let start = bucket * width;
+            let t = iso_ms(start);
             let row = by_bucket.get(&bucket);
             let a = row.and_then(|r| r.a).filter(|v| v.is_finite());
             match kind {
@@ -632,7 +641,8 @@ pub fn series_points(
                     json!({ "t": t, "avg": a, "max": b })
                 }
                 MetricKind::Sum => {
-                    #[expect(clippy::cast_precision_loss, reason = "a step is at most 86400")]
+                    // A delta belongs to its window end, even when the query clips the bucket.
+                    #[expect(clippy::cast_precision_loss, reason = "step is 10..=86400 seconds")]
                     let rate = a.map(|sum| sum / step as f64);
                     json!({ "t": t, "sum": a, "rate": rate })
                 }
@@ -737,6 +747,38 @@ async fn ready(State(state): State<Shared>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_rates_use_the_full_step_and_preserve_gaps() {
+        let rows = [0, 1, 3].map(|bucket| queries::BucketRow {
+            bucket,
+            a: Some(10.0),
+            b: None,
+            unit: "1".to_owned(),
+        });
+        let points =
+            |from_ms, to_ms| series_points(MetricKind::Sum, &rows, Range { from_ms, to_ms }, 10);
+        let result = points(7_500, 30_500);
+        assert_eq!(result.len(), 4);
+        assert_eq!(result[0]["rate"], 1.0);
+        assert_eq!(result[1]["rate"], 1.0);
+        assert!(result[2]["rate"].is_null());
+        assert_eq!(result[3]["rate"], 1.0);
+        assert_eq!(points(7_500, 7_501)[0]["rate"], 1.0);
+        assert!(points(7_500, 7_500).is_empty());
+    }
+
+    #[test]
+    fn a_series_ending_on_a_boundary_fits_the_exact_bucket_limit() {
+        let params = Params(HashMap::from([("step".into(), "10".into())]));
+        let mut range = Range {
+            from_ms: 0,
+            to_ms: MAX_BUCKETS * 10_000,
+        };
+        assert_eq!(series_step(&params, range).unwrap(), 10);
+        range.to_ms += 1;
+        assert!(series_step(&params, range).is_err());
+    }
 
     #[test]
     fn an_address_runs_at_most_two_requests_at_once() {

@@ -8,7 +8,7 @@ use std::sync::{
 use std::time::Duration;
 
 use serde::Serialize;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, QueryBuilder, Row, postgres::PgRow};
 
 pub const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -27,28 +27,30 @@ pub enum SyncAction {
     Force,
 }
 
-/// SQL bounds also release the server if the client deadline drops its future.
-async fn read_bounded<T: Send>(
-    pool: &PgPool,
-    read: impl for<'a> FnOnce(&'a mut PgConnection) -> futures::future::BoxFuture<'a, sqlx::Result<T>>,
-) -> sqlx::Result<T> {
-    tokio::time::timeout(TIMEOUT, async {
-        let mut tx = pool.begin().await?;
-        sqlx::raw_sql("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL idle_in_transaction_session_timeout = '3000ms'")
-            .execute(&mut *tx).await?;
-        let value = read(&mut tx).await?;
-        tx.commit().await?;
-        Ok(value)
-    }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
+/// PostgreSQL runs the local limits and the singleton read in the same
+/// implicit transaction when sent in one simple-query message. Drain the
+/// results through commit so the pool can reuse the original session settings.
+async fn read_bounded(pool: &PgPool, select: &'static str) -> sqlx::Result<PgRow> {
+    let mut query = QueryBuilder::<Postgres>::new(
+        "SET LOCAL statement_timeout = '2000ms';
+         SET LOCAL lock_timeout = '1000ms';
+         SET LOCAL idle_in_transaction_session_timeout = '3000ms'; ",
+    );
+    query.push(select);
+    tokio::time::timeout(TIMEOUT, sqlx::raw_sql(query.into_sql()).fetch_all(pool))
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??
+        .pop()
+        .ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn read_sync(pool: &PgPool) -> sqlx::Result<SyncIntent> {
-    read_bounded(pool, |conn| {
-        Box::pin(sqlx::query_as(
+    let row = read_bounded(
+        pool,
         "SELECT paused, revision, force_generation FROM content.sync_control WHERE singleton",
-    ).fetch_one(conn))
-    })
-    .await
+    )
+    .await?;
+    SyncIntent::from_row(&row)
 }
 
 pub async fn edit_sync(conn: &mut PgConnection, action: SyncAction) -> sqlx::Result<SyncIntent> {
@@ -71,9 +73,12 @@ pub struct SnapshotIntent {
 }
 
 pub async fn read_snapshot(pool: &PgPool) -> sqlx::Result<SnapshotIntent> {
-    read_bounded(pool, |conn| Box::pin(sqlx::query_as(
+    let row = read_bounded(
+        pool,
         "SELECT requested_generation, completed_generation FROM content.snapshot_control WHERE singleton",
-    ).fetch_one(conn))).await
+    )
+    .await?;
+    SnapshotIntent::from_row(&row)
 }
 
 pub async fn request_snapshot(conn: &mut PgConnection) -> sqlx::Result<SnapshotIntent> {
@@ -99,15 +104,12 @@ pub(crate) async fn complete_snapshot(
 }
 
 pub async fn read_cache_epoch(pool: &PgPool) -> sqlx::Result<i64> {
-    read_bounded(pool, |conn| {
-        Box::pin(
-            sqlx::query_scalar(
-                "SELECT epoch FROM content.deployment_cache_control WHERE singleton",
-            )
-            .fetch_one(conn),
-        )
-    })
-    .await
+    read_bounded(
+        pool,
+        "SELECT epoch FROM content.deployment_cache_control WHERE singleton",
+    )
+    .await?
+    .try_get("epoch")
 }
 
 pub async fn flush_cache(conn: &mut PgConnection) -> sqlx::Result<i64> {
@@ -167,6 +169,38 @@ mod tests {
             .connect_with((*pool.connect_options()).clone())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bounded_reads_restore_the_session_after_success_and_lock_timeout() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        const SETTINGS: &str = "SELECT pg_backend_pid(), current_setting('statement_timeout'),
+            current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout')";
+        type Settings = (i32, String, String, String);
+        let settings = || sqlx::query_as::<_, Settings>(SETTINGS).fetch_one(&pool);
+        let original = settings().await.unwrap();
+        let row = read_bounded(&pool, SETTINGS).await.unwrap();
+        assert_eq!(
+            Settings::from_row(&row).unwrap(),
+            (original.0, "2s".into(), "1s".into(), "3s".into())
+        );
+        assert_eq!(read_cache_epoch(&pool).await.unwrap(), 0);
+        assert_eq!(settings().await.unwrap(), original);
+        let other = other_pool(&pool).await;
+        let mut lock = other.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.deployment_cache_control IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let error = read_cache_epoch(&pool).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("55P03")
+        );
+        lock.rollback().await.unwrap();
+        assert_eq!(settings().await.unwrap(), original);
     }
 
     #[tokio::test]

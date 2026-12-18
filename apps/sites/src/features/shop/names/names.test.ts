@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { describe, expect, it, vi } from "vitest";
+import { toFunctionSelector, type Abi, type AbiFunction } from "viem";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { isIapMode, resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import { reviewAttempt } from "@shop/model/review";
 import { erc20Abi, rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { fakeWallet, pollCountedWait, stubClient } from "../land/testkit";
@@ -27,6 +29,7 @@ import {
   registerNameWithEthereumMana,
   registerNameWithUsdCredits,
   registrarAbi,
+  resetNameApprovalsForTests,
   routeCredit,
   sanitizeNameInput,
   sizeNameUsdCents,
@@ -41,6 +44,9 @@ import type { ShopClient } from "@shop/api/shop";
 import { listsTransport } from "./reads";
 import { encodePurchaseOffer } from "@shop/model/wire";
 import { nameRegistration } from "@shop/payment/fixtures";
+import { resetSentForTests } from "@shop/market/lib/sent";
+import { setRpcTransport } from "../market/lib/rpc";
+import { APPROVAL_REVERTED } from "../market/lib/tx";
 
 const MAINNET = LAND_NETWORKS[CHAIN.ETHEREUM]!;
 const BUYER = "0x0000000000000000000000000000000000000b0b";
@@ -181,6 +187,27 @@ describe("the NAME's credit, signed only with its route", () => {
 describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
   const fill = (body: unknown) => ({ fetchImpl: async () => new Response(JSON.stringify(body)), maxAttempts: 1, intervalMs: 0 });
 
+  it("preserves the mobile Shop origin across navigation when registering a NAME", async () => {
+    const before = window.location.href;
+    const client = creditsServer();
+    try {
+      resetIapModeCache();
+      window.history.replaceState(null, "", "/shop?view=mobile-iap");
+      expect(isIapMode()).toBe(true);
+      window.history.replaceState(null, "", "/shop/names");
+      await registerNameWithUsdCredits({
+        review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000),
+        provider: fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] }),
+        client, acrossPoll: fill({ status: "filled", fillTx: "0xfill", actionsSucceeded: true }), wait: pollCountedWait(20),
+      });
+      const authorize = client.requests.find((r) => r.url.endsWith("/credit-authorizations"))!;
+      expect(JSON.parse(authorize.body!)).toEqual({ usdPriceCents: 5000, name: "Nacho", source: "website", shopSurface: "mobile" });
+    } finally {
+      window.history.replaceState(null, "", before);
+      resetIapModeCache();
+    }
+  });
+
   it("authorizes the quote for the NAME, submits useCredits to the credit's manager, reports it and follows the fill", async () => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
     const client = creditsServer();
@@ -217,10 +244,21 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
   });
 
-  it("keeps the reservation and reports pending when the origin transaction has not confirmed", async () => {
+  it("keeps the reservation and reports unconfirmed when the origin transaction has no receipt yet", async () => {
     const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi], autoMine: false });
     const client = creditsServer();
     const out = await registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client, wait: pollCountedWait(10) });
+    expect(out.status).toBe("unconfirmed");
+    expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
+  });
+
+  it.each([
+    ["is still crossing", { status: "pending" }],
+    ["was filled with no word on its registration", { status: "filled" }],
+  ])("keeps the reservation and reports pending once the origin transaction confirmed and the bridge %s", async (_, across) => {
+    const wallet = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, writes: [useCreditsAbi] });
+    const client = creditsServer();
+    const out = await registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(5000), quotedCents: usdCents(5000), provider: wallet, client, acrossPoll: fill(across), wait: pollCountedWait(20) });
     expect(out.status).toBe("pending");
     expect(client.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(false);
   });
@@ -270,10 +308,28 @@ describe("CLAIM_NAME_WITH_CREDITS: register with credits", () => {
     expect(ok.status).toBe("registered");
     expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "useCredits"]);
     expect(wallet.sent[0]!.args).toEqual([CREDIT.contract, 40n * 10n ** 18n]);
+
+    // Its approval still confirming is no pending purchase: the credit was never used, so its reservation goes.
+    const slow = fakeWallet({ account: BUYER, chainId: CHAIN.POLYGON, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [useCreditsAbi], autoMine: false });
+    const waiting = mixed();
+    await expect(
+      registerNameWithUsdCredits({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, creditsCents: usdCents(3000), quotedCents: usdCents(5000), maxManaWei: 40n * 10n ** 18n, provider: slow, client: waiting, wait: pollCountedWait(5) }),
+    ).rejects.toMatchObject({ name: "TxPendingError" });
+    expect(slow.sent.map((t) => t.fn)).toEqual(["approve"]);
+    expect(waiting.requests.some((r) => r.url.endsWith("/credit-authorizations/cancel"))).toBe(true);
   });
 });
 
 describe("CLAIM_NAME: register with MANA on Ethereum", () => {
+  let restoreRpc: () => void;
+  beforeEach(() => {
+    resetNameApprovalsForTests();
+    resetSentForTests();
+    // The Shop's node answers nothing unless a test makes it the wallet's.
+    restoreRpc = setRpcTransport(async () => Promise.reject(new Error("the node is down")));
+  });
+  afterEach(() => restoreRpc());
+
   const controllerReads = (over: { price?: bigint; token?: string; available?: boolean; balance?: bigint; allowance?: bigint; owner?: string } = {}) => [
     { abi: controllerAbi, name: "PRICE", answer: () => over.price ?? NAME_PRICE_WEI },
     { abi: controllerAbi, name: "acceptedToken", answer: () => over.token ?? MAINNET.mana },
@@ -288,7 +344,7 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
     sessionStorage.clear();
     const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads(), writes: [controllerAbi] });
     const out = await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(20) });
-    expect(out.tokenId).toBe(nameTokenIdOf("Nacho"));
+    expect(out).toMatchObject({ status: "registered", tokenId: nameTokenIdOf("Nacho") });
     expect(wallet.sent.map((t) => [t.to, t.fn])).toEqual([
       [MAINNET.mana, "approve"],
       [MAINNET.nameController, "register"],
@@ -318,11 +374,274 @@ describe("CLAIM_NAME: register with MANA on Ethereum", () => {
     expect(wallet.sent.map((tx) => tx.fn)).toEqual(["approve"]);
   });
 
+  it("clears an allowance that is set but short before approving, as Ethereum's MANA asks", async () => {
+    sessionStorage.clear();
+    const stages: string[] = [];
+    const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: NAME_PRICE_WEI - 1n }), writes: [controllerAbi] });
+    await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(20), onProgress: (stage) => stages.push(stage) });
+    expect(wallet.sent.map((t) => [t.to, t.fn, ...t.args])).toEqual([
+      [MAINNET.mana, "approve", MAINNET.nameController, 0n],
+      [MAINNET.mana, "approve", MAINNET.nameController, NAME_PRICE_WEI],
+      [MAINNET.nameController, "register", "Nacho", BUYER],
+    ]);
+    expect(stages).toEqual(["preparing", "clearing", "awaiting-confirmation", "approving", "awaiting-confirmation", "confirming"]);
+  });
+
+  it("asks for no approval when the allowance covers the price, whatever it is", async () => {
+    sessionStorage.clear();
+    const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: NAME_PRICE_WEI + 1n }), writes: [controllerAbi] });
+    await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(20) });
+    expect(wallet.sent.map((t) => t.fn)).toEqual(["register"]);
+  });
+
+  it("approves nothing until the clearing confirms, nor once the buyer closed the review meanwhile", async () => {
+    sessionStorage.clear();
+    const short = () => ({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: 1n }), writes: [controllerAbi] });
+    const buy = (wallet: ReturnType<typeof fakeWallet>, review = reviewAttempt()) =>
+      registerNameWithEthereumMana({ review, name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) });
+    const unmined = fakeWallet({ ...short(), autoMine: false });
+    await expect(buy(unmined)).rejects.toMatchObject({ name: "TxPendingError" });
+    expect(unmined.sent.map((t) => t.args[1])).toEqual([0n]);
+
+    // Another page: this one doesn't know of that clearing.
+    resetNameApprovalsForTests();
+    const review = reviewAttempt();
+    const closed = fakeWallet(short());
+    const ask = closed.request.bind(closed);
+    // Closed as the clearing confirms.
+    closed.request = async (req) => {
+      const answer = await ask(req);
+      if (req.method === "eth_getTransactionReceipt" && answer) review.revoke();
+      return answer;
+    };
+    await expect(buy(closed, review)).rejects.toMatchObject({ name: "AllowanceClearedError", cause: { name: "ReviewEndedError" } });
+    expect(closed.sent.map((t) => t.args[1])).toEqual([0n]);
+  });
+
+  describe("while an earlier approval or clearing hasn't ended", () => {
+    const register = (wallet: ReturnType<typeof fakeWallet>, name = "Nacho") =>
+      registerNameWithEthereumMana({ review: reviewAttempt(), name, buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) });
+    /** A wallet whose transactions stay without a receipt until `mine`, with an allowance the test moves. */
+    const slow = (allowance: bigint) => {
+      const chain = { allowance };
+      const reads = controllerReads().map((r) => (r.name === "allowance" ? { ...r, answer: () => chain.allowance } : r));
+      const wallet = fakeWallet({ account: BUYER, chainId: 1, reads, writes: [controllerAbi], autoMine: false });
+      const mine = (status: 0 | 1 = 1) => {
+        for (const hash of wallet.receipts.keys()) wallet.receipts.set(hash, status);
+      };
+      return { wallet, chain, mine };
+    };
+    beforeEach(() => sessionStorage.clear());
+
+    it.each([
+      ["approval", 0n, "approve"],
+      ["clearing", 1n, "clear"],
+    ] as const)("asks the wallet for nothing again, also for another NAME, and answers with the %s's hash", async (_, allowance, step) => {
+      const { wallet } = slow(allowance);
+      const first = await register(wallet).catch((e: unknown) => e);
+      expect(first).toMatchObject({ name: "TxPendingError", step, txHash: [...wallet.receipts.keys()][0] });
+      await expect(register(wallet, "Other")).rejects.toMatchObject({ name: "TxPendingError", step, txHash: (first as { txHash: string }).txHash });
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("asks for a new one once it has a receipt, also a bad one", async () => {
+      const { wallet, mine } = slow(0n);
+      await register(wallet).catch(() => {});
+      mine(0);
+      await register(wallet).catch(() => {});
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "approve"]);
+    });
+
+    it("goes on by what is allowed when the wallet sent it again under another hash", async () => {
+      const { wallet, chain } = slow(1n);
+      await register(wallet).catch(() => {});
+      // The clearing landed under a hash this page never saw, and then the approval did.
+      chain.allowance = 0n;
+      await expect(register(wallet)).rejects.toMatchObject({ step: "approve" });
+      chain.allowance = NAME_PRICE_WEI;
+      expect(await register(wallet)).toMatchObject({ status: "unconfirmed" });
+      expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 0n], ["approve", NAME_PRICE_WEI], ["register", BUYER]]);
+      // Spent by that one: the next NAME's approval isn't held back by the one that landed.
+      chain.allowance = 0n;
+      await expect(register(wallet, "Other")).rejects.toMatchObject({ step: "approve" });
+      expect(wallet.sent).toHaveLength(4);
+    });
+  });
+
+  describe("once the wallet replaced a transaction at its nonce", () => {
+    /**
+     * A wallet over a chain of its own: each transaction takes the next nonce and waits for `mine`, which runs the oldest
+     * one, or for `cancel`, which runs an empty one in its place, so the node forgets it. `sender`: who sends them, when
+     * it isn't the buyer.
+     */
+    const chain = (allowance: bigint, sender = BUYER) => {
+      const state = { allowance, owner: null as string | null, mined: 0n };
+      const reads = controllerReads().map((r) =>
+        r.name === "allowance" ? { ...r, answer: () => state.allowance } : r.name === "available" ? { ...r, answer: () => state.owner === null } : r.name === "ownerOf" ? { ...r, answer: () => state.owner ?? OTHER_BUYER } : r,
+      );
+      const wallet = fakeWallet({ account: BUYER, chainId: 1, reads, writes: [controllerAbi], autoMine: false });
+      const nonces = new Map<string, bigint>();
+      const gone = new Set<string>();
+      const ask = wallet.request.bind(wallet);
+      wallet.request = async (req) => {
+        const [first] = (req.params ?? []) as string[];
+        if (req.method === "eth_getTransactionByHash") return nonces.has(first!) && !gone.has(first!) ? { hash: first, from: sender, nonce: `0x${nonces.get(first!)!.toString(16)}` } : null;
+        if (req.method === "eth_blockNumber") return "0x10";
+        // The buyer's own count, when another account sends for it, is far past the sender's.
+        if (req.method === "eth_getTransactionCount") return first === sender ? `0x${state.mined.toString(16)}` : "0x64";
+        const answer = await ask(req);
+        if (req.method === "eth_sendTransaction") nonces.set(answer as string, BigInt(nonces.size));
+        return answer;
+      };
+      restoreRpc();
+      restoreRpc = setRpcTransport(async (_chain, method, params) => wallet.request({ method, params }));
+      const last = () => [...nonces.keys()].at(-1)!;
+      return {
+        wallet,
+        state,
+        cancel: () => {
+          state.mined += 1n;
+          gone.add(last());
+        },
+        mine: () => {
+          state.mined += 1n;
+          wallet.receipts.set(last(), 1);
+        },
+      };
+    };
+    const OTHER_BUYER = "0x0000000000000000000000000000000000000c0c";
+    const register = (wallet: ReturnType<typeof fakeWallet>) =>
+      registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) });
+    const stored = () => sessionStorage.getItem(`dcl-shop-name-register:v1:${BUYER}:nacho`);
+    beforeEach(() => sessionStorage.clear());
+
+    it.each([["approval", 0n, "approve"], ["clearing", 1n, "clear"]] as const)("asks for a new %s after one it cancelled", async (_, allowance, step) => {
+      const { wallet, cancel } = chain(allowance);
+      await expect(register(wallet)).rejects.toMatchObject({ step });
+      cancel();
+      await expect(register(wallet)).rejects.toMatchObject({ step });
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "approve"]);
+      expect(wallet.sent[1]!.args).toEqual(wallet.sent[0]!.args);
+    });
+
+    it("sends a new registration after one it cancelled, also once the page was reloaded", async () => {
+      const { wallet, cancel } = chain(NAME_PRICE_WEI);
+      expect(await register(wallet)).toMatchObject({ status: "unconfirmed" });
+      expect(stored()).toMatch(/^0x[0-9a-f]{64}:0$/);
+      cancel();
+      // A reload: only what the tab stores is left, and the node forgot the cancelled one.
+      resetSentForTests();
+      expect(await register(wallet)).toMatchObject({ status: "unconfirmed" });
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["register", "register"]);
+      expect(stored()).toMatch(/:1$/);
+    });
+
+    it("keeps the nonce with the registration also when the node only tells it while it waits", async () => {
+      const { wallet } = chain(NAME_PRICE_WEI);
+      const ask = wallet.request.bind(wallet);
+      let asked = 0;
+      wallet.request = async (req) => (req.method === "eth_getTransactionByHash" && ++asked <= 2 ? null : ask(req));
+      await register(wallet);
+      expect(stored()).toMatch(/^0x[0-9a-f]{64}:0$/);
+    });
+
+    it("keeps no nonce of a registration its bundler sent, and follows it after a reload", async () => {
+      const { wallet } = chain(NAME_PRICE_WEI, OTHER_BUYER);
+      const first = await register(wallet);
+      expect(stored()).toBe(first.originTxHash);
+      resetSentForTests();
+      expect(await register(wallet)).toEqual({ status: "unconfirmed", originTxHash: first.originTxHash });
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("takes the NAME as bought when the wallet sent the registration again under another hash", async () => {
+      const { wallet, state, cancel } = chain(NAME_PRICE_WEI);
+      const first = await register(wallet);
+      cancel();
+      state.owner = BUYER;
+      expect(await register(wallet)).toEqual({ status: "registered", originTxHash: first.originTxHash, tokenId: nameTokenIdOf("Nacho") });
+      expect(wallet.sent).toHaveLength(1);
+      expect(stored()).toBeNull();
+    });
+
+    it("follows a registration kept with no nonce, and one whose result can't be read", async () => {
+      const { wallet, cancel } = chain(NAME_PRICE_WEI);
+      const first = await register(wallet);
+      sessionStorage.setItem(`dcl-shop-name-register:v1:${BUYER}:nacho`, first.originTxHash);
+      cancel();
+      resetSentForTests();
+      expect(await register(wallet)).toEqual({ status: "unconfirmed", originTxHash: first.originTxHash });
+      sessionStorage.setItem(`dcl-shop-name-register:v1:${BUYER}:nacho`, `${first.originTxHash}:0`);
+      restoreRpc();
+      restoreRpc = setRpcTransport(async () => Promise.reject(new Error("the node is down")));
+      expect(await register(wallet)).toEqual({ status: "unconfirmed", originTxHash: first.originTxHash });
+      expect(wallet.sent).toHaveLength(1);
+    });
+
+    it.each(["PRICE", "balanceOf", "allowance"])("asks for no second approval when the first confirms as the next try reads %s", async (read) => {
+      const { wallet, state, mine } = chain(0n);
+      await expect(register(wallet)).rejects.toMatchObject({ step: "approve" });
+      const ask = wallet.request.bind(wallet);
+      const selector = toFunctionSelector(([...controllerAbi, ...erc20Abi] as Abi).find((f) => f.type === "function" && f.name === read) as AbiFunction);
+      let confirmed = false;
+      wallet.request = async (req) => {
+        const answer = await ask(req);
+        // Right after this read is answered, with what it said before.
+        if (!confirmed && req.method === "eth_call" && (req.params as { data: string }[])[0]!.data.startsWith(selector)) {
+          confirmed = true;
+          mine();
+          state.allowance = NAME_PRICE_WEI;
+        }
+        return answer;
+      };
+      await register(wallet).catch(() => {});
+      expect(confirmed).toBe(true);
+      expect(wallet.sent.filter((t) => t.fn === "approve")).toHaveLength(1);
+    });
+  });
+
+  it("says that nothing was bought when the approval reverts", async () => {
+    sessionStorage.clear();
+    const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads(), writes: [controllerAbi] });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => (req.method === "eth_getTransactionReceipt" ? { status: "0x0" } : ask(req));
+    await expect(registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) })).rejects.toThrow(APPROVAL_REVERTED);
+    expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+  });
+
+  it.each([
+    ["the approval after a clearing: the earlier allowance is gone", 1n, 1, { name: "AllowanceClearedError", cause: { code: 4001 } }],
+    ["the clearing itself: the wallet's own refusal", 1n, 0, { code: 4001 }],
+    ["the approval with nothing to clear: the wallet's own refusal", 0n, 0, { code: 4001 }],
+  ])("says what is left once the wallet declines %s", async (_, allowance, confirmed, error) => {
+    sessionStorage.clear();
+    const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance }), writes: [controllerAbi] });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => {
+      if (req.method === "eth_sendTransaction" && wallet.sent.length === confirmed) wallet.reject.add("eth_sendTransaction");
+      return ask(req);
+    };
+    await expect(registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) })).rejects.toMatchObject(error);
+  });
+
+  it("says as the wallet did a registration declined after a clearing and its approval", async () => {
+    sessionStorage.clear();
+    const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: 1n }), writes: [controllerAbi] });
+    const ask = wallet.request.bind(wallet);
+    wallet.request = async (req) => {
+      if (req.method === "eth_sendTransaction" && wallet.sent.length === 2) wallet.reject.add("eth_sendTransaction");
+      return ask(req);
+    };
+    await expect(registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) })).rejects.toMatchObject({ code: 4001 });
+    expect(wallet.sent.map((t) => t.args[1])).toEqual([0n, NAME_PRICE_WEI]);
+  });
+
   it("follows the same registration on a retry instead of paying twice", async () => {
     sessionStorage.clear();
     const wallet = fakeWallet({ account: BUYER, chainId: 1, reads: controllerReads({ allowance: NAME_PRICE_WEI }), writes: [controllerAbi], autoMine: false });
-    await expect(registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) })).rejects.toMatchObject({ name: "TxPendingError" });
+    const first = await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) });
     const hash = [...wallet.receipts.keys()][0]!;
+    expect(first).toEqual({ status: "unconfirmed", originTxHash: hash });
     wallet.receipts.set(hash, 1);
     const out = await registerNameWithEthereumMana({ review: reviewAttempt(), name: "Nacho", buyer: BUYER, provider: wallet, sessionKind: "web3", chainId: 1, wait: pollCountedWait(5) });
     expect(out.originTxHash).toBe(hash);
@@ -402,6 +721,12 @@ describe("an error answer from a read", () => {
     const body = new ReadableStream({ cancel: () => void (released.value = true) });
     return { released, answer: async () => new Response(body, { status }) };
   };
+
+  it("releases the bridge's body and reads it as still pending", async () => {
+    const { released, answer } = errorAnswer(503);
+    expect(await pollAcrossNameStatus("0xo", { fetchImpl: answer, maxAttempts: 1 })).toMatchObject({ status: "pending" });
+    expect(released.value).toBe(true);
+  });
 
   it("releases the banned-names list's body before failing", async () => {
     const { released, answer } = errorAnswer(503);

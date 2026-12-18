@@ -2,6 +2,7 @@ import { useContext, useRef, useState, type ComponentProps, type ReactNode } fro
 import {
   GeneralCheck,
   GeneralEthereum,
+  GeneralPrivate,
   GeneralVerified,
   Alert,
   type AlertTone,
@@ -585,6 +586,11 @@ export const feedbackEntries: GalleryEntry[] = [
               avatar={<ProfilePic name="PlayerName" size={40} />}
               name="PlayerName"
               description="0x0000000000000000000000000000000000000001"
+              cta={
+                <Button variant="secondaryLight" size="sm" viewport="desktop">
+                  View profile
+                </Button>
+              }
             />
           </div>
         )
@@ -700,43 +706,6 @@ export const feedbackEntries: GalleryEntry[] = [
             >
               Thanks for helping keep Decentraland safe.
             </ModalShell>
-          </div>
-        )
-      },
-      {
-        id: 'confirmation',
-        title:
-          "ModalCard `confirmation`: the confirmation dialog's card, with Button's two dialog fills",
-        render: () => (
-          <div className={layout.hudHost}>
-            <ModalCard
-              look="confirmation"
-              ariaLabel="Are you sure you want to delete this Outfit?"
-              modal={false}
-            >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 51 }}>
-                <p
-                  style={{
-                    margin: 0,
-                    minHeight: 48,
-                    fontSize: 20,
-                    fontWeight: 600,
-                    lineHeight: 1.21,
-                    textAlign: 'center'
-                  }}
-                >
-                  Are you sure you want to delete this Outfit?
-                </p>
-                <div style={{ display: 'flex', gap: 16 }}>
-                  <Button appearance="hud" variant="dialogCancel" size="modal" style={{ flex: 1 }}>
-                    Cancel
-                  </Button>
-                  <Button appearance="hud" variant="dialogConfirm" size="modal" style={{ flex: 1 }}>
-                    Yes
-                  </Button>
-                </div>
-              </div>
-            </ModalCard>
           </div>
         )
       },
@@ -1491,12 +1460,13 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark (16px and 12px), solid and web, beside a list that scrolls',
+        title: 'Outline, dark (16px, 12px and 10px), solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
             <ScrollThumbExample tone="dark" size="md" />
+            <ScrollThumbExample tone="dark" size="sm" />
             <ScrollThumbExample tone="solid" />
             <ScrollThumbExample tone="web" />
           </div>
@@ -1607,7 +1577,7 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'label',
-        title: 'Label: the generic tag on the light, dark and no surface',
+        title: 'Label: the generic tag on the light, dark and no surface, and its xs size',
         render: () => (
           <div className={layout.row}>
             <Tag variant="label">Processing</Tag>
@@ -1616,6 +1586,15 @@ export const feedbackEntries: GalleryEntry[] = [
             </Tag>
             <Tag variant="label" container="none" emphasis="secondary">
               Pending
+            </Tag>
+            <Tag
+              variant="label"
+              container="none"
+              emphasis="secondary"
+              size="xs"
+              icon={<GeneralPrivate />}
+            >
+              Private
             </Tag>
           </div>
         )
@@ -1790,6 +1769,15 @@ export const feedbackEntries: GalleryEntry[] = [
               max={3}
               completedLabel="Reward unlocked"
             />
+          </div>
+        )
+      },
+      {
+        id: 'indeterminate',
+        title: 'Indeterminate: work of unknown duration',
+        render: () => (
+          <div className={`${layout.stack} ${layout.field}`}>
+            <ProgressBar aria-label="Completing transaction..." indeterminate />
           </div>
         )
       }

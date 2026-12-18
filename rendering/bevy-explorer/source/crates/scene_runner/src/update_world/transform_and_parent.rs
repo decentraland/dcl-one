@@ -519,30 +519,15 @@ pub struct TransformHelperPub<'w, 's> {
 }
 
 impl TransformHelperPub<'_, '_> {
-    /// Computes the [`GlobalTransform`] of the given entity from the [`Transform`] component on it and its ancestors.
+    /// Computes the [`GlobalTransform`] of the given entity from the [`Transform`] component on it and its ancestors,
+    /// below `up_to` if given.
+    /// With `up_to`, a scale of zero at or above it is not seen, so the scales below that zero still apply.
     pub fn compute_global_transform(
         &self,
         entity: Entity,
         up_to: Option<Entity>,
     ) -> Result<GlobalTransform, anyhow::Error> {
-        if up_to == Some(entity) {
-            return Ok(GlobalTransform::IDENTITY);
-        }
-
-        let transform = self.transform_query.get(entity)?;
-
-        let mut global_transform = GlobalTransform::from(*transform);
-
-        for entity in self.parent_query.iter_ancestors(entity) {
-            if Some(entity) == up_to {
-                return Ok(global_transform);
-            }
-
-            let transform = self.transform_query.get(entity)?;
-            global_transform = *transform * global_transform;
-        }
-
-        Ok(global_transform)
+        self.compute_global_transform_from(entity, up_to, |_| None)
     }
 
     pub fn compute_global_transform_with_overrides(
@@ -551,33 +536,31 @@ impl TransformHelperPub<'_, '_> {
         up_to: Option<Entity>,
         overrides: &HashMap<Entity, Transform>,
     ) -> Result<GlobalTransform, anyhow::Error> {
-        if up_to == Some(entity) {
-            return Ok(GlobalTransform::IDENTITY);
-        }
+        self.compute_global_transform_from(entity, up_to, |entity| overrides.get(&entity))
+    }
 
-        let transform = overrides
-            .get(&entity)
-            .unwrap_or(self.transform_query.get(entity)?);
-
-        let mut global_transform = GlobalTransform::from(*transform);
-
-        for entity in self.parent_query.iter_ancestors(entity) {
-            if Some(entity) == up_to {
-                return Ok(global_transform);
-            }
-
-            let transform = overrides
-                .get(&entity)
-                .unwrap_or(self.transform_query.get(entity)?);
-            global_transform = *transform * global_transform;
-        }
-
-        Ok(global_transform)
+    fn compute_global_transform_from<'a>(
+        &self,
+        entity: Entity,
+        up_to: Option<Entity>,
+        overridden: impl Fn(Entity) -> Option<&'a Transform>,
+    ) -> Result<GlobalTransform, anyhow::Error> {
+        let overridden = &overridden;
+        GlobalTransform::try_from_chain(|| {
+            std::iter::once(entity)
+                .chain(self.parent_query.iter_ancestors(entity))
+                .take_while(move |entity| Some(*entity) != up_to)
+                .map(move |entity| {
+                    let transform = self.transform_query.get(entity)?;
+                    Ok(*overridden(entity).unwrap_or(transform))
+                })
+        })
     }
 
     /// Composes the [`Transform`]s of the given entity and its ancestors, for values reported
     /// back to a scene. Rotation comes from the sanitised chain (what the [`GlobalTransform`]
-    /// carries); scale and translation are measured on the raw chain, so a zero scale anywhere
+    /// carries, unless a mirrored or uneven scale lies below a zero one, which the global leaves
+    /// out); scale and translation are measured on the raw chain, so a zero scale anywhere
     /// above reads back as the exact zero the scene or gltf wrote, on the axis it collapses,
     /// rather than the epsilon bevy substitutes.
     pub fn compute_relative_transform(
@@ -628,5 +611,57 @@ impl TransformHelperPub<'_, '_> {
         }
 
         Ok(transform)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::{ecs::system::SystemState, math::vec3};
+
+    use super::*;
+
+    /// A node moved to a world position below a zero scale, with a scaled node between, has a
+    /// local computed from this helper's global and lands by a propagated one.
+    #[test]
+    fn helper_globals_match_propagation_below_a_zero_scale() {
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin);
+        let world = app.world_mut();
+        let root = world.spawn(Transform::from_xyz(100.0, 0.0, 0.0)).id();
+        let zero = world
+            .spawn((
+                Transform::from_xyz(1.0, 2.0, 3.0).with_scale(Vec3::ZERO),
+                ChildOf(root),
+            ))
+            .id();
+        let scaled = world
+            .spawn((Transform::from_scale(Vec3::splat(4.0)), ChildOf(zero)))
+            .id();
+        let moved = world.spawn((Transform::default(), ChildOf(scaled))).id();
+
+        let target = vec3(5.0, 6.0, 7.0);
+        let overrides = HashMap::from_iter([(scaled, Transform::from_scale(Vec3::splat(8.0)))]);
+        for overrides in [HashMap::new(), overrides] {
+            let local = {
+                let mut state = SystemState::<TransformHelperPub>::new(app.world_mut());
+                let parent = state
+                    .get(app.world())
+                    .compute_global_transform_with_overrides(scaled, Some(root), &overrides)
+                    .unwrap();
+                GlobalTransform::from_translation(target).reparented_to(&parent)
+            };
+            for (entity, transform) in overrides {
+                app.world_mut().entity_mut(entity).insert(transform);
+            }
+            app.world_mut().entity_mut(moved).insert(local);
+            app.update();
+
+            let global = app.world().get::<GlobalTransform>(moved).unwrap();
+            let expected = target + vec3(100.0, 0.0, 0.0);
+            assert!(
+                global.translation().abs_diff_eq(expected, 1.0e-4),
+                "{global:?}"
+            );
+        }
     }
 }

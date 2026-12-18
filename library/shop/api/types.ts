@@ -11,6 +11,7 @@ export type CreditLineRequest = {
    */
   creditsCents?: number;
   source?: "website" | "client";
+  shopSurface?: "mobile" | "in_world";
 };
 
 export type AuthorizedCredit = {
@@ -38,7 +39,7 @@ export type CreditAuthorization = {
  * then keys the authorization by the signer and that id, so the same request posted again replays the same credit, and the
  * same id with other lines is refused (`operation_reused`). Absent, the node keys it by the signed request as before.
  */
-export type CreditBatchRequest = { items: CreditLineRequest[]; source?: "website" | "client"; operationId?: string };
+export type CreditBatchRequest = Pick<CreditLineRequest, "source" | "shopSurface"> & { items: CreditLineRequest[]; operationId?: string };
 
 /** One line's credit (the line itself is the body), and the purchase it names, as on a batch (`CreditBatchRequest`). */
 export type CreditAuthorizeRequest = CreditLineRequest & { operationId?: string };

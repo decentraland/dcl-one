@@ -1,7 +1,6 @@
 import { useCallback, useMemo } from 'react'
 import { useQueries, type UseQueryResult } from '@tanstack/react-query'
-import type { Item } from '@/data/lib/creators/items'
-import { isPrivateDraft } from '@/data/lib/creators/preview'
+import { isPrivateDraft, type Item } from '@/data/lib/creators/items'
 import { useWallet } from '../store/wallet'
 import { itemFileQuery } from './useItemFileSrc'
 

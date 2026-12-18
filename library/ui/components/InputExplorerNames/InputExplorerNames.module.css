@@ -94,21 +94,42 @@
     font-size: 36px;
   }
 
-  /* The Dropdown control's box, corners and type (body/md-strong), so a field and a dropdown in one row match. */
+  /* The compact white Dropdown trigger's box, corners and type (Dropdown `size="compact"`), so a field and a
+     dropdown in one row match: 36px, 10px corners, regular type and a Silver placeholder, as Figma's input-white
+     colours them. Its states are input-white's too, at this size: the focused field draws a white ring off its
+     edge, and the ring is the error red only for a value the reader still has to fix. The 2px ring and its 2px gap
+     have no token. */
   .hudControl {
-    height: 40px;
-    padding: 0 var(--dcl-space-16);
-    border-radius: var(--dcl-radius-md);
-    font-size: var(--dcl-font-size-body-md-strong);
-    font-weight: 600;
+    height: 36px;
+    padding: 0 10px;
+    font-size: var(--dcl-font-size-body-md);
+    font-weight: 400;
   }
 
   .hudAreaControl {
-    padding: var(--dcl-space-12) var(--dcl-space-16);
-    border-radius: var(--dcl-radius-md);
-    font-size: var(--dcl-font-size-body-md-strong);
-    font-weight: 600;
+    padding: var(--dcl-space-8) 10px;
+    font-size: var(--dcl-font-size-body-md);
+    font-weight: 400;
     line-height: 1.5;
+  }
+
+  .hudControl::placeholder,
+  .hudAreaControl::placeholder {
+    color: var(--dcl-neutrals-silver);
+  }
+
+  .hudControl:focus,
+  .hudAreaControl:focus {
+    border-color: transparent;
+    outline: 2px solid var(--dcl-transparencies-white-60);
+    outline-offset: 2px;
+  }
+
+  .hudControl.hudInvalid,
+  .hudControl.hudInvalid:focus {
+    border-color: transparent;
+    outline: 2px solid var(--dcl-feedback-error);
+    outline-offset: 2px;
   }
 
   .hudAreaFixed {

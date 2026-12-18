@@ -387,7 +387,7 @@ test is in the spec file's header. Port 50, Partial 33, Gap 4, Drop 2.
 | Minimap (5) | `minimap` | 4 | 1 | | | The rail's Map button shows the minimap; the dots menu adds the minimap's own settings; name and compass are unreadable text |
 | Navmap (1) | `navmap` | 1 | | | | `Sports`, not `Sport` |
 | Events (3) | `events` | 2 | 1 | | | The detail opens for the first event the service lists, when there is one |
-| Places (5) | `places` | | 4 | 1 | | Tabs, category chips and Filter & Sort, without counters; a card opens the place's detail, which no scenario opens yet |
+| Places (5) | `places` | 1 | 3 | 1 | | Sections, category chips and the Filter & Sort menu, without counters; a card opens the place's detail, which no scenario opens yet |
 | Communities (4) | `communities` | | 4 | | | No titles or counts; the invites view's titles only with something pending; the detail is a modal, opened for a community whose sections the account can read (not a private one it is not in) |
 | Chat (6) | `chat` | 2 | 4 | | | Escape leaves the input but keeps the panel; history checked through `/chat_history` |
 | EmoteWheel (3) | `emote-wheel` | 2 | 1 | | | The emote playing is asserted through `/avatar_state` |
@@ -411,7 +411,7 @@ fails saying so otherwise.
 
 `specs/backpack-emotes.test.ts` also covers the emote the Backpack plays on its own avatar: a
 click on a slot that holds an emote plays it on the avatar `/avatar_state all` reports as
-`preview`, and the Wearables tab stops it.
+`preview`, and switching to the Wearables section stops it.
 
 ### The QA Automation Suite
 
@@ -436,7 +436,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Wearables | Avatar Updates for Other Users | `backpack-catalog` | Gap |
 | Wearables | Filters | `backpack-catalog` | Partial |
 | Wearables | Category Selection | `backpack-catalog` | Port |
-| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Marketplace link) | Port |
+| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Explore the Shop button) | Port |
 | Wearables | Pagination | `backpack-wearables` | Port |
 | Wearables | Wearable Details Panel | `backpack-catalog` (the `Item details` panel shows the selected card's name, rarity and description) | Port |
 | Outfits | Outfits Panel, Equip outfit, Save outfit | `backpack-outfits` | Port, Partial |

@@ -900,7 +900,9 @@ async fn the_periodic_sweep_removes_stale_files_whatever_the_ledger() {
         std::fs::write(&stale, b"left").unwrap();
         age(&stale, STAGING_MAX_AGE + Duration::from_secs(60));
         let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
-        store.spawn_staging_sweep(&jobs, "test-staging-sweep");
+        let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+        store.register_staging_sweep(&mut files, "test-staging-sweep");
+        files.spawn(&jobs);
         let mut report = None;
         for _ in 0..500 {
             let r = jobs.report().into_iter().next().unwrap();
@@ -924,7 +926,7 @@ async fn the_periodic_sweep_removes_stale_files_whatever_the_ledger() {
         let (report, left) = run(ledger, label).await;
         let progress = report.progress.unwrap_or_default();
         assert!(
-            progress.ends_with("removed 1 stale staged files"),
+            progress.ends_with("removed 1 stale staged files, bytes_freed=4"),
             "{progress}"
         );
         assert!(!left);

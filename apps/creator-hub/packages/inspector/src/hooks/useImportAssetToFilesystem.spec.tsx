@@ -92,6 +92,17 @@ describe('useImportAssetToFilesystem', () => {
     });
   });
 
+  it('should import a file under the path it is given', async () => {
+    const { result } = renderHook(() => useImportAssetToFilesystem());
+    await result.current.importCatalogAssetToFilesystem(asset, {
+      renameContent: path => (path === 'composite.json' ? 'composite.v2.json' : path),
+    });
+
+    const { content } = mocks.importAsset.mock.calls[0][0];
+    expect([...content.keys()]).toContain('composite.v2.json');
+    expect([...content.keys()]).not.toContain('composite.json');
+  });
+
   describe('when skipping the template media', () => {
     let returned: { basePath: string; assetPath?: string };
 

@@ -58,6 +58,7 @@ use super::chain_walk::{self, Budget, ChainIndex, ChainNet, Holdings, IndexSetti
 use crate::chain_index::portal::admit::{Admission, AdmittedPortal};
 use crate::chain_index::portal::shadow::{self, Shadow, Shadowed};
 use crate::chain_index::portal::{AddressHistory, PortalReader, Secret};
+use crate::chain_index::rpc::RpcCost;
 use crate::jobs::{JobContext, JobState, Jobs, LeaseGuard, Leases, PeriodicCfg};
 
 /// How the walks use the portal.
@@ -162,21 +163,13 @@ impl PortalSettings {
 /// waits for the next interval, an error fails the attempt.
 pub type Gate = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
 
-/// A fresh index, for a new lease acquisition.
-pub type MakeIndex = Arc<dyn Fn() -> Arc<dyn ChainIndex> + Send + Sync>;
+mod registration;
+
+/// A fresh index for each lease acquisition.
+pub type MakeIndex = registration::Factory;
 
 /// One projection a supervisor walks.
-pub struct Projection {
-    /// The lease it is walked under: `<index job>-<network>`.
-    pub lease: String,
-    /// The endpoint it reads.
-    pub url: String,
-    /// Its cadence: the interval, the first pass's jitter and the backoff cap.
-    pub cfg: PeriodicCfg,
-    pub make: MakeIndex,
-    /// Checked at the start of every attempt.
-    pub gate: Option<Gate>,
-}
+pub type Projection = registration::Runnable;
 
 /// The projections of one network and what their attempts read with.
 pub struct Supervisor {
@@ -190,6 +183,8 @@ pub struct Supervisor {
     /// How long a projection's own step in a shared walk (its gate, its
     /// opening, its filters, its commit) may take before it leaves the walk.
     pub member_deadline: Duration,
+    /// Maximum wait across all idle closes of a shared walk.
+    pub post_fold_wait: Duration,
     /// What the shared walks cost, summed.
     pub stats: Arc<SharedStats>,
     /// Where accepted windows are compared (`CHAIN_LOGS_SOURCE=shadow`).
@@ -337,14 +332,8 @@ impl Acquisition {
     }
 }
 
-#[derive(PartialEq)]
-enum Phase {
-    Idle,
-    /// A lease request is in flight.
-    Requesting,
-    /// An attempt, a shared walk or a close is in flight.
-    Running,
-}
+use crate::chain_index::runtime::schedule;
+use schedule::Phase;
 
 /// A task in flight: the slots it runs for and, for a shared walk, the count
 /// of the requests it attempts.
@@ -362,41 +351,14 @@ impl Running {
     }
 }
 
-struct Slot {
-    acquisition: Option<Acquisition>,
-    phase: Phase,
-    /// The next attempt (this acquisition's cadence or backoff) or, with no
-    /// acquisition, the next lease request.
-    due: Instant,
-    line: String,
-    /// Its last lease request was answered without the lease: another
-    /// process holds it, or the request failed.
-    stood_by: bool,
-    /// Where its cursor stood after its last attempt, when known: a shared
-    /// walk gathers the projections standing at the same one.
-    checkpoint: Option<Checkpoint>,
-    /// Its last attempt walked to the target: it may join a shared walk
-    /// before it is due.
-    invitable: bool,
-    /// Its next attempt walks alone (backfill lanes owed, a rebuild asked,
-    /// filters a shared read does not take, a fallback). Cleared by an
-    /// attempt alone on a whole budget.
-    solo_once: bool,
-    /// What it may still spend, after a shared walk it fell back from.
-    carry: Option<Budget>,
-    /// Its attempt in flight runs on a carried budget.
-    carried: bool,
-}
+type Slot = schedule::Slot<Acquisition, Checkpoint, Budget>;
 
-impl Slot {
-    /// Its state was cut short: a fresh index, its checkpoint read again.
-    fn suspect(&mut self, projection: &Projection) {
-        if let Some(a) = self.acquisition.as_mut() {
-            a.index = (projection.make)();
-        }
-        self.checkpoint = None;
-        self.invitable = false;
+/// An interrupted attempt must start with a fresh index and checkpoint.
+fn restart(slot: &mut Slot, projection: &Projection) {
+    if let Some(a) = slot.acquisition.as_mut() {
+        a.index = (projection.make)();
     }
+    slot.forget_checkpoint();
 }
 
 async fn run(
@@ -419,18 +381,7 @@ async fn run(
     let mut slots: Vec<Slot> = supervisor
         .projections
         .iter()
-        .map(|_| Slot {
-            acquisition: None,
-            phase: Phase::Idle,
-            due: start,
-            line: "asking for the lease".into(),
-            stood_by: false,
-            checkpoint: None,
-            invitable: false,
-            solo_once: false,
-            carry: None,
-            carried: false,
-        })
+        .map(|_| Slot::new(start))
         .collect();
     let mut tasks: JoinSet<Done> = JoinSet::new();
     let mut running: HashMap<tokio::task::Id, Running> = HashMap::new();
@@ -572,28 +523,15 @@ fn defer_for_rpc(supervisor: &Supervisor, i: usize, slot: &mut Slot) -> bool {
 /// checkpoint, and either due as well or ahead of their turn after an attempt
 /// that reached the target. None when `i` walks alone this time.
 fn companions(supervisor: &Supervisor, slots: &[Slot], i: usize, now: Instant) -> Vec<usize> {
-    let slot = &slots[i];
-    if slot.solo_once || slot.carry.is_some() {
-        return Vec::new();
-    }
-    let Some(at) = slot.checkpoint.as_ref() else {
+    let Some(at) = slots[i].shared_checkpoint() else {
         return Vec::new();
     };
     let url = &supervisor.projections[i].url;
     (0..slots.len())
         .filter(|&j| j != i)
         .filter(|&j| {
-            let other = &slots[j];
-            other.phase == Phase::Idle
-                && (other.due <= now || other.invitable)
-                && !other.solo_once
-                && other.carry.is_none()
-                && other
-                    .acquisition
-                    .as_ref()
-                    .is_some_and(|a| !a.lost.is_cancelled() && a.failures == 0)
+            slots[j].can_join(at, now, |a| !a.lost.is_cancelled() && a.failures == 0)
                 && supervisor.projections[j].url == *url
-                && other.checkpoint.as_ref() == Some(at)
         })
         .collect()
 }
@@ -606,13 +544,11 @@ fn dispatch_attempt(
     tasks: &mut JoinSet<Done>,
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
+    let budget = slot.begin_attempt(|| Budget::fresh(supervisor.settings.requests_per_pass));
     let acquisition = slot
         .acquisition
         .as_ref()
         .expect("an acquisition to attempt under");
-    let carried = slot.carry.take();
-    slot.carried = carried.is_some();
-    let budget = carried.unwrap_or_else(|| Budget::fresh(&supervisor.settings));
     let task = attempt(
         supervisor.clone(),
         i,
@@ -673,9 +609,12 @@ fn dispatch_group(
     let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = sent.clone();
     let handle = tasks.spawn(async move {
+        let cost = RpcCost::group(walkers[0].index.net().db_name());
         let walk = chain_group::walk_together(
             &sup.pool,
-            crate::chain_index::rpc::Rpc::at(&sup.http, &url).with_cooldowns(&sup.cooldowns),
+            crate::chain_index::rpc::Rpc::at(&sup.http, &url)
+                .with_cooldowns(&sup.cooldowns)
+                .with_cost(&cost),
             &sup.settings,
             walkers,
             &at,
@@ -733,11 +672,13 @@ fn dispatch_close(
     let handle = tasks.spawn(async move {
         let close = async {
             let projection = &sup.projections[i];
+            let cost = RpcCost::new(index.indexer(), index.net().db_name(), "close");
             let source = Shadowed::new(
                 AdmittedPortal::new(
                     chain_walk::RpcSource::new(
                         crate::chain_index::rpc::Rpc::at(&sup.http, &projection.url)
-                            .with_cooldowns(&sup.cooldowns),
+                            .with_cooldowns(&sup.cooldowns)
+                            .with_cost(&cost),
                     ),
                     sup.portal.as_deref(),
                 ),
@@ -839,16 +780,10 @@ fn dispatch_hint(
 /// Ends an acquisition whose lease was lost: the slot asks for the lease
 /// again after `standby`, and the next acquisition starts with no backoff.
 fn lost_lease(projection: &Projection, slot: &mut Slot, now: Instant, standby: Duration) {
-    if let Some(a) = slot.acquisition.take() {
+    if let Some(a) = slot.lose_lease(now + standby) {
         tracing::warn!(lease = %projection.lease, acquisition = a.number, "marketplace chain index: lease lost; standing by");
     }
-    slot.due = now + standby;
     slot.line = "lease lost; standing by".into();
-    slot.stood_by = false;
-    slot.checkpoint = None;
-    slot.invitable = false;
-    slot.solo_once = false;
-    slot.carry = None;
 }
 
 /// Resolves when any of `tokens` fires: an idle projection's lease lost
@@ -917,7 +852,34 @@ async fn settle(
             for &j in &members {
                 slots[j].phase = Phase::Idle;
             }
-            for (j, end) in ends {
+            // Companions use one network and endpoint. Only closes of
+            // this walk may share a fresh post-fold read.
+            let mut count = 0;
+            let mut idle = true;
+            for (_, end) in &ends {
+                if let MemberEnd::Walked {
+                    close: Some(_),
+                    out,
+                    ..
+                } = end
+                {
+                    count += 1;
+                    idle &= out.blocks() == 0 && !out.rebuilt && out.reorg_rewound_to.is_none();
+                }
+            }
+            let batch = (idle && count > 1).then(|| {
+                Arc::new(chain_walk::PostFoldBatch::new(
+                    count,
+                    supervisor.post_fold_wait,
+                ))
+            });
+            for (j, mut end) in ends {
+                if let MemberEnd::Walked {
+                    close: Some(close), ..
+                } = &mut end
+                {
+                    close.batch = batch.clone();
+                }
                 settle_member(
                     ctx, supervisor, cfgs, slots, j, end, tasks, running, leases, stopping,
                 );
@@ -939,7 +901,7 @@ async fn settle(
                 let projection = &supervisor.projections[j];
                 let slot = &mut slots[j];
                 slot.phase = Phase::Idle;
-                slot.suspect(projection);
+                restart(slot, projection);
                 slot.due = now;
                 slot.line = "a shared walk was cut short".into();
                 if slot
@@ -1109,7 +1071,7 @@ async fn settle_one(
         Done::Crashed(msg) => (Attempt::Panicked(msg), None, false),
         Done::Grouped(_) | Done::GroupInterrupted => return,
     };
-    after_alone(slot, alone);
+    slot.after_alone(alone);
     let Some(acquisition) = slot.acquisition.as_mut() else {
         return;
     };
@@ -1134,8 +1096,7 @@ async fn settle_one(
         Attempt::Ran(Err(err)) if chain_walk::admission_fence_held(&err) => {
             ctx.pass_done();
             slot.due = now + cfg.interval;
-            slot.checkpoint = None;
-            slot.invitable = false;
+            slot.forget_checkpoint();
             slot.line = "a sales admission fence was held; the next pass retries".into();
             tracing::info!(lease = %projection.lease, acquisition = number, error = %format!("{err:#}"), "marketplace chain index pass met a held sales admission fence; the next pass retries");
         }
@@ -1144,8 +1105,7 @@ async fn settle_one(
             acquisition.failures += 1;
             let wait = cfg.wait_after_failure(acquisition.failures);
             slot.due = now + wait;
-            slot.checkpoint = None;
-            slot.invitable = false;
+            slot.forget_checkpoint();
             slot.line = format!("failed; next in {} s", wait.as_secs());
             tracing::warn!(lease = %projection.lease, acquisition = number, error = %format!("{err:#}"), wait_ms = super::casts::millis(wait), "marketplace chain index pass failed");
             ctx.error(format!("{}: {err:#}", projection.lease));
@@ -1156,13 +1116,13 @@ async fn settle_one(
             let wait = cfg.wait_after_failure(acquisition.failures);
             slot.due = now + wait;
             // A fresh index for the retry; the old one's state may be poisoned.
-            slot.suspect(projection);
+            restart(slot, projection);
             slot.line = format!("panicked; next in {} s", wait.as_secs());
             tracing::error!(lease = %projection.lease, acquisition = number, panic = %msg, "marketplace chain index pass panicked");
             ctx.error(format!("{}: panic: {msg}", projection.lease));
         }
         Attempt::Interrupted => {
-            slot.suspect(projection);
+            restart(slot, projection);
         }
     }
     if slot
@@ -1256,8 +1216,7 @@ fn settle_member(
                 a.failures = 0;
             }
             slot.due = now + cfg.interval;
-            slot.checkpoint = None;
-            slot.invitable = false;
+            slot.forget_checkpoint();
             slot.line = out.summary();
         }
         MemberEnd::Failed { error, tainted } if chain_walk::admission_fence_held(&error) => {
@@ -1267,11 +1226,10 @@ fn settle_member(
                     .stats
                     .cut_short
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                slot.suspect(projection);
+                restart(slot, projection);
             }
             slot.due = now + cfg.interval;
-            slot.checkpoint = None;
-            slot.invitable = false;
+            slot.forget_checkpoint();
             slot.line =
                 "a sales admission fence was held in a shared walk; the next pass retries".into();
             tracing::info!(lease = %projection.lease, error = %format!("{error:#}"), tainted, "marketplace chain index: a shared walk's member met a held sales admission fence; the next pass retries");
@@ -1289,10 +1247,9 @@ fn settle_member(
                     .stats
                     .cut_short
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                slot.suspect(projection);
+                restart(slot, projection);
             }
-            slot.checkpoint = None;
-            slot.invitable = false;
+            slot.forget_checkpoint();
             slot.line = format!("failed in a shared walk; next in {} s", wait.as_secs());
             tracing::warn!(lease = %projection.lease, error = %format!("{error:#}"), tainted, "marketplace chain index: a shared walk's member failed");
             ctx.error(format!("{}: {error:#}", projection.lease));
@@ -1314,23 +1271,10 @@ fn settle_member(
     }
 }
 
-/// After an attempt alone: the next one walks alone again only if this one
-/// ran on a carried budget (the whole one is still owed) or the projection
-/// still owes a backfill, whose lanes run alone without being gathered first.
-fn after_alone(slot: &mut Slot, alone: bool) {
-    if !std::mem::take(&mut slot.carried) {
-        slot.solo_once = false;
-    }
-    slot.solo_once |= alone;
-}
-
 /// A member out of step with its walk: it keeps where its cursor really
 /// stands (read again), and walks next, alone when `solo`.
 fn regroup(slot: &mut Slot, checkpoint: Option<Checkpoint>, solo: bool, now: Instant) {
-    slot.checkpoint = checkpoint;
-    slot.solo_once |= solo;
-    slot.invitable = false;
-    slot.due = now;
+    slot.regroup(checkpoint, solo, now);
     slot.line = if solo {
         "walking alone next".into()
     } else {
@@ -1341,10 +1285,7 @@ fn regroup(slot: &mut Slot, checkpoint: Option<Checkpoint>, solo: bool, now: Ins
 /// A member whose shared read failed: it walks next, alone, with what it had
 /// left; the walk after that is alone too, on a whole budget.
 fn fall_back(slot: &mut Slot, budget: Budget, now: Instant) {
-    slot.carry = Some(budget);
-    slot.solo_once = true;
-    slot.invitable = false;
-    slot.due = now;
+    slot.fall_back(budget, now);
     slot.line = "a shared read failed; walking alone".into();
 }
 
@@ -1375,11 +1316,13 @@ async fn attempt(
                 Err(err) => return (Attempt::Ran(Err(err)), None, false),
             }
         }
+        let cost = RpcCost::new(index.indexer(), index.net().db_name(), "solo");
         let source = Shadowed::new(
             AdmittedPortal::new(
                 chain_walk::RpcSource::new(
                     crate::chain_index::rpc::Rpc::at(&supervisor.http, &projection.url)
-                        .with_cooldowns(&supervisor.cooldowns),
+                        .with_cooldowns(&supervisor.cooldowns)
+                        .with_cost(&cost),
                 ),
                 supervisor.portal.as_deref(),
             ),
@@ -1447,15 +1390,9 @@ pub fn projections(
     rentals: Option<bool>,
 ) -> Vec<Projection> {
     let mut out = Vec::new();
-    visit_projections(state, net, rentals, |job, url, make, gate, cfg| {
-        if let Some(url) = url {
-            out.push(Projection {
-                lease: lease_name(job, net),
-                url,
-                cfg,
-                make,
-                gate,
-            });
+    visit_projections(state, net, rentals, |registration| {
+        if let Some(projection) = registration.bind(|job| lease_name(job, net)) {
+            out.push(projection);
         }
     });
     out
@@ -1471,8 +1408,8 @@ pub fn expected_cursors(
     rentals: Option<bool>,
 ) -> Vec<(Arc<dyn ChainIndex>, Option<String>)> {
     let mut out = Vec::new();
-    visit_projections(state, net, rentals, |_, url, make, _, _| {
-        out.push((make(), url))
+    visit_projections(state, net, rentals, |registration| {
+        out.push(registration.expected());
     });
     out
 }
@@ -1481,7 +1418,7 @@ fn visit_projections(
     state: &Arc<MarketplaceState>,
     net: ChainNet,
     rentals: Option<bool>,
-    mut add: impl FnMut(&str, Option<String>, MakeIndex, Option<Gate>, PeriodicCfg),
+    mut visit: impl FnMut(registration::Registration),
 ) {
     let settings = &state.settings.market.indexes;
     let market_cfg = || {
@@ -1504,28 +1441,28 @@ fn visit_projections(
                 .boxed()
             })
         };
-        add(
-            "nft-index",
-            state.catalogue_rpc_url(net),
-            Arc::new(move || {
+        visit(registration::Registration {
+            job: "nft-index",
+            url: state.catalogue_rpc_url(net),
+            make: Arc::new(move || {
                 Arc::new(
                     super::nft_index::NftIndex::for_chain(net, chain_id)
                         .expect("validated NFT index chain")
                         .with_catalogue_gate(),
                 )
             }),
-            Some(gate),
-            market_cfg(),
-        );
+            gate: Some(gate),
+            cfg: market_cfg(),
+        });
     }
     if settings.sales_enabled && net == ChainNet::Ethereum && mainnet {
-        add(
-            "sales-index",
-            state.chain_rpc_url(net),
-            Arc::new(|| Arc::new(super::ethereum_sales::EthereumSalesIndex)),
-            None,
-            market_cfg(),
-        );
+        visit(registration::Registration {
+            job: "sales-index",
+            url: state.chain_rpc_url(net),
+            make: Arc::new(|| Arc::new(super::ethereum_sales::EthereumSalesIndex)),
+            gate: None,
+            cfg: market_cfg(),
+        });
     }
     if settings.sales_enabled
         && (net == ChainNet::Matic || chain_id == ChainNet::Ethereum.testnet_chain_id())
@@ -1542,7 +1479,9 @@ fn visit_projections(
                     (state.clone(), url.clone(), venues_checked.clone());
                 async move {
                     if !venues_checked.load(Ordering::SeqCst) {
-                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
+                        let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "gate");
+                        let rpc =
+                            crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                         super::sales_index::check_venues(&rpc, &state.pool, index).await?;
                         venues_checked.store(true, Ordering::SeqCst);
                     }
@@ -1553,35 +1492,37 @@ fn visit_projections(
                 .boxed()
             })
         };
-        add(
-            "sales-index",
+        visit(registration::Registration {
+            job: "sales-index",
             url,
-            Arc::new(move || Arc::new(index)),
-            (net == ChainNet::Matic).then_some(gate),
-            market_cfg(),
-        );
+            make: Arc::new(move || Arc::new(index)),
+            gate: (net == ChainNet::Matic).then_some(gate),
+            cfg: market_cfg(),
+        });
     }
     if settings.trade_events_enabled {
         let chain_id = settings.chain_id(net);
-        add(
-            "trade-events-index",
-            state.trade_events_rpc_url(net),
-            Arc::new(move || Arc::new(super::trade_events::TradeEventsIndex { net, chain_id })),
-            None,
-            market_cfg(),
-        );
+        visit(registration::Registration {
+            job: "trade-events-index",
+            url: state.trade_events_rpc_url(net),
+            make: Arc::new(move || {
+                Arc::new(super::trade_events::TradeEventsIndex { net, chain_id })
+            }),
+            gate: None,
+            cfg: market_cfg(),
+        });
     }
     if settings.committee_enabled && net == ChainNet::Matic {
         let index = super::committee_index::CommitteeIndex::for_chain(chain_id)
             .expect("validated Polygon index chain");
         if let Some(url) = state.polygon_index_rpc_url() {
-            add(
-                "committee-index",
-                Some(url),
-                Arc::new(move || Arc::new(index)),
-                None,
-                market_cfg(),
-            );
+            visit(registration::Registration {
+                job: "committee-index",
+                url: Some(url),
+                make: Arc::new(move || Arc::new(index)),
+                gate: None,
+                cfg: market_cfg(),
+            });
         }
     }
     if settings.collections_enabled && net == ChainNet::Matic {
@@ -1606,7 +1547,8 @@ fn visit_projections(
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
                 async move {
-                    let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
+                    let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
+                    let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                     let graph = state
                         .settings
                         .matic_collections_subgraph_url
@@ -1620,10 +1562,10 @@ fn visit_projections(
                 .boxed()
             })
         };
-        add(
-            "collections-index",
-            url.clone(),
-            {
+        visit(registration::Registration {
+            job: "collections-index",
+            url: url.clone(),
+            make: {
                 let project = settings.collections_owned.contains(&ChainNet::Matic);
                 let http = state.http.clone();
                 Arc::new(move || {
@@ -1634,74 +1576,74 @@ fn visit_projections(
                     })
                 })
             },
-            Some(gate),
-            market_cfg(),
-        );
+            gate: Some(gate),
+            cfg: market_cfg(),
+        });
     }
     if settings.collections_enabled && net == ChainNet::Ethereum && mainnet {
         // The closed collections-v1 set: a static filter, no gate.
         let project = settings.collections_owned.contains(&ChainNet::Ethereum);
-        add(
-            "collections-index",
-            state.chain_rpc_url(net),
-            Arc::new(move || {
+        visit(registration::Registration {
+            job: "collections-index",
+            url: state.chain_rpc_url(net),
+            make: Arc::new(move || {
                 Arc::new(super::collections_v1::CollectionsV1Index::projecting(
                     project,
                 ))
             }),
-            None,
-            market_cfg(),
-        );
+            gate: None,
+            cfg: market_cfg(),
+        });
     }
     if settings.third_party_registry_enabled && net == ChainNet::Matic {
         let index = super::third_party_registry::ThirdPartyRegistryIndex::for_chain(chain_id)
             .expect("validated Polygon index chain");
-        add(
-            "third-party-registry-index",
-            state.polygon_index_rpc_url(),
-            Arc::new(move || Arc::new(index)),
-            None,
-            market_cfg(),
-        );
+        visit(registration::Registration {
+            job: "third-party-registry-index",
+            url: state.polygon_index_rpc_url(),
+            make: Arc::new(move || Arc::new(index)),
+            gate: None,
+            cfg: market_cfg(),
+        });
     }
     if settings.mana_transfers_enabled && mainnet {
-        add(
-            "mana-transfers-index",
-            state.chain_rpc_url(net),
-            Arc::new(move || Arc::new(super::mana_transfers::ManaTransfersIndex { net })),
-            None,
-            market_cfg(),
-        );
+        visit(registration::Registration {
+            job: "mana-transfers-index",
+            url: state.chain_rpc_url(net),
+            make: Arc::new(move || Arc::new(super::mana_transfers::ManaTransfersIndex { net })),
+            gate: None,
+            cfg: market_cfg(),
+        });
     }
     if net == ChainNet::Ethereum && rentals != Some(false) {
         use crate::rentals::index::RentalsIndex;
         let mainnet_url = state.venue_rpc_url(1);
         if rentals.unwrap_or(mainnet_url.is_some()) {
-            add(
-                "rentals-index",
-                mainnet_url,
-                Arc::new(|| Arc::new(RentalsIndex::mainnet())),
-                None,
+            visit(registration::Registration {
+                job: "rentals-index",
+                url: mainnet_url,
+                make: Arc::new(|| Arc::new(RentalsIndex::mainnet())),
+                gate: None,
                 // LAND owner pages require a fresh mainnet Rentals publication.
-                market_cfg().with_jitter(Duration::from_secs(20)),
-            );
+                cfg: market_cfg().with_jitter(Duration::from_secs(20)),
+            });
         }
         // A Sepolia endpoint opts the worker into the separate testnet history.
         if let Some(url) = state.sepolia_rentals_rpc_url() {
             let fold_listings = settings.chain_id_ethereum == ChainNet::Ethereum.testnet_chain_id();
-            add(
-                "rentals-index-sepolia",
-                Some(url),
-                Arc::new(move || Arc::new(RentalsIndex::sepolia(fold_listings))),
-                None,
-                if fold_listings {
+            visit(registration::Registration {
+                job: "rentals-index-sepolia",
+                url: Some(url),
+                make: Arc::new(move || Arc::new(RentalsIndex::sepolia(fold_listings))),
+                gate: None,
+                cfg: if fold_listings {
                     market_cfg().with_jitter(Duration::from_secs(20))
                 } else {
                     PeriodicCfg::every(settings.interval)
                         .with_jitter(Duration::from_secs(20))
                         .with_error_backoff(Duration::from_secs(1800))
                 },
-            );
+            });
         }
     }
 }
@@ -1742,7 +1684,8 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 move |_| {
                     let (state, url) = (state.clone(), url.clone());
                     async move {
-                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
+                        let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "accounting");
+                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                         match super::sale_fold::pass(&state.pool, &rpc, net).await {
                             Err(error) if chain_walk::admission_fence_held(&error) => {
                                 tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");
@@ -1781,6 +1724,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 settings: state.settings.market.indexes.clone(),
                 projections,
                 member_deadline: Duration::from_secs(60),
+                post_fold_wait: Duration::from_millis(1),
                 stats: Arc::default(),
                 shadow,
                 portal: admission,
@@ -2096,18 +2040,10 @@ mod tests {
     }
 
     fn slot(projection: &Projection, at: Option<Checkpoint>, due: Instant) -> Slot {
-        Slot {
-            acquisition: Some(Acquisition::new(projection, None)),
-            phase: Phase::Idle,
-            due,
-            line: String::new(),
-            stood_by: false,
-            checkpoint: at,
-            invitable: false,
-            solo_once: false,
-            carry: None,
-            carried: false,
-        }
+        let mut slot = Slot::new(due);
+        slot.acquisition = Some(Acquisition::new(projection, None));
+        slot.checkpoint = at;
+        slot
     }
 
     fn supervisor(projections: Vec<Projection>) -> Supervisor {
@@ -2121,6 +2057,7 @@ mod tests {
             settings: IndexSettings::default(),
             projections,
             member_deadline: Duration::from_secs(60),
+            post_fold_wait: Duration::from_millis(1),
             stats: Arc::default(),
             shadow: None,
             portal: None,
@@ -2145,16 +2082,13 @@ mod tests {
         assert!(rpc.head_block().await.is_err());
         let until = sup.cooldowns.until(&url).unwrap();
         let now = Instant::now();
-        let budget = Budget {
-            remaining: 3,
-            first_window_used: true,
-        };
+        let budget = Budget::strict(3, 0);
         for (i, p) in sup.projections.iter().enumerate() {
             let mut s = slot(p, Some(checkpoint(50)), now);
             fall_back(&mut s, budget, now);
             assert_eq!(defer_for_rpc(&sup, i, &mut s), i < 2);
-            assert_eq!(s.carry, Some(budget));
-            assert!(s.solo_once);
+            assert!(s.must_walk_alone());
+            assert_eq!(s.begin_attempt(|| panic!("lost carried budget")), budget);
             if i < 2 {
                 assert!(s.due >= until && s.due <= until + Duration::from_secs(1));
                 assert!(!s.invitable);
@@ -2174,10 +2108,10 @@ mod tests {
         s.invitable = true;
         regroup(&mut s, Some(checkpoint(50)), false, now);
         assert_eq!(s.checkpoint, Some(checkpoint(50)));
-        assert!(!s.invitable && !s.solo_once && s.due == now);
+        assert!(!s.invitable && !s.must_walk_alone() && s.due == now);
         regroup(&mut s, None, true, now);
         assert_eq!(s.checkpoint, None);
-        assert!(s.solo_once);
+        assert!(s.must_walk_alone());
     }
 
     /// After an attempt alone, a projection walks alone again while it owes a
@@ -2187,20 +2121,10 @@ mod tests {
         let p = projection("nft-index-matic", "http://rpc");
         let now = Instant::now();
         let mut s = slot(&p, None, now);
-        s.solo_once = true;
-        after_alone(&mut s, true);
-        assert!(s.solo_once, "a backfill still owed");
-        after_alone(&mut s, false);
-        assert!(!s.solo_once, "the backfill done");
-        s.solo_once = true;
-        s.carried = true;
-        after_alone(&mut s, false);
-        assert!(
-            s.solo_once && !s.carried,
-            "a whole budget still owed after a carried one"
-        );
-        after_alone(&mut s, false);
-        assert!(!s.solo_once);
+        s.after_alone(true);
+        assert!(s.must_walk_alone(), "a backfill still owed");
+        s.after_alone(false);
+        assert!(!s.must_walk_alone(), "the backfill done");
     }
 
     /// An index whose walks-alone read answers `self.0`, and which is never
@@ -2284,8 +2208,8 @@ mod tests {
                 panic!("the hint ends as the paused walk's attempt");
             };
             assert_eq!((o, at, alone), (out, Some(checkpoint(70)), answer));
-            after_alone(&mut s, alone);
-            assert_eq!(s.solo_once, answer);
+            s.after_alone(alone);
+            assert_eq!(s.must_walk_alone(), answer);
         }
     }
 
@@ -2316,7 +2240,33 @@ mod tests {
         slots[1].acquisition.as_mut().unwrap().failures = 1;
         assert!(companions(&sup, &slots, 0, now).is_empty());
         slots[1].acquisition.as_mut().unwrap().failures = 0;
-        slots[1].solo_once = true;
+        slots[1].after_alone(true);
+        assert!(companions(&sup, &slots, 0, now).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_early_invitation_requires_matching_source_history_and_a_live_lease() {
+        let mut sup = supervisor(vec![
+            projection("a", "http://rpc"),
+            projection("b", "http://other"),
+        ]);
+        let now = Instant::now();
+        let mut slots = vec![
+            slot(&sup.projections[0], Some(checkpoint(98)), now),
+            slot(
+                &sup.projections[1],
+                Some(checkpoint(98)),
+                now + Duration::from_secs(1),
+            ),
+        ];
+        slots[1].invitable = true;
+        assert!(companions(&sup, &slots, 0, now).is_empty());
+        sup.projections[1].url = "http://rpc".into();
+        assert_eq!(companions(&sup, &slots, 0, now), [1]);
+        slots[1].checkpoint.as_mut().unwrap().full_history = false;
+        assert!(companions(&sup, &slots, 0, now).is_empty());
+        slots[1].checkpoint = Some(checkpoint(98));
+        slots[1].acquisition.as_ref().unwrap().lost.cancel();
         assert!(companions(&sup, &slots, 0, now).is_empty());
     }
 

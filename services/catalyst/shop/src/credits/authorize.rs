@@ -615,6 +615,9 @@ impl Credits {
             .bind(self.usage_chain)
             .fetch_all(&self.pool)
             .await?;
+        if !statuses.is_empty() {
+            crate::jobs::notify(&self.pool, super::alerts::WAKE).await;
+        }
         let released = statuses.iter().filter(|s| *s == "released").count() as u64;
         metrics::pledges(Pledge::Released, released);
         metrics::pledges(Pledge::Expired, statuses.len() as u64 - released);

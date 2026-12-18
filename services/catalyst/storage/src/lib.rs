@@ -67,6 +67,8 @@ use crate::auth::is_canonical_cid;
 use sha1::{Digest, Sha1};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 #[derive(Debug, thiserror::Error)]
@@ -364,7 +366,7 @@ pub const STAGING_OWNER_SUFFIX: &str = ".own";
 /// lock. A live writer keeps its staging file however long it is paused (see [`StagingGuard`]).
 pub(crate) const STAGING_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
-/// The leased job that runs [`Storage::sweep_stale_staging`]: one process per store walks it.
+/// The leased job that runs [`Storage::sweep_due_staging`]: one process per store walks it.
 pub const STAGING_SWEEP_JOB: &str = "storage-staging-sweep";
 
 /// Pause between two sweeps. Orphans come only from crashed or cancelled writers, and a sweep
@@ -673,21 +675,72 @@ pub(crate) async fn create_staging_file_with(
     }
 }
 
-/// Removes the staging files of writers that are gone, with their owner files, and answers how
-/// many. See [`StagingGuard`] for what it keeps and [`Storage::sweep_stale_staging`].
-///
-/// Costs one `readdir` per EXISTING shard -- bounded by 65,536 -- on the blocking pool.
-pub(crate) async fn sweep_stale_staging(root: &Path, kind: &str) -> usize {
-    let started = std::time::Instant::now();
+// This hint belongs to the physical tree. Two roots with the same namespace
+// can have independent contents, and a new lease holder may see either.
+const SWEEP_MARKER: &str = ".staging-sweep-v1";
+
+fn remaining_interval(marker: &Path) -> Option<Duration> {
+    let meta = marker.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() != 0 {
+        return None;
+    }
+    let age = meta.modified().ok()?.elapsed().ok()?;
+    STAGING_SWEEP_INTERVAL
+        .checked_sub(age)
+        .filter(|d| !d.is_zero())
+}
+
+fn record_sweep(marker: &Path) -> std::io::Result<()> {
+    // Never follow a link or touch another inode through a hard link.
+    // A crash between unlink and create costs at most another walk.
+    match marker.symlink_metadata() {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => std::fs::remove_file(marker)?,
+        Ok(_) => return Err(std::io::Error::other("unexpected staging sweep marker")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::File::create_new(marker)?;
+    Ok(())
+}
+
+async fn sweep_stale_staging(root: &Path, kind: &str) -> usize {
+    sweep_tree(root, kind, None).await.0
+}
+
+/// Only scheduled sweeps consult and advance the marker. A manual sweep always walks.
+async fn sweep_tree(
+    root: &Path,
+    kind: &str,
+    schedule: Option<CancellationToken>,
+) -> (usize, Instant) {
+    let started = Instant::now();
     let dir = root.to_path_buf();
-    let sweep = tokio::task::spawn_blocking(move || sweep_staging(&dir, STAGING_ORPHAN_AGE)).await;
-    let Ok(sweep) = sweep else {
-        return 0;
+    let result = tokio::task::spawn_blocking(move || {
+        let marker = dir.join(SWEEP_MARKER);
+        if schedule.is_some()
+            && let Some(left) = remaining_interval(&marker)
+        {
+            return (StagingSweep::default(), left);
+        }
+        let sweep = walk_staging(&dir, STAGING_ORPHAN_AGE, schedule.as_ref());
+        if let Some(cancel) = schedule
+            && !cancel.is_cancelled()
+            && !sweep.incomplete
+            && let Err(error) = record_sweep(&marker)
+        {
+            warn!(%error, root = %dir.display(), "could not record staging sweep");
+        }
+        (sweep, STAGING_SWEEP_INTERVAL)
+    })
+    .await;
+    let Ok((sweep, delay)) = result else {
+        return (0, Instant::now() + STAGING_SWEEP_INTERVAL);
     };
-    if sweep.swept > 0 || sweep.unowned > 0 || sweep.unknown > 0 {
+    if sweep.incomplete || sweep.swept > 0 || sweep.unowned > 0 || sweep.unknown > 0 {
         warn!(
             kind,
             root = %root.display(),
+            incomplete = sweep.incomplete,
             swept = sweep.swept,
             unowned = sweep.unowned,
             unknown = sweep.unknown,
@@ -695,10 +748,10 @@ pub(crate) async fn sweep_stale_staging(root: &Path, kind: &str) -> usize {
             "staging sweep: removed abandoned staging files, kept the unowned and unknown ones"
         );
     }
-    sweep.swept
+    (sweep.swept, Instant::now() + delay)
 }
 
-/// What one [`sweep_staging`] pass did.
+/// What one [`walk_staging`] pass did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct StagingSweep {
     /// Abandoned owner files removed, with their staging files.
@@ -708,38 +761,70 @@ pub(crate) struct StagingSweep {
     pub(crate) unowned: usize,
     /// `.own` and `.tmp` entries whose name [`StagingNames`] does not make, kept untouched.
     pub(crate) unknown: usize,
+    incomplete: bool,
 }
 
-/// [`sweep_stale_staging`] on the calling thread, with the owner age it waits for.
-pub(crate) fn sweep_staging(root: &Path, min_age: std::time::Duration) -> StagingSweep {
+#[cfg(test)]
+fn sweep_staging(root: &Path, min_age: Duration) -> StagingSweep {
+    walk_staging(root, min_age, None)
+}
+
+fn walk_staging(
+    root: &Path,
+    min_age: Duration,
+    cancel: Option<&CancellationToken>,
+) -> StagingSweep {
     let mut sweep = StagingSweep::default();
     let Ok(shards) = std::fs::read_dir(root) else {
+        sweep.incomplete = true;
         return sweep;
     };
     for shard in shards {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            sweep.incomplete = true;
+            break;
+        }
+        let shard = shard.inspect_err(|_| sweep.incomplete = true);
         let Ok(shard) = shard else { continue };
-        if !matches!(shard.file_type(), Ok(ft) if ft.is_dir()) {
-            continue;
+        match shard.file_type() {
+            Ok(ft) if ft.is_dir() => {}
+            Ok(_) => continue,
+            Err(_) => {
+                sweep.incomplete = true;
+                continue;
+            }
         }
         let Ok(entries) = std::fs::read_dir(shard.path()) else {
+            sweep.incomplete = true;
             continue;
         };
         for entry in entries {
+            let entry = entry.inspect_err(|_| sweep.incomplete = true);
             let Ok(entry) = entry else { continue };
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            // Most entries are published blobs. Build paths only for staging candidates.
+            let filename = entry.file_name();
+            let Some(name) = filename.to_str() else {
                 continue;
             };
-            let path = entry.path();
             if name.ends_with(STAGING_SUFFIX) {
+                let path = entry.path();
                 match staging_owner(&path) {
                     Some(owner) if is_unowned(&path, &owner) => sweep.unowned += 1,
                     Some(_) => {}
                     None => sweep.unknown += 1,
                 }
             } else if name.ends_with(STAGING_OWNER_SUFFIX) {
+                let path = entry.path();
                 match owned_staging(&path) {
-                    Some(staging) if reclaim(&path, &staging, min_age) => sweep.swept += 1,
-                    Some(_) => {}
+                    Some(staging) => match reclaim(&path, &staging, min_age) {
+                        Ok(true) => sweep.swept += 1,
+                        Ok(false) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            sweep.incomplete = true;
+                            warn!(owner = %path.display(), %error, "could not reclaim staging");
+                        }
+                    },
                     None => sweep.unknown += 1,
                 }
             }
@@ -757,47 +842,28 @@ fn is_unowned(staging: &Path, owner: &Path) -> bool {
 
 /// Removes `staging`, the staging file the owner file at `owner` owns, then the owner file, while
 /// holding its lock; `true` once both are gone. Anything uncertain keeps both.
-fn reclaim(owner: &Path, staging: &Path, min_age: std::time::Duration) -> bool {
-    // Not followed: a link under an owner's name is not an owner.
-    let Ok(meta) = std::fs::symlink_metadata(owner) else {
-        return false;
-    };
-    let aged = meta
-        .modified()
-        .ok()
-        .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
-        .is_some_and(|age| age >= min_age);
-    if !meta.is_file() || !aged {
-        return false;
+fn reclaim(owner: &Path, staging: &Path, min_age: Duration) -> std::io::Result<bool> {
+    let meta = std::fs::symlink_metadata(owner)?;
+    if !meta.is_file() || !meta.modified()?.elapsed().is_ok_and(|age| age >= min_age) {
+        return Ok(false);
     }
-    let Ok(lock) = open_owner(owner, false) else {
-        return false;
-    };
-    // Held: its writer lives, however long it has been paused.
-    if lock.try_lock().is_err() || !matches!(still_linked(&lock, owner), Ok(true)) {
-        return false;
+    let lock = open_owner(owner, false)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => return Err(e),
+    }
+    if !still_linked(&lock, owner)? {
+        return Ok(false);
     }
     match std::fs::symlink_metadata(staging) {
-        Ok(meta) if meta.is_file() => {
-            if let Err(error) = std::fs::remove_file(staging) {
-                warn!(staging = %staging.display(), %error, "abandoned staging file stays");
-                return false;
-            }
-        }
+        Ok(meta) if meta.is_file() => std::fs::remove_file(staging)?,
+        Ok(_) => return Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        // Not a file this protocol makes, or unreadable: keep it and the owner that names it.
-        _ => return false,
+        Err(e) => return Err(e),
     }
-    let removed = match std::fs::remove_file(owner) {
-        Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        Err(error) => {
-            warn!(owner = %owner.display(), %error, "abandoned staging owner stays");
-            false
-        }
-    };
-    drop(lock);
-    removed
+    std::fs::remove_file(owner)?;
+    Ok(true)
 }
 
 /// Staging and owner files left in `shard_dir` once every task of this runtime has finished.
@@ -1160,6 +1226,114 @@ mod tests {
         drop(made);
         assert!(entries(&shard).is_empty(), "{:?}", entries(&shard));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn staging_handoff_keeps_each_trees_deadline_and_manual_sweeps_still_run() {
+        let (dir, _) = staging_root("handoff");
+        let storage = Storage::from_config(&dir).await.unwrap();
+        storage.sweep_due_staging(CancellationToken::new()).await;
+        let roots: Vec<_> = storage.cid_trees().map(Storage::root).collect();
+        let markers = roots
+            .iter()
+            .map(|root| root.join(SWEEP_MARKER))
+            .collect::<Vec<_>>();
+        assert_eq!(markers.len(), 2);
+        assert!(markers.iter().all(|path| path.is_file()));
+        age(&markers[0]);
+        let prior = markers[0].metadata().unwrap().modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&markers[1])
+            .unwrap()
+            .set_modified(prior - STAGING_SWEEP_INTERVAL)
+            .unwrap();
+        let owners = roots
+            .iter()
+            .map(|root| {
+                let shard = root.join("f049");
+                std::fs::create_dir_all(&shard).unwrap();
+                let owner = owner_in(&shard, &stem(1));
+                std::fs::write(&owner, b"").unwrap();
+                age(&owner);
+                owner
+            })
+            .collect::<Vec<_>>();
+
+        let successor = Storage::from_config(&dir).await.unwrap();
+        let delay = successor.sweep_due_staging(CancellationToken::new()).await;
+        assert!(owners[0].exists());
+        assert!(!owners[1].exists());
+        assert_eq!(markers[0].metadata().unwrap().modified().unwrap(), prior);
+        assert!(delay.abs_diff(4 * STAGING_ORPHAN_AGE) < Duration::from_secs(30));
+        assert_eq!(successor.sweep_stale_staging().await, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn interrupted_staging_walk_does_not_advance_the_deadline() {
+        let (root, shard) = staging_root("interrupted");
+        let marker = root.join(SWEEP_MARKER);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        sweep_tree(&root, "test", Some(cancel)).await;
+        assert!(!marker.exists());
+        assert!(walk_staging(&root.join("absent"), Duration::ZERO, None).incomplete);
+
+        let future = std::time::SystemTime::now() + STAGING_ORPHAN_AGE;
+        std::fs::File::create_new(&marker)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+        let owner = owner_in(&shard, &stem(1));
+        std::fs::write(&owner, b"").unwrap();
+        age(&owner);
+        assert_eq!(
+            sweep_tree(&root, "test", Some(CancellationToken::new()))
+                .await
+                .0,
+            1
+        );
+        assert!(remaining_interval(&marker).is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unreadable_shard_leaves_staging_due_for_the_next_holder() {
+        use std::os::unix::fs::PermissionsExt;
+        if namespace::effective_uid() == 0 {
+            return;
+        }
+        let (root, shard) = staging_root("unreadable");
+        let marker = root.join(SWEEP_MARKER);
+        let permissions = shard.metadata().unwrap().permissions();
+        std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o000)).unwrap();
+        sweep_tree(&root, "test", Some(CancellationToken::new())).await;
+        std::fs::set_permissions(&shard, permissions).unwrap();
+        assert!(!marker.exists());
+        sweep_tree(&root, "test", Some(CancellationToken::new())).await;
+        assert!(marker.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_marker_ignores_links_and_foreign_files() {
+        let (root, shard) = staging_root("marker");
+        let marker = root.join(SWEEP_MARKER);
+        let target = shard.join(CID);
+        std::fs::write(&target, b"").unwrap();
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+        assert!(remaining_interval(&marker).is_none());
+        assert!(record_sweep(&marker).is_err());
+        assert!(marker.is_symlink());
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::write(&marker, b"foreign").unwrap();
+        assert!(remaining_interval(&marker).is_none());
+        assert!(record_sweep(&marker).is_err());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"foreign");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// What the sweep removes and what it keeps: only generated owner files whose lock it takes,

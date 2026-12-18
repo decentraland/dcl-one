@@ -64,6 +64,10 @@
   .input::placeholder {
     color: var(--dcl-neutrals-silver);
   }
+  /* A colour opens the browser's picker, as a button does. */
+  .input[type='color']:enabled {
+    cursor: pointer;
+  }
   .input:disabled {
     opacity: 0.5;
   }

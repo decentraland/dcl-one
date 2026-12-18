@@ -218,8 +218,7 @@ All rows below are 400 `{"errors":[...]}` upstream unless the row says otherwise
 
 - **Content DB:**
   - `content.deployments`, `content_files`, `active_pointers`;
-  - `content.local_entities` (dcl-one provenance);
-  - `content.forward_outbox` (dcl-one forwarding).
+  - `content.local_entities` (dcl-one provenance).
 - **Blob store:** for content existence (`isContentStoredAlready`) and stored sizes (size rule).
 - **Ownership:**
   - Upstream: on-chain (L1/L2 RPC: Checker contract, collection and third-party registry contracts) when `L1_HTTP_PROVIDER_URL` and `L2_HTTP_PROVIDER_URL` are set, else the subgraphs (land manager, blocks L1/L2, collections L1/L2, ENS owner, third-party registry) (`content-validator/component.ts:238-270`).
@@ -309,7 +308,7 @@ Bodies are `{"errors":[...]}` unless the row says otherwise. Every row is read; 
 
 3. **CW-3: `creationTimestamp` value.** Status: MATCH, no work. `creationTimestamp` is the deploy call's `now()`, which is the stored `local_timestamp`, truncated to ms as `/deployments` and `/audit` report it (`write_deployer.rs:74-80,1514-1522,1663-1668`).
 
-4. **CW-4: read-only mode.** Status: MATCH. `READ_ONLY=true` (upstream's variable, read as `true`/`false`; `services/catalyst/config/src/node.rs`) and the console's read-only toggle answer 404 with this router's not-found, before every other gate, for `POST /entities`, every other method on `/entities` and `DELETE /scenes/{coord}` (`writes.rs`, `create_entity.rs` `other_method`, `lib.rs` `is_read_only`), as upstream READ_ONLY, which does not register the route (`routes.ts:43-45`). `READ_ONLY=true` turns the write path off as `CONTENT_WRITES_ENABLED=false` does (`WritesConfig::content_writes`: no partial-upload reclaim, no deploy-RPC startup requirement, the write status reports content off); with both set and disagreeing, the refusal wins, and the console toggle cannot lift `READ_ONLY`. Writes-off (`CONTENT_WRITES_ENABLED=false` alone) keeps its 503 with `Retry-After: 3600`: a dcl-one-only state with no upstream counterpart, which names why the node refuses (section 7); dcl-one's forwarder retries both answers (`forward.rs:20-22`).
+4. **CW-4: read-only mode.** Status: MATCH. `READ_ONLY=true` (upstream's variable, read as `true`/`false`; `services/catalyst/config/src/node.rs`) and the console's read-only toggle answer 404 with this router's not-found, before every other gate, for `POST /entities`, every other method on `/entities` and `DELETE /scenes/{coord}` (`writes.rs`, `create_entity.rs` `other_method`, `lib.rs` `is_read_only`), as upstream READ_ONLY, which does not register the route (`routes.ts:43-45`). `READ_ONLY=true` turns the write path off as `CONTENT_WRITES_ENABLED=false` does (`WritesConfig::content_writes`: no partial-upload reclaim, no deploy-RPC startup requirement, the write status reports content off); with both set and disagreeing, the refusal wins, and the console toggle cannot lift `READ_ONLY`. Writes-off (`CONTENT_WRITES_ENABLED=false` alone) keeps its 503 with `Retry-After: 3600`: a dcl-one-only state with no upstream counterpart, which names why the node refuses (section 7).
 
 5. **CW-5: bootstrapping `Retry-After`.** Status: MATCH, no work. Every bootstrapping 503 carries `Retry-After: 60` (`writes.rs:56-65`).
 
@@ -364,6 +363,6 @@ Bodies are `{"errors":[...]}` unless the row says otherwise. Every row is read; 
   - Signed-fetch unpublish of a locally published scene by its LAND holder.
   - 200 `{entityId, unpublished: true, parcels}`; 400 / 401 / 403 / 404 / 409 / 503; behind the same `CONTENT_WRITES_ENABLED` and read-only gates.
 - `GET /forwarding`, `GET /forwarding/{entityId}`, `POST /forwarding/{entityId}/retry`, and the `/content/` variants (`lib.rs:877-879`, `forward/status.rs:139-209`):
-  - Admin-token routes over the upstream-forwarding outbox (`CONTENT_FORWARD_UPSTREAM_URL`).
+  - Authenticated reads of historical forwarding records. Retry remains disabled (503).
 - `POST /entities` at the root path, besides `/content/entities` (`lib.rs:902-903`). Upstream production serves it under `/content` only.
 - The write switch's 503 (`CONTENT_WRITES_ENABLED`, `writes.rs:41-48`). There is no upstream counterpart.

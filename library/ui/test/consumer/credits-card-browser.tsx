@@ -28,7 +28,7 @@ function badgeOffset(id: string): BadgeOffset {
     cardX: c.x + c.width / 2,
     cardY: c.y + c.height - 8,
     hovered: card.matches(':hover'),
-    border: getComputedStyle(card).borderTopWidth
+    border: getComputedStyle(card, '::before').paddingTop
   }
 }
 

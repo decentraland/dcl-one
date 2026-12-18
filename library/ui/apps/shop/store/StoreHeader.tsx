@@ -8,8 +8,6 @@ import { ProfilePic } from '../../../components/ProfilePic/ProfilePic'
 import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
 import {
-  GeneralCalendar,
-  GeneralDownArrow,
   GeneralEdit,
   GeneralExternalLink
 } from '../../../foundations/icons/general'
@@ -208,39 +206,6 @@ export function StoreCurrencySwitch({
           {option === 'usd' ? '$' : <ShopManaMark network="polygon" size={14} tip={false} />}
         </button>
       ))}
-    </div>
-  )
-}
-
-/** The period's trigger; the picker it opens is the host's, drawn under it as `children`. */
-export function StorePeriodTrigger({
-  label,
-  open,
-  onToggle,
-  children
-}: {
-  label: string
-  open: boolean
-  onToggle: () => void
-  children?: ReactNode
-}) {
-  return (
-    <div className={styles.rangeWrap}>
-      <button
-        type="button"
-        className={styles.rangeTrigger}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        data-range-trigger=""
-        aria-label={t('myStore.periodTrigger', { period: label })}
-        onClick={onToggle}
-        data-testid="store-period-trigger"
-      >
-        <GeneralCalendar size={16} aria-hidden />
-        <span>{label}</span>
-        <GeneralDownArrow size={16} className={styles.chevron} aria-hidden />
-      </button>
-      {children}
     </div>
   )
 }

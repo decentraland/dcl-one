@@ -12,8 +12,11 @@ export type SideLog = { blocked: string[]; unknown: string[]; images: number };
 
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*", "cache-control": "no-store" };
 
-/** The wearable preview iframe: a blank document; its box is a declared 3D mask on both sides. */
+/** The preview iframe: a blank document; its box is a declared 3D mask on both sides. */
 const BLANK_PREVIEW = "<!doctype html><html><body style=\"margin:0;background:transparent\"></body></html>";
+
+/** The Bevy avatar preview page a side serves from its own origin; the reference's iframe is wearable-preview's instead. */
+const AVATAR_PREVIEW = /^\/avatar-preview(\/|$)/;
 
 /** A file of `dir` at the path, when `dir` ships one (a reference's own static asset on its production host). */
 function staticFile(dir: string | undefined, path: string | null): string | null {
@@ -59,6 +62,9 @@ export async function routeSide(context: BrowserContext, recording: Recording, s
     const resourceType = request.headers()[REDECODE_HEADER] ? "image" : request.resourceType();
     const r = resolve(url, method, origin, resourceType, side);
     try {
+      if (method === "GET" && url.origin === origin && AVATAR_PREVIEW.test(url.pathname)) {
+        return await route.fulfill({ status: 200, headers: { ...CORS, "content-type": "text/html" }, body: BLANK_PREVIEW });
+      }
       if (r.kind === "own") return await route.continue();
       const file = method === "GET" ? staticFile(staticDir, shippedPath(url)) : null;
       if (file) return await route.fulfill({ status: 200, headers: CORS, path: file });

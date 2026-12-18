@@ -943,6 +943,183 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
 }
 
 #[tokio::test]
+async fn initial_metadata_pending_start_needs_an_exact_finish_to_abstain_before_adoption() {
+    let Some((mut state, _)) = resolving_state().await else {
+        return;
+    };
+    let room = "scene:main:OriginalSceneHash";
+    Arc::get_mut(&mut state).unwrap().scenes = Arc::new(StubScenes {
+        room: Ok(resolved(room)),
+        ..Default::default()
+    });
+    let unrelated = event(
+        "other-finish",
+        "room_finished",
+        "scene:main:AnotherSceneHash",
+        "RM_closed",
+    );
+    deliver(state.clone(), &unrelated, "secret").await.unwrap();
+    let started = event("pending-start", "room_started", room, "RM_closed");
+    let failure = deliver(state.clone(), &started, "secret")
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, 503);
+    assert_eq!(failure.message, "place owner unavailable");
+
+    let finish = event("finish", "room_finished", room, "RM_closed");
+    deliver(state.clone(), &finish, "secret").await.unwrap();
+    retry_due(&state, "pending-start").await;
+    let receipt = durable::claim_due(&state.pool).await.unwrap().unwrap();
+    process_receipt(&state, &receipt).await.unwrap();
+    let result: (bool, bool, i64) = sqlx::query_as(
+        "SELECT e.completed, f.completed, f.attempts
+         FROM social.livekit_webhook_events e JOIN social.livekit_webhook_effects f USING(event_id)
+         WHERE e.event_id='pending-start' AND f.effect='metadata'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(result, (true, true, 2));
+    assert!(state.webhooks.state.lock().metadata.values.is_empty());
+
+    let other = event("other-start", "room_started", room, "RM_other");
+    let mut legacy = event("legacy-start", "room_started", room, "RM_closed");
+    legacy["room"]["sid"] = Value::Null;
+    for hint in [other, legacy] {
+        let failure = deliver(state.clone(), &hint, "secret").await.unwrap_err();
+        assert_eq!(failure.message, "place owner unavailable");
+    }
+
+    // A finish cannot retire a stored projection for the same incarnation.
+    sqlx::query(
+        "INSERT INTO social.room_metadata_projection(room_name,room_sid) VALUES($1,'RM_closed')",
+    )
+    .bind(room)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let known = event("known-start", "room_started", room, "RM_closed");
+    let failure = deliver(state, &known, "secret").await.unwrap_err();
+    assert_eq!(failure.message, "place owner unavailable");
+}
+
+#[tokio::test]
+async fn initial_metadata_reused_room_keeps_exact_finish_after_compaction() {
+    let Some((mut state, _)) = resolving_state().await else {
+        return;
+    };
+    let room = "scene:main:OriginalSceneHash";
+    Arc::get_mut(&mut state).unwrap().scenes = Arc::new(StubScenes {
+        room: Ok(resolved(room)),
+        ..Default::default()
+    });
+    // Room lifecycle retains A. A finish alone cannot promote B to authority.
+    let old = event("old-finish", "room_finished", room, "RM_A");
+    deliver(state.clone(), &old, "secret").await.unwrap();
+    let start = event("start-b", "room_started", room, "RM_B");
+    let failure = deliver(state.clone(), &start, "secret").await.unwrap_err();
+    assert_eq!(failure.message, "place owner unavailable");
+
+    let second = event("second-b", "room_started", room, "RM_B");
+    let failure = deliver(state.clone(), &second, "secret").await.unwrap_err();
+    assert_eq!(failure.message, "place owner unavailable");
+    let mixed = event("mixed-b", "room_started", room, "RM_B");
+    let failure = deliver(state.clone(), &mixed, "secret").await.unwrap_err();
+    assert_eq!(failure.message, "place owner unavailable");
+    let finish = event("finish-b", "room_finished", room, "RM_B");
+    deliver(state.clone(), &finish, "secret").await.unwrap();
+    let late = event("late-start-b", "room_started", room, "RM_B");
+    deliver(state.clone(), &late, "secret").await.unwrap();
+    let sid: String = sqlx::query_scalar(
+        "SELECT sid FROM social.livekit_webhook_rooms WHERE room=$1 AND finished",
+    )
+    .bind(room)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(sid, "RM_A");
+
+    // An older writer can leave a retained finish without a checkpoint.
+    let removed = sqlx::query(
+        "DELETE FROM social.livekit_webhook_effects WHERE event_id='mixed-b' AND effect='room_finished'",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+    retry_due(&state, "mixed-b").await;
+    deliver(state.clone(), &mixed, "secret").await.unwrap();
+
+    // Recovery can lag beyond the finish receipt's retention window.
+    sqlx::query("UPDATE social.livekit_webhook_events SET retain_until=0 WHERE completed")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(durable::compact(&state.pool, None).await.unwrap().0, 4);
+    retry_due(&state, "start-b").await;
+    let receipt = durable::claim(&state.pool, "start-b")
+        .await
+        .unwrap()
+        .unwrap();
+    process_receipt(&state, &receipt).await.unwrap();
+    assert!(state.webhooks.state.lock().metadata.values.is_empty());
+
+    let other = event("start-c", "room_started", room, "RM_C");
+    let failure = deliver(state.clone(), &other, "secret").await.unwrap_err();
+    assert_eq!(failure.message, "place owner unavailable");
+
+    // A projection adopted after admission still needs its own repair.
+    sqlx::query(
+        "INSERT INTO social.room_metadata_projection(room_name,room_sid) VALUES($1,'RM_B')",
+    )
+    .bind(room)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    retry_due(&state, "second-b").await;
+    let failure = deliver(state, &second, "secret").await.unwrap_err();
+    assert_eq!(failure.message, "place owner unavailable");
+}
+
+#[tokio::test]
+async fn initial_metadata_late_start_keeps_compacted_finish_across_lifecycle_change() {
+    let Some((mut state, _)) = resolving_state().await else {
+        return;
+    };
+    let room = "scene:main:OriginalSceneHash";
+    Arc::get_mut(&mut state).unwrap().scenes = Arc::new(StubScenes {
+        room: Ok(resolved(room)),
+        ..Default::default()
+    });
+    let finish = event("finish", "room_finished", room, "RM_A");
+    deliver(state.clone(), &finish, "secret").await.unwrap();
+    sqlx::query("UPDATE social.livekit_webhook_events SET retain_until=0 WHERE completed")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(durable::compact(&state.pool, None).await.unwrap().0, 1);
+
+    // Only the lifecycle row still records the finish at admission. A crash
+    // before processing can leave recovery to run after another incarnation.
+    let start = event("late", "room_started", room, "RM_A");
+    durable::admit(
+        &state,
+        &ValidatedEvent::parse(&start).unwrap(),
+        crate::casts::unix_secs() + 300,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE social.livekit_webhook_rooms SET sid='RM_B', finished=false WHERE room=$1")
+        .bind(room)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let receipt = durable::claim_due(&state.pool).await.unwrap().unwrap();
+    process_receipt(&state, &receipt).await.unwrap();
+    assert!(state.webhooks.state.lock().metadata.values.is_empty());
+}
+
+#[tokio::test]
 async fn initial_metadata_unrelated_start_completes_without_provider_or_cache_and_releases_budget()
 {
     let Some((mut state, scenes)) = resolving_state().await else {

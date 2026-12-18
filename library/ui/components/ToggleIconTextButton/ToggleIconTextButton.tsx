@@ -7,7 +7,7 @@ export type ToggleIconTextButtonProps = Omit<
 > & {
   /** The visible text and accessible name. */
   label: string
-  /** A decorative glyph before the label, drawn in the label's colour. */
+  /** A decorative glyph before the label, drawn in the label's colour; `null` for a label alone (the Explorer's Today). */
   icon: ReactNode
   /** Whether the button is on; exposed as `aria-pressed`. */
   selected: boolean
@@ -44,9 +44,11 @@ export function ToggleIconTextButton({
       data-size={size}
       data-viewport={viewport}
     >
-      <span className={styles.icon} aria-hidden="true">
-        {icon}
-      </span>
+      {icon != null && icon !== false && (
+        <span className={styles.icon} aria-hidden="true">
+          {icon}
+        </span>
+      )}
       <span className={styles.label}>{label}</span>
     </button>
   )

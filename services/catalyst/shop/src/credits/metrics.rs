@@ -1,9 +1,8 @@
 // from: credits-server@d9c6a261:src/metrics.ts (metricDeclarations: credits_squid_head_known, credits_squid_head_lag_seconds), src/logic/usd-reconciler.ts (settled, recovered), src/controllers/handlers/stripe-webhook.ts (the credited, mismatch and reversal paths)
 //! The credits program's Prometheus families. `catalyst serve` records every
-//! one: the Stripe webhook, the authorize and admin routes and the credits
-//! jobs (`credits-usage-index`, `credits-settlement`,
-//! `credits-purchase-receipts`, the maintenance tick) all run there, and serve
-//! registers [`FAMILIES`] on its registry (`serve_lifecycle::registry`);
+//! family through the Stripe webhook, authorize and admin routes, usage
+//! index, settlement and maintenance jobs, and the dispatcher's receipt
+//! handler. It registers [`FAMILIES`] on its registry (`serve_lifecycle::registry`).
 //! `catalyst index` records none.
 //!
 //! - A counter moves only after the transaction that made its fact true
@@ -46,6 +45,17 @@ use tokio_util::sync::CancellationToken;
 
 use super::errors::ApiError;
 use super::store::Credits;
+
+const STRAY_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
+    "credits_wallet_flags_ignored_total",
+    "Wallet flag notifications ignored by this serving replica in API-only mode.",
+    None,
+    &[],
+);
+
+pub(super) fn stray_wallet_flag() {
+    STRAY_WALLET_FLAGS.handle([]).increment(1);
+}
 
 const PURCHASES: CounterFamily<1> = CounterFamily::new(
     "credits_purchases_total",
@@ -127,6 +137,7 @@ const REVOCATIONS_PENDING: GaugeFamily<0> = GaugeFamily::new(
 );
 
 pub const FAMILIES: &[Descriptor] = &[
+    STRAY_WALLET_FLAGS.descriptor,
     PURCHASES.descriptor,
     PURCHASE_USD_CENTS.descriptor,
     PURCHASE_REVERSALS.descriptor,
@@ -204,6 +215,7 @@ fn flag(value: bool) -> &'static str {
 /// What one webhook transaction made true, recorded once it commits.
 #[derive(Debug, Default)]
 pub struct Facts {
+    pub(super) alert_queued: bool,
     purchase: Option<PurchaseOutcome>,
     granted_cents: i64,
     reversals: Vec<(ReversalKind, bool)>,
@@ -264,6 +276,7 @@ pub fn settlement(kind: &str, recovered: bool) {
     let kind = match kind {
         "purchase" => "purchase",
         super::settlement::NAME_ROUTE_OTHER_CREDIT => super::settlement::NAME_ROUTE_OTHER_CREDIT,
+        super::settlement::SPENT_ELSEWHERE => super::settlement::SPENT_ELSEWHERE,
         _ => "remainder",
     };
     SETTLEMENTS.handle([kind, flag(recovered)]).increment(1);

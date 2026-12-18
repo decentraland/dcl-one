@@ -23,6 +23,11 @@
     background: var(--dcl-transparencies-white-10);
   }
 
+  /* The web row's time keeps body text contrast over a busy page under the translucent panel. */
+  .root[data-event-entry='web'] .time {
+    color: var(--dcl-text-primary);
+  }
+
   .root[data-event-entry='floating'] {
     width: min(380px, calc(100vw - var(--dcl-space-32)));
     background: var(--dcl-bg-page);

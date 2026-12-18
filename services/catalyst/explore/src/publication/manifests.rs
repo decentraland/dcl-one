@@ -124,7 +124,11 @@ pub trait Manifests: Send + Sync + std::fmt::Debug {
         limit: usize,
     ) -> Result<Vec<(String, Vec<String>)>>;
     /// Deletes the tombstones older than `older_than`; answers how many.
-    async fn sweep_tombstones(&self, older_than: Duration) -> Result<u64>;
+    async fn sweep_tombstones(
+        &self,
+        older_than: Duration,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> Result<u64>;
     /// Whether a live row has no list of shared bundles: such a row reads as
     /// listing every one, so no denial's bundle is retired while it stands.
     async fn lists_missing(&self) -> Result<bool>;
@@ -350,9 +354,14 @@ impl Manifests for PgManifests {
         .context("reading the denied manifests' shared bundles")
     }
 
-    async fn sweep_tombstones(&self, older_than: Duration) -> Result<u64> {
+    async fn sweep_tombstones(
+        &self,
+        older_than: Duration,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> Result<u64> {
         let mut deleted = 0;
         loop {
+            let mut tx = self.pool.begin().await?;
             let batch = sqlx::query(
                 "DELETE FROM ops.asset_bundle_manifests WHERE key IN ( \
                    SELECT key FROM ops.asset_bundle_manifests \
@@ -362,10 +371,12 @@ impl Manifests for PgManifests {
             )
             .bind(older_than.as_secs_f64())
             .bind(TOMBSTONE_SWEEP_BATCH)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .context("sweeping the manifest tombstones")?
             .rows_affected();
+            crate::jobs::check_fence(fence, &mut tx).await?;
+            tx.commit().await?;
             deleted += batch;
             if batch < TOMBSTONE_SWEEP_BATCH as u64 {
                 return Ok(deleted);
@@ -489,6 +500,12 @@ impl MemoryManifests {
     /// How many rows were written or retired so far.
     pub(crate) fn writes(&self) -> usize {
         self.writes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn age_tombstone(&self, key: &str, age: Duration) {
+        let mut rows = self.rows.lock();
+        let retired = rows.get_mut(key).unwrap().retired.as_mut().unwrap();
+        *retired -= age;
     }
 
     /// Whether `key` has a row, live or tombstone.
@@ -632,7 +649,11 @@ impl Manifests for MemoryManifests {
         Ok(lists)
     }
 
-    async fn sweep_tombstones(&self, older_than: Duration) -> Result<u64> {
+    async fn sweep_tombstones(
+        &self,
+        older_than: Duration,
+        _: Option<&crate::jobs::Fence>,
+    ) -> Result<u64> {
         let mut rows = self.rows.lock();
         let before = rows.len();
         rows.retain(|_, row| row.retired.is_none_or(|at| at.elapsed() < older_than));
@@ -722,7 +743,11 @@ impl Manifests for DownManifests {
         anyhow::bail!("the manifest table is unreachable")
     }
 
-    async fn sweep_tombstones(&self, _older_than: Duration) -> Result<u64> {
+    async fn sweep_tombstones(
+        &self,
+        _older_than: Duration,
+        _: Option<&crate::jobs::Fence>,
+    ) -> Result<u64> {
         anyhow::bail!("the manifest table is unreachable")
     }
 
@@ -857,11 +882,16 @@ mod tests {
         // Tombstones: a young one stays, an old one goes; live rows stay.
         assert!(b.retire(first).await.unwrap().is_some());
         let swept_at = a.generation(first).await.unwrap();
-        assert_eq!(a.sweep_tombstones(TOMBSTONE_RETENTION).await.unwrap(), 0);
+        assert_eq!(
+            a.sweep_tombstones(TOMBSTONE_RETENTION, None).await.unwrap(),
+            0
+        );
         assert!(a.generation(first).await.unwrap().is_some());
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(
-            a.sweep_tombstones(Duration::from_millis(10)).await.unwrap(),
+            a.sweep_tombstones(Duration::from_millis(10), None)
+                .await
+                .unwrap(),
             1
         );
         assert_eq!(a.generation(first).await.unwrap(), None);
@@ -925,7 +955,7 @@ mod tests {
                 .is_err()
         );
         assert!(down.retire(KEY).await.is_err());
-        assert!(down.sweep_tombstones(Duration::ZERO).await.is_err());
+        assert!(down.sweep_tombstones(Duration::ZERO, None).await.is_err());
     }
 
     /// Two pools standing for two replicas on one database.
@@ -944,6 +974,43 @@ mod tests {
             PgManifests::new(pool),
             PgManifests::new(other),
         ))
+    }
+
+    #[tokio::test]
+    async fn tombstone_delete_rolls_back_after_lease_takeover() {
+        let Some((pool, a, b)) = two_replicas().await else {
+            return;
+        };
+        let jobs = crate::jobs::Jobs::with_leases(pool, Default::default());
+        let leases = jobs.leases().unwrap();
+        let name = "ab-cdn-tombstones";
+        let old = leases.try_acquire(name).await.unwrap().unwrap();
+        let stale = old.fence().clone();
+        a.put(KEY, "bafk", b"old", None, Assets::default())
+            .await
+            .unwrap();
+        assert!(a.retire(KEY).await.unwrap().is_some());
+        old.release().await;
+        let current = leases.try_acquire(name).await.unwrap().unwrap();
+        let error = a
+            .sweep_tombstones(Duration::ZERO, Some(&stale))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::jobs::FenceError>()
+                .unwrap()
+                .is_fenced()
+        );
+        assert!(b.generation(KEY).await.unwrap().is_some());
+        assert_eq!(
+            b.sweep_tombstones(Duration::ZERO, Some(current.fence()))
+                .await
+                .unwrap(),
+            1
+        );
+        current.release().await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

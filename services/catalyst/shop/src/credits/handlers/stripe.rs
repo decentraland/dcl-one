@@ -195,9 +195,15 @@ pub async fn webhook(
     }
 
     if let Some(purchase) = &granted {
-        alerts::record_pack_credited(&mut tx, purchase, &event_id).await?;
+        facts.alert_queued |= alerts::record_pack_credited(&mut tx, purchase, &event_id).await?;
     }
     tx.commit().await?;
+    if facts.alert_queued {
+        crate::jobs::notify(&state.credits.pool, alerts::WAKE).await;
+    }
+    if granted.is_some() {
+        crate::jobs::notify(&state.credits.pool, receipts::WAKE).await;
+    }
     // After the commit, so a rolled-back grant is never reported; past the
     // event's claim, so a redelivery never reports it twice.
     facts.record();
@@ -512,7 +518,7 @@ async fn apply_partial_refund(
         .record_charge_refund_in_tx(tx, pi_id, cumulative_refunded_cents, event_id)
         .await?;
     log_reversal(&outcome, event_id, pi_id, "charge.refunded", facts);
-    alerts::record_reversal(tx, &outcome, event_id, pi_id, "refund").await?;
+    facts.alert_queued |= alerts::record_reversal(tx, &outcome, event_id, pi_id, "refund").await?;
     Ok(())
 }
 
@@ -535,7 +541,8 @@ async fn apply_full_reversal(
         .record_full_reversal_in_tx(tx, pi_id, dispute_id, status, event_id)
         .await?;
     log_reversal(&outcome, event_id, pi_id, status, facts);
-    alerts::record_reversal(tx, &outcome, event_id, pi_id, "chargeback").await?;
+    facts.alert_queued |=
+        alerts::record_reversal(tx, &outcome, event_id, pi_id, "chargeback").await?;
     Ok(())
 }
 
@@ -568,7 +575,7 @@ async fn restore_won_dispute(
         } => {
             tracing::info!(event_id = %event_id, payment_intent = %pi_id, dispute = %dispute_id, address = %address, restored = %restored, "dispute won: restored the credits its reversal removed (atomic)");
             if state.settings.activity.is_some() {
-                alerts::record(tx,"dispute_won",dispute_id,serde_json::json!({"address":address,"restored":restored,"stripeEvent":event_id,"amount":object["amount"],"currency":object["currency"]})).await?;
+                facts.alert_queued |= alerts::queue(tx,"dispute_won",dispute_id,serde_json::json!({"address":address,"restored":restored,"stripeEvent":event_id,"amount":object["amount"],"currency":object["currency"]})).await?;
             }
             if let Some(outcome) = refund {
                 log_reversal(
@@ -578,7 +585,8 @@ async fn restore_won_dispute(
                     "refund recorded during the dispute",
                     facts,
                 );
-                alerts::record_reversal(tx, &outcome, event_id, pi_id, "refund").await?;
+                facts.alert_queued |=
+                    alerts::record_reversal(tx, &outcome, event_id, pi_id, "refund").await?;
             }
         }
         DisputeWonOutcome::NothingToRestore => {
@@ -656,7 +664,7 @@ async fn apply_recorded_reversals(
             "recorded reversal",
             facts,
         );
-        alerts::record_reversal(
+        facts.alert_queued |= alerts::record_reversal(
             tx,
             &outcome,
             event_id,

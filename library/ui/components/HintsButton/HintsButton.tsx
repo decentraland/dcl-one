@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { GeneralKeyboard } from '../../foundations/icons/general'
+import { Button } from '../Button/Button'
 import styles from './HintsButton.module.css'
 
 export type Hint = {
@@ -12,7 +13,7 @@ export type HintsButtonProps = {
   hints: readonly Hint[]
   /** The accessible name of the button and of the list it opens. */
   label?: string
-  /** The button's 22px mark; it takes the button's colour. A keyboard without it. */
+  /** The button's 24px mark; it takes the button's colour. A keyboard without it. */
   icon?: ReactNode
   /**
    * Called as the list opens, with a function that closes it; what it returns runs as the list leaves. A host
@@ -54,15 +55,16 @@ export function HintsButton({
   }, [open])
   return (
     <div ref={root} className={[styles.root, className].filter(Boolean).join(' ')}>
-      <button
-        type="button"
-        className={styles.button}
+      <Button
+        iconOnly
+        square="md"
+        variant="translucent"
         aria-label={label}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        {icon ?? <GeneralKeyboard size={22} aria-hidden="true" />}
-      </button>
+        {icon ?? <GeneralKeyboard size={24} aria-hidden="true" />}
+      </Button>
       {open && (
         <ul className={styles.popover} aria-label={label}>
           {hints.map((hint) => (

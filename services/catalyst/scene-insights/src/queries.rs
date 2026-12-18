@@ -353,7 +353,7 @@ fn bind_range(q: &mut Query, range: Range) {
     q.bind("to_ns", range.to_ns());
 }
 
-const METRIC_RANGE: &str = "TimeUnix >= fromUnixTimestamp64Nano({from_ns:Int64}) \
+const EXECUTION_METRIC_RANGE: &str = "TimeUnix >= fromUnixTimestamp64Nano({from_ns:Int64}) \
 AND TimeUnix <= fromUnixTimestamp64Nano({to_ns:Int64})";
 
 /// The executions with logs or metrics in the range, newest first.
@@ -366,7 +366,7 @@ pub fn executions(scope: Scope<'_>, range: Range, service: Option<&str>, limit: 
             "SELECT ExecutionId AS execution_id, any(EntityId) AS entity_id, \
 toUnixTimestamp64Nano(min(TimeUnix)) AS first_ns, toUnixTimestamp64Nano(max(TimeUnix)) AS last_ns, \
 any(toString(InstanceId)) AS instance_id, toUInt64(0) AS lines FROM {table} \
-WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND {METRIC_RANGE} AND ExecutionId != '' GROUP BY ExecutionId"
+WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND {EXECUTION_METRIC_RANGE} AND ExecutionId != '' GROUP BY ExecutionId"
         )
     };
     q.sql = format!(
@@ -398,23 +398,28 @@ pub struct ExecutionRow {
     pub lines: u64,
 }
 
+// Catalog and chart queries share half-open time bounds and read delta sums only.
+const METRIC_RANGE: &str = "TimeUnix >= fromUnixTimestamp64Nano({from_ns:Int64}) \
+AND TimeUnix < fromUnixTimestamp64Nano({to_ns:Int64})";
+const DELTA_ONLY: &str = " AND AggregationTemporality = 1";
+
 /// The `dcl.scene.*` metrics with data in the range, by name.
 pub fn metric_names(scope: Scope<'_>, range: Range, service: Option<&str>, limit: u32) -> Query {
     let mut q = Query::new("list_metric_names", scope);
     let svc = service_condition(&mut q, service);
     let entity = q.entity_condition();
-    let branch = |table: &str, kind: &str| {
+    let branch = |table: &str, kind: &str, filter: &str| {
         format!(
             "SELECT MetricName AS name, '{kind}' AS type, any(MetricUnit) AS unit FROM {table} \
-WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND {METRIC_RANGE} \
+WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND {METRIC_RANGE}{filter} \
 AND match(MetricName, {{name_pattern:String}}) GROUP BY MetricName"
         )
     };
     q.sql = format!(
         "SELECT name, any(type) AS type, any(unit) AS unit FROM ({} UNION ALL {}) \
 GROUP BY name ORDER BY name LIMIT {{limit:UInt32}}",
-        branch("otel_metrics_gauge", "gauge"),
-        branch("otel_metrics_sum", "sum")
+        branch("otel_metrics_gauge", "gauge", ""),
+        branch("otel_metrics_sum", "sum", DELTA_ONLY)
     );
     bind_range(&mut q, range);
     q.bind("name_pattern", METRIC_NAME_PATTERN);
@@ -463,22 +468,29 @@ pub fn metric_series(scope: Scope<'_>, series: &Series<'_>) -> Query {
     let mut q = Query::new("metric_series", scope);
     let svc = service_condition(&mut q, service);
     let entity = q.entity_condition();
-    let (table, values) = match kind {
-        MetricKind::Gauge => ("otel_metrics_gauge", "avg(Value) AS a, max(Value) AS b"),
-        MetricKind::Sum => ("otel_metrics_sum", "sum(Value) AS a, toFloat64(0) AS b"),
-    };
     let exec = if let Some(execution) = execution {
         q.bind("execution", execution);
         " AND ExecutionId = {execution:String}"
     } else {
         ""
     };
-    q.sql = format!(
-        "SELECT intDiv(toUnixTimestamp64Nano(TimeUnix), {{step_ns:Int64}}) AS bucket, {values}, \
-any(MetricUnit) AS unit FROM {table} \
-WHERE {svc}SceneKey = {{scene_key:String}}{entity} AND MetricName = {{metric:String}} AND {METRIC_RANGE}{exec} \
-GROUP BY bucket ORDER BY bucket LIMIT {{max_buckets:UInt32}}"
+    let bucket = "intDiv(toUnixTimestamp64Nano(TimeUnix), {step_ns:Int64})";
+    let filter = format!(
+        "{svc}SceneKey = {{scene_key:String}}{entity} AND MetricName = {{metric:String}} AND {METRIC_RANGE}{exec}"
     );
+    let group = "GROUP BY bucket ORDER BY bucket LIMIT {max_buckets:UInt32}";
+    q.sql = match kind {
+        // Each overlapping execution has equal weight even if it reported more often.
+        MetricKind::Gauge => format!(
+            "SELECT bucket, avg(exec_avg) AS a, max(exec_max) AS b, any(exec_unit) AS unit FROM (\
+SELECT {bucket} AS bucket, ExecutionId, avg(Value) AS exec_avg, max(Value) AS exec_max, \
+any(MetricUnit) AS exec_unit FROM otel_metrics_gauge WHERE {filter} GROUP BY bucket, ExecutionId) {group}"
+        ),
+        MetricKind::Sum => format!(
+            "SELECT {bucket} AS bucket, sum(Value) AS a, toFloat64(0) AS b, any(MetricUnit) AS unit \
+FROM otel_metrics_sum WHERE {filter}{DELTA_ONLY} {group}"
+        ),
+    };
     q.bind("metric", metric);
     q.bind("step_ns", i64::from(step_s) * 1_000_000_000);
     bind_range(&mut q, range);
