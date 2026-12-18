@@ -170,7 +170,9 @@ jobs:
         id: engine
         # Cargo unifies the engine and sidecar features here, including dcl_deno/inspect.
         # Desktop and Headless packaging build their sidecars in separate invocations.
-        run: cargo build --release --locked --timings -p decentra-bevy -p dcl_deno_ipc --bin decentra-bevy --bin dcl_deno_ipc
+        # decentra-bevy-cef is the HUD's CEF subprocess helper, found beside the engine; without it
+        # Chromium starts the engine itself for each subprocess.
+        run: cargo build --release --locked --timings -p decentra-bevy -p dcl_deno_ipc --bin decentra-bevy --bin decentra-bevy-cef --bin dcl_deno_ipc
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       - name: Configure virtual audio for graphical tests
@@ -245,7 +247,13 @@ jobs:
         env:
           DCL_E2E_TRANSPORT: native
           DCL_E2E_NATIVE_BIN: ${{ github.workspace }}/rendering/bevy-explorer/source/target/release/decentra-bevy
-        run: xvfb-run -s "-screen 0 960x540x24" pnpm run e2e --visual --filter 'audio analysis'
+          # a fresh runner has accepted no terms: without --guest the welcome page holds the world
+          DCL_E2E_NATIVE_ARGS: --guest
+        # The scene host reads assets/scene-runtime from its working directory or beside its
+        # executable; the suite starts the engine from this directory, so it goes beside the engine.
+        run: |
+          ln -sfn "$GITHUB_WORKSPACE/rendering/bevy-explorer/source/assets" "$GITHUB_WORKSPACE/rendering/bevy-explorer/source/target/release/assets"
+          xvfb-run -s "-screen 0 960x540x24" pnpm run e2e --visual --filter 'audio analysis'
       - name: Record graphical scene result
         if: always() && steps.scenes.outcome != '' && steps.scenes.outcome != 'skipped'
         env:
