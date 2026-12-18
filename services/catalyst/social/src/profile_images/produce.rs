@@ -91,11 +91,11 @@ struct Memo<K> {
 }
 
 struct MemoEntries<K> {
-    map: HashMap<K, Instant>,
-    order: VecDeque<(K, Instant)>,
+    map: HashMap<Arc<K>, Instant>,
+    order: VecDeque<(Arc<K>, Instant)>,
 }
 
-impl<K: Eq + Hash + Clone> Memo<K> {
+impl<K: Eq + Hash> Memo<K> {
     fn new(ttl: Duration) -> Self {
         Self {
             entries: Mutex::new(MemoEntries {
@@ -118,9 +118,13 @@ impl<K: Eq + Hash + Clone> Memo<K> {
     fn record(&self, key: K) -> bool {
         let mut entries = self.entries.lock();
         let MemoEntries { map, order } = &mut *entries;
-        if map.get(&key).is_some_and(|at| at.elapsed() < self.ttl) {
-            return false;
-        }
+        // Share the key payload between the lookup table and FIFO. Refreshes
+        // keep the same allocation until the last queued reference expires.
+        let key = match map.get_key_value(&key) {
+            Some((_, at)) if at.elapsed() < self.ttl => return false,
+            Some((stored, _)) => stored.clone(),
+            None => Arc::new(key),
+        };
         // Bound eviction work under the queue lock. An older record of
         // a refreshed key must never evict its newer timestamp.
         if order.len() >= MEMO_MAX
@@ -134,6 +138,27 @@ impl<K: Eq + Hash + Clone> Memo<K> {
         map.insert(key, now);
         true
     }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn memo_shares_one_key_across_refresh_and_eviction() {
+    let memo = Memo::new(Duration::from_secs(1));
+    assert!(memo.record("first".to_owned()));
+    assert!(!memo.record("first".to_owned()));
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(memo.record("first".to_owned()));
+    {
+        let entries = memo.entries.lock();
+        let key = entries.map.keys().next().unwrap();
+        assert!(entries.order.iter().all(|(k, _)| Arc::ptr_eq(k, key)));
+    }
+    for i in 0..MEMO_MAX - 1 {
+        assert!(memo.record(i.to_string()));
+    }
+    assert!(memo.hit(&"first".to_owned()));
+    assert!(memo.record("last".to_owned()));
+    assert!(!memo.hit(&"first".to_owned()));
 }
 
 type Key = (String, ImageKind);
