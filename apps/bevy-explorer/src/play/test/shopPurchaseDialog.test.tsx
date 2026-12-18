@@ -508,6 +508,13 @@ describe('the purchase dialog', () => {
         expect(h.onPay).toHaveBeenCalledWith('split')
       })
 
+      it('says no rate under MANA’s part of the split, only once MANA pays it all', () => {
+        show({ step: 'method', items: [item], credits: short, mana: { ...enough, rate: { wei: 10n * MANA, exact: true } }, split })
+        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,400300')
+        fireEvent.click(box(/^Credits/))
+        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,4005001 Credit = 10 MANA')
+      })
+
       it('says why the split changed over the options, as a status, and nothing when it wasn’t read anew', () => {
         const notice = 'Your Credits balance changed, so the split was updated.'
         const { rerender } = render(<ShopPurchaseDialog view={{ step: 'method', items: [item], credits: short, mana: enough, split }} onClose={vi.fn()} />)

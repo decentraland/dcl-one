@@ -61,6 +61,7 @@ import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, P
 import { HolidayLights } from './holiday/HolidayLights'
 import { Snowfall } from './holiday/Snowfall'
 import styles from './InWorldShop.module.css'
+import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 
@@ -143,7 +144,8 @@ function askShop(
   title: string,
   body: React.ReactNode,
   choices: readonly ShopConfirmChoice[],
-  redirect?: { link: string; onRemember: () => void }
+  /** The page it opens, and where a ticked "Don't show this again" goes (no tick box without it). */
+  redirect?: { link: string; onRemember?: () => void }
 ): Promise<string | null> {
   return new Promise((resolve) => {
     let settled = false
@@ -158,9 +160,9 @@ function askShop(
           title={title}
           choices={choices}
           link={redirect?.link}
-          remember={redirect ? "Don't show this again" : undefined}
+          remember={redirect?.onRemember ? "Don't show this again" : undefined}
           onChoose={(id, remembered) => {
-            if (redirect && remembered && id !== 'cancel') redirect.onRemember()
+            if (remembered && id !== 'cancel') redirect?.onRemember?.()
             settle(id)
             close()
           }}
@@ -175,26 +177,15 @@ function askShop(
 
 const NO_FORCE_RENDER: readonly string[] = []
 
-/** Where the player's "Don't show this again" on the web Shop's redirect is kept: set, the Shop leaves without asking. */
-const SKIP_WEB_REDIRECT = 'dcl-shop-skip-web-redirect'
-const skipsWebRedirect = (): boolean => {
-  try {
-    return localStorage.getItem(SKIP_WEB_REDIRECT) === '1'
-  } catch {
-    return false
-  }
-}
-const skipWebRedirect = (): void => {
-  try {
-    localStorage.setItem(SKIP_WEB_REDIRECT, '1')
-  } catch {
-    // A browser that keeps nothing asks again next time.
-  }
-}
+/** The player's "Don't show this again" on the web Shop's redirect, kept with the HUD's preferences (never in
+ *  localStorage, which the web shell's app frame must not touch): set, a redirect the player's own click opens leaves
+ *  without asking. */
+const skipsWebRedirect = (): boolean => getPref(PREF.shopSkipWebRedirect) === '1'
+const skipWebRedirect = (): void => setPref(PREF.shopSkipWebRedirect, '1')
 
 /** Asks first, then opens the item on the web Shop in the browser. */
 async function openOnWeb(item: CatalogItem): Promise<void> {
-  await openWebShop(webShopUrl(item))
+  await openWebShop(webShopUrl(item), 'Shop', undefined, undefined, true)
 }
 
 /** Opens a page of the web Shop in the browser, once the player agrees to leave (a resale is the Marketplace's). */
@@ -203,20 +194,24 @@ async function openWebShop(
   where: 'Shop' | 'Marketplace' = 'Shop',
   beforeLeaving?: () => boolean | Promise<boolean>,
   /** The confirmation's own words, for a purchase that says why it leaves (a LAND's); the link's otherwise. */
-  copy?: { title: string; body: React.ReactNode }
+  copy?: { title: string; body: React.ReactNode },
+  /** Whether the player's click opens it with nothing awaited first. Only such a redirect offers "Don't show this
+   *  again" and honours it: after a wait (a purchase that couldn't open here, a NAME's checks) the tab would open with
+   *  no click behind it, and the browser may block it, so those always ask. */
+  direct = false
 ): Promise<void> {
   if (url == null) return
   const choices = [
     { id: 'cancel', label: 'CANCEL' },
     { id: 'confirm', label: 'CONTINUE' }
   ]
-  // A purchase that says why it leaves (its own words) always asks; the plain redirect may be told not to.
+  // A purchase that says why it leaves (its own words) always asks; a plain redirect the click opens may be told not to.
   const go = copy
     ? (await askShop(copy.title, copy.body, choices)) === 'confirm'
-    : skipsWebRedirect() ||
+    : (direct && skipsWebRedirect()) ||
       (await askShop(`You will be redirected to the web ${where}`, 'Continuing will open the link in your browser.', choices, {
         link: url.split('?')[0],
-        onRemember: skipWebRedirect
+        onRemember: direct ? skipWebRedirect : undefined
       })) === 'confirm'
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
@@ -861,12 +856,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // busy with another purchase for (open, or still opening) goes nowhere: that purchase's dialog is what the
   // buyer sees, as for every BUY, CHECKOUT and CLAIM NAME below.
   const buy = (item: CatalogItem, input: PressedWith): void => {
-    const fallback = () => openWebShop(webShopUrl(item), 'Shop', () => {
+    const fallback = (direct: boolean) => openWebShop(webShopUrl(item), 'Shop', () => {
       if (inShell) trackCreditsFallback()
       return true
-    })
-    if (purchase.available) void purchase.buy(item, input).then((opening) => (opening === 'unavailable' ? fallback() : undefined))
-    else void fallback()
+    }, undefined, direct)
+    if (purchase.available) void purchase.buy(item, input).then((opening) => (opening === 'unavailable' ? fallback(false) : undefined))
+    else void fallback(true)
   }
   // The cart is bought where purchases run (the web shell); elsewhere ADD TO CART stays off.
   const addToCart = (item: CatalogItem): (() => void) | undefined => {
@@ -924,7 +919,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const inputs = (items ?? []).map((item) => inWorldCartInputFor(item))
     const lines = inputs.flatMap((i) => (i == null ? [] : [{ contract: i.contract, itemId: i.itemId, quantity: 1 }]))
     const priced = items != null && items.length === outfit.items.length && lines.length === items.length
-    const onWeb = (): void => void openWebShop(webOutfitUrl(outfit.id))
+    const onWeb = (): void => void openWebShop(webOutfitUrl(outfit.id), 'Shop', undefined, undefined, true)
     const credits = inputs.reduce((n, i) => n + (i?.credits ?? 0), 0)
     return {
       items: outfit.items.length,
@@ -1133,7 +1128,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   const claimName = (input: PressedWith): void => {
     const name = nameDraft
-    if (!inShell) { void openWebShop(webNameUrl(name)); return }
+    if (!inShell) { void openWebShop(webNameUrl(name), 'Shop', undefined, undefined, true); return }
     const session = nameClaimSession.current
     void (async () => {
       if (!await nameClear(name, session, input)) return
@@ -1171,7 +1166,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       await buyNameWithCredits(name, input, session)
     })()
   }
-  const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace')
+  const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace', undefined, undefined, true)
   // A LAND is bought on its page on the web Shop, in MANA, once the player agrees to leave (Figma SHOP LAND).
   const openLand = (land: ShopLand): Promise<void> =>
     openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
@@ -1186,7 +1181,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (jumpIn(land.parcel.x, land.parcel.y) === 'sent' && shop.open) shop.toggle()
   }
   // A NAME on resale is bought on its page on the web Marketplace.
-  const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
+  const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace', undefined, undefined, true)
 
   const p = profile.data
   const sortLabel = CATALOGUE_SORTS.find((s) => s.id === filters.sort)?.label ?? CATALOGUE_SORTS[0].label

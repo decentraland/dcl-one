@@ -15189,7 +15189,7 @@
     },
     {
       "path": "library/explorer-core/lib/prefs.ts",
-      "sha256": "4c17c96eef8678d369fc8131912b5196c754aa430cc89042d8f4a7f9897462bb"
+      "sha256": "b512632fc8da0c4d87b180617ca06d05495f764f512efee9175302c751e925b3"
     },
     {
       "path": "library/explorer-core/lib/queryString.test.ts",

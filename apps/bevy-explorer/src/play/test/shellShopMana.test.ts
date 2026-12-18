@@ -510,7 +510,7 @@ describe('the in-world purchase with MANA', () => {
       expect(manaPerCredit(WEI, 0)).toBeNull()
     })
 
-    it('says no rate in Insufficient Funds where the item is quoted both ways, as in the payment step', async () => {
+    it('says the rate in Insufficient Funds where the item is quoted both ways, as in the payment step', async () => {
       const p = page(world(), { manaBalance: WEI, creditsCents: 50 })
       await p.open()
       const { view } = await p.until('insufficient')

@@ -987,8 +987,8 @@ function PaymentOptions({
   const creditsOff = onPick == null || (!credits.pays && split == null)
   const manaOff = onPick == null || (!mana.pays && split == null)
   // The design's rate under the MANA price, as the host quoted it. Ethereum MANA is a NAME's fixed price, never a
-  // conversion: no rate to Credits.
-  const rate = !ethereum && mana.rate != null && mana.rate.wei > 0n ? rateText(mana.rate) : null
+  // conversion: no rate to Credits. Under a split's MANA part (both ticked) the figure is only one leg, so no rate.
+  const rate = !ethereum && !both && mana.rate != null && mana.rate.wei > 0n ? rateText(mana.rate) : null
   return (
     <div className={styles.options} role={kind === 'radio' ? 'radiogroup' : 'group'} aria-label="Payment method">
       <PaymentOption

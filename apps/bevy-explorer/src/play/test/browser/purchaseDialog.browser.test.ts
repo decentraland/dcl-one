@@ -26,8 +26,8 @@ afterAll(page.close);
 const CARD = "document.querySelector('[data-shell-dialog-layers] [role=group]')";
 
 // The design's Choose your payment method: the 600px card, Your Balance's amounts 8px apart, the options 8px apart, each
-// 70px (MANA's 71, its price over the rate), the picked one 4px taller, its 2px ring outside the content. Measured between
-// boxes, so no font's metrics move it.
+// 70px (MANA's 71, its price over the rate), the picked one 4px taller, its 2px ring outside the content. The gaps are
+// measured between boxes, so no font's metrics move them; the heights follow the line heights of the text inside.
 describe("the purchase dialog with its payment options", () => {
   it("is laid out as the design", async () => {
     await evaluate("window.showMethod()");

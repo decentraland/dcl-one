@@ -26,6 +26,7 @@ import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorl
 import shopStyles from '@dcl/one-ui/apps/shop/InWorldShop.module.css'
 import confirmStyles from '@dcl/one-ui/apps/shop/ui/ShopConfirm.module.css'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
+import { PREF, setPref } from '@explorer-core/lib/prefs'
 import { ManaPill } from '@dcl/one-ui/apps/shop/ui'
 import type { ManaWei } from '@shop/model/money'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
@@ -136,9 +137,9 @@ function renderShop(): InWorldShopProps {
 
 /** The page's own stylesheet in the document, under the class names the module gives it. The path is this file's
  *  (Vite rewrites a `new URL(…, import.meta.url)` in tests), so it holds wherever vitest starts. */
-function withShopStyles(file = 'InWorldShop.module.css', names: Record<string, string> = shopStyles as Record<string, string>): HTMLStyleElement {
+function withShopStyles(path = '../../../../../library/ui/apps/shop/InWorldShop.module.css', names: Record<string, string> = shopStyles as Record<string, string>): HTMLStyleElement {
   const sheet = document.createElement('style')
-  sheet.textContent = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../library/ui/apps/shop', file), 'utf8').replace(/\.([a-zA-Z]\w*)/g, (selector, name: string) => (names[name] ? `.${names[name]}` : selector))
+  sheet.textContent = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), path), 'utf8').replace(/\.([a-zA-Z]\w*)/g, (selector, name: string) => (names[name] ? `.${names[name]}` : selector))
   document.head.append(sheet)
   return sheet
 }
@@ -497,7 +498,7 @@ describe('buying in the in-world Shop', () => {
 
   it('names the web Shop’s page in the confirmation, broken anywhere so a url stays inside the dialog', async () => {
     // The redirect is the Shop's confirm (ui/ShopConfirm): the address on its own line, in its stylesheet.
-    const sheet = withShopStyles('ui/ShopConfirm.module.css', confirmStyles as Record<string, string>)
+    const sheet = withShopStyles('../../../../../library/ui/apps/shop/ui/ShopConfirm.module.css', confirmStyles as Record<string, string>)
     try {
       const refusal = Promise.reject(new Error('this item is not sold here'))
       refusal.catch(() => {})
@@ -514,6 +515,32 @@ describe('buying in the in-world Shop', () => {
       expect(getComputedStyle(page!).overflowWrap).toBe('anywhere')
     } finally {
       sheet.remove()
+    }
+  })
+
+  it("asks before a purchase that couldn't open here goes to the web, with no Don't show this again, even when the player ticked it", async () => {
+    // The tab would open long after BUY's click, with nothing for the browser to allow it by.
+    setPref(PREF.shopSkipWebRedirect, '1')
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      const refusal = Promise.reject(new Error('this item is not sold here'))
+      refusal.catch(() => {})
+      serveCatalogue()
+      answerShell()
+      const usual = shell.request.getMockImplementation()!
+      shell.request.mockImplementation(async (method: string, params?: unknown) => (method === 'shop.buy' ? refusal : usual(method, params)))
+      renderShop()
+      const card = (await screen.findByText('Golden Armor', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
+      await userEvent.click(within(card).getByRole('button', { name: 'BUY' }))
+      const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 })
+      expect(within(dialog).getByText('You will be redirected to the web Shop')).toBeInTheDocument()
+      expect(within(dialog).queryByRole('checkbox')).toBeNull()
+      expect(open).not.toHaveBeenCalled()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+      expect(open).toHaveBeenCalledWith(expect.stringContaining(`/shop/item/${CONTRACT}/1`), '_blank', 'noopener')
+    } finally {
+      setPref(PREF.shopSkipWebRedirect, '0')
+      open.mockRestore()
     }
   })
 

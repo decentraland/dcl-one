@@ -298,9 +298,9 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       player's, shows a spinner in its left column, then the live avatar fading in and waving once,
       on the panel's own background with no edge where the column meets the rest of the panel, at
       any window size. A left drag turns it with the rotate cursor in the pointer's place and it
-      coasts to a stop; the wheel and a right drag do nothing here (the stage zooms only for the
-      purchase dialog's avatar, below). Badges hides it; back on another tab it faces front and does
-      not wave again. A click on an equipped emote's tile plays that emote. Nothing under the passport
+      coasts to a stop; the wheel and a right drag do nothing here. Badges hides it; back on another
+      tab it faces front and does not wave again. A click on an equipped emote's tile plays that
+      emote. Nothing under the passport
       shows in the column or takes its clicks: open it over the world's chat, the Backpack, the Shop,
       the lobby and another passport (the Photos tab's people), and close it: what was under it draws
       again. With no engine (`?mock=1`) the column shows the profile's picture at once.
