@@ -250,8 +250,6 @@ describe('a cart paid with Credits and MANA together', () => {
       await p.open([BOTH_A, MANA_ONLY])
       const { view } = await p.until('method')
       expect(view).toMatchObject({ split: { credits: 12, mana: BigInt(PRICE) } })
-      // The Credits price only part of the cart: no rate between the two.
-      expect((view as { mana: object }).mana).not.toHaveProperty('rate')
     })
 
     it('charges a Credits line of several units each unit rounded up to a whole credit, and never splits it', async () => {

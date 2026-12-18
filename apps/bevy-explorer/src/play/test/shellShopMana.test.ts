@@ -25,7 +25,7 @@ import { CHAIN } from '@shop/model/chain'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { cartStampFor } from './cartRecordFixture'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
-import { createShellShop, manaPerCredit, RETRY_AFTER_MS, splitQuoteFor, splitRefusedNotice, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
+import { createShellShop, RETRY_AFTER_MS, splitQuoteFor, splitRefusedNotice, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
 import type { ManaEvidence, ManaExecution } from '../shell/shop/manaEvidence'
 
 const BUYER = BOOK.buyer.toLowerCase()
@@ -494,27 +494,6 @@ describe('the in-world purchase with MANA', () => {
       await p.open()
       const { view } = await p.until('method')
       expect(view).toMatchObject({ step: 'method', credits: { price: 12, balance: 700, pays: true }, mana: { price: BigInt(PRICE), balance: 40n * WEI, pays: true } })
-      // 2.3 MANA for 115 cents: one Credit (10 cents) is 0.2 MANA, exactly.
-      expect((view as { mana: { rate?: unknown } }).mana.rate).toEqual({ wei: WEI / 5n, exact: true })
-    })
-
-    it('says what one Credit comes to in MANA from the quoted cents, as a split converts, never from the whole credits charged', () => {
-      // 15 cents charge 2 credits; 1.5 MANA for the same item. A split of 1 credit takes 10 cents, and MANA 0.5 for the
-      // other 5: that credit stands for 1 MANA, not the 0.75 that 1.5 MANA over 2 credits would say.
-      expect(manaPerCredit((3n * WEI) / 2n, 15)).toEqual({ wei: WEI, exact: true })
-      // Exact: 1,000 cents for 100 MANA, 1 MANA a credit.
-      expect(manaPerCredit(100n * WEI, 1000)).toEqual({ wei: WEI, exact: true })
-      // Not exact: rounded down, and said so.
-      expect(manaPerCredit(1000n, 300)).toEqual({ wei: 33n, exact: false })
-      // No Credits quote, no rate.
-      expect(manaPerCredit(WEI, 0)).toBeNull()
-    })
-
-    it('says the rate in Insufficient Funds where the item is quoted both ways, as in the payment step', async () => {
-      const p = page(world(), { manaBalance: WEI, creditsCents: 50 })
-      await p.open()
-      const { view } = await p.until('insufficient')
-      expect((view as { mana: { rate?: unknown } }).mana.rate).toEqual({ wei: WEI / 5n, exact: true })
     })
 
     it('shows Insufficient Funds with both ways off when neither the Credits nor the MANA the buyer holds pay', async () => {

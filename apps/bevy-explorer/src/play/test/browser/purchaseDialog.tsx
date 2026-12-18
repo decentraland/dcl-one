@@ -20,7 +20,7 @@ const ui = createShopOverlay(() => {})
 const item = { name: "Santa's Hat", creator: 'Aurora', rarity: 'mythic', credits: 13, category: 'hat' }
 probe.showMethod = (name) =>
   ui.show(
-    { step: 'method', items: [{ ...item, name: name ?? item.name }], credits: { price: 13, balance: 82, pays: true }, mana: { price: 25n * 10n ** 18n, balance: 318n * 10n ** 18n, pays: true, rate: { wei: 192n * 10n ** 16n, exact: false } } },
+    { step: 'method', items: [{ ...item, name: name ?? item.name }], credits: { price: 13, balance: 82, pays: true }, mana: { price: 25n * 10n ** 18n, balance: 318n * 10n ** 18n, pays: true } },
     { onClose: () => {}, onPay: () => {} }
   )
 probe.showStep = (view) => ui.show(view, { onClose: () => {} })

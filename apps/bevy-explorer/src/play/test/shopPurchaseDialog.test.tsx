@@ -35,8 +35,6 @@ describe('the purchase dialog', () => {
     const handlers = show({ step: 'method', items: [name], credits: { price: 94, balance: 700, pays: true }, mana: { price: 100n * wei, balance: 250n * wei, pays: true, network: 'ethereum' } })
     expect(screen.getByRole('heading', { name: 'Choose your payment method' })).toBeVisible()
     expect(screen.getByText('Ethereum MANA')).toBeVisible()
-    // A fixed price: no rate to Credits.
-    expect(screen.queryByText(/1 Credit =/)).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: /Ethereum MANA/ }))
     act(() => void vi.advanceTimersByTime(ARM_MS))
     fireEvent.click(screen.getByRole('button', { name: 'Buy name' }))
@@ -449,22 +447,9 @@ describe('the purchase dialog', () => {
       expect(h.onPay).toHaveBeenCalledWith('mana')
     })
 
-    it('says the rate the host quoted under the MANA price: exact, approximate, under a hundredth, or none', () => {
-      const rated = (rate: { wei: bigint; exact: boolean }) => {
-        cleanup()
-        show({ step: 'method', items: [item], credits, mana: { ...mana, rate } })
-        return option(/^Polygon MANA/)
-      }
-      expect(rated({ wei: 10n * MANA, exact: true })).toBe('Polygon MANAMANA Balance:7,0005,0001 Credit = 10 MANA')
-      // A remainder in the division, or digits past two decimals, make it approximate; it is never rounded up.
-      expect(rated({ wei: 2n * MANA + 17n * 10n ** 16n, exact: false })).toContain('1 Credit ≈ 2.17 MANA')
-      expect(rated({ wei: 2n * MANA + 179n * 10n ** 15n, exact: true })).toContain('1 Credit ≈ 2.17 MANA')
-      // Under a hundredth of a MANA, never "0".
-      expect(rated({ wei: 10n ** 15n, exact: true })).toContain('1 Credit < 0.01 MANA')
-      // A NAME's Ethereum MANA is a fixed price: no rate, whatever the host sends.
-      cleanup()
-      show({ step: 'method', items: [name], credits, mana: { ...mana, network: 'ethereum', rate: { wei: 10n * MANA, exact: true } } })
-      expect(screen.queryByText(/1 Credit/)).toBeNull()
+    it('shows the MANA row with its price and balance, and nothing more', () => {
+      show({ step: 'method', items: [item], credits, mana })
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:7,0005,000')
     })
 
     it('says nothing of a Credits balance it couldn’t read: the option off with a dash, MANA still picked', () => {
@@ -506,13 +491,6 @@ describe('the purchase dialog', () => {
         arm()
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('split')
-      })
-
-      it('says no rate under MANA’s part of the split, only once MANA pays it all', () => {
-        show({ step: 'method', items: [item], credits: short, mana: { ...enough, rate: { wei: 10n * MANA, exact: true } }, split })
-        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,400300')
-        fireEvent.click(box(/^Credits/))
-        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,4005001 Credit = 10 MANA')
       })
 
       it('says why the split changed over the options, as a status, and nothing when it wasn’t read anew', () => {

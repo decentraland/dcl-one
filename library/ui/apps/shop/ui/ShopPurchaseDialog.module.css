@@ -450,13 +450,7 @@
   line-height: 1.25;
   white-space: nowrap;
 }
-/* The rate under the MANA price, and why an option is off under its balance: body/xs. */
-.optionRate {
-  color: var(--silver);
-  font-size: var(--type-12);
-  line-height: 1.5;
-  white-space: nowrap;
-}
+/* Why an option is off, under its balance: body/xs. */
 .optionShort {
   color: var(--text);
   font-size: var(--type-12);
@@ -464,8 +458,7 @@
 }
 /* Off (its balance can't pay): the texts in text/disabled, the marks and the amount dimmed. */
 .option[data-disabled] .optionLabel,
-.option[data-disabled] .optionBalance,
-.option[data-disabled] .optionRate {
+.option[data-disabled] .optionBalance {
   color: var(--ink-muted);
 }
 .option[data-disabled] .optionMark,
