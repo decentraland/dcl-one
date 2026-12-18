@@ -1,13 +1,5 @@
 import { useId, type ReactNode } from 'react'
-import {
-  Button,
-  EmptyState,
-  PlaceCard,
-  Spinner,
-  Tabs,
-  TabsBar,
-  type PlaceCardProps
-} from '../../../index'
+import { Button, EmptyState, PlaceCard, Tabs, TabsBar, type PlaceCardProps } from '../../../index'
 import {
   GeneralFavorites,
   GeneralMapPin,
@@ -18,6 +10,9 @@ import {
 import styles from './ProfilePlaces.module.css'
 
 type PlacesView = 'places' | 'favorites'
+
+/** One desktop row of the five-column grid, as Figma's loading Places draws it. */
+const LOADING_PLACES = 5
 
 export const OWNER_EMPTY_TITLE = "Nothing here yet, but that's easy to change"
 
@@ -74,10 +69,14 @@ export function PlacesOwnerEmpty({
 /** One live region, always mounted, so a screen reader hears how loading ended. */
 function StatusLine({ state }: { state: PlacesPanelState }) {
   return (
-    <p className={state.kind === 'list' ? styles.count : styles.status} role="status">
+    <p
+      className={state.kind === 'list' || state.kind === 'loading' ? styles.count : styles.status}
+      role="status"
+    >
       {state.kind === 'loading' ? (
         <>
-          <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
+          {/* The line the count takes once loaded, so the grid does not move when it arrives. */}
+          <span aria-hidden="true">{'\u00a0'}</span>
           <span className={styles.visuallyHidden}>Loading places</span>
         </>
       ) : state.kind === 'error' ? (
@@ -148,6 +147,15 @@ export function ProfilePlaces({
         <StatusLine state={state} />
         {state.kind === 'error' ? <div className={styles.errorAction}>{state.action}</div> : null}
         {state.kind === 'empty' ? <div className={styles.empty}>{state.children}</div> : null}
+        {state.kind === 'loading' ? (
+          <ul className={styles.grid} aria-hidden="true">
+            {Array.from({ length: LOADING_PLACES }, (_, index) => (
+              <li key={index} className={styles.item}>
+                <PlaceCard loading />
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {state.kind === 'list' ? (
           <ul className={styles.grid}>
             {state.cards.map(({ id, ...card }) => (

@@ -193,7 +193,7 @@ export function ProfilePhotosScreen({ profile, own }: ProfilePhotosScreenProps) 
       ),
     };
   } else if (!data || (rows.length === 0 && awaitingSigned)) {
-    state = { kind: "loading", label: "Loading photos" };
+    state = { kind: "loading", label: "Loading photos", cards: 12, layout: "photos" };
   } else if (rows.length === 0 && (fallback || !query.hasNextPage)) {
     state = own
       ? {

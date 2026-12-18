@@ -13,6 +13,7 @@ import {
   ShopCard,
   ShopCardPrice,
   ShopCardSkeleton,
+  Skeleton,
   Spinner,
   Tabs,
   TabsBar,
@@ -202,7 +203,13 @@ export type CollectiblesState =
    * `cards` draws that many card skeletons in the grid while loading; without it, a spinner. With skeletons the
    * line of the count is held too, unless the list will show none (`showCount: false`, as the list's own).
    */
-  | { kind: 'loading'; label: string; cards?: number; showCount?: boolean }
+  | {
+      kind: 'loading'
+      label: string
+      cards?: number
+      showCount?: boolean
+      layout?: 'grid' | 'photos'
+    }
   /** A read failed: say so, with the way to try again. Never shown as an empty list. */
   | { kind: 'error'; message: string; action?: ReactNode }
   /** Nothing to list: an empty message, announced by its title, or a one-line note. */
@@ -313,10 +320,14 @@ export function CollectiblesPanel({
           </div>
         ) : null}
         {state.kind === 'loading' && state.cards ? (
-          <ul className={styles.grid} aria-hidden="true">
+          <ul className={styles[state.layout ?? 'grid']} aria-hidden="true">
             {Array.from({ length: state.cards }, (_, index) => (
               <li key={index} className={styles.skeletonCell}>
-                <ShopCardSkeleton variant="catalogue" data-testid="profile-item-skeleton" />
+                {state.layout === 'photos' ? (
+                  <Skeleton className={styles.photoSkeleton} data-testid="profile-photo-skeleton" />
+                ) : (
+                  <ShopCardSkeleton variant="catalogue" data-testid="profile-item-skeleton" />
+                )}
               </li>
             ))}
           </ul>

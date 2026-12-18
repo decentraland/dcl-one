@@ -4,6 +4,7 @@ import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { contrastRatio } from '../../../components/ProfilePic/nameColor'
 import { CollectiblesPanel } from './collectibles'
+import { ProfileBadges } from './ProfileBadges'
 import { ProfileCommunities } from './ProfileCommunities'
 import { PlacesOwnerEmpty, ProfilePlaces } from './ProfilePlaces'
 
@@ -204,5 +205,38 @@ describe("a profile tab's one-line empty note", () => {
     for (const token of ['text-disabled', 'text-secondary']) {
       expect(contrastRatio(hexOf(token), '#682d9f')).toBeLessThan(4.5)
     }
+  })
+})
+
+describe('when the Overview, Places and Photos load', () => {
+  it('draws five badge slots and announces the loading once', () => {
+    render(<ProfileBadges badges={[]} loading emptyText="No badges yet." />)
+    expect(screen.getAllByTestId('profile-badge-skeleton')).toHaveLength(5)
+    expect(screen.getByRole('status').textContent).toBe('Loading badges…')
+  })
+
+  it('draws no badge slot once loaded', () => {
+    render(<ProfileBadges badges={[]} loading={false} emptyText="No badges yet." />)
+    expect(screen.queryByTestId('profile-badge-skeleton')).toBeNull()
+  })
+
+  it('draws a row of place card skeletons and holds the count line', () => {
+    const { container } = render(
+      <ProfilePlaces own={false} view="places" onView={() => {}} state={{ kind: 'loading' }} />
+    )
+    expect(container.querySelectorAll('ul[aria-hidden="true"] [aria-busy="true"]')).toHaveLength(5)
+    expect(screen.getByRole('status').textContent).toBe('\u00a0Loading places')
+    expect(screen.getAllByRole('progressbar', { hidden: true, name: 'Loading' })).toHaveLength(5)
+  })
+
+  it('draws photo frames, not item cards, for a loading gallery', () => {
+    const { container } = render(
+      <CollectiblesPanel
+        state={{ kind: 'loading', label: 'Loading photos', cards: 12, layout: 'photos' }}
+      />
+    )
+    expect(screen.getAllByTestId('profile-photo-skeleton')).toHaveLength(12)
+    expect(screen.queryByTestId('profile-item-skeleton')).toBeNull()
+    expect(container.querySelector('ul[aria-hidden="true"]')?.className).toMatch(/photos/)
   })
 })
