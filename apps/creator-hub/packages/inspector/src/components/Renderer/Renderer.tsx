@@ -556,6 +556,7 @@ const Renderer: React.FC = () => {
       {!hiddenPanels[PanelName.SHORTCUTS] && (
         <Shortcuts
           viewport={viewportRef}
+          areaSelect={!!sdk?.renderer.areaSelect}
           onResetCamera={resetCamera}
           onZoomIn={zoomIn}
           onZoomOut={zoomOut}
