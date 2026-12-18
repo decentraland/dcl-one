@@ -2620,6 +2620,7 @@ mod tests {
     fn holding_sweep_waits_for_the_first_hourly_interval() {
         let schedule = holding_sweep_schedule();
         assert_eq!(schedule.interval, Duration::from_secs(3600));
+        assert_eq!(schedule.jitter, Duration::from_secs(300));
         assert!(!schedule.run_on_start);
     }
 

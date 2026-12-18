@@ -385,8 +385,9 @@ pub(super) async fn collect_within(
     )
 }
 
-/// Register both sweeps before file maintenance starts. The nonce sweep drops
-/// expired replay records. The content sweep drops bodies no post names (see [`collect`]).
+/// Register content collection before file maintenance starts and nonce
+/// cleanup before the expiry dispatcher starts. Collection drops bodies no
+/// post names (see [`collect`]). Nonce cleanup drops expired replay records.
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     let content = state.clone();
     let cfg = PeriodicCfg::every(Duration::from_secs(900))
