@@ -54283,6 +54283,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -66943,6 +66958,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
       "to": "library/explorer-core/test/console.ts",
       "kind": "native:runtime"
     },
@@ -66954,6 +66984,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
       "to": "library/explorer-core/test/console.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/ui/apps/hud/features/startup/presets.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/ui/apps/hud/features/startup/presets.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/ui/apps/hud/features/startup/presets.ts",
       "kind": "test:runtime"
     },
     {
