@@ -120,7 +120,7 @@ impl Loopback {
     pub fn new(net: &Net, tier: Tier, seed: u64, wallet: Address, clock: Instant) -> Self {
         let draws = seed.wrapping_mul(16);
         Self {
-            inputs: Link::new(net.pulse, draws + 1),
+            inputs: Link::new(net.sender_hop(), draws + 1),
             down: Link::new(observer_hop(net, net.pulse), draws + 2),
             resyncs: Link::new(observer_hop(net, net.pulse), draws + 4),
             livekit_up: Link::new(net.livekit, draws + 5),
@@ -174,7 +174,7 @@ impl Loopback {
 
     /// Change the network from the next transmission on; sends on their way keep their arrival.
     pub fn set_net(&mut self, net: &Net) {
-        self.inputs.set_spec(net.pulse);
+        self.inputs.set_spec(net.sender_hop());
         self.down.set_spec(observer_hop(net, net.pulse));
         self.resyncs.set_spec(observer_hop(net, net.pulse));
         self.livekit_up.set_spec(net.livekit);
