@@ -1,5 +1,7 @@
 import { isbot } from "isbot";
 
+import { parseReferrer } from "../referrer";
+
 import type { TelemetryEventName, TelemetryEvents } from "./events";
 
 /**
@@ -278,12 +280,8 @@ export type SegmentPayload<B extends SegmentBody = SegmentBody> = B & {
 
 export type SegmentTrackPayload = SegmentPayload<SegmentTrackBody>;
 
-/**
- * The message's identity. The auth source sends the anonymous id only: whether sign-in analytics may name the wallet is
- * not decided, so no auth-source message carries it, whatever the caller passed.
- */
+/** The message's identity: the anonymous id, and the wallet as `userId` once the caller knows it. */
 function identity(ctx: TrackContext): SegmentIdentity {
-  if (ctx.source === "auth") return { anonymousId: ctx.sid };
   return { anonymousId: ctx.sid, ...(ctx.userId ? { userId: ctx.userId.toLowerCase() } : {}) };
 }
 
@@ -358,21 +356,92 @@ function originOf(url: string): string {
 }
 
 /**
+ * A page URL fit for a log or an error report. A sign-in page keeps only the site's origin and its route
+ * (authPagePath): its query and fragment carry a nested `redirectTo` (a Cast link's streaming key, URL-encoded), OAuth
+ * `state` and a phone app's user and session ids, which no parameter list can name in full. Any other page drops its
+ * credential parameters and paths (withoutSensitiveParams).
+ */
+export function reportedPageUrl(raw: string): string {
+  let url: URL | null = null;
+  try {
+    url = new URL(raw, "http://local.invalid");
+  } catch {
+    // Not a URL at all: read as a path, below.
+  }
+  const pathname = url?.pathname ?? raw.split(/[?#]/, 1)[0] ?? "";
+  const origin = originOf(raw);
+  // Routes match the path as decoded (`/a%75th/login` is the sign-in page), so it is judged decoded too. A path that
+  // doesn't decode keeps only the origin: what it names (a request id, a Cast key) can't be told.
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return origin;
+  }
+  if (/^\/auth(\/|$)/i.test(decoded)) return `${origin}${authPagePath(decoded)}`;
+  if (decoded === pathname || !url) return withoutSensitiveParams(raw);
+  // Any other page is cleaned from its decoded path, so an encoded credential path (`/c%61st/s/{key}`) is caught too.
+  return withoutSensitiveParams(`${origin}${decoded}${url.search}${url.hash}`);
+}
+
+/**
  * The page as the auth source records it, from an allowlist: the route, the site's origin, the referring site's origin,
- * and nothing the visitor's URL or the referring page carries. Sign-in URLs and the pages that link to them hold
+ * the section a sign-in returns to (authDestination), and nothing else the visitor's URL or the referring page carries. Sign-in URLs and the pages that link to them hold
  * personal data and short-lived capabilities (an invite's wallet in the path or the query, an e-mail, a desktop sign-in's
  * id and ephemeral key, a nested `redirectTo`), and counting a sign-in needs none of it.
  */
 function authPage(): SegmentPage {
   const path = authPagePath(window.location.pathname);
+  const origin = originOf(window.location.href);
+  const destination = authDestination(window.location.search ?? "", origin);
   return {
-    url: `${originOf(window.location.href)}${path}`,
+    url: `${origin}${path}`,
     path,
     referrer: typeof document !== "undefined" ? originOf(document.referrer) : "",
-    search: "",
+    search: destination ? `?redirectTo=${encodeURIComponent(destination)}` : "",
     title: "",
   };
 }
+
+/** A section's name: letters and dashes, so no id, key or wallet a path carries can pass for one. */
+const SECTION = /^[a-z][a-z-]{0,39}$/i;
+
+/**
+ * Where a sign-in returns to, as the warehouse groups it (`sign_in_from` reads the search's `redirectTo`): this site's
+ * origin and the destination's first section (`https://decentraland.org/marketplace/`), and `/auth/requests/` for an
+ * approval request. Nothing past the section is kept: a Cast link's key, a request id or an invite's wallet live there.
+ * Null when there is no `redirectTo`, or it leaves the site.
+ */
+export function authDestination(search: string, origin: string): string | null {
+  if (!origin) return null;
+  const raw = new URLSearchParams(search).get("redirectTo");
+  if (!raw) return null;
+  let target: URL;
+  try {
+    target = new URL(raw, origin);
+  } catch {
+    return null;
+  }
+  if (target.origin !== origin) return null;
+  let segments: string[];
+  try {
+    segments = decodeURIComponent(target.pathname).split("/").filter(Boolean);
+  } catch {
+    return null;
+  }
+  const [first, second] = segments;
+  if (!first) return `${origin}/`;
+  if (!SECTION.test(first)) return null;
+  if (first.toLowerCase() === "auth" && second?.toLowerCase() === "requests") return `${origin}/auth/requests/`;
+  const section = first.toLowerCase();
+  return `${origin}/${WAREHOUSE_SECTIONS[section] ?? section}/`;
+}
+
+/**
+ * This site's sections under the names the warehouse's `sign_in_from` knows them by: the Shop is the old Marketplace
+ * and Create the old Builder, which it would otherwise count as Landing. Only the analytics field is renamed.
+ */
+const WAREHOUSE_SECTIONS: Record<string, string> = { shop: "marketplace", create: "builder" };
 
 /** A campaign value worth keeping: short plain words, never an e-mail or a wallet. */
 const SAFE_CAMPAIGN_VALUE = /^[A-Za-z0-9 ._+-]{1,100}$/;
@@ -387,11 +456,22 @@ function safeCampaign(utm: SegmentCampaign | undefined): SegmentCampaign | undef
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/**
+ * The referring page as a Sites page reports it: a sign-in page of this site keeps only its origin and route
+ * (reportedPageUrl), since its query holds a nested `redirectTo`; any other drops its credential parameters.
+ */
+function reportedReferrer(referrer: string): string {
+  if (!referrer) return "";
+  const origin = originOf(referrer);
+  const here = typeof window !== "undefined" ? originOf(window.location.href) : "";
+  return origin && origin === here ? reportedPageUrl(referrer) : withoutSensitiveParams(referrer);
+}
+
 function currentPage(): SegmentPage {
   return {
     url: withoutSensitiveParams(window.location.href),
     path: withoutSensitivePath(window.location.pathname),
-    referrer: withoutSensitiveParams(typeof document !== "undefined" ? document.referrer : ""),
+    referrer: reportedReferrer(typeof document !== "undefined" ? document.referrer : ""),
     search: withoutSensitiveParams(window.location.search ?? ""),
     title: typeof document !== "undefined" ? document.title : "",
   };
@@ -541,8 +621,70 @@ function suppressedInBrowser(body: SegmentBody, ctx: GateContext): boolean {
   return sites && legacyParity && exemptSession();
 }
 
+/**
+ * What a sign-in carries beyond its page, on every message to the auth source, as upstream's sources did: the mobile
+ * app's user and session ids (its middleware put them on every event's properties and identify's traits) and the
+ * inviter's wallet, which the referral funnel reads on `reached_auth`, `attempted_login` and `completed_login`. The
+ * inviter goes as the `referrer_address` property (a page's own `referrer` is the referring page), never back into a
+ * reported URL.
+ */
+export type AuthAttribution = {
+  mobileUserId?: string | null;
+  mobileSessionId?: string | null;
+  referrer?: string | null;
+};
+
+let authAttribution: AuthAttribution = {};
+
+/** Sets what this document's sign-in carries; a field left out keeps its value, a null one is dropped. */
+export function setAuthAttribution(next: AuthAttribution): void {
+  authAttribution = { ...authAttribution, ...next };
+}
+
+/** For tests: forgets what setAuthAttribution set. */
+export function resetAuthAttribution(): void {
+  authAttribution = {};
+}
+
+// The app's ids are opaque, but a link sets them: anything longer than an id is not kept (as mobile-flow's).
+const MAX_APP_ID_LENGTH = 128;
+const appId = (value: unknown): string | null =>
+  typeof value === "string" && value.length > 0 && value.length <= MAX_APP_ID_LENGTH ? value : null;
+
+/** The attribution fields, from setAuthAttribution or, before a page sets them, the sign-in URL itself. */
+function authAttributionFields(): Record<string, string> {
+  if (!isBrowser()) return {};
+  const params = new URLSearchParams(window.location.search ?? "");
+  let onMobile = false;
+  try {
+    onMobile = authPagePath(decodeURIComponent(window.location.pathname)) === "/auth/mobile";
+  } catch {
+  }
+  const userId = appId(authAttribution.mobileUserId) ?? (onMobile ? appId(params.get("u")) : null);
+  const sessionId = appId(authAttribution.mobileSessionId) ?? (onMobile ? appId(params.get("s")) : null);
+  const referrer = parseReferrer(authAttribution.referrer) ?? parseReferrer(params.get("referrer"));
+  return {
+    ...(userId ? { mobile_user_id: userId } : {}),
+    ...(sessionId ? { mobile_session_id: sessionId } : {}),
+    ...(referrer ? { referrer_address: referrer } : {}),
+  };
+}
+
+/** An auth message with the sign-in's attribution under its own fields: what the caller set wins. */
+function withAuthAttribution(body: SegmentBody): SegmentBody {
+  const fields = authAttributionFields();
+  if (Object.keys(fields).length === 0) return body;
+  if (body.type === "identify") {
+    // The inviter describes a sign-in, not the account: only the app's ids are traits, as upstream's.
+    const { referrer_address: _inviter, ...traits } = fields;
+    return { ...body, traits: { ...traits, ...body.traits } };
+  }
+  return { ...body, properties: { ...fields, ...body.properties } };
+}
+
 /** Sends `body` unless a gate holds it back; true when it left for Segment. */
-function sendToSegment(body: SegmentBody, ctx: GateContext): boolean {
+function sendToSegment(sent: SegmentBody, ctx: GateContext): boolean {
+  const body = ctx.source === "auth" ? withAuthAttribution(sent) : sent;
   const writeKey = segmentWriteKey(ctx.source);
   if (!writeKey) return false;
   const browser = isBrowser();
@@ -672,9 +814,10 @@ export function track<K extends TelemetryEventName>(
 /** A caller's `url`, `path`, `referrer` or `search` cannot bring a credential back into a page call. */
 function sanitizedPageProperties(properties: Record<string, unknown>): Record<string, unknown> {
   const out = { ...properties };
-  for (const key of ["url", "referrer", "search"] as const) {
+  for (const key of ["url", "search"] as const) {
     if (typeof out[key] === "string") out[key] = withoutSensitiveParams(out[key]);
   }
+  if (typeof out.referrer === "string") out.referrer = reportedReferrer(out.referrer);
   if (typeof out.path === "string") out.path = withoutSensitivePath(out.path);
   return out;
 }
@@ -707,8 +850,7 @@ export function page(name: string, properties: Record<string, unknown>, ctx: Tra
  */
 export function identify(userId: string, traits: Record<string, unknown>, ctx: TrackContext): void {
   try {
-    // The auth source names no wallet (see identity).
-    if (!isBrowser() || !userId || ctx.source === "auth") return;
+    if (!isBrowser() || !userId) return;
     sendToSegment(
       { type: "identify", anonymousId: ctx.sid, userId: userId.toLowerCase(), traits },
       ctx,

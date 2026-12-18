@@ -161,7 +161,7 @@ describe("the sign-in page", () => {
       expect(fireEvent.keyDown(dialog, { key: "Tab" })).toBe(false);
       expect(fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true })).toBe(false);
       await act(async () => refuse(new TypeError("Failed to fetch")));
-      expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "654321", { expirationMs: 30 * 86_400_000, rethrow: true });
+      expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "654321", expect.objectContaining({ expirationMs: 30 * 86_400_000, rethrow: true }));
       expect(screen.getByRole("alert").textContent).toBe("Unable to connect. Please check your internet connection and try again.");
       expect(document.activeElement).toBe(screen.getByTestId("otp-input-5"));
       expect(screen.getByTestId("otp-input-5").hasAttribute("aria-invalid")).toBe(false);
@@ -231,7 +231,7 @@ describe("the sign-in page", () => {
     await act(async () => {
       fireEvent.change(screen.getByTestId("otp-input-2"), { target: { value: "17" } });
     });
-    expect(auth.verifyEmailSignIn).toHaveBeenLastCalledWith("jane.doe@example.com", "117111", { expirationMs: 30 * 86_400_000, rethrow: true });
+    expect(auth.verifyEmailSignIn).toHaveBeenLastCalledWith("jane.doe@example.com", "117111", expect.objectContaining({ expirationMs: 30 * 86_400_000, rethrow: true }));
   });
 
   it("shows the decorative 48px Decentraland logo in the wallet connection modal", async () => {
@@ -551,7 +551,7 @@ describe("the sign-in page", () => {
     await act(async () => {
       fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "12 34 56" } });
     });
-    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "123456", { expirationMs: 30 * 86_400_000, rethrow: true });
+    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "123456", expect.objectContaining({ expirationMs: 30 * 86_400_000, rethrow: true }));
     expect(localStorage.getItem("dcl_thirdweb_user_email")).toBe("jane.doe@example.com");
     expect(assign).toHaveBeenCalledWith("/shop/items?sortBy=newest");
   });
@@ -758,7 +758,7 @@ describe("the sign-in page", () => {
     await act(async () => {
       fireEvent.change(screen.getByTestId("otp-input-1"), { target: { value: "9" } });
     });
-    expect(auth.verifyEmailSignIn).toHaveBeenLastCalledWith("jane.doe@example.com", "193456", { expirationMs: 30 * 86_400_000, rethrow: true });
+    expect(auth.verifyEmailSignIn).toHaveBeenLastCalledWith("jane.doe@example.com", "193456", expect.objectContaining({ expirationMs: 30 * 86_400_000, rethrow: true }));
     expect(assign).toHaveBeenCalledWith("/shop/items?sortBy=newest");
   });
 });
@@ -858,7 +858,7 @@ describe("the mobile app's sign-in (handoff)", () => {
     await act(async () => {
       fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
     });
-    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "123456", { expirationMs: NINETY_DAYS, rethrow: true });
+    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "123456", expect.objectContaining({ expirationMs: NINETY_DAYS, rethrow: true }));
     expect(onSignedIn).toHaveBeenCalledWith(identity, { type: "web2", method: "email" });
     expect(assign).not.toHaveBeenCalled();
   });
@@ -921,7 +921,7 @@ describe("the mobile app's sign-in (handoff)", () => {
     await askTestCode();
     expect(auth.startEmailSignIn).toHaveBeenCalledWith(TEST_EMAIL);
     await typeCode();
-    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith(TEST_EMAIL, "123456", { expirationMs: NINETY_DAYS, rethrow: true });
+    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith(TEST_EMAIL, "123456", expect.objectContaining({ expirationMs: NINETY_DAYS, rethrow: true }));
     expect(bffUrls(fetchMock)).toEqual(["https://bff.example/test-auth/send-code"]);
     expect(onSignedIn).toHaveBeenCalledWith(identity, expect.anything());
   });

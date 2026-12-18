@@ -12,6 +12,8 @@ import { PRESETS } from './presets'
 import { Verifying } from './Verifying'
 import type { LoginMethod } from '@explorer-core/features/auth/sso'
 import { track } from '@explorer-core/lib/analytics'
+import { probeGpu } from '@explorer-core/lib/gpu'
+import { isNativeHud } from '@hud-host'
 import { VERIFY_TIMED_OUT, type LoginFlow } from '../session/useEngineSession'
 import { GuestOrSignUp } from './GuestOrSignUp'
 import { LoginSelection } from './LoginSelection'
@@ -41,14 +43,34 @@ export function StartupFlow({
   const [step, setStep] = useState<'look' | 'name'>('look')
   const [look, setLook] = useState<LookChoice>({ body: 'a', slot: 0 })
   const { showLook } = session.welcome
+  // The old sign-in site's setup events, once per account setup: "Check terms of service" (the first
+  // tick of the terms box), "Start adding name" (the first key in the name) and the look screen's
+  // "Avatar Customization Step" and "WebGPU support check"
+  const termsChecked = useRef(false)
+  const nameStarted = useRef(false)
+  const lookReported = useRef(false)
   // a new account starts on its look, body type A's first: one that signed out from its name screen
-  // and signs in again (a new guest, say) starts over
+  // and signs in again (a new guest, say) starts over, and is reported as a setup of its own
   const inWelcome = session.phase === 'welcome'
   useEffect(() => {
     if (inWelcome) return
     setStep('look')
     setLook({ body: 'a', slot: 0 })
+    termsChecked.current = false
+    nameStarted.current = false
+    lookReported.current = false
   }, [inWelcome])
+  // The look screen is the old site's avatar setup, its preset step. The old site checked WebGPU there,
+  // for the avatar preview; the browser is checked here the same way, so the audience stays the
+  // accounts that reach avatar setup. The desktop app draws natively, not with the browser's WebGPU.
+  const onLook = inWelcome && !session.welcome.pending && session.welcome.newProfile && step === 'look'
+  useEffect(() => {
+    if (!onLook || lookReported.current) return
+    lookReported.current = true
+    track('Avatar Customization Step', { step: 0, step_name: 'preset_selection' })
+    if (isNativeHud()) return
+    void probeGpu().then((gpu) => track('WebGPU support check', { supported: gpu.usable }))
+  }, [onLook])
   const wear = useCallback(
     (choice: LookChoice) => {
       setLook(choice)
@@ -114,6 +136,16 @@ export function StartupFlow({
             onJumpIn={(name, newsletter) => welcome.accept(name, newsletter)}
             onBack={session.logout}
             onLegal={welcome.openLegal}
+            onTermsChecked={() => {
+              if (termsChecked.current) return
+              termsChecked.current = true
+              track('Check terms of service')
+            }}
+            onNameStarted={() => {
+              if (nameStarted.current) return
+              nameStarted.current = true
+              track('Start adding name')
+            }}
           />
         )}
       </StartupFrame>

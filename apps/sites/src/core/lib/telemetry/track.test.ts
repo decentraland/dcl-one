@@ -8,7 +8,10 @@ import {
   identify,
   isBotUserAgent,
   page,
+  reportedPageUrl,
+  resetAuthAttribution,
   segmentApiUrl,
+  setAuthAttribution,
   segmentTrackUrl,
   track,
   type TrackContext,
@@ -717,18 +720,19 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
       return rest;
     };
 
-    it("is pinned for a signed-in visitor with both keys: one auth call, the route, the anonymous id, no wallet", () => {
+    it("is pinned for a signed-in visitor with both keys: the auth source's page with the route and the wallet, and its identify", () => {
       stubBrowser({ path: "/auth/login", search: "?utm_source=newsletter&utm_campaign=winter-26", publicEnv: BOTH });
       vi.stubGlobal("document", { referrer: `https://sites.example/invite/${WALLET}?referrer=${WALLET}`, title: "Sign in" });
       page("/auth/login", {}, { sid: "sid-1", source: "auth", userId: WALLET });
       identify(WALLET, { ethAddress: WALLET }, { sid: "sid-1", source: "auth" });
       const calls = sent(fetchMock);
-      expect(calls).toHaveLength(1);
-      expect(calls[0].url).toBe("https://api.segment.io/v1/page");
+      expect(calls.map((c) => c.url)).toEqual(["https://api.segment.io/v1/page", "https://api.segment.io/v1/identify"]);
+      expect(calls[1].body).toMatchObject({ userId: WALLET, anonymousId: "sid-1", traits: { ethAddress: WALLET }, writeKey: "auth-key" });
       expect(pinned(calls[0].body)).toEqual({
         type: "page",
         name: "/auth/login",
         anonymousId: "sid-1",
+        userId: WALLET,
         properties: { url: "https://sites.example/auth/login", path: "/auth/login", referrer: "https://sites.example", search: "", title: "" },
         writeKey: "auth-key",
         context: {
@@ -742,7 +746,33 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
         },
         integrations: {},
       });
-      expect(JSON.stringify(calls[0].body).toLowerCase()).not.toContain(WALLET.slice(2));
+      // The wallet is the page's `userId` alone: the invite link that referred the visitor keeps only its origin.
+      expect(JSON.stringify(calls[0].body).toLowerCase().split(WALLET.slice(2)).length).toBe(2);
+    });
+
+    it("keeps the section a sign-in returns to, as the warehouse groups it, and nothing past it", () => {
+      for (const [redirectTo, search] of [
+        ["/marketplace/contracts/0xabc/tokens/1", `?redirectTo=${encodeURIComponent("https://sites.example/marketplace/")}`],
+        ["https://sites.example/play?position=1,2", `?redirectTo=${encodeURIComponent("https://sites.example/play/")}`],
+        ["/auth/requests/123e4567-e89b-42d3-a456-426614174000", `?redirectTo=${encodeURIComponent("https://sites.example/auth/requests/")}`],
+        ["/", `?redirectTo=${encodeURIComponent("https://sites.example/")}`],
+        ["/c%61st/s/STREAM-KEY", `?redirectTo=${encodeURIComponent("https://sites.example/cast/")}`],
+        [`/${WALLET}`, ""],
+        ["/123/x", ""],
+        ["https://evil.example/marketplace", ""],
+        ["%E0%A4%A", ""],
+      ]) {
+        fetchMock.mockClear();
+        stubBrowser({ path: "/auth/login", search: `?redirectTo=${encodeURIComponent(redirectTo)}&email=jane.doe%40example.com`, publicEnv: BOTH });
+        page("/auth/login", {}, { sid: "s", source: "auth" });
+        trackAny("Click Login Button", { method: "metamask", type: "web3" }, { sid: "s", source: "auth" });
+        for (const { body } of sent(fetchMock)) {
+          expect(body.context.page.search, redirectTo).toBe(search);
+          const raw = JSON.stringify(body);
+          for (const secret of ["STREAM-KEY", "123e4567", "contracts", "position", "jane.doe", "evil"]) expect(raw, redirectTo).not.toContain(secret);
+        }
+        expect(sent(fetchMock)[0].body.properties.search).toBe(search);
+      }
     });
 
     it("names the sign-in routes and never their ids or a capability in the query", () => {
@@ -777,6 +807,94 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
       const raw = JSON.stringify(body);
       expect(raw).not.toContain("jane.doe");
       expect(raw.toLowerCase()).not.toContain(WALLET.slice(2));
+    });
+
+    it("names the Shop and Create as the warehouse's Marketplace and Builder, on page views and clicks", () => {
+      for (const [redirectTo, section] of [
+        ["/shop/items?sortBy=newest", "marketplace"],
+        ["/create/scenes", "builder"],
+        ["/marketplace/browse", "marketplace"],
+        ["/builder", "builder"],
+      ]) {
+        fetchMock.mockClear();
+        stubBrowser({ path: "/auth/login", search: `?redirectTo=${encodeURIComponent(redirectTo)}`, publicEnv: BOTH });
+        page("/auth/login", {}, { sid: "s", source: "auth" });
+        trackAny("Click Login Button", { method: "google", type: "web2" }, { sid: "s", source: "auth" });
+        const search = `?redirectTo=${encodeURIComponent(`https://sites.example/${section}/`)}`;
+        for (const { body } of sent(fetchMock)) expect(body.context.page.search, redirectTo).toBe(search);
+        expect(sent(fetchMock)[0].body.properties.search).toBe(search);
+      }
+    });
+
+    describe("a sign-in's attribution", () => {
+      afterEach(() => resetAuthAttribution());
+
+      it("puts the mobile app's ids on its pages, events and identify, never its request id", () => {
+        stubBrowser({ path: "/auth/mobile", search: "?authRequestId=REQ-1&provider=google&u=app-user-1&s=app-session-1", publicEnv: BOTH });
+        page("/auth/mobile", {}, { sid: "s", source: "auth" });
+        trackAny("Click Login Button", { method: "google", type: "web2" }, { sid: "s", source: "auth" });
+        identify(WALLET, { ethAddress: WALLET }, { sid: "s", source: "auth" });
+        const [pageView, click, who] = sent(fetchMock).map((m) => m.body);
+        const ids = { mobile_user_id: "app-user-1", mobile_session_id: "app-session-1" };
+        expect(pageView.properties).toMatchObject(ids);
+        expect(click.properties).toEqual({ ...ids, method: "google", type: "web2" });
+        expect(who.traits).toEqual({ ...ids, ethAddress: WALLET });
+        expect(JSON.stringify([pageView, click, who])).not.toContain("REQ-1");
+        // Only the mobile sign-in's page reads them from its link; an id longer than one is not kept.
+        fetchMock.mockClear();
+        stubBrowser({ path: "/auth/login", search: "?u=app-user-1&s=app-session-1", publicEnv: BOTH });
+        trackAny("Login Success", { type: "web2" }, { sid: "s", source: "auth" });
+        stubBrowser({ path: "/auth/mobile", search: `?u=${"x".repeat(129)}`, publicEnv: BOTH });
+        trackAny("Login Success", { type: "web2" }, { sid: "s", source: "auth" });
+        for (const { body } of sent(fetchMock)) expect(Object.keys(body.properties)).toEqual(["type"]);
+      });
+
+      it("keeps them after the provider's return, where the page sets them", () => {
+        stubBrowser({ path: "/auth/callback", search: "?state=STATE&magic_credential=CRED", publicEnv: BOTH });
+        setAuthAttribution({ mobileUserId: "app-user-1", mobileSessionId: "app-session-1" });
+        trackAny("Login Error", { error: "unknown", context: "Social sign-in return" }, { sid: "s", source: "auth" });
+        expect(sent(fetchMock)[0].body.properties).toMatchObject({ mobile_user_id: "app-user-1", mobile_session_id: "app-session-1" });
+      });
+
+      it("credits the invite on the funnel's page view, click and success, as a property and never in a URL", () => {
+        stubBrowser({ path: "/auth/login", search: `?redirectTo=%2Fplay&referrer=${WALLET.toUpperCase().replace("0X", "0x")}`, publicEnv: BOTH });
+        page("/auth/login", {}, { sid: "s", source: "auth" });
+        trackAny("Click Login Button", { method: "metamask", type: "web3" }, { sid: "s", source: "auth" });
+        // A page that knows the invite (stored from an earlier visit) sets it; the link's wins while there is one.
+        setAuthAttribution({ referrer: WALLET });
+        trackAny("Login Success", { type: "web3" }, { sid: "s", source: "auth" });
+        identify("0x1111111111111111111111111111111111111111", {}, { sid: "s", source: "auth" });
+        const [pageView, click, success, who] = sent(fetchMock).map((m) => m.body);
+        for (const body of [pageView, click, success]) {
+          expect(body.properties.referrer_address).toBe(WALLET);
+          expect(body.context.page.url).toBe("https://sites.example/auth/login");
+          expect(body.context.page.search).not.toContain("referrer");
+        }
+        expect(pageView.properties).toMatchObject({ url: "https://sites.example/auth/login", referrer: "https://ref.example" });
+        // An invite describes the sign-in, not the account.
+        expect(who.traits).toEqual({});
+        // Anything that isn't a wallet is no invite.
+        fetchMock.mockClear();
+        resetAuthAttribution();
+        stubBrowser({ path: "/auth/login", search: "?referrer=jane.doe%40example.com", publicEnv: BOTH });
+        trackAny("Click Login Button", { method: "metamask", type: "web3" }, { sid: "s", source: "auth" });
+        expect(sent(fetchMock)[0].body.properties).not.toHaveProperty("referrer_address");
+      });
+    });
+
+    it("reports a Sites page reached from a sign-in page with that page's route alone", () => {
+      stubBrowser({ path: "/events", publicEnv: BOTH });
+      vi.stubGlobal("document", {
+        referrer: `https://sites.example/auth/login?redirectTo=${encodeURIComponent("/cast/s/STREAM-KEY?x=1")}`,
+        title: "Events",
+      });
+      page("/events", {}, { sid: "s" });
+      page("/events", { referrer: "https://sites.example/auth/requests/123e4567-e89b-42d3-a456-426614174000?x=1" }, { sid: "s" });
+      const [first, second] = sent(fetchMock).map((m) => m.body);
+      expect(first.properties.referrer).toBe("https://sites.example/auth/login");
+      expect(first.context.page.referrer).toBe("https://sites.example/auth/login");
+      expect(second.properties.referrer).toBe("https://sites.example/auth/requests/:id");
+      expect(JSON.stringify([first, second])).not.toMatch(/STREAM-KEY|123e4567/);
     });
 
     it("leaves the Sites source as it was", () => {
@@ -856,5 +974,25 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
       client.identify("0x1");
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("reportedPageUrl", () => {
+  it("keeps only the origin of a path that doesn't decode", () => {
+    for (const raw of [
+      "https://example.org/auth/requests/example-id/%",
+      "https://example.org/c%61st/s/example-key/%",
+      "https://example.org/c%61st/s/example-key/%ZZ?utm_source=x#t=1",
+      "https://example.org/%61uth/pair/session-example/%",
+    ]) {
+      expect(reportedPageUrl(raw)).toBe("https://example.org");
+    }
+  });
+
+  it("still reads a path that decodes", () => {
+    expect(reportedPageUrl("https://example.org/a%75th/login?redirectTo=%2Fcast%2Fs%2Fexample-key")).toBe(
+      "https://example.org/auth/login",
+    );
+    expect(reportedPageUrl("https://example.org/authors?utm_source=x")).toBe("https://example.org/authors?utm_source=x");
   });
 });

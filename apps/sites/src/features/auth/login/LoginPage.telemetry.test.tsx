@@ -16,7 +16,11 @@ vi.hoisted(() => {
 const auth = vi.hoisted(() => ({
   inAppAvailable: true,
   startEmailSignIn: vi.fn(async (_email: string) => {}),
-  verifyEmailSignIn: vi.fn(async (_email: string, _code: string) => ({ signer: "0xabc" }) as unknown),
+  // As the real one, it says when the code was accepted, before the session is signed.
+  verifyEmailSignIn: vi.fn(async (_email: string, _code: string, opts?: { onCodeAccepted?: () => void }) => {
+    opts?.onCodeAccepted?.();
+    return { signer: "0xabc" } as unknown;
+  }),
   connectWalletConnect: vi.fn(),
 }));
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => auth }));
@@ -29,6 +33,7 @@ const tracker = vi.hoisted(() => ({
   otpVerified: vi.fn(),
   otpFailed: vi.fn(),
   otpResent: vi.fn(),
+  handoffSucceeded: vi.fn(),
 }));
 vi.mock("../telemetry", () => ({ useAuthTracker: () => tracker }));
 
@@ -90,6 +95,15 @@ describe("the sign-in page's events", () => {
     }
   });
 
+  it("a code that couldn't be sent is a sign-in error", async () => {
+    const down = new Error("Failed to fetch");
+    auth.startEmailSignIn.mockRejectedValueOnce(down);
+    render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey="pk_example123" />);
+    await sendCode();
+    expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith(down, "Email code request");
+    expect(tracker.otpVerified).not.toHaveBeenCalled();
+  });
+
   it("a refused code is an OTP failure, and no success", async () => {
     const refused = new Error("The code is wrong");
     auth.verifyEmailSignIn.mockRejectedValueOnce(refused);
@@ -98,6 +112,21 @@ describe("the sign-in page's events", () => {
     await typeCode();
     // The tracker gets the failure itself and sends only its category (telemetry.test.ts).
     expect(tracker.otpFailed).toHaveBeenCalledWith(refused);
+    expect(tracker.loginSuccess).not.toHaveBeenCalled();
+  });
+
+  it("a good code whose session then fails to sign is a failed sign-in, not a refused code", async () => {
+    const unsigned = new Error("Failed to sign the session");
+    auth.verifyEmailSignIn.mockImplementationOnce(async (_email, _code, opts) => {
+      opts?.onCodeAccepted?.();
+      throw unsigned;
+    });
+    render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey="pk_example123" />);
+    await sendCode();
+    await typeCode();
+    expect(tracker.otpVerified).toHaveBeenCalledTimes(1);
+    expect(tracker.otpFailed).not.toHaveBeenCalled();
+    expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith(unsigned, "Email code sign-in");
     expect(tracker.loginSuccess).not.toHaveBeenCalled();
   });
 
@@ -133,6 +162,8 @@ describe("the sign-in page's events", () => {
       });
       expect(auth.startEmailSignIn).toHaveBeenCalledTimes(3);
       expect(tracker.otpResent).toHaveBeenCalledTimes(1);
+      // The refused resend is a sign-in error, as upstream's handler counted it.
+      expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), "Email code resend");
     } finally {
       vi.useRealTimers();
     }
@@ -182,6 +213,34 @@ describe("the sign-in page's events", () => {
     await typeCode();
     expect(tracker.loginSuccess).not.toHaveBeenCalled();
     expect(onSignedIn).toHaveBeenCalledWith(expect.objectContaining({ signer: "0xabc" }), { type: "web2", method: "email" });
+  });
+
+  it("doesn't count the mobile app's own launch of its method as a click, and keeps the method on its success", async () => {
+    const onSignedIn = vi.fn();
+    render(
+      <LoginPage
+        redirectTo="/auth/mobile"
+        layoutVariant="two-options"
+        magicApiKey="pk_example123"
+        loginMethod="google"
+        handoff={{ mobile: { authRequestId: null, userId: "app-user", sessionId: "app-session" }, sessionMs: 1_000, testAuth: null, onSignedIn }}
+      />,
+    );
+    await act(async () => {});
+    expect(magic.start).toHaveBeenCalledTimes(1);
+    expect(tracker.loginClick).not.toHaveBeenCalled();
+    // A method the reader picks on the page is still their click.
+    await sendCode();
+    expect(tracker.loginClick).toHaveBeenCalledExactlyOnceWith("email", "web2");
+    await typeCode();
+    expect(onSignedIn).toHaveBeenCalledWith(expect.anything(), { type: "web2", method: "email" });
+  });
+
+  it("the Explorer's pick on the website is still counted as the reader's click", async () => {
+    render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey="pk_example123" loginMethod="google" />);
+    await act(async () => {});
+    expect(magic.start).toHaveBeenCalledTimes(1);
+    expect(tracker.loginClick).toHaveBeenCalledExactlyOnceWith("google", "web2");
   });
 
   it("a social sign-in's click is web2", async () => {

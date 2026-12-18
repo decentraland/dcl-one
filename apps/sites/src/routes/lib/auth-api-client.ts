@@ -54,15 +54,21 @@ export async function handoffWithDeadline<T>(
   }
 }
 
-type OutcomeBody = { sender: string; result?: unknown; error?: OutcomeError };
+export type OutcomeBody = { sender: string; result?: unknown; error?: OutcomeError };
 
 /** Whether the auth API's refusal says the request already has an answer (posted, or read by the app). */
 export function isAlreadyAnswered(error: unknown): boolean {
   return typeof error === "string" && /already been fulfilled|already has a response/.test(error);
 }
 
-/** `timeoutMs` is how long each call to the auth API is waited for (AUTH_API_TIMEOUT_MS). */
-export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT_MS }: { timeoutMs?: number } = {}) {
+/**
+ * `timeoutMs` is how long each call to the auth API is waited for (AUTH_API_TIMEOUT_MS). `onOutcomeSent` hears each
+ * outcome the auth API took, whichever way it was posted: the page's analytics count them there, as upstream's client did.
+ */
+export function authApiClient(
+  authApiUrl: string,
+  { timeoutMs = AUTH_API_TIMEOUT_MS, onOutcomeSent }: { timeoutMs?: number; onOutcomeSent?: (body: OutcomeBody) => void } = {},
+) {
   const correlationId = authCorrelationId();
   const headers = (values?: HeadersInit): Headers => authClientHeaders(values, correlationId);
   const requestUrl = (id: string, suffix = "") =>
@@ -125,13 +131,28 @@ export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT
     if (res.body && !res.bodyUsed) void res.body.cancel().catch(() => {});
   }
 
+  // The requests whose outcome was counted: a delivery tried again, or a post that landed after its deadline and then
+  // reads as already answered, is counted once.
+  const counted = new Set<string>();
+  function countOutcome(id: string, body: OutcomeBody): void {
+    if (counted.has(id)) return;
+    counted.add(id);
+    try {
+      onOutcomeSent?.(body);
+    } catch {
+      // Counting an outcome never changes how it was delivered.
+    }
+  }
+
   async function postOutcome(id: string, body: OutcomeBody, signal?: AbortSignal): Promise<Response> {
-    return fetch(requestUrl(id, "/outcome"), {
+    const res = await fetch(requestUrl(id, "/outcome"), {
       method: "POST",
       headers: headers({ "content-type": "application/json" }),
       body: JSON.stringify(body),
       signal,
     });
+    if (res.ok) countOutcome(id, body);
+    return res;
   }
 
   /**
@@ -155,8 +176,11 @@ export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT
   /**
    * Posts an outcome and says whether the request now has one: true when the server took it, or already held an answer
    * for the request; false on any other status, a network failure or the deadline, when it may still be pending.
+   * `storedByNode` says the answer the server already holds is this very outcome: the node's relay stores the outcome of
+   * a call this page posted to it as the call settles, before the page posts it. That answer is counted too; any other
+   * answer the server already held (another device's, say) isn't this page's to count.
    */
-  async function deliverOutcome(id: string, body: OutcomeBody): Promise<boolean> {
+  async function deliverOutcome(id: string, body: OutcomeBody, { storedByNode = false } = {}): Promise<boolean> {
     // A delivery is retried (by the reader, or by the submission's owner): once the deadline gives up on this post, it
     // is stopped, so the next attempt doesn't run alongside one nobody waits for anymore.
     const controller = new AbortController();
@@ -168,7 +192,9 @@ export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT
           return true;
         }
         const answer = (await res.json().catch(() => null)) as { error?: unknown } | null;
-        return isAlreadyAnswered(answer?.error);
+        const answered = isAlreadyAnswered(answer?.error);
+        if (answered && storedByNode) countOutcome(id, body);
+        return answered;
       }, () => false),
       timeoutMs,
       false,
