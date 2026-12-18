@@ -25,7 +25,8 @@ pub mod rows;
 pub mod scene_identity;
 pub mod social;
 pub mod v1;
-pub mod visits;
+#[cfg(test)]
+mod visits;
 pub mod voting_power;
 pub mod world_scenes;
 

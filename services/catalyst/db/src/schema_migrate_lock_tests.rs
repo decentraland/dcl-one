@@ -1645,6 +1645,43 @@ async fn a_lock_the_targets_miss_waits_at_most_the_bound() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_post_commit_backfill_disables_only_its_own_statement_timeout() {
+    let Some(db) = fixture("uf-seed").await else {
+        return;
+    };
+    let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.options([("statement_timeout", "5s")]))
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE ul.batches (id integer GENERATED ALWAYS AS IDENTITY, timeout text)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run_backfill(
+        &pool,
+        "ul",
+        "seed",
+        "INSERT INTO ul.batches(timeout) VALUES (current_setting('statement_timeout')) RETURNING id = 1",
+    )
+    .await
+    .unwrap();
+    let observed: Vec<String> = sqlx::query_scalar("SELECT timeout FROM ul.batches")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(observed, ["0", "0"]);
+    let normal: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(normal, "5s");
+    pool.close().await;
+    db.drop().await;
+}
+
 /// An `UPDATE` keeps the session's own `lock_timeout` (its waits are on
 /// rows): the backfill sees the session's 0, not the bound.
 #[tokio::test]

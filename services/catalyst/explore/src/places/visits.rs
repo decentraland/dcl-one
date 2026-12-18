@@ -1,7 +1,6 @@
 //! Local visit counts derive from the current place mapping and archived
 //! presence observations. Exercise the SQL projection and the HTTP sort here.
 
-#[cfg(test)]
 mod tests {
     use chrono::{NaiveDateTime, Utc};
     use serde_json::json;

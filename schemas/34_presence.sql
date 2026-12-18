@@ -133,14 +133,25 @@ CREATE INDEX scene_visitor_window ON presence.scene_visitor(pointer,taken_at);
 CREATE INDEX scene_visitor_snapshot ON presence.scene_visitor(snapshot_id);
 CREATE INDEX scene_visitor_expiry ON presence.scene_visitor(taken_at);
 
+CREATE FUNCTION explore.visit_window() RETURNS interval LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT interval '30 days'
+$$;
+
+CREATE FUNCTION explore.lock_visit_totals() RETURNS void LANGUAGE sql VOLATILE AS $$
+    SELECT pg_advisory_xact_lock(hashtextextended('explore.place_visit_totals', 0))
+$$;
+
+CREATE FUNCTION explore.visit_positions(doc jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE WHEN jsonb_typeof(doc->'positions') = 'array' THEN doc->'positions' ELSE '[]'::jsonb END
+$$;
+
 -- The same ownership rule drives both the cached value and its exact fallback.
 CREATE FUNCTION explore.visit_pointers(target text) RETURNS SETOF text LANGUAGE sql STABLE AS $$
     WITH pointers AS (
         SELECT p.base_position AS pointer FROM explore.place p
         WHERE p.id = target AND p.world IS FALSE AND p.disabled IS FALSE
         UNION
-        SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.raw->'positions') = 'array'
-                    THEN p.raw->'positions' ELSE '[]'::jsonb END)
+        SELECT jsonb_array_elements_text(explore.visit_positions(p.raw))
         FROM explore.place p WHERE p.id = target AND p.world IS FALSE AND p.disabled IS FALSE
     ), observed AS MATERIALIZED (
         SELECT pointer FROM pointers x WHERE (SELECT min(v.taken_at)
@@ -162,11 +173,11 @@ $$;
 CREATE FUNCTION explore.distinct_visitors(pointers text[], as_of timestamp) RETURNS integer LANGUAGE sql STABLE AS $$
     WITH owned AS MATERIALIZED (SELECT unnest(pointers) AS pointer)
     SELECT count(DISTINCT v.wallet COLLATE "C")::integer FROM owned x JOIN presence.scene_visitor v USING (pointer)
-    WHERE v.taken_at > as_of - interval '30 days'
+    WHERE v.taken_at > as_of - explore.visit_window()
       AND (v.taken_at <= as_of OR EXISTS (
           -- Clock skew can put the latest sample in the future.
           SELECT 1 FROM presence.scene_occupancy o WHERE o.pointer = v.pointer
-            AND o.taken_at > as_of - interval '30 days' AND o.taken_at <= as_of
+            AND o.taken_at > as_of - explore.visit_window() AND o.taken_at <= as_of
             AND o.addresses ? v.wallet
       ))
 $$;
@@ -180,7 +191,7 @@ CREATE FUNCTION explore.local_visits(target text, as_of timestamp) RETURNS integ
             AND taken_at > as_of
     ) THEN (
         SELECT count(*)::integer FROM presence.scene_visitor
-        WHERE pointer = (SELECT min(pointer) FROM owned) AND taken_at > as_of - interval '30 days'
+        WHERE pointer = (SELECT min(pointer) FROM owned) AND taken_at > as_of - explore.visit_window()
     ) ELSE (
         SELECT explore.distinct_visitors(ARRAY(SELECT pointer FROM owned), as_of)
     ) END
@@ -207,7 +218,7 @@ BEGIN
     -- A mapping change can move several parcels between places. Use one
     -- transaction fence across trigger calls, including snapshot expiry
     -- followed by occupancy. Re-read after waiting under READ COMMITTED.
-    PERFORM pg_advisory_xact_lock(hashtextextended('explore.place_visit_totals', 0));
+    PERFORM explore.lock_visit_totals();
 
     SELECT array_agg(id ORDER BY id) INTO ids FROM (
         SELECT unnest(extra) AS id
@@ -226,11 +237,11 @@ BEGIN
     -- Use index endpoints for the deadline. Keep exact reads enabled when
     -- clock skew hides the newest observation until a later snapshot.
     WITH bounds AS MATERIALIZED (
-        SELECT id, array_agg(x) AS pointers, min(first_seen) + interval '30 days' AS deadline, max(last_seen) AS latest
+        SELECT id, array_agg(x) AS pointers, min(first_seen) + explore.visit_window() AS deadline, max(last_seen) AS latest
         FROM unnest(ids) id CROSS JOIN LATERAL explore.visit_pointers(id) x
         CROSS JOIN LATERAL (
             SELECT min(taken_at) first_seen, max(taken_at) last_seen
-            FROM presence.scene_visitor WHERE pointer = x AND taken_at > as_of - interval '30 days'
+            FROM presence.scene_visitor WHERE pointer = x AND taken_at > as_of - explore.visit_window()
         ) times GROUP BY id
     ), saved AS (
         INSERT INTO explore.place_visit_totals(place_id, visitors, valid_from, valid_until)
@@ -238,7 +249,7 @@ BEGIN
         -- already has unique wallets. Future observations need archive checks.
         SELECT id, CASE WHEN cardinality(pointers) = 1 AND latest <= as_of THEN (
                    SELECT count(*)::integer FROM presence.scene_visitor
-                   WHERE pointer = pointers[1] AND taken_at > as_of - interval '30 days'
+                   WHERE pointer = pointers[1] AND taken_at > as_of - explore.visit_window()
                ) ELSE explore.distinct_visitors(pointers, as_of) END, as_of,
                CASE WHEN latest > as_of THEN as_of ELSE deadline END
         FROM bounds WHERE deadline IS NOT NULL ORDER BY id
@@ -263,14 +274,14 @@ BEGIN
     THEN RETURN NULL; END IF;
     IF TG_OP <> 'INSERT' AND NOT OLD.world AND NOT OLD.disabled THEN
         parcels := ARRAY[OLD.base_position] || ARRAY(SELECT jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(OLD.raw->'positions') = 'array' THEN OLD.raw->'positions' END));
+            explore.visit_positions(OLD.raw)));
     END IF;
     IF TG_OP <> 'DELETE' AND NOT NEW.world AND NOT NEW.disabled THEN
         parcels := parcels || ARRAY[NEW.base_position] || ARRAY(SELECT jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(NEW.raw->'positions') = 'array' THEN NEW.raw->'positions' END));
+            explore.visit_positions(NEW.raw)));
     END IF;
     IF cardinality(parcels) > 0 THEN
-        PERFORM pg_advisory_xact_lock(hashtextextended('explore.place_visit_totals', 0));
+        PERFORM explore.lock_visit_totals();
         -- Most catalogue rows have no locally observed parcel.
         IF EXISTS (
             SELECT 1 FROM unnest(parcels) x
@@ -290,7 +301,7 @@ BEGIN
     -- Cascading retention may remove a still-active sample. Expired ones
     -- already have a deadline and are handled by the bounded snapshot pass.
     PERFORM explore.refresh_visits(ARRAY(SELECT DISTINCT pointer FROM removed
-        WHERE taken_at > timezone('UTC', statement_timestamp()) - interval '30 days'), NULL);
+        WHERE taken_at > timezone('UTC', statement_timestamp()) - explore.visit_window()), NULL);
     RETURN NULL;
 END
 $$;
@@ -299,12 +310,12 @@ REFERENCING OLD TABLE AS removed FOR EACH STATEMENT EXECUTE FUNCTION presence.fo
 
 CREATE FUNCTION presence.observe_visitors() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('explore.place_visit_totals', 0));
+    PERFORM explore.lock_visit_totals();
     INSERT INTO presence.scene_visitor (pointer, wallet, taken_at, snapshot_id)
     SELECT DISTINCT ON (o.pointer, a.wallet) o.pointer, a.wallet, o.taken_at, o.snapshot_id
     FROM observations o CROSS JOIN LATERAL jsonb_array_elements_text(o.addresses) a(wallet)
     WHERE o.pointer <> '' AND a.wallet <> ''
-      AND o.taken_at > timezone('UTC', statement_timestamp()) - interval '30 days'
+      AND o.taken_at > timezone('UTC', statement_timestamp()) - explore.visit_window()
       AND o.taken_at <= timezone('UTC', statement_timestamp()) + interval '5 minutes'
     ORDER BY o.pointer, a.wallet, o.taken_at DESC, o.snapshot_id DESC
     ON CONFLICT (pointer, wallet) DO UPDATE
@@ -320,10 +331,10 @@ REFERENCING NEW TABLE AS observations FOR EACH STATEMENT EXECUTE FUNCTION presen
 -- Bound physical cleanup even on a snapshot with no occupied scenes.
 CREATE FUNCTION presence.expire_visitors() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('explore.place_visit_totals', 0));
+    PERFORM explore.lock_visit_totals();
     DELETE FROM presence.scene_visitor v USING (
         SELECT pointer, wallet FROM presence.scene_visitor
-        WHERE taken_at <= timezone('UTC', statement_timestamp()) - interval '30 days'
+        WHERE taken_at <= timezone('UTC', statement_timestamp()) - explore.visit_window()
         ORDER BY taken_at LIMIT 4096 FOR UPDATE SKIP LOCKED
     ) old_rows WHERE (v.pointer, v.wallet) = (old_rows.pointer, old_rows.wallet);
     PERFORM explore.refresh_visits(NULL, ARRAY(
@@ -345,7 +356,7 @@ CREATE TABLE presence.visitor_seed (
 );
 INSERT INTO presence.visitor_seed(singleton, first_id, through_id)
 SELECT true, min(id), max(id) FROM presence.snapshots
-WHERE taken_at > timezone('UTC', statement_timestamp()) - interval '30 days'
+WHERE taken_at > timezone('UTC', statement_timestamp()) - explore.visit_window()
 HAVING count(*) > 0;
 
 -- Only migration writes this set. Keep the archive scan outside the
@@ -386,7 +397,7 @@ BEGIN
         FROM presence.scene_occupancy o CROSS JOIN LATERAL jsonb_array_elements_text(o.addresses) a(wallet)
         WHERE o.snapshot_id BETWEEN batch_start AND seed.through_id
           AND o.pointer <> '' AND a.wallet <> ''
-          AND o.taken_at > timezone('UTC', statement_timestamp()) - interval '30 days'
+          AND o.taken_at > timezone('UTC', statement_timestamp()) - explore.visit_window()
           AND o.taken_at <= timezone('UTC', statement_timestamp()) + interval '5 minutes'
         ORDER BY o.pointer, a.wallet, o.taken_at DESC, o.snapshot_id DESC
     ), captured AS (

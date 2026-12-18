@@ -278,6 +278,9 @@ area's schema is an edge in `[edges]` like any other.
 
 | Write to | Runs | Fires |
 | --- | --- | --- |
+| `presence.scene_occupancy` | `presence.observe_visitors` takes the `explore.place_visit_totals` advisory lock and calls `explore.refresh_visits` for affected parcels | each insert statement |
+| `presence.snapshots` | `presence.expire_visitors` takes the same totals lock and calls `explore.refresh_visits` for up to 100 due totals | each insert statement |
+| `presence.scene_visitor` | `presence.forget_visitors` calls `explore.refresh_visits`, taking the totals lock if a removed visit was still active | each delete statement, including snapshot cascades |
 | `worlds.world_scenes` | `explore.clear_world_removal_admin_keys` | each inserted row |
 | `explore.event` | `social.note_ranking_event` | each inserted, updated or deleted row of a local event (an insert only with a community) |
 | `explore.event` | `social.note_ranking_rebuild` | a truncate |
@@ -3015,7 +3018,10 @@ lock observes the previous writer. Normal API reads take no advisory lock.
 A large catalogue transaction or a seed batch can delay another writer.
 
 Run `catalyst schema migrate` to completion before deploying new API readers.
-The migration commits capture and a cursor first. It then scans newest
+The migration commits capture and a cursor first. After concurrent index
+builds finish, a dedicated session runs the seed without a statement timeout.
+It retains the pool's lock timeout and checks client connectivity every
+10 seconds. Normal pool connections keep their limits. It scans newest
 first in transactions of at most 64 snapshots, advancing the cursor with
 each batch. The archive scan skips superseded samples before the upsert
 to avoid locking live wallets and records changed pointers in

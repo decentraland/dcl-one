@@ -2883,20 +2883,38 @@ async fn migrate_in_one(
                     if schema == namespace && name == function
             )
         }) {
-            while sqlx::query_scalar::<_, bool>(query)
-                .fetch_one(pool)
+            run_backfill(pool, namespace, function, query)
                 .await
-                .map_err(|e| MigrateError::AfterCommit(Box::new(e.into())))?
-            {
-                tracing::debug!(
-                    namespace,
-                    function,
-                    "schema migrate completed a backfill batch"
-                );
-            }
+                .map_err(|e| MigrateError::AfterCommit(Box::new(e.into())))?;
         }
     }
     Ok(done)
+}
+
+/// One session per backfill, with a separate transaction per batch. A dense
+/// batch must be able to finish even when it exceeds the normal request limit.
+/// Detaching keeps the session settings out of the pool, including on error.
+async fn run_backfill(
+    pool: &PgPool,
+    namespace: &str,
+    function: &str,
+    query: &'static str,
+) -> Result<(), sqlx::Error> {
+    let mut conn = pool.acquire().await?.detach();
+    sqlx::raw_sql("SET statement_timeout = 0; SET client_connection_check_interval = '10s'")
+        .execute(&mut conn)
+        .await?;
+    while sqlx::query_scalar::<_, bool>(query)
+        .fetch_one(&mut conn)
+        .await?
+    {
+        tracing::debug!(
+            namespace,
+            function,
+            "schema migrate completed a backfill batch"
+        );
+    }
+    Ok(())
 }
 
 /// Idempotent functions returning true while another batch is needed.

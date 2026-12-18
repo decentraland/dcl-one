@@ -1,5 +1,8 @@
 # Place visits from presence observations
 
+- Status: Accepted
+- Date: 2026-12-18
+
 The archive records up to 100 occupied scenes per snapshot. An hourly
 deduplication of every observation in a 30-day window repeatedly expands
 millions of wallets. A place can also gain or lose a parcel between samples.
@@ -26,10 +29,26 @@ This adds storage and write overhead to the archive. See the
 [workload and rollout](../../DATABASE.md#place-visits-workload) for the
 upgrade cost, the old worker during rollout, and rollback.
 
+### Ownership and rollout
+
+Explore owns `place_visit_totals` and the functions in the `explore`
+schema that resolve parcels, refresh totals and recount expired values.
+They live in `schemas/34_presence.sql` so that the presence tables they
+read exist before the functions and triggers are installed. The
+[trigger inventory](../../DATABASE.md#triggers-across-areas) lists the
+work that these calls add to writes by the collector and archive cleanup.
+
+Keep `explore.place_visits` until all old collectors and readers have
+drained and rollback no longer uses them. Track its removal in the
+[rollout checklist](https://github.com/decentraland/dcl-one/pull/5045).
+
 ### Operating the collector
 
 The migrator builds deferred indexes before seeding visitors. Live writes
-can still overlap the concurrent build. Monitor advisory lock waits in
+can still overlap the concurrent build. Each affected place needs a
+recount of its active wallets even for repeat visits. The top 100
+scenes limit does not cap that history. Watch the busiest places by
+distinct wallets over 30 days and monitor advisory lock waits in
 `pg_locks` alongside collector duration and place write latency. Each new
 sighting changes indexed timestamps. Check `n_dead_tup` and
 `last_autovacuum` for `presence.scene_visitor` in `pg_stat_user_tables`
