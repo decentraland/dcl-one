@@ -14,7 +14,8 @@ import { isImageWearableContents } from '@/data/lib/creators/wearableCategories'
 
 /** What gets a new thumbnail: a saved item (its files load when the modal opens) or an in-memory draft. */
 export type ThumbnailSubject =
-  { kind: 'item'; item: Item } | { kind: 'files'; id: string; type: ItemType | null; contents: Record<string, Blob> }
+  | { kind: 'item'; item: Item }
+  | { kind: 'files'; id: string; type: ItemType | null; contents: Record<string, Blob>; useVertexColor?: boolean }
 
 function subjectInfo(subject: ThumbnailSubject) {
   return subject.kind === 'item'
@@ -74,6 +75,7 @@ export function useThumbnailEditor(
     <ThumbnailModal
       type={subjectInfo(open).type}
       contents={open.kind === 'files' ? open.contents : (itemContents.data ?? null)}
+      useVertexColor={open.kind === 'item' ? (open.item.data.useVertexColor ?? false) : open.useVertexColor}
       loadError={open.kind === 'item' && itemContents.isError}
       onClose={() => setOpen(null)}
       onSave={async patch => {

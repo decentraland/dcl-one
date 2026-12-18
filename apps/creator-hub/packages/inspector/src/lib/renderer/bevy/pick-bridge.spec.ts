@@ -69,6 +69,15 @@ describe('createPickBridge', () => {
     });
   });
 
+  describe('when the press became a drag', () => {
+    it('should not pick what the drag started on', () => {
+      disconnect();
+      disconnect = createPickBridge({ events, channel: fakeChannel, isDrag: () => true });
+      emit({ to: 'page', msg: { kind: 'pick', entity: 512, shift: false, ctrl: false } });
+      expect(picks).toHaveLength(0);
+    });
+  });
+
   describe('when an isMultiSelect predicate is supplied (the host modifier state)', () => {
     it('should use the predicate over the agent flags', () => {
       // The agent can't read DOM modifiers, so its flags are always false; the

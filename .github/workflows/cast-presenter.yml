@@ -65,7 +65,7 @@ jobs:
           mkdir -p .cache/nix-roots
           nix develop .#ci --profile .cache/nix-roots/env --command true
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Build cast-bot, its tests and livekit-server
+      - name: Build cast-bot, its tests, LiveKit and the media tools
         run: |
           # The package the APIs image carries, its test executables and the flake's livekit-server.
           nix build .#cast-bot -o .cache/cast-bot -L
@@ -73,6 +73,11 @@ jobs:
           # cast-bot is a workspace of its own, so the Development workflow's clippy never sees it.
           nix build .#cast-bot.clippy --no-link -L
           nix build --inputs-from . nixpkgs#livekit -o .cache/livekit
+          nix build --inputs-from . 'nixpkgs#ffmpeg-headless^bin' -o .cache/ffmpeg
+          test -x .cache/ffmpeg-bin/bin/ffmpeg
+          test -x .cache/ffmpeg-bin/bin/ffprobe
+          echo "CAST_FFMPEG_BIN=$PWD/.cache/ffmpeg-bin/bin/ffmpeg" >> "$GITHUB_ENV"
+          echo "CAST_FFPROBE_BIN=$PWD/.cache/ffmpeg-bin/bin/ffprobe" >> "$GITHUB_ENV"
           echo "CAST_BOT_BIN=$PWD/.cache/cast-bot/bin/cast-bot" >> "$GITHUB_ENV"
           echo "LIVEKIT_SERVER_BIN=$PWD/.cache/livekit/bin/livekit-server" >> "$GITHUB_ENV"
       - name: Run cast-bot's tests against livekit-server

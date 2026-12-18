@@ -5,8 +5,7 @@
 //! Scene listeners and the authoritative host are never members. A listener is never set
 //! active on the snapshot board and never publishes a snapshot, and the pass skips one anyway,
 //! so a change that activated listeners could not make them count. Control members forwarded
-//! from the `/ws` connector and the statistics heartbeat peers are not inputs either: this
-//! pass reads only native sessions.
+//! from the `/ws` connector are not inputs either: this pass reads only native sessions.
 use super::PulseServer;
 use crate::protocol::bus::statistics::Member;
 use std::time::Duration;

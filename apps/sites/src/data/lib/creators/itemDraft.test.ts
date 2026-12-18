@@ -56,6 +56,36 @@ describe('item draft', () => {
     expect(isItemDraftDirty(draft, item)).toBe(false)
   })
 
+  it('leaves an item made before the vertex colour flag without it until the creator turns it on', () => {
+    const draft = createItemDraft(item)
+    expect(draft.useVertexColor).toBe(false)
+    expect('useVertexColor' in applyDraftToItem(item, draft).data).toBe(false)
+    const on = itemDraftReducer(draft, { type: 'setFlag', field: 'useVertexColor', value: true })
+    expect(isItemDraftDirty(on, item)).toBe(true)
+    expect(applyDraftToItem(item, on).data.useVertexColor).toBe(true)
+    const off = itemDraftReducer(on, { type: 'setFlag', field: 'useVertexColor', value: false })
+    expect(isItemDraftDirty(off, item)).toBe(false)
+    expect('useVertexColor' in applyDraftToItem(item, off).data).toBe(false)
+  })
+
+  it('writes the vertex colour flag off for an item that has it', () => {
+    const flagged = { ...item, data: { ...item.data, useVertexColor: true } }
+    const draft = createItemDraft(flagged)
+    expect(draft.useVertexColor).toBe(true)
+    const off = itemDraftReducer(draft, { type: 'setFlag', field: 'useVertexColor', value: false })
+    expect(applyDraftToItem(flagged, off).data.useVertexColor).toBe(false)
+  })
+
+  it('keeps a stored null vertex colour flag through an unrelated save', () => {
+    const stored = { ...item, data: { ...item.data, useVertexColor: null } }
+    const draft = createItemDraft(stored)
+    expect(draft.useVertexColor).toBe(false)
+    const renamed = itemDraftReducer(draft, { type: 'setText', field: 'name', value: 'Cap' })
+    expect(applyDraftToItem(stored, renamed).data.useVertexColor).toBeNull()
+    const on = itemDraftReducer(draft, { type: 'setFlag', field: 'useVertexColor', value: true })
+    expect(applyDraftToItem(stored, on).data.useVertexColor).toBe(true)
+  })
+
   it('tracks edits and picked files as dirty', () => {
     const draft = createItemDraft(item)
     expect(isItemDraftDirty(itemDraftReducer(draft, { type: 'setText', field: 'name', value: 'Cap' }), item)).toBe(true)

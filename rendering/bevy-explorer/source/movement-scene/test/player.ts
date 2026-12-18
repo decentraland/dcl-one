@@ -5,7 +5,8 @@ import { heldFall, ModelState } from '../src/animation-parameters'
 import { beginTick } from '../src/clock'
 import { initParameters } from '../src/parameters'
 import { nextSlope, noSlope, Slope } from '../src/slope'
-import { GlideProp, initialVState, stunned, stunPending, vadvance, VState } from '../src/vertical'
+import { arriveLegacy, resetLegacy } from '../src/legacy-push'
+import { GlideProp, initialVState, legacyHandOver, stunned, stunPending, vadvance, VState } from '../src/vertical'
 
 export const DT = 1 / 60
 const NEVER = initialVState().airLaunchT
@@ -17,7 +18,7 @@ export const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
 
 // The model standing on the ground, unless `o` says otherwise, as the scene hands it to the animation parameters.
 export const model = (o: Partial<ModelState> = {}): ModelState => ({
-  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
+  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false, jumpsGivenBack: false,
   jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: noSlope(), ...o,
 })
 
@@ -59,6 +60,9 @@ export class Player {
   private jumpStartHeight: number | undefined = undefined
   // the vertical speed the animation last read, which it holds while a landing's stun waits (src/index.ts)
   private animatedVerticalSpeed = 0
+  // an impulse gave the jumps back before the next tick's steps, and before the last tick's (src/vertical.ts)
+  private givingBack = false
+  private givenBack = false
 
   constructor() {
     initParameters(undefined, undefined)
@@ -68,6 +72,8 @@ export class Player {
   // One tick that covers `frames` frames, each a step of the model, on `slope` (none unless given), with a push
   // launching the avatar if `pushLaunched`. The launch flags tell of this tick's launches.
   tick(onGround: boolean, frames = 1, slope: Slope = noSlope(), pushLaunched = false) {
+    this.givenBack = this.givingBack
+    this.givingBack = false
     this.s.launched = false
     this.s.airLaunched = false
     vadvance(this.s, this.held, false, onGround, false, frames * DT, slope, pushLaunched)
@@ -77,6 +83,14 @@ export class Player {
 
   ticks(n: number, onGround: boolean, slope?: Slope) {
     for (let i = 0; i < n; i++) this.tick(onGround, 1, slope)
+  }
+
+  // An upward legacy impulse of `speed` (m/s) for the next tick, `groundDistance` m above the ground, handed over as the
+  // scene hands it before the tick's steps (src/vertical.ts, legacyHandOver).
+  impulse(groundDistance: number, speed = 25) {
+    resetLegacy()
+    arriveLegacy(Vector3.create(0, speed, 0), undefined)
+    this.givingBack = legacyHandOver(this.s, groundDistance)
   }
 
   press() {
@@ -102,6 +116,7 @@ export class Player {
       grounded: held.grounded,
       jumpCount: this.s.jumpCount,
       isDoubleJump: this.s.airLaunchT !== NEVER && this.s.glideOpenT < this.s.airPressT,
+      jumpsGivenBack: this.givenBack,
       jumpStartHeight: this.jumpStartHeight,
       glideProp: this.s.prop,
       stunned: held.stunned,

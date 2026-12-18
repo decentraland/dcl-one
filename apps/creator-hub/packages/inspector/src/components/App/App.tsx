@@ -28,6 +28,7 @@ import { Toolbar } from '../Toolbar';
 import Assets from '../Assets';
 import ImportAsset from '../ImportAsset';
 import { SceneInfoPanel } from '../SceneInfoPanel';
+import { SmartItemUpdates } from '../SmartItemUpdates';
 import UIDesigner from '../UIDesigner/UIDesigner';
 import { SdkUpgradeNotice } from '../UIDesigner/SdkUpgradeNotice';
 import { LeftPanel } from '../UIDesigner/LeftPanel';
@@ -209,6 +210,7 @@ const App = () => {
         )}
       </PanelGroup>
       {isUIDesigner && modeResolved && !uiEditorSupported && <SdkUpgradeNotice />}
+      {isReady && <SmartItemUpdates />}
     </div>
   );
 };

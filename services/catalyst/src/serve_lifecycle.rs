@@ -37,11 +37,22 @@ fn warn_retired_metrics_settings() {
     }
 }
 
-pub(super) fn install_metrics(raw: &str) -> anyhow::Result<()> {
+pub(super) fn install_metrics(
+    raw: &str,
+    sync: Arc<crate::content::SyncStatus>,
+) -> anyhow::Result<()> {
     warn_retired_metrics_settings();
     let bind = comms::metrics::serve_metrics_bind(raw)?;
     let registry = registry()?;
-    registry.listen(dcl_metrics::PrometheusBuilder::new(), bind)?;
+    registry.listen_with_scrape_hook(
+        dcl_metrics::PrometheusBuilder::new(),
+        bind,
+        axum::Router::new().route("/health", axum::routing::any(|| async { "OK" })),
+        move || {
+            let sync = sync.clone();
+            async move { sync.refresh().await }
+        },
+    )?;
     register_metrics();
     tracing::info!(%bind, "serve /metrics listening");
     Ok(())

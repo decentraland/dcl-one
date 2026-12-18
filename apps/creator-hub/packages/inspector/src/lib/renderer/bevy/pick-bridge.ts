@@ -55,13 +55,18 @@ function toAgentMsg(data: unknown): AgentToPage | null {
 export interface PickBridgeOptions {
   events: Emitter<RendererEvents>;
   /**
-   * Whether a multi-select modifier (Shift / Ctrl / Cmd) is held. The agent runs
-   * in the wasm sandbox and can't read raw DOM modifiers, so its pick always
+   * Whether the press was made with a multi-select modifier (Shift / Ctrl / Cmd). The
+   * agent runs in the wasm sandbox and can't read raw DOM modifiers, so its pick always
    * reports single-select; the host tracks the real modifier state (see
    * modifier-tracker) and supplies it here. Absent → fall back to the agent's
    * own flags (tests / renderers that report their own modifiers).
    */
   isMultiSelect?: () => boolean;
+  /**
+   * Whether the press being reported became a drag. The agent reports a press's pick on
+   * its release, and a drag selects an area instead of what it started on.
+   */
+  isDrag?: () => boolean;
   /**
    * Convert a committed/previewed gizmo WORLD position into the entity's LOCAL
    * (parent-relative) frame. The agent reports world positions; Transform.position
@@ -158,6 +163,7 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
 
     switch (msg.kind) {
       case 'pick':
+        if (options.isDrag?.()) break;
         events.emit('pick', {
           // entity 0 → clean miss: the reverse channel treats 'empty' as deselect.
           // Otherwise select the hit entity. The hit is a real tree entity; if the
@@ -166,7 +172,7 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
           // correct (a distinct, selectable node), not a bug.
           target:
             msg.entity === 0 ? { kind: 'empty' } : { kind: 'entity', entity: msg.entity as Entity },
-          // The host's live modifier state wins (the agent can't read DOM keys);
+          // The host's modifier state wins (the agent can't read DOM keys);
           // fall back to the agent's flags when no tracker is wired.
           modifiers: { multi: options.isMultiSelect?.() ?? (msg.shift || msg.ctrl) },
         });

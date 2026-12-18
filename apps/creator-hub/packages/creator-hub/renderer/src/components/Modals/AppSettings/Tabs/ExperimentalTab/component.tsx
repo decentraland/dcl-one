@@ -39,6 +39,13 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     [settings, updateSettings],
   );
 
+  const handleDclDevPlayChange = useCallback(
+    (checked: boolean) => {
+      updateSettings({ ...settings, useDclDevPlay: checked });
+    },
+    [settings, updateSettings],
+  );
+
   const handleDclOneEnvChange = useCallback(
     (checked: boolean) => {
       updateSettings({ ...settings, useDclOneEnv: checked });
@@ -94,22 +101,37 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
           </div>
         )}
       </div>
-      {/* Dev/QA only: shown solely in non-production builds so unreleased smart items can be tested
-          from the dev CDN. */}
+      {/* Dev/QA only: shown solely in non-production builds, so unreleased smart items can be tested
+          from the dev CDN and scenes on the Explorer that dcl.dev serves. */}
       {IS_NON_PRODUCTION_BUILD && (
-        <div className="SettingsToggleField">
-          <ToggleRow
-            checked={!!settings.useDevAssetCatalog}
-            label={t('modal.app_settings.fields.dev_asset_catalog.toggle')}
-            onChange={handleDevAssetCatalogChange}
-          />
-          <Text
-            variant="body2"
-            className="SettingsHint"
-          >
-            {t('modal.app_settings.fields.dev_asset_catalog.help')}
-          </Text>
-        </div>
+        <>
+          <div className="SettingsToggleField">
+            <ToggleRow
+              checked={!!settings.useDevAssetCatalog}
+              label={t('modal.app_settings.fields.dev_asset_catalog.toggle')}
+              onChange={handleDevAssetCatalogChange}
+            />
+            <Text
+              variant="body2"
+              className="SettingsHint"
+            >
+              {t('modal.app_settings.fields.dev_asset_catalog.help')}
+            </Text>
+          </div>
+          <div className="SettingsToggleField">
+            <ToggleRow
+              checked={!!settings.useDclDevPlay}
+              label={t('modal.app_settings.fields.dcl_dev_play.toggle')}
+              onChange={handleDclDevPlayChange}
+            />
+            <Text
+              variant="body2"
+              className="SettingsHint"
+            >
+              {t('modal.app_settings.fields.dcl_dev_play.help')}
+            </Text>
+          </div>
+        </>
       )}
       {IS_NON_PRODUCTION_BUILD && (
         <div className="ExperimentalField">

@@ -2,7 +2,13 @@
 import '../test/setup'
 import { describe, it, expect, afterEach, beforeEach, vi, type Mock } from 'vitest'
 import type { Item } from '../items'
-import { fetchContent, fetchContentSize, fetchItemContents, getContentsStorageUrl } from './contents'
+import {
+  fetchContent,
+  fetchContentSize,
+  fetchItemContents,
+  fetchPublicContent,
+  getContentsStorageUrl
+} from './contents'
 
 vi.mock('../auth', async importOriginal => {
   const actual = await importOriginal<typeof import('../auth')>()
@@ -29,6 +35,25 @@ describe('when a creator is signed in', () => {
       '/storage/contents/bafmodel',
       expect.objectContaining({ cache: 'no-store' })
     )
+  })
+
+  it('should read what an approval deploys unsigned, and refuse what is not public', async () => {
+    ;(currentSession as Mock).mockReturnValue({ address: CREATOR, kind: 'web3' })
+    ;(signedFetch as Mock).mockClear()
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('model'))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    vi.stubGlobal('fetch', get)
+    expect(await (await fetchPublicContent('bafmodel')).text()).toBe('model')
+    await expect(fetchPublicContent('bafunsent')).rejects.toThrow(/404/)
+    await expect(fetchPublicContent('../../v1/collections')).rejects.toThrow(/content hash/)
+    expect(get.mock.calls).toEqual([
+      [getContentsStorageUrl('bafmodel'), { cache: 'no-store' }],
+      [getContentsStorageUrl('bafunsent'), { cache: 'no-store' }]
+    ])
+    expect(signedFetch).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 
   it('should measure a stored file signed by the session and keep it out of the HTTP cache', async () => {

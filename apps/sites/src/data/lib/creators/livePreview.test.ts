@@ -87,6 +87,11 @@ describe('buildDefinition', () => {
     expect('data' in plain && plain.data.removesDefaultHiding).toEqual([])
   })
 
+  it('draws the vertex colours, as the wearable made from it will', () => {
+    const definition = buildDefinition(wearable('hat'), glb)
+    expect('data' in definition && definition.data).toMatchObject({ useVertexColor: true })
+  })
+
   it('lets the panel override the bridge category and mirrors hides into the representation', () => {
     const definition = buildDefinition(wearable('hat'), glb, { category: 'mask', hides: ['hair'] })
     expect('data' in definition && definition.data.category).toBe('mask')

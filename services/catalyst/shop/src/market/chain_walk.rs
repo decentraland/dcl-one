@@ -1175,6 +1175,21 @@ const COMMITTED_ROWS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily
     Some(dcl_metrics::Unit::Count),
     &["indexer", "network"],
 );
+const SHARED_HEADS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_shared_heads_total",
+    "Post-fold observations received from a peer in the same walk.",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network"],
+);
+const COMMIT_SECONDS: dcl_metrics::HistogramFamily<2> = dcl_metrics::HistogramFamily::new(
+    "catalyst_index_commit_seconds",
+    "Time from requesting a connection through successful forward window commit.",
+    Some(dcl_metrics::Unit::Seconds),
+    &["indexer", "network"],
+    &[
+        0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 15.0, 60.0,
+    ],
+);
 const FOLD_SECONDS: dcl_metrics::HistogramFamily<2> = dcl_metrics::HistogramFamily::new(
     "catalyst_index_fold_seconds",
     "Time spent in a projection fold that returned, including failed folds.",
@@ -1197,6 +1212,8 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     COMMITTED_BLOCKS.descriptor,
     COMMITTED_LOGS.descriptor,
     COMMITTED_ROWS.descriptor,
+    SHARED_HEADS.descriptor,
+    COMMIT_SECONDS.descriptor,
     FOLD_SECONDS.descriptor,
     PUBLISH_LAG.descriptor,
 ];
@@ -2904,6 +2921,7 @@ pub(crate) async fn commit_window(
     times: &HashMap<i64, i64>,
 ) -> anyhow::Result<CommitReceipt> {
     let through = casts::to_i64(header.number)?;
+    let started = std::time::Instant::now();
     let mut tx = pool.begin().await?;
     let mut verified_sales = owner.verify_sales;
     let mut usable = std::borrow::Cow::Borrowed(logs);
@@ -2947,6 +2965,9 @@ pub(crate) async fn commit_window(
     tx.commit().await?;
     let labels = [ix.indexer(), ix.net().db_name()];
     let from = u64::try_from(expected.0.saturating_add(1)).unwrap_or(0);
+    COMMIT_SECONDS
+        .handle(labels)
+        .record(started.elapsed().as_secs_f64());
     COMMITTED_BLOCKS
         .handle(labels)
         .increment(header.number.saturating_sub(from).saturating_add(1));
@@ -3183,6 +3204,7 @@ async fn walk(
         settings,
         owner,
         Close {
+            batch: None,
             fold_since: cur.fold_through,
             remaining,
             safe_head,
@@ -3223,7 +3245,11 @@ async fn diverged(
     Ok(out)
 }
 
+mod post_fold;
+pub(super) use post_fold::Batch as PostFoldBatch;
+
 pub struct Close {
+    pub(super) batch: Option<std::sync::Arc<PostFoldBatch>>,
     pub fold_since: Option<i64>,
     pub remaining: usize,
     /// The safe head the pass walked toward, read before its windows. The
@@ -3246,6 +3272,10 @@ pub struct Close {
 /// nothing in a held pass. The close holds only under a standing publication
 /// within [`READY_WINDOW`]: past it the close folds, and that fold withdraws;
 /// with nothing published it folds as any pass.
+///
+/// Idle projections from the same shared walk can use one head read if
+/// each fold was durable before dispatch. Only the sender charges that
+/// read to `out.requests`. A late close dispatches its own fresh read.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -3310,14 +3340,28 @@ pub(crate) async fn close(
     // The heads are read only once the fold is recorded; on Polygon the two
     // reads go out together. A failed read ends the pass here, publishing
     // and withdrawing nothing.
-    let (latest, read_safe, _) = read_heads(
-        source,
-        net,
-        out,
-        "eth_blockNumber after the fold",
-        "Polygon finalized head after fold",
-    )
-    .await?;
+    let mut dispatched = false;
+    let load = async {
+        dispatched = true;
+        let (latest, safe, _) = read_heads(
+            source,
+            net,
+            out,
+            "eth_blockNumber after the fold",
+            "Polygon finalized head after fold",
+        )
+        .await?;
+        Ok((latest, safe))
+    };
+    let (latest, read_safe) = match close.batch {
+        Some(batch) => batch.read(load).await?,
+        None => load.await?,
+    };
+    if !dispatched {
+        SHARED_HEADS
+            .handle([ix.indexer(), net.db_name()])
+            .increment(1);
+    }
     let latest_safe = read_safe.max(close.safe_head);
     let held_short = stop.is_some_and(|s| s < latest_safe);
     let indexed = u64::try_from(out.indexed_to).ok();

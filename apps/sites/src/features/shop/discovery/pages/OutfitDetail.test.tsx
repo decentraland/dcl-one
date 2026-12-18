@@ -185,6 +185,7 @@ describe("the outfit's 3D preview", () => {
 
     act(() => preview.emote!({ base64: "eyJlbW90ZSI6dHJ1ZX0=", loop: false }));
     const frame = (await screen.findByTitle("3D preview")) as HTMLIFrameElement;
+    expect(new URL(frame.src).pathname).toBe("/avatar-preview/");
     const params = new URL(frame.src).searchParams;
     const urns = params.getAll("urn");
     expect(urns).toHaveLength(2);

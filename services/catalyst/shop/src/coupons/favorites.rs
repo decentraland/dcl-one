@@ -25,7 +25,7 @@ use crate::jobs::{Jobs, PeriodicCfg};
 use crate::market::MarketplaceState;
 use crate::market::shop::{SHOP_MAX_PAGE_SIZE, ShopCatalogFilters, ShopListingType, ShopSortBy};
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, insert_notifications_without_wake};
+use crate::shared::notifications::{NewNotification, queue_shop_notifications};
 
 pub const KIND: &str = "item_discounted";
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -319,7 +319,7 @@ async fn announce(
             })
         })
         .collect();
-    let inserted = insert_notifications_without_wake(&mut *txn, &batch).await?;
+    let (inserted, _) = queue_shop_notifications(&mut *txn, &batch).await?;
     sqlx::query(
         "INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at) VALUES ($1, $2) \
          ON CONFLICT (coupon_id) DO UPDATE SET notified_at = EXCLUDED.notified_at",
@@ -728,9 +728,10 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            insert_notifications_without_wake(&mut *other, &spent)
+            queue_shop_notifications(&mut *other, &spent)
                 .await
-                .unwrap(),
+                .unwrap()
+                .0,
             3
         );
         other.commit().await.unwrap();
