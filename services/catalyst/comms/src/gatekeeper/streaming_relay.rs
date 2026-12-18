@@ -8,7 +8,8 @@ use super::{
 use crate::gatekeeper::livekit::{LiveKit, ParticipantInfo};
 use crate::jobs::Jobs;
 use crate::metrics::declarations::{
-    CAST_RELAY_EXITS, CAST_RELAY_SATURATION, CAST_RELAY_SPAWNS, CAST_RELAYS_ACTIVE,
+    CAST_RELAY_EXITS, CAST_RELAY_SATURATION, CAST_RELAY_SPAWNS, CAST_RELAY_TRACK_FAILURES,
+    CAST_RELAYS_ACTIVE,
 };
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
@@ -147,7 +148,7 @@ fn start(
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
     Ok((child, line))
@@ -407,7 +408,69 @@ async fn send(child: &mut Child, line: &[u8]) -> bool {
     )
 }
 
+// Child diagnostics can include SDK output. Never forward arbitrary text or
+// allow a long unterminated line to grow the supervisor's buffer.
+async fn track_failures(
+    stderr: impl tokio::io::AsyncRead + Unpin,
+    mut record: impl FnMut(&'static str),
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::with_capacity(128);
+    let mut oversized = false;
+    loop {
+        line.clear();
+        if (&mut reader).take(128).read_until(b'\n', &mut line).await? == 0 {
+            return Ok(());
+        }
+        if !line.ends_with(b"\n") {
+            oversized = true;
+            continue;
+        }
+        if oversized {
+            oversized = false;
+            continue;
+        }
+        match line.as_slice() {
+            b"cast-relay: track subscription failed\n" => record("subscribe"),
+            b"cast-relay: track creation failed\n" => record("create"),
+            b"cast-relay: track publication failed\n" => record("publish"),
+            b"cast-relay: track write failed\n" => record("write"),
+            _ => {}
+        }
+    }
+}
+
+fn monitor_tracks(
+    stderr: tokio::process::ChildStderr,
+    room: String,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut next_warning = tokio::time::Instant::now();
+        let result = track_failures(stderr, |operation| {
+            CAST_RELAY_TRACK_FAILURES.handle([operation]).increment(1);
+            let now = tokio::time::Instant::now();
+            if now >= next_warning {
+                tracing::warn!(room, operation, "Cast relay track failed");
+                next_warning = now + BACKOFF;
+            }
+        })
+        .await;
+        if result.is_err() {
+            tracing::warn!(room, "Cast relay diagnostics unavailable");
+        }
+    })
+}
+
+async fn backoff(cancel: &CancellationToken) {
+    tokio::select! {
+        _ = cancel.cancelled() => {}
+        _ = tokio::time::sleep(BACKOFF) => {}
+    }
+}
+
 struct Worker<'a> {
+    diagnostics: Option<tokio::task::JoinHandle<()>>,
     child: Child,
     _slot: tokio::sync::SemaphorePermit<'a>,
     source: String,
@@ -417,6 +480,9 @@ struct Worker<'a> {
 
 impl Drop for Worker<'_> {
     fn drop(&mut self) {
+        if let Some(task) = &self.diagnostics {
+            task.abort();
+        }
         CAST_RELAYS_ACTIVE.handle([]).decrement(1.0);
         CAST_RELAY_EXITS.handle([]).increment(1);
     }
@@ -471,7 +537,8 @@ async fn supervise(
                     tracing::info!(room, ?status, reason, "Cast relay exited");
                     drop(worker.take());
                     if !matches!(status,Ok(Some(exit)) if exit.success()) {
-                        tokio::select! { _ = cancel.cancelled()=>{}, _ = tokio::time::sleep(BACKOFF)=>{} }
+                        drop(sweeps);
+                        backoff(cancel).await;
                     }
                     return;
                 }
@@ -522,19 +589,24 @@ async fn supervise(
                         }
                     };
                     let launch = Uuid::new_v4().to_string();
-                    let Ok((child, line)) = start(state, room, &row, &ingress, binary, &launch)
+                    let Ok((mut child, line)) = start(state, room, &row, &ingress, binary, &launch)
                     else {
                         tracing::error!(room, "Cast relay launch failed");
                         drop(lease);
                         drop(permit);
                         drop(startup.take());
-                        tokio::select! { _ = cancel.cancelled()=>{}, _ = tokio::time::sleep(BACKOFF)=>{} }
+                        drop(sweeps);
+                        backoff(cancel).await;
                         break;
                     };
                     CAST_RELAY_SPAWNS.handle([]).increment(1);
                     tracing::info!(room, "Cast relay started");
                     CAST_RELAYS_ACTIVE.handle([]).increment(1.0);
                     let active = worker.insert(Worker {
+                        diagnostics: child
+                            .stderr
+                            .take()
+                            .map(|stderr| monitor_tracks(stderr, room.to_owned())),
                         child,
                         _slot: permit,
                         source: row.room_id,
@@ -560,6 +632,10 @@ async fn supervise(
                             tracing::warn!(room, "Cast child termination unconfirmed");
                         }
                         drop(worker.take());
+                        drop(lease);
+                        drop(startup.take());
+                        drop(sweeps);
+                        backoff(cancel).await;
                         return;
                     }
                     drop(lease);
@@ -681,6 +757,38 @@ pub(crate) fn run_cast_relay(state: &SharedState, jobs: &Jobs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_delay_is_full_length_unless_cancelled() {
+        let cancel = CancellationToken::new();
+        let start = tokio::time::Instant::now();
+        backoff(&cancel).await;
+        assert_eq!(start.elapsed(), BACKOFF);
+        let wait = backoff(&cancel);
+        tokio::pin!(wait);
+        assert!(timeout(PERIOD, &mut wait).await.is_err());
+        cancel.cancel();
+        wait.await;
+        assert_eq!(start.elapsed(), BACKOFF + PERIOD);
+    }
+
+    #[tokio::test]
+    async fn only_exact_track_diagnostics_are_counted() {
+        let mut bytes = vec![0xff; 16_384];
+        bytes.extend_from_slice(b"cast-relay: track write failed\n");
+        bytes.extend_from_slice(b"cast-relay: track write failed secret\n");
+        bytes.extend_from_slice(
+            b"cast-relay: track subscription failed\ncast-relay: track creation failed\n",
+        );
+        bytes.extend_from_slice(
+            b"cast-relay: track publication failed\ncast-relay: track write failed\n",
+        );
+        let mut seen = Vec::new();
+        track_failures(bytes.as_slice(), |op| seen.push(op))
+            .await
+            .unwrap();
+        assert_eq!(seen, ["subscribe", "create", "publish", "write"]);
+    }
 
     #[test]
     fn startup_probes_rotate_without_reserving_slots_for_remote_publishers() {

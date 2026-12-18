@@ -1,6 +1,12 @@
 //! Gatekeeper, recovery, presence, topology and population metric contracts.
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
+pub(crate) const CAST_RELAY_TRACK_FAILURES: CounterFamily<1> = CounterFamily::new(
+    "dcl_cast_relay_track_failures_total",
+    "Cast track failures reported by media relays, by operation.",
+    Some(Unit::Count),
+    &["operation"],
+);
 pub(crate) const CAST_RELAYS_ACTIVE: GaugeFamily<0> = GaugeFamily::new(
     "dcl_cast_relays_active",
     "Cast media relay processes running on this node.",
@@ -395,6 +401,7 @@ pub const FAMILIES: &[Descriptor] = &[
     WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
     WEBHOOK_COMPACTED_RECEIPTS.descriptor,
     WEBHOOK_COMPACTED_BYTES.descriptor,
+    CAST_RELAY_TRACK_FAILURES.descriptor,
     CAST_RELAYS_ACTIVE.descriptor,
     CAST_RELAY_SPAWNS.descriptor,
     CAST_RELAY_EXITS.descriptor,
