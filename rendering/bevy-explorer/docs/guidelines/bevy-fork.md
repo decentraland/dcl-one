@@ -78,8 +78,8 @@ across workers:
 ## GPU upload and render assets
 
 - Bloom shares one texture view per mip between its bind groups and render passes.
-  Each camera still reserves its texture from the pool every frame. It rebuilds the
-  views when the texture ID or mip count changes. WebGL uses the default view of
+  Each camera reserves its texture from the pool every frame. It rebuilds the
+  views when the texture ID changes. WebGL uses the default view of
   each single-mip texture. Each camera also reuses its bloom bind groups while
   the mip views, sampler, uniform buffer and both layouts stay the same. The
   first downsample pass binds the current scene texture separately each frame.
