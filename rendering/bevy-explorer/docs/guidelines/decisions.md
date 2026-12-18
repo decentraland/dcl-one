@@ -2758,7 +2758,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   waking the panel. Only the title bar and its navigation wait for hover or focus.
 - **The sidebar keeps two controls unity-explorer lacks, and differs from it in three details.**
   The rail's Scene permissions button and the "..." menu's Debug row stay: they reach what
-  unity-explorer has no rail entry for. System's Mouse / Key Controls row draws no key, since the
+  unity-explorer has no rail entry for. The Scene permissions button is hidden until its list has
+  a design (`library/ui/apps/hud/features/permissions/config.ts`); the prompt a scene raises
+  when it asks for a permission still shows. System's Mouse / Key Controls row draws no key, since the
   engine binds no action to it, and opens Settings on its Controls tab, where the key bindings
   are, in place of a controls panel. The AUDIO panel's In-World Music & SFX slider sets the
   engine's Scene and Streaming volumes together, UI SFX its System volume and Avatar & Emotes
@@ -2776,7 +2778,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Controls rows instead of a tab, and the Controls tab is there even when the engine sends no
   Controls category.
 - **The rail's order is fixed.** From the top: Sidebar settings, Me, Backpack, Map, Discover,
-  Shop, System, Notifications; Scene permissions, Volume, Emotes, Friends, Camera, Nearby Voice,
+  Shop, System, Notifications; Scene permissions (hidden for now), Volume, Emotes, Friends, Camera, Nearby Voice,
   Chat, as unity-explorer's after its Backpack button (unity-explorer #10750). Me, Discover and
   System open a panel of rows beside the rail: Me has Profile and Badges, then Sign Out (a
   sign-in on the web, a guest's included) and Exit (where the page can close); Discover has
