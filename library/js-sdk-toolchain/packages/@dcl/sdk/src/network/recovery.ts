@@ -70,7 +70,8 @@ export function createRecovery(
   restart: () => void,
   apply: (chunks: Uint8Array[], replace: boolean) => void,
   delta: (data: Uint8Array, correction: boolean) => void,
-  ready: () => void
+  ready: () => void,
+  progress: () => void
 ) {
   const connected = signal()
   const disconnected = signal()
@@ -182,10 +183,16 @@ export function createRecovery(
       size += bytes.length
       if (size > maxBytes) return retry()
       parts.set(index, bytes.subarray(20))
-      if (parts.size !== count) return
+      if (parts.size !== count) return progress()
       revision = base
+      const replay: typeof changes = []
       for (const change of changes) {
-        if (!change.correction && change.seq > base && change.seq !== ++revision) return retry()
+        if (!change.correction) {
+          if (change.seq <= revision) continue
+          if (change.seq !== revision + 1) return retry()
+          revision = change.seq
+        }
+        replay.push(change)
       }
       // Reassemble before parsing. A single component can span several packets.
       const snapshot = new Uint8Array(Array.from(parts.values()).reduce((length, part) => length + part.length, 0))
@@ -197,9 +204,7 @@ export function createRecovery(
       }
       apply([snapshot], applied)
       applied = true
-      for (const change of changes) {
-        if (change.correction || change.seq > base) delta(change.bytes, change.correction)
-      }
+      for (const change of replay) delta(change.bytes, change.correction)
       clear()
       pending = true
     }

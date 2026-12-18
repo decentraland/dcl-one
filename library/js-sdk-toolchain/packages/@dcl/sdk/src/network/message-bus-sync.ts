@@ -189,7 +189,10 @@ export function addSyncTransport(
       }
     },
     applyDelta,
-    markReady
+    markReady,
+    () => {
+      elapsedTimeSinceRequest = 0
+    }
   )
 
   binaryMessageBus.on(CommsMessage.REQ_CRDT_STATE, (data, sender) => {

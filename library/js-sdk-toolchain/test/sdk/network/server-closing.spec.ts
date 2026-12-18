@@ -209,6 +209,23 @@ describe('server closing', () => {
     expect(listener.mock.calls).toEqual([[notice], [{ reason: 'shutdown', deadlineMs }]])
   })
 
+  it('rejects a later retry of a superseded notice even after the new countdown expires', async () => {
+    const client = await boot(false)
+    const listener = jest.fn()
+    client.onServerClosing(listener)
+    client.receive(authority, payload())
+    await client.tick()
+    jest.spyOn(Date, 'now').mockReturnValue(deadlineMs)
+    client.receive(authority, payload(1, deadlineMs - 120000, 5000))
+    await client.tick()
+    client.receive(authority, payload(2, deadlineMs, 100))
+    await client.tick()
+    jest.spyOn(Date, 'now').mockReturnValue(deadlineMs + 6000)
+    client.receive(authority, payload(2, deadlineMs, 100))
+    await client.tick()
+    expect(listener.mock.calls).toEqual([[notice], [{ reason: 'shutdown', deadlineMs: deadlineMs + 5000 }]])
+  })
+
   it('honors unsubscription between broadcast and server publication', async () => {
     const server = await boot(true)
     const listener = jest.fn()
