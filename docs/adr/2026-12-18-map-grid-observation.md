@@ -18,9 +18,9 @@ next eligible observation can retry the same revision. After a failed
 download or decode, wait at least two seconds before another attempt for
 that stamp. Double the delay up to one minute. A newer stamp bypasses
 that wait. The download checks the observed stamp in SQL. If publication
-wins the race, the next hint or probe fetches the replacement. Replicas stagger downloads by up to 255 ms, including on
-publish hints. A confirmation can advance
-freshness without loading the grid again.
+wins the race, the next hint or probe fetches the replacement. Replicas
+stagger downloads by up to 255 ms, including on publish hints. A
+confirmation can advance freshness without loading the grid again.
 
 The independent ten-second timer is retired. The new probe checks two
 primary keys twice as often in a statement that already runs, reducing

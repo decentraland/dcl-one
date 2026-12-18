@@ -1881,9 +1881,12 @@ mod tests {
 
     #[tokio::test]
     async fn map_grid_backoff_only_decodes_the_observed_revision() {
+        use crate::api::{Settings, Sources, tests::node_with_db_state};
         let Some(db) = crate::api::tests::scratch_database().await else {
             return;
         };
+        let state =
+            node_with_db_state(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
         let checked = chrono::Utc::now().naive_utc();
         let stamp = checked.and_utc().timestamp_millis();
         assert!(
@@ -1898,6 +1901,34 @@ mod tests {
                 .is_none()
         );
         assert!(fetch_revision(&db.pool, Some(stamp)).await.is_err());
+
+        // Publish between observation and the staggered download. The stale
+        // observation should neither install a grid nor start a backoff.
+        let observed = stored_revision(&db.pool).await.unwrap().unwrap();
+        let body = gzip(
+            br#"{"ok":true,"data":{"0,0":{"id":"0,0","x":0,"y":0,"type":"road",
+            "top":false,"left":false,"topLeft":false}}}"#,
+        )
+        .unwrap();
+        assert!(
+            store_guarded(
+                &db.pool,
+                Some(&observed),
+                stamp + 1,
+                "replacement",
+                1,
+                &body,
+                checked
+            )
+            .await
+            .unwrap()
+        );
+        reload_observed(&state, observed.stamp).await.unwrap();
+        assert!(state.map.reload_failure.lock().is_none());
+        assert!(!state.map.is_ready());
+        follow(&state).await.unwrap();
+        assert_eq!(state.map.last_updated_at(), stamp + 1);
+        drop(state);
         db.teardown().await;
     }
 
