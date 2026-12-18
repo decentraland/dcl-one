@@ -21,6 +21,8 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use web_transport_quinn::{Request, Session, quinn};
 
+use super::framing::STREAM_HEADER_SIZE;
+
 /// Buffer size for a single reliable-stream read. Raw chunks are forwarded as-is.
 const STREAM_READ_BUF: usize = 16 * 1024;
 const STREAM_SEND_WINDOW: u64 = 64 * 1024;
@@ -75,8 +77,16 @@ pub struct StreamCounters {
     pub failures: Arc<AtomicU64>,
 }
 
-/// Bytes of the length prefix a reliable frame carries before its payload.
-const FRAME_PREFIX_BYTES: usize = 4;
+/// What became of a send handed to [`Host`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    /// The session took the packet (a reliable frame still has to be written).
+    Sent,
+    /// The peer has no session any more, as when it has just left.
+    NoPeer,
+    /// The peer's session exists but refused the packet.
+    Refused,
+}
 
 /// Errors returned by [`Host::new`].
 #[derive(Debug)]
@@ -205,29 +215,40 @@ impl Host {
         self.events_rx.recv_timeout(timeout).ok()
     }
 
-    /// Queue raw bytes for the peer's reliable bidi stream. Returns `false` if the peer is gone.
-    pub fn send_stream(&self, peer_id: u64, data: &[u8]) -> bool {
+    /// Queue raw bytes for the peer's reliable bidi stream.
+    pub fn send_stream(&self, peer_id: u64, data: &[u8]) -> SendOutcome {
         self.send_stream_bytes(peer_id, Bytes::copy_from_slice(data))
     }
 
     /// Retains the byte owner's allocation and queue permits until the stream write completes.
-    pub fn send_stream_bytes(&self, peer_id: u64, data: Bytes) -> bool {
+    pub fn send_stream_bytes(&self, peer_id: u64, data: Bytes) -> SendOutcome {
         let peers = self.peers.lock();
         match peers.get(&peer_id) {
-            Some(handle) => handle.cmd_tx.send(PeerCommand::Stream(data)).is_ok(),
-            None => false,
+            Some(handle) if handle.cmd_tx.send(PeerCommand::Stream(data)).is_ok() => {
+                SendOutcome::Sent
+            }
+            Some(_) => SendOutcome::Refused,
+            None => SendOutcome::NoPeer,
         }
     }
 
-    /// Send an unreliable datagram to the peer. Returns `false` on failure (gone / too large).
-    pub fn send_datagram(&self, peer_id: u64, data: &[u8]) -> bool {
+    /// Send an unreliable datagram to the peer. `Refused` covers a session that rejects it
+    /// (closed, too large).
+    pub fn send_datagram(&self, peer_id: u64, data: &[u8]) -> SendOutcome {
         let peers = self.peers.lock();
         match peers.get(&peer_id) {
-            Some(handle) => handle
-                .session
-                .send_datagram(Bytes::copy_from_slice(data))
-                .is_ok(),
-            None => false,
+            Some(handle) => {
+                if handle
+                    .session
+                    .send_datagram(Bytes::copy_from_slice(data))
+                    .is_ok()
+                {
+                    SendOutcome::Sent
+                } else {
+                    SendOutcome::Refused
+                }
+            }
+            None => SendOutcome::NoPeer,
         }
     }
 
@@ -325,15 +346,17 @@ async fn stream_loop(
     session: Session,
     peer_id: u64,
     events_tx: Sender<Event>,
-    cmd_rx: UnboundedReceiver<PeerCommand>,
+    mut cmd_rx: UnboundedReceiver<PeerCommand>,
     counters: StreamCounters,
 ) {
-    let (send, mut recv) = match tokio::select! {
-        stream = session.accept_bi() => stream,
-        _ = session.closed() => return,
-    } {
-        Ok(pair) => pair,
-        Err(_) => return,
+    let accepted = tokio::select! {
+        stream = session.accept_bi() => stream.ok(),
+        _ = session.closed() => None,
+    };
+    let Some((send, mut recv)) = accepted else {
+        // No stream will ever carry what is queued: count it as failed.
+        fail_queued(&mut cmd_rx, &counters);
+        return;
     };
 
     let reader = crate::shared::task::spawn(async move {
@@ -400,7 +423,7 @@ async fn write_commands<C, W: FrameWriter>(
         let Some(PeerCommand::Stream(bytes)) = command else {
             break;
         };
-        let payload = crate::casts::usize_u64(bytes.len().saturating_sub(FRAME_PREFIX_BYTES));
+        let payload = crate::casts::usize_u64(bytes.len().saturating_sub(STREAM_HEADER_SIZE));
         if writer.write(bytes).await {
             counters.sent_bytes.fetch_add(payload, Ordering::Relaxed);
             counters.sent_packets.fetch_add(1, Ordering::Relaxed);
@@ -410,11 +433,16 @@ async fn write_commands<C, W: FrameWriter>(
             break;
         }
     }
+    fail_queued(&mut cmd_rx, counters);
+    healthy
+}
+
+/// Closes the queue and counts every frame still in it as a failed send.
+fn fail_queued(cmd_rx: &mut UnboundedReceiver<PeerCommand>, counters: &StreamCounters) {
     cmd_rx.close();
     while cmd_rx.try_recv().is_ok() {
         counters.failures.fetch_add(1, Ordering::Relaxed);
     }
-    healthy
 }
 
 /// The QUIC server configuration: TLS 1.3 with the HTTP/3 ALPN, as `web-transport-quinn`'s
@@ -504,7 +532,7 @@ mod tests {
     const HELD_BACK: Duration = Duration::from_millis(500);
 
     fn frame(payload: usize) -> Bytes {
-        Bytes::from(vec![0u8; FRAME_PREFIX_BYTES + payload])
+        Bytes::from(vec![0u8; STREAM_HEADER_SIZE + payload])
     }
 
     /// A writer that fails on its `fail_at`th call (counting from 1) and records what the
@@ -546,6 +574,22 @@ mod tests {
         assert_eq!(counters.sent_bytes.load(Ordering::Relaxed), 30);
         // The failed frame once and each of the two queued behind it once.
         assert_eq!(counters.failures.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn frames_queued_when_no_stream_opens_count_as_failures() {
+        let counters = StreamCounters::default();
+        let (tx, mut rx) = unbounded_channel();
+        for payload in [1, 2, 3] {
+            tx.send(PeerCommand::Stream(frame(payload))).unwrap();
+        }
+
+        fail_queued(&mut rx, &counters);
+
+        assert_eq!(counters.failures.load(Ordering::Relaxed), 3);
+        assert_eq!(counters.sent_packets.load(Ordering::Relaxed), 0);
+        // The queue is closed: a later send is refused.
+        assert!(tx.send(PeerCommand::Stream(frame(4))).is_err());
     }
 
     #[test]
