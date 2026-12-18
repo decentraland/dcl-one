@@ -43,8 +43,8 @@
 //! Known differences from the atlas: an order whose seller no longer owns
 //! the token shows no price (the subgraph keeps a transferred order as the
 //! token's `activeOrder`, and the atlas prices it until it expires); a
-//! trade priced in USD-pegged MANA prices nothing (Shop reads MANA prices
-//! only); a bid does not move `updatedAt`; rental listings are this node's
+//! USD-pegged trade shows the MANA equivalent at Shop's display rate when
+//! available; a bid does not move `updatedAt`; rental listings are this node's
 //! own (`signatures.*`), not another signatures server's, and are not
 //! checked against the token's current owner (Shop's `rental-listing-status`
 //! job cancels a listing whose asset left its lessor).

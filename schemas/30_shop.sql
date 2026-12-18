@@ -20411,9 +20411,9 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_truncate();
 -- read does. Published by the refresh, with its state: `generation` is the
 -- publication that wrote the row as it stands (a row the refresh stages
 -- unchanged keeps its row and its generation). `map_mana` (v3, version 2):
--- the explorer map prices the offer, received as an ERC-20 of the served
--- Ethereum chain's MANA token; part of the row, so a change to it is a new
--- generation.
+-- the explorer map prices the offer. Version 5 also admits USD-pegged
+-- MANA and records the signed amount's unit in map_usd. Both flags are
+-- part of the row, so changing the unit moves the generation.
 CREATE SEQUENCE shop.land_listing_generation AS bigint;
 CREATE TABLE shop.land_listing (
     kind text NOT NULL,
@@ -20442,6 +20442,7 @@ CREATE TABLE shop.land_listing (
     verdict_block bigint,
     generation bigint NOT NULL,
     map_mana boolean,
+    map_usd boolean,
     -- The token's geography as the live read takes it from
     -- `shop.land_proximity`: a parcel's own cell (-1 and false without one);
     -- an estate's least non-negative distance over its parcels (-1 when none
