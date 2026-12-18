@@ -44,7 +44,7 @@ describe("NotificationGroupAccordion", () => {
 
   function show(disabled: boolean) {
     render(<Host disabled={disabled} />);
-    header = screen.getByRole("button", { name: "Marketplace" });
+    header = screen.getByRole("button", { name: "Shop" });
   }
 
   beforeEach(() => {

@@ -53,11 +53,11 @@ function show() {
 
 /** The groups render only once the subscription is read. */
 async function loaded() {
-  await screen.findByText("Marketplace");
+  await screen.findByText("Shop");
 }
 
-async function openMarketplace(user: User) {
-  await user.click(await screen.findByText("Marketplace"));
+async function openShop(user: User) {
+  await user.click(await screen.findByText("Shop"));
 }
 
 beforeEach(() => {
@@ -166,9 +166,9 @@ describe("NotificationsSettings", () => {
         expect((screen.getByRole("switch", { name: "All email notifications" }) as HTMLInputElement).checked).toBe(true);
       });
 
-      describe("and the Marketplace group is opened", () => {
+      describe("and the Shop group is opened", () => {
         beforeEach(async () => {
-          await openMarketplace(user);
+          await openShop(user);
         });
 
         it("should show each type's switch with its setting", () => {
@@ -247,7 +247,7 @@ describe("NotificationsSettings", () => {
         });
         show();
         await loaded();
-        await openMarketplace(user);
+        await openShop(user);
 
         await user.click(screen.getByRole("switch", { name: "Bid Received" }));
         await waitFor(() => expect(api.putSubscription).toHaveBeenCalledTimes(1));
@@ -277,7 +277,7 @@ describe("NotificationsSettings", () => {
         api.putSubscription.mockResolvedValueOnce(undefined);
         show();
         await loaded();
-        await openMarketplace(user);
+        await openShop(user);
         await user.click(screen.getByRole("switch", { name: "Bid Received" }));
         await screen.findByRole("alert");
       });
@@ -295,7 +295,7 @@ describe("NotificationsSettings", () => {
         api.putSubscription.mockRejectedValue(new Error("500"));
         show();
         await loaded();
-        await openMarketplace(user);
+        await openShop(user);
 
         await user.click(screen.getByRole("switch", { name: "Bid Received" }));
       });
@@ -319,7 +319,7 @@ describe("NotificationsSettings", () => {
         api.putSubscription.mockImplementation(() => new Promise<void>((resolve) => writes.push(resolve)));
         show();
         await loaded();
-        await openMarketplace(user);
+        await openShop(user);
 
         await user.click(screen.getByRole("switch", { name: "Bid Received" }));
         await user.click(screen.getByRole("switch", { name: "Royalties Earned" }));
@@ -352,9 +352,9 @@ describe("NotificationsSettings", () => {
       expect(screen.getByText("Turn on email notifications to choose which ones you get.")).toBeTruthy();
     });
 
-    describe("and the Marketplace group is opened", () => {
+    describe("and the Shop group is opened", () => {
       beforeEach(async () => {
-        await openMarketplace(user);
+        await openShop(user);
       });
 
       it("should lock the type switches, so a type change cannot unmute it", () => {
@@ -529,9 +529,9 @@ describe("NotificationsSettings", () => {
       expect(master.checked).toBe(false);
     });
 
-    describe("and the Marketplace group is opened", () => {
+    describe("and the Shop group is opened", () => {
       beforeEach(async () => {
-        await openMarketplace(user);
+        await openShop(user);
       });
 
       it("should lock the types until it is confirmed", () => {
@@ -571,9 +571,9 @@ describe("NotificationsSettings", () => {
         expect(screen.getByText("Confirm your email to choose which notifications you get.")).toBeTruthy();
       });
 
-      describe("and the Marketplace group is opened", () => {
+      describe("and the Shop group is opened", () => {
         beforeEach(async () => {
-          await openMarketplace(user);
+          await openShop(user);
         });
 
         it("should lock the types", () => {
@@ -686,7 +686,7 @@ describe("NotificationsSettings", () => {
 
         it("should keep the recovered email and notification groups visible", () => {
           expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("new@example.com");
-          expect(screen.getByText("Marketplace")).toBeTruthy();
+          expect(screen.getByText("Shop")).toBeTruthy();
           expect(screen.queryByText("Your email settings were saved.")).toBeNull();
         });
       });

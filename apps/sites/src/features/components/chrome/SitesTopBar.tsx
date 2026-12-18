@@ -36,7 +36,7 @@ import { chainLabel } from "@shop/model/chain";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
 import { shopChainEnvironment } from "@web-core/shop-chain-env";
-import { formatMana, manaWeiToNumber } from "@shop/checkout/lib/mana-format";
+import { formatMana } from "@shop/checkout/lib/mana-format";
 import { useQuery } from "@tanstack/react-query";
 import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
 import { shopChainReader, type ChainReader } from "@/data/lib/shop/checkout/chain/rpc";
@@ -86,6 +86,8 @@ function AccountPortrait({ address, snapshot }: { address: string; snapshot: Rea
 }
 
 /** decentraland.org's marks in the NavBar's slots. */
+const WEI_PER_HUNDREDTH = 10n ** 16n;
+
 const SITE_ICONS = {
   logo: <img src={logo} width={40} height={40} alt="" />,
   menu: (
@@ -249,7 +251,8 @@ export default function SitesTopBar({
         ["polygon", polygonMana, manaTips.polygon],
       ] as const).map(([network, wei, tip]) => {
         if (wei === undefined) return null;
-        const shown = manaFormat.format(manaWeiToNumber(wei));
+        // Cut to the hundredth, never rounded up, as /account/wallets shows the same balance.
+        const shown = manaFormat.format(Number(wei / WEI_PER_HUNDREDTH) / 100);
         return (
           <NavManaBalance
             key={network}

@@ -59,7 +59,6 @@ describe("AccountSidebar", () => {
       expect(screen.getAllByRole("link").map((item) => item.getAttribute("href"))).toEqual([
         "/account/wallets",
         "/account/notifications",
-        "/account/credits",
         "/account/security",
         "/account/delete",
       ]);
@@ -80,7 +79,7 @@ describe("AccountSidebar", () => {
     it("should offer neither Security nor Delete account", () => {
       expect(link("Security")).toBeNull();
       expect(link("Delete account")).toBeNull();
-      expect(link("Credits Settings")).toBeTruthy();
+      expect(link("Notifications")).toBeTruthy();
     });
   });
 

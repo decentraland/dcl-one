@@ -36,7 +36,7 @@ describe("/account layout loader", () => {
     let response: Response;
 
     beforeEach(() => {
-      response = thrown(() => accountLoader({ request: request("https://site.test/account/credits?utm=mail"), context } as never)) as Response;
+      response = thrown(() => accountLoader({ request: request("https://site.test/account/notifications?utm=mail"), context } as never)) as Response;
     });
 
     it("should redirect", () => {
@@ -44,7 +44,7 @@ describe("/account layout loader", () => {
     });
 
     it("should send the reader to sign in, coming back to the same page and query", () => {
-      expect(response.headers.get("Location")).toBe(`/auth/login?redirectTo=${encodeURIComponent("/account/credits?utm=mail")}`);
+      expect(response.headers.get("Location")).toBe(`/auth/login?redirectTo=${encodeURIComponent("/account/notifications?utm=mail")}`);
     });
   });
 

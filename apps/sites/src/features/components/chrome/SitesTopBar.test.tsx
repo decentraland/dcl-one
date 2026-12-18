@@ -1303,7 +1303,7 @@ describe("when the header shows the signed-in wallet's balances", () => {
     });
     vi.stubGlobal("ethereum", { ...wallet, request });
     recordSignIn(shopAccount, "web3");
-    callBalance.mockImplementation(async (chain: number) => toHex(chain === 1 ? 12_500_000_000_000_000_000n : 3_000_000_000_000_000_000n, { size: 32 }));
+    callBalance.mockImplementation(async (chain: number) => toHex(chain === 1 ? 12_500_000_000_000_000_000n : 1_778_000_000_000_000_000n, { size: 32 }));
     render(
       <Host auth={{ ...baseAuth, signedIn: true, account: shopAccount, name: "Ada" }}>
         <SitesTopBar active="shop" balances={<a href="/shop/credits" data-testid="credits-chip">30</a>} />
@@ -1320,7 +1320,11 @@ describe("when the header shows the signed-in wallet's balances", () => {
 
   it("should name each MANA balance with its network and link it to the wallets page", () => {
     expect(screen.getByRole("link", { name: "12.5 MANA on Ethereum" }).getAttribute("href")).toBe("/account/wallets");
-    expect(screen.getByRole("link", { name: "3 MANA on Polygon" }).getAttribute("href")).toBe("/account/wallets");
+    expect(screen.getByRole("link", { name: "1.77 MANA on Polygon" }).getAttribute("href")).toBe("/account/wallets");
+  });
+
+  it("should cut a balance to two decimals without rounding it up, as the wallets page does", () => {
+    expect(screen.getByTestId("navbar-mana-polygon").textContent).toBe("1.77");
   });
 });
 

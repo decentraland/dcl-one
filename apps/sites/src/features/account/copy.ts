@@ -6,7 +6,6 @@ export const ACCOUNT_COPY = {
   sections: {
     wallets: "Wallets",
     notifications: "Notifications",
-    credits: "Credits Settings",
     security: "Security",
     delete: "Delete account",
   },
@@ -119,9 +118,8 @@ export const NOTIFICATIONS_COPY = {
 } as const;
 
 export const GROUP_LABELS: Record<SubscriptionGroupKey, string> = {
-  marketplace: "Marketplace",
+  marketplace: "Shop",
   worlds: "Worlds",
-  credits: "Marketplace Credits",
   streaming: "In-World Streaming",
   events: "Events",
   rewards: "Giveaway and Rewards",
@@ -142,10 +140,6 @@ export const TYPE_LABELS: Record<string, string> = {
   worlds_missing_resources: "Insufficient World Storage Warning",
   worlds_permission_granted: "World Permissions to Visit/Deploy/Stream Granted",
   worlds_permission_revoked: "World Permissions to Visit/Deploy/Stream Revoked",
-  credits_reminder_complete_goals: "Goals Incomplete",
-  credits_reminder_claim_credits: "Unclaimed Credits",
-  credits_reminder_usage: "Credits About to Expire",
-  credits_reminder_do_not_miss_out: "Goals Not Started",
   streaming_key_expired: "Stream Key Expired",
   streaming_key_reset: "Stream Key Reset",
   streaming_key_revoke: "Stream Key Deactivated",
@@ -167,21 +161,3 @@ export const TYPE_LABELS: Record<string, string> = {
   referral_invited_users_accepted: "Referral Completed",
   referral_new_tier_reached: "Referral Reward Unlocked",
 };
-
-export const CREDITS_COPY = {
-  title: "Marketplace Credits Program",
-  statusLabel: "Status:",
-  status: { enrolled: "Enrolled", opted_out: "Opted Out", not_registered: "Not Registered" },
-  description: "Earn weekly credits by completing in-world goals.",
-  learnMore: "Learn more",
-  learnMoreHref: "/docs/player/decentraland-in-world/earning-rewards/#weekly-marketplace-credits-rewards",
-  loadError: "We couldn't load your credits status. Please try again later.",
-  retry: "Try again",
-  join: "Join Program",
-  leave: "Leave Program",
-  confirmTitle: "Leave Marketplace Credits?",
-  confirmDescription: "You'll stop earning weekly credits. You can rejoin at any time.",
-  cancel: "Cancel",
-  close: "Close",
-  confirm: "Leave Program",
-} as const;

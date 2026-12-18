@@ -6,7 +6,6 @@ import {
   ProfilePic,
   useChromeAuth,
   GeneralDelete,
-  GeneralGift,
   GeneralLock,
   GeneralLogout,
   GeneralRightArrow,
@@ -22,14 +21,13 @@ import type { AccountLinkState } from "./AccountLayout";
 import { ACCOUNT_COPY } from "./copy";
 import { useMagicAccount } from "./useMagicAccount";
 
-export type AccountSection = "wallets" | "notifications" | "credits" | "security" | "delete";
+export type AccountSection = "wallets" | "notifications" | "security" | "delete";
 
 type Item = { id: AccountSection; href: string; Icon: ComponentType<IconProps> };
 
 const SECTIONS: readonly Item[] = [
   { id: "wallets", href: "/account/wallets", Icon: GeneralWallet },
   { id: "notifications", href: "/account/notifications", Icon: MenusNotifications },
-  { id: "credits", href: "/account/credits", Icon: GeneralGift },
 ];
 
 /** The sections only an email (Magic) account has: its key and its deletion are Magic's to give. */

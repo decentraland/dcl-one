@@ -14,7 +14,7 @@ export function meta() {
   return [{ title: "Account Settings | Decentraland" }, { name: "robots", content: "noindex" }];
 }
 
-const SECTIONS: readonly AccountSection[] = ["wallets", "notifications", "credits", "security", "delete"];
+const SECTIONS: readonly AccountSection[] = ["wallets", "notifications", "security", "delete"];
 
 function sectionOf(pathname: string): AccountSection | null {
   const section = pathname.replace(/\/+$/, "").split("/")[2];
