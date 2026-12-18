@@ -248,19 +248,15 @@ pub struct Realms {
 impl Realms {
     /// The table of `explicit` plus the implicit spellings, which join
     /// [`MAIN_REALM`] unless an explicit spelling already names their realm:
-    /// `upstream_realm`, and every address under `public_url` at which this
-    /// node answers the main realm's about document
+    /// every address under `public_url` at which this node answers the main
+    /// realm's about document
     /// ([`crate::api::realm_provider::own_about_bases`]). Those addresses
     /// are one realm: when an explicit entry names one of them, the rest
     /// join that entry's realm, and when entries put them under several
     /// realms the rest join none. Refuses an invalid or repeated name, an
     /// invalid spelling, a spelling under two names (or equal to another
     /// realm's name) and more than 16 realms or 16 spellings of one realm.
-    pub fn build(
-        explicit: &[RealmEntry],
-        public_url: Option<&str>,
-        upstream_realm: Option<&str>,
-    ) -> anyhow::Result<Self> {
+    pub fn build(explicit: &[RealmEntry], public_url: Option<&str>) -> anyhow::Result<Self> {
         anyhow::ensure!(
             explicit.len() <= MAX_REALMS,
             "BVIMPOSTERS_REALMS names more than {MAX_REALMS} realms"
@@ -292,10 +288,6 @@ impl Realms {
                     _ => table.add(name, key, spelling),
                 }
             }
-        }
-        if let Some(realm) = upstream_realm {
-            let key = checked_spelling(realm).context("BVIMPOSTERS_UPSTREAM_REALM")?;
-            table.add_implicit(key, realm)?;
         }
         if let Some(public_url) = public_url {
             table.add_own(public_url)?;
@@ -620,7 +612,6 @@ mod tests {
                 ("my-world", &["my-world.dcl.eth"]),
             ]),
             None,
-            None,
         )
         .unwrap();
         for (request, name) in [
@@ -647,14 +638,9 @@ mod tests {
     #[test]
     fn the_implicit_spellings_join_main_unless_an_entry_names_them() {
         let public = "https://node.example.test/";
-        let upstream = "https://realm.example.test/main/about";
-        let realms = Realms::build(&[], Some(public), Some(upstream)).unwrap();
+        let realms = Realms::build(&[], Some(public)).unwrap();
         assert_eq!(
             realms.resolve("https://node.example.test/about"),
-            Some("main")
-        );
-        assert_eq!(
-            realms.resolve("https://realm.example.test/main"),
             Some("main")
         );
         assert_eq!(realms.resolve("main"), Some("main"));
@@ -663,10 +649,12 @@ mod tests {
         let realms = Realms::build(
             &entries(&[("genesis", &["https://realm.example.test/main"])]),
             Some(public),
-            Some(upstream),
         )
         .unwrap();
-        assert_eq!(realms.resolve(upstream), Some("genesis"));
+        assert_eq!(
+            realms.resolve("https://realm.example.test/main/about"),
+            Some("genesis")
+        );
         assert_eq!(realms.resolve("https://node.example.test"), Some("main"));
         assert_eq!(realms.resolve("main"), Some("main"));
 
@@ -675,8 +663,7 @@ mod tests {
             "https://node.example.test/about",
             "https://node.example.test/realm-provider-ea/main",
         ] {
-            let realms =
-                Realms::build(&entries(&[("genesis", &[named])]), Some(public), None).unwrap();
+            let realms = Realms::build(&entries(&[("genesis", &[named])]), Some(public)).unwrap();
             for own in own_spellings("https://node.example.test") {
                 assert_eq!(realms.resolve(&own), Some("genesis"), "{named}: {own}");
             }
@@ -686,7 +673,6 @@ mod tests {
         let realms = Realms::build(
             &entries(&[("genesis", &["main", "https://node.example.test/main"])]),
             Some(public),
-            None,
         )
         .unwrap();
         for own in own_spellings("https://node.example.test") {
@@ -699,7 +685,6 @@ mod tests {
                 ("b", &["https://node.example.test/main"]),
             ]),
             Some(public),
-            None,
         )
         .unwrap();
         assert_eq!(split.resolve("https://node.example.test/about"), Some("a"));
@@ -713,20 +698,13 @@ mod tests {
         );
         assert_eq!(split.resolve("main"), None);
 
-        let none = Realms::build(&[], None, None).unwrap();
+        let none = Realms::build(&[], None).unwrap();
         assert!(none.spellings.is_empty());
         assert!(
-            Realms::build(&[], None, Some(".hidden")).is_err(),
-            "an upstream realm with no directory is refused"
-        );
-        assert!(
-            Realms::build(&[], Some("."), None)
-                .unwrap()
-                .spellings
-                .is_empty(),
+            Realms::build(&[], Some(".")).unwrap().spellings.is_empty(),
             "a public URL that names no realm is left out"
         );
-        let taken = Realms::build(&entries(&[("a", &["main"])]), Some(public), None);
+        let taken = Realms::build(&entries(&[("a", &["main"])]), Some(public));
         assert!(taken.is_err(), "main is another realm's spelling");
     }
 
@@ -765,7 +743,7 @@ mod tests {
             "https://Node.Example.test:443",
             "http://127.0.0.1:5141",
         ] {
-            let realms = Realms::build(&[], Some(public), None).unwrap();
+            let realms = Realms::build(&[], Some(public)).unwrap();
             let origin = String::from(url::Url::parse(public).unwrap());
             let origin = origin.trim_end_matches('/');
             assert_eq!(
@@ -839,19 +817,19 @@ mod tests {
             ),
         ];
         for (case, table) in cases {
-            assert!(Realms::build(&table, None, None).is_err(), "{case}");
+            assert!(Realms::build(&table, None).is_err(), "{case}");
         }
         let widest = "n".repeat(63);
         let ok: Vec<RealmEntry> = (0..16)
             .map(|i| (format!("r{i}"), vec![format!("r{i}.test")]))
             .collect();
-        assert!(Realms::build(&ok, None, None).is_ok());
+        assert!(Realms::build(&ok, None).is_ok());
         let repeated = entries(&[
             (widest.as_str(), &["a.test", "a.test/about"]),
             ("0_a-b", &["0_a-b", "b.test"]),
         ]);
         assert!(
-            Realms::build(&repeated, None, None).is_ok(),
+            Realms::build(&repeated, None).is_ok(),
             "a realm may repeat a spelling and list its own name"
         );
     }

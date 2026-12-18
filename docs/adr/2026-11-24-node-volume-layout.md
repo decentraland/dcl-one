@@ -608,9 +608,8 @@ The realm table only decides whose misses queue a bake.
   `PUBLIC_URL` and no `BVIMPOSTERS_REALMS` resolves it. Those addresses are
   one realm: when an entry names one of them, the others join that entry's
   realm instead of `main`, and when entries put them under several realms
-  the unnamed ones join none (a startup warning). When an upstream is
-  configured, `BVIMPOSTERS_UPSTREAM_REALM` joins `main` too unless an entry
-  names it. A table in which `main` is another realm's spelling is refused
+  the unnamed ones join none (a startup warning). An upstream lists no realm:
+  it is only read from. A table in which `main` is another realm's spelling is refused
   when an implicit spelling would have to join `main`.
 - **A miss bakes from the realm it named.** A miss whose `?realm=` is a URL
   of a realm in the table queues a bake, and the bake loads that URL, so the

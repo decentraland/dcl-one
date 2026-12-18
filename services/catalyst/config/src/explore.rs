@@ -381,8 +381,7 @@ pub struct ImpostersConfig {
     /// spelling is the same realm, and a request may also give the name
     /// itself, which is no address to bake from. The node's own addresses of the main realm (`<PUBLIC_URL>`,
     /// `<PUBLIC_URL>/main`, `<PUBLIC_URL>/realm-provider-ea/main`,
-    /// `<PUBLIC_URL>/realm-provider-ea`) and, with an upstream,
-    /// `BVIMPOSTERS_UPSTREAM_REALM` join the realm `main` unless an entry
+    /// `<PUBLIC_URL>/realm-provider-ea`) join the realm `main` unless an entry
     /// already names them; an entry naming one of the node's addresses takes
     /// the others too. Startup refuses a repeated name, a spelling that
     /// is empty, has a query, fragment or user info, names no directory or
@@ -407,15 +406,6 @@ pub struct ImpostersConfig {
     /// (decentraland/dcl-one#1711).
     #[arg(long, env = "BVIMPOSTERS_UPSTREAM_URL", default_value = "")]
     pub bvimposters_upstream_url: String,
-
-    /// The realm the upstream's tiles were baked from; empty, the
-    /// Decentraland main realm's about URL. Never dialed: it is a spelling of
-    /// the realm `main` unless `BVIMPOSTERS_REALMS` names it, and one that
-    /// names no realm (empty, control characters, a leading dot, or over 255
-    /// bytes percent-encoded) refuses startup.
-    /// Temporary, with `BVIMPOSTERS_UPSTREAM_URL` (decentraland/dcl-one#1711).
-    #[arg(long, env = "BVIMPOSTERS_UPSTREAM_REALM", default_value = "")]
-    pub bvimposters_upstream_realm: String,
 
     /// Bake a missed tile with the engine's `impost` renderer (off: the store serves only
     /// what was seeded).

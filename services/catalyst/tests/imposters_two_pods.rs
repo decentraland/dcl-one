@@ -242,10 +242,7 @@ impl Cluster {
         let mut settings = Settings::for_tests(self.root.join(uuid::Uuid::new_v4().to_string()));
         settings.publication_dir = Some(self.shared.clone());
         settings.realms = self.table();
-        settings.upstream = upstream.map(|base| Upstream {
-            base,
-            realm: REALM.to_string(),
-        });
+        settings.upstream = upstream.map(|base| Upstream { base });
         settings.upstream_timeout = Duration::from_secs(1);
         edit(&mut settings);
         let pool = ledger.unwrap_or_else(|| self.db.pool.clone());

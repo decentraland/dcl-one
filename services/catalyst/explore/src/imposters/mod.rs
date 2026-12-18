@@ -38,9 +38,8 @@
 //! engine's `impost` renderer ([`bake`]), which loads that URL, unless its
 //! bakes keep failing; a replica with `BVIMPOSTERS_BAKE_ENABLED` bakes the
 //! queue. The table ([`key::Realms`]: `BVIMPOSTERS_REALMS`, plus the node's
-//! own addresses of the main realm under `PUBLIC_URL` and the upstream's
-//! realm under `main` unless an entry names them) is the only list of
-//! addresses a bake loads. Every other miss is a plain 404 (the explorer treats an
+//! own addresses of the main realm under `PUBLIC_URL`, under `main` unless an
+//! entry names them) is the only list of addresses a bake loads. Every other miss is a plain 404 (the explorer treats an
 //! absent imposter as "none yet"). A table that fails its checks refuses
 //! startup.
 //!
@@ -89,7 +88,6 @@ use key::{ImposterKey, parse_zip_request};
 pub const DEFAULT_STORE_ROOT: &str = "/var/lib/catalyst/bvimposters";
 pub const DEFAULT_STORE_MAX_BYTES: u64 = 21_474_836_480;
 pub const DEFAULT_MEM_CACHE_BYTES: u64 = 268_435_456;
-pub const DEFAULT_UPSTREAM_REALM: &str = "https://realm-provider-ea.decentraland.org/main/about";
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// A tile zip is a few MiB at most; anything past this is not one, whether
 /// the upstream sends it or a bake leaves it.
@@ -109,8 +107,6 @@ pub struct RawSettings {
     pub mem_cache_bytes: Option<u64>,
     /// The imposter store a missed tile is read through from; unset or empty, none.
     pub upstream_url: Option<String>,
-    /// The realm the upstream bakes, a spelling of the main realm; unset, the default.
-    pub upstream_realm: Option<String>,
     /// `IMPOSTERS_DIR`: the durable publications; unset, none.
     pub publication_dir: Option<PathBuf>,
     /// `IMPOSTER_BAKES_DIR`: the bake workspace; unset, under the store root.
@@ -137,14 +133,12 @@ pub struct RawBakeSettings {
     pub quarantine_secs: Option<u64>,
 }
 
-/// The upstream imposter store and the realm it bakes, a spelling of the
-/// main realm. Temporary: the read-through goes once this node bakes its own
+/// The upstream imposter store. Temporary: the read-through goes once this node bakes its own
 /// tiles (decentraland/dcl-one#1711).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
     /// No trailing slash.
     pub base: String,
-    pub realm: String,
 }
 
 #[derive(Clone, Debug)]
@@ -191,11 +185,7 @@ impl Settings {
                     base.starts_with("http://") || base.starts_with("https://"),
                     "BVIMPOSTERS_UPSTREAM_URL must be an http(s) URL"
                 );
-                Some(Upstream {
-                    base,
-                    realm: non_empty(&raw.upstream_realm)
-                        .unwrap_or_else(|| DEFAULT_UPSTREAM_REALM.to_string()),
-                })
+                Some(Upstream { base })
             }
             None => None,
         };
@@ -301,14 +291,10 @@ impl Settings {
     }
 
     /// The realm table, checked: the explicit entries with the node's own
-    /// addresses under `public_url` and the upstream's realm. Only a miss by
-    /// a request naming one of its realms queues a bake, of that realm.
+    /// addresses under `public_url`. Only a miss by a request naming one of
+    /// its realms queues a bake, of that realm.
     pub fn realm_table(&self) -> anyhow::Result<key::Realms> {
-        key::Realms::build(
-            &self.realms,
-            self.public_url.as_deref(),
-            self.upstream.as_ref().map(|up| up.realm.as_str()),
-        )
+        key::Realms::build(&self.realms, self.public_url.as_deref())
     }
 
     pub fn for_tests(store_root: PathBuf) -> Self {
@@ -1360,7 +1346,6 @@ mod tests {
     fn upstream_url_matches_the_engines() {
         let up = Upstream {
             base: "https://bevy-imposters.dclregenesislabs.xyz".to_string(),
-            realm: "https://realm-provider.decentraland.org/main".to_string(),
         };
         // The engine's vector is not level-aligned, so the key is built directly.
         let key = ImposterKey {
@@ -1430,10 +1415,7 @@ mod tests {
         );
         tokio::spawn(async move { axum::serve(listener, upstream).await });
         let mut settings = Settings::for_tests(dir.0.join("root"));
-        settings.upstream = Some(Upstream {
-            base,
-            realm: DEFAULT_UPSTREAM_REALM.to_string(),
-        });
+        settings.upstream = Some(Upstream { base });
         std::fs::create_dir_all(&settings.store_root).unwrap();
         let state = State::new(
             settings,
@@ -1535,20 +1517,12 @@ mod tests {
         (base, hits)
     }
 
-    async fn shared_pod(
-        dir: &TempDir,
-        base: String,
-        realm: &str,
-        ledger: Arc<dyn Ledger>,
-    ) -> Shared {
+    async fn shared_pod(dir: &TempDir, base: String, ledger: Arc<dyn Ledger>) -> Shared {
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
         let mut settings = Settings::for_tests(dir.0.join("local"));
         settings.publication_dir = Some(shared);
-        settings.upstream = Some(Upstream {
-            base,
-            realm: realm.to_string(),
-        });
+        settings.upstream = Some(Upstream { base });
         State::new(
             settings,
             crate::http::Outbound::for_tests(),
@@ -1569,7 +1543,7 @@ mod tests {
         let enc = key::realm_dir_of(realm).unwrap();
         let key = ImposterKey::new(1, 0, 2, 4, k(777)).unwrap();
         let (base, hits) = upstream_serving(realm_zip(2, 4, 777, 1)).await;
-        let pod = shared_pod(&dir, base.clone(), realm, ledger_for(&dir)).await;
+        let pod = shared_pod(&dir, base.clone(), ledger_for(&dir)).await;
         assert!(pod.store.is_none());
 
         let (status, source, body) =
@@ -1599,7 +1573,7 @@ mod tests {
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         drop(pod);
-        let replacement = shared_pod(&dir, base, realm, ledger_for(&dir)).await;
+        let replacement = shared_pod(&dir, base, ledger_for(&dir)).await;
         let (status, source, _) =
             body_of(get_in_realm(&replacement, &enc, 0, key.zip_name()).await).await;
         assert_eq!(
@@ -1621,7 +1595,7 @@ mod tests {
         let rel = key.rel();
         let good = realm_zip(2, 4, 777, 1);
         let (base, hits) = upstream_serving(good.clone()).await;
-        let pod = shared_pod(&dir, base, realm, ledger_for(&dir)).await;
+        let pod = shared_pod(&dir, base, ledger_for(&dir)).await;
         let published = pod.published.clone().unwrap();
         let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
         for (round, corrupt) in [b"truncated".to_vec(), realm_zip(2, 4, 778, 1), no_spec]
@@ -1654,7 +1628,7 @@ mod tests {
         let enc = key::realm_dir_of(realm).unwrap();
         let key = ImposterKey::new(1, 0, 2, 4, k(777)).unwrap();
         let (base, hits) = upstream_serving(realm_zip(2, 4, 777, 1)).await;
-        let pod = shared_pod(&dir, base, realm, Arc::new(crate::publication::DownLedger)).await;
+        let pod = shared_pod(&dir, base, Arc::new(crate::publication::DownLedger)).await;
         for round in 1..=2 {
             let (status, source, body) =
                 body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
@@ -1779,7 +1753,11 @@ mod tests {
         let mut upstream = raw(&[], true);
         upstream.upstream_url = Some("https://imposters.example.test".into());
         let realms = Settings::resolve(upstream).unwrap().realm_table().unwrap();
-        assert_eq!(realms.resolve(DEFAULT_UPSTREAM_REALM), Some("main"));
+        assert_eq!(
+            realms.bake_address("https://realm-provider-ea.decentraland.org/main/about"),
+            None,
+            "an upstream lists no realm"
+        );
 
         let mut local = raw(&[("Main", &["a.test"])], false);
         local.publication_dir = None;
@@ -2023,10 +2001,8 @@ mod tests {
         let mut settings = Settings::for_tests(dir.0.join("local"));
         settings.publication_dir = Some(shared);
         settings.bake_dir = Some(dir.0.join("bakes"));
-        settings.upstream = Some(Upstream {
-            base,
-            realm: realm.to_string(),
-        });
+        settings.upstream = Some(Upstream { base });
+        settings.realms = vec![("main".to_string(), vec![realm.to_string()])];
         settings.bake = Some(test_bake());
         settings.bake_queue_depth = 8;
         let pod = State::new(
@@ -2083,7 +2059,7 @@ mod tests {
             }),
         );
         tokio::spawn(async move { axum::serve(listener, upstream).await });
-        let pod = shared_pod(&dir, base, realm, ledger_for(&dir)).await;
+        let pod = shared_pod(&dir, base, ledger_for(&dir)).await;
 
         let (status, source, body) =
             body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
@@ -2106,10 +2082,9 @@ mod tests {
     #[tokio::test]
     async fn an_upstream_archive_matching_its_row_is_served_as_fetched() {
         let dir = tempdir("imp-upstream-match");
-        let realm = "https://realm-a.example.test/main";
         let key = ImposterKey::new(1, 0, 2, 4, k(777)).unwrap();
         let zip = realm_zip(2, 4, 777, 1);
-        let pod = shared_pod(&dir, "http://127.0.0.1:9".into(), realm, ledger_for(&dir)).await;
+        let pod = shared_pod(&dir, "http://127.0.0.1:9".into(), ledger_for(&dir)).await;
         assert_eq!(
             prefer_published(&pod, &key, zip.clone()).await.unwrap(),
             (zip.clone(), false),
@@ -2301,7 +2276,7 @@ mod tests {
         let rel = key.rel();
         let (kept, fetched) = (realm_zip(2, 4, 777, 1), realm_zip(2, 4, 777, 2));
         let (base, _) = upstream_serving(fetched.clone()).await;
-        let pod = shared_pod(&dir, base, realm, ledger_for(&dir)).await;
+        let pod = shared_pod(&dir, base, ledger_for(&dir)).await;
         let published = pod.published.as_ref().unwrap();
         published.publish(&rel, kept.clone().into()).await.unwrap();
 

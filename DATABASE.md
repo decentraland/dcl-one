@@ -1148,9 +1148,8 @@ that cannot be published is served without being kept.
   its tile alone, so it belongs to no realm: every request is answered from
   the one key, whatever realm its `?realm=` names, and the upstream, bakes
   and seeds publish under it. The realm table (`BVIMPOSTERS_REALMS`, with
-  the node's own addresses of the main realm under `PUBLIC_URL` and, with an
-  upstream, `BVIMPOSTERS_UPSTREAM_REALM` under `main` unless an entry names
-  them) only decides whose misses queue a bake: those whose `?realm=` is a
+  the node's own addresses of the main realm under `PUBLIC_URL`, under `main`
+  unless an entry names them) only decides whose misses queue a bake: those whose `?realm=` is a
   URL of a realm in it, in any form of a configured spelling (`<r>`, `<r>/`,
   `<r>/about`, any case of scheme and host, with or without the default
   port), and the bake loads that URL. A realm's bare name reads but bakes
