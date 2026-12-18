@@ -204,7 +204,9 @@ across workers:
   --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
   bevy_transform -p bevy_text --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
-  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
+  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
+  For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
+  visible_material_groups`.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
@@ -337,6 +339,9 @@ across workers:
   also apply to the count of materials a bake waits for. A mesh that must still draw below a
   zero scale, as the particle renderer's does, needs `RenderZeroScaleMesh`. Nametags go without
   it: an avatar scaled to nothing shows no tag.
+- `animate_targets` uses Bevy’s parallel query with eight batches per worker so workers can
+  take more targets as they finish uneven curve workloads. Single-threaded queries keep the
+  serial path. Recheck the batch count when the animation evaluator or task pool changes.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
   `AnimationTransitions` fades a new clip in linearly over the current pose, also over a
@@ -371,6 +376,12 @@ across workers:
   of its children's outer widths. Drop the series when bevy moves to taffy >= 0.14.
 
 ## Visibility and small changes
+
+- **Throwaway** (Bevy 0.17, upstream #19667). During `PrepareMeshes`, each view with a main,
+  prepass or deferred phase groups visible `Mesh3d` entries by material type. Main and prepass
+  specialization and queueing share those groups in visibility order. The grouping pass
+  records main and prepass membership once per view. Empty groups keep their
+  storage for reuse. Type-erased materials in Bevy 0.17 remove the per-type scans.
 
 - **Throwaway** (upstream [#21599](https://github.com/bevyengine/bevy/pull/21599), `8e05017d59`).
   Drop this backport when upgrading to Bevy 0.17.3 or later.
