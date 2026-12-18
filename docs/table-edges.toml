@@ -65,6 +65,7 @@ camera_reel = [
   "worlds.worlds",
 ]
 chain_index = [
+  "meta.index_head",
   "shop.chain_cursor",
   "shop.collection_event",
   "shop.collection_event_tx",
@@ -120,6 +121,7 @@ comms = [
   "social.scene_stream_cleanup",
   "social.user_bans",
   "social.user_warnings",
+  "social.voice_room_cleanup",
   "social.world_access_rechecks",
   "social.world_admission_reservations",
   "social.world_lobby_members",
@@ -174,6 +176,7 @@ price = [
   "economy.price_snapshots",
 ]
 root = [
+  "meta.index_head",
   "camera_reel.withheld_blobs",
   "content.denylist",
   "content.deployments",
@@ -299,6 +302,8 @@ worlds = [
 # cached projection shares.
 [triggers]
 "content.denylist" = ["meta.advance_projection_revision"]
+"content.denylist_remote" = ["meta.advance_projection_revision"]
+"content.denylist_remote_source" = ["meta.advance_projection_revision"]
 "content.deployments" = ["social.profile_deployed"]
 "explore.event" = ["social.note_ranking_event", "social.note_ranking_rebuild"]
 "explore.satellite_region" = ["meta.advance_projection_revision"]

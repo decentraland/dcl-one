@@ -2914,6 +2914,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "explore.place_source_fetched_idx",
     "explore.place_visit_base_idx",
     "explore.place_local_upstream_idx",
+    "social.livekit_webhook_events_room_sid_idx",
 ];
 
 /// The session advisory lock two migrations' concurrent builds share.

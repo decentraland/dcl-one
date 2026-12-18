@@ -33,19 +33,26 @@ describe('when loading more Profile friends on scroll fails', () => {
       for (let i = 0; i < 120 && !document.querySelector('main button'); i++) await settle();
       document.querySelector('main button').click();
       await settle();
+      for (let i = 0; i < 120 && !document.querySelector('dialog[open] ul'); i++) await settle();
       const dialog = document.querySelector('dialog[open]');
+      if (!dialog?.querySelector('ul')) throw new Error('Friends list did not open');
       const button = (text) => [...dialog.querySelectorAll('button')].find(button => button.textContent.trim() === text);
-      // The next page loads as the list's end scrolls into view; the third one fails.
-      for (let i = 0; i < 120 && !button('Try again'); i++) {
-        const list = dialog.querySelector('ul');
-        if (list) list.scrollTop = list.scrollHeight;
-        await settle();
+      const list = dialog.querySelector('ul');
+      // Keep the end visible even when a page arrives before the next intersection sample.
+      const scrollToEnd = () => { list.scrollTop = list.scrollHeight; };
+      const follow = new MutationObserver(scrollToEnd);
+      follow.observe(list, { childList: true });
+      scrollToEnd();
+      try {
+        for (let i = 0; i < 120 && !button('Try again'); i++) await settle();
+      } finally {
+        follow.disconnect();
       }
 
       const title = dialog.querySelector('h2');
       const close = dialog.querySelector('button[aria-label="Close"]');
-      const list = dialog.querySelector('ul');
       const retry = button('Try again');
+      if (!retry) throw new Error('Missing retry after scrolling through ' + list.querySelectorAll('li a').length + ' friends');
       const initialTitleTop = title.getBoundingClientRect().top;
       const initialCloseTop = close.getBoundingClientRect().top;
       const retryBox = retry.getBoundingClientRect();
