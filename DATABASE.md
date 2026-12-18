@@ -13207,10 +13207,35 @@ admission's hourly count reads that last index too. The sweep's end of stale
 relay claims (`state = 'in_flight' AND in_flight_until < now`) scans
 `auth_request_relays` without an index: it holds one row per relayed
 request, at most about 10,000 open ones (the request cap) plus the expired
-ones still kept (until their `kept_until`). Every other read and
-write is by primary key. Only `auth_request_relays` references another row
-(its request's, `ON DELETE CASCADE`); nothing else here has a foreign key. The bootstrap defines the tables; an existing
-database gains them from the object pass, so no step exists. A restart of
+ones still kept (until their `kept_until`).
+
+`auth_relay_recovery` holds at most one checkpoint per claim, keyed by
+`request_id`. The claim references its request and the checkpoint references
+the claim, both with `ON DELETE CASCADE`. Only `catalyst_shared::auth_relays`
+accesses checkpoints. A direct signer saves the signed hash, chain ID, signer
+and nonce before sending. A pending hosted relay saves an endpoint digest
+and provider ID when available. A validated send response can replace
+lookup data with the accepted hash. Never store a signing key, raw signed
+transaction, provider URL or credentials here.
+
+Shop uses `auth_relay_recovery_due_idx` to reserve up to eight due records
+with `SKIP LOCKED` for one minute. Each enabled fleet worker runs one
+due-page query every 15 seconds when idle. Before the page limit, accept
+confirmed hashes on any worker and restrict lookups to that worker's RPC
+chain or hosted endpoint digest. A worker can scan past incompatible rows
+but cannot change their deadlines or attempts. Monitor due rows separately
+from retries because a missing provider can leave rows unattempted.
+The worker releases the locks before provider reads. A lookup key becomes
+due at the send ceiling and an accepted hash
+after 30 seconds. Recovery checks the claim token under the request lock,
+confirms the matching quota reservation and settles in one transaction.
+Success deletes the checkpoint. Hosted lookups are also retired before
+provider cancellation, on a terminal status or when recovery finds a
+consumed reservation. If revocation fails, the provider transaction is
+left untouched. Unverified sends remain protected until
+the usual request cleanup. All other checkpoint writes use the primary key.
+The bootstrap defines the tables. An existing database gains them from
+the object pass, so no step exists. A restart of
 every replica keeps the relay's state.
 
 ## Authenticated Social socket membership

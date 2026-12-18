@@ -29,6 +29,7 @@ use super::signer::DirectSigner;
 use super::transfer_shortfall;
 use super::upstream::UpstreamForwarder;
 use super::{QUOTA_WINDOW_SECS, Settings};
+use crate::shared::auth_relays::recovery::{ClaimRef, Pending, Providers};
 use crate::types::is_hex_address;
 
 #[derive(Debug, Clone)]
@@ -421,6 +422,54 @@ impl TransactionComponent {
             )),
         };
         Ok(AuthorizedRelay { provider })
+    }
+
+    pub(super) fn recovery_providers(&self, chain_id: u64) -> Providers {
+        Providers {
+            direct_chain: self
+                .chain
+                .as_ref()
+                .and_then(|_| i64::try_from(chain_id).ok()),
+            hosted: self.relayer.as_ref().map(Relayer::recovery_provider),
+        }
+    }
+
+    /// Never equate local signing, a successful HTTP status or a missing
+    /// transaction with a broadcast. Only the original provider or the
+    /// configured chain can confirm a pending lookup.
+    pub(super) async fn recovery_hash(&self, pending: &Pending) -> Option<String> {
+        if let Some(hash) = &pending.accepted_hash {
+            return crate::shared::auth_relays::tx_hash(hash);
+        }
+        if let Some(id) = &pending.oz_id {
+            return self
+                .relayer
+                .as_ref()?
+                .recover_hash(pending.oz_provider.as_deref()?, id)
+                .await;
+        }
+        let hash = pending.signed_hash.as_deref()?;
+        let rpc = self.chain.as_ref()?.rpc();
+        let chain = rpc.call("eth_chainId", json!([])).await.ok()?;
+        if super::rpc::parse_quantity_u64(chain.as_str()?).ok()?
+            != u64::try_from(pending.chain_id?).ok()?
+        {
+            return None;
+        }
+        let tx = rpc
+            .call("eth_getTransactionByHash", json!([hash]))
+            .await
+            .ok()?;
+        if !tx["hash"].as_str()?.eq_ignore_ascii_case(hash)
+            || !tx["from"]
+                .as_str()?
+                .eq_ignore_ascii_case(pending.signer.as_deref()?)
+            || super::rpc::parse_quantity_u64(tx["nonce"].as_str()?).ok()?
+                != u64::try_from(pending.nonce?).ok()?
+        {
+            return None;
+        }
+        crate::shared::auth_relays::tx_hash(hash)
     }
 
     pub fn direct_signer(&self) -> Option<&Arc<DirectSigner>> {
@@ -1011,7 +1060,11 @@ impl AuthorizedRelay<'_> {
         }
     }
 
-    pub(crate) async fn send(self, tx: &TransactionData) -> Result<String, ApiError> {
+    pub(crate) async fn send(
+        self,
+        tx: &TransactionData,
+        claim: Option<ClaimRef<'_>>,
+    ) -> Result<String, ApiError> {
         let provider = match self.provider {
             Provider::Oz(_) => "oz",
             Provider::Direct(_) => "direct",
@@ -1020,8 +1073,8 @@ impl AuthorizedRelay<'_> {
         super::metrics::dispatch(provider, "started");
         let started = std::time::Instant::now();
         let result = match self.provider {
-            Provider::Oz(relayer) => relayer.send_meta_transaction(tx).await,
-            Provider::Direct(signer) => signer.send_meta_transaction(tx).await,
+            Provider::Oz(relayer) => relayer.send_with_claim(tx, claim).await,
+            Provider::Direct(signer) => signer.send_with_claim(tx, claim).await,
             Provider::Upstream(_) => Err(ApiError::RelayerUnavailable(
                 "Upstream forwarding requires the original HTTP request.".into(),
             )),
@@ -1156,7 +1209,7 @@ pub(crate) async fn confirm_reservation_with<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     session_id: &str,
     tx_hash: &str,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     sqlx::query(
         "UPDATE economy.transactions SET tx_hash = $1, session_id = NULL WHERE session_id = $2",
     )
@@ -1164,7 +1217,7 @@ pub(crate) async fn confirm_reservation_with<'e>(
     .bind(session_id)
     .execute(executor)
     .await
-    .map(drop)
+    .map(|result| result.rows_affected() == 1)
 }
 
 /// What a meta-transaction's signature was verified against: the account's nonce on the target
