@@ -299,6 +299,9 @@ async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<Str
         "{}(raw->>'recurrent_until')",
         crate::schema_functions::UTC_TIMESTAMP.name
     );
+    // Exclude busy rows before counting against the limit. This statement
+    // releases its locks before expansion. An editor can still win afterward,
+    // so reroll independently locks and re-reads each selected event.
     // Match event_window_expiry_idx even with a generic prepared plan.
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM explore.event \
@@ -307,7 +310,7 @@ async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<Str
            AND finish_at < $1::timestamptz AT TIME ZONE 'UTC' AND {until} > finish_at \
            AND {until} > $3::timestamptz AT TIME ZONE 'UTC' \
            AND raw->>'recurrent_until' IS NOT NULL AND cardinality(recurrence_dates) >= {MAX_OCCURRENCES} \
-         ORDER BY recurrence_checked_at NULLS FIRST, finish_at, id LIMIT $2"
+         ORDER BY recurrence_checked_at NULLS FIRST, finish_at, id LIMIT $2 FOR UPDATE SKIP LOCKED"
     )))
     .bind(now + Duration::days(REROLL_HORIZON_DAYS))
     .bind(REROLL_BATCH)
@@ -744,7 +747,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_locked_first_series_stays_due_while_the_next_one_advances() {
+    async fn a_full_page_of_locked_series_does_not_hide_the_next_one() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -752,11 +755,20 @@ mod tests {
         let now = parse_rfc3339("2099-07-10T12:30:00Z").unwrap();
         let mut raw = hourly_year();
         recompute(&mut raw, written).unwrap();
-        for id in ["a-locked", "b-ready"] {
-            insert(&pool, id, "local", &raw).await;
-        }
+        insert(&pool, "b-ready", "local", &raw).await;
+        // The locked rows sort first and would exhaust a pre-lock LIMIT.
+        sqlx::query(
+            "INSERT INTO explore.event (id, name, origin, recurrent, finish_at, raw)
+             SELECT 'a-' || n, name, origin, recurrent, finish_at, raw
+             FROM explore.event CROSS JOIN generate_series(1, $1::bigint) AS n
+             WHERE id = 'b-ready'",
+        )
+        .bind(REROLL_BATCH)
+        .execute(&pool)
+        .await
+        .unwrap();
         let mut editor = pool.begin().await.unwrap();
-        sqlx::query("SELECT id FROM explore.event WHERE id='a-locked' FOR UPDATE")
+        sqlx::query("SELECT id FROM explore.event WHERE id LIKE 'a-%' FOR UPDATE")
             .execute(&mut *editor)
             .await
             .unwrap();
@@ -765,9 +777,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(changed, 1);
-        assert_eq!(due_series(&pool, now).await.unwrap(), ["a-locked"]);
+        assert!(due_series(&pool, now).await.unwrap().is_empty());
         editor.rollback().await.unwrap();
-        assert_eq!(run_once(&pool, now).await.unwrap(), 1);
+        let remaining = due_series(&pool, now).await.unwrap();
+        assert_eq!(i64::try_from(remaining.len()).unwrap(), REROLL_BATCH);
+        assert!(remaining.iter().all(|id| id.starts_with("a-")));
     }
 
     #[tokio::test]
