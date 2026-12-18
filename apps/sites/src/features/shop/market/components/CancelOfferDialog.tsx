@@ -21,7 +21,7 @@ import { MetaTransactionError } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { bidPrice, cancelBid, isBidExpired, isBidTrade, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { markOfferCancelled } from "../store/cancelledOffers";
+import { markOfferCancelled, offerKey } from "../store/cancelledOffers";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 import { BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
 
@@ -78,7 +78,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
     try {
       const txHash = await cancelBid({ provider, review: attempts.begin(), bid, mode, wait, onAnswered: () => setPhase({ kind: "working", answered: true }) });
       setPhase({ kind: "done", txHash });
-      markOfferCancelled(bid.tradeId || bid.id);
+      markOfferCancelled(offerKey(bid));
     } catch (error) {
       setPhase(cancelFailure(error, bid, !managed));
     }

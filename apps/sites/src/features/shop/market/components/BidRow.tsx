@@ -19,7 +19,7 @@ import { ActivityLink } from "../../detail/components/ItemActivity";
 import { useEthereumByEmail } from "../ethereum/capability";
 import { bidPrice, isBidExpired, isBidTrade } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
-import { useCancelledOffers } from "../store/cancelledOffers";
+import { offerKey, useCancelledOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { CancelOfferDialog } from "./CancelOfferDialog";
 import { distanceToNow } from "../pages/tokenActionUi";
@@ -46,7 +46,7 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
   // On Ethereum a cancel is a transaction: an email account pays it from its own address, in a dialog that says its fee.
   const pays = useEthereumByEmail() && !web3 && isBidTrade(bid) && !!bid.tokenId && bid.chainId === landChainId();
   const [cancelling, setCancelling] = useState(false);
-  const gone = useCancelledOffers().has(bid.tradeId || bid.id);
+  const gone = useCancelledOffers().has(offerKey(bid));
   const mine = sameAddress(bid.bidder, viewer);
   const price = bidPrice(bid);
   const target = bid.tokenId

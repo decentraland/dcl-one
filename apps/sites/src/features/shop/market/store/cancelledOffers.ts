@@ -12,6 +12,14 @@ export function markOfferCancelled(tradeId: string): void {
   for (const listener of listeners) listener();
 }
 
+/**
+ * The key an offer is marked by: its trade, or a classic bid's id on the chain. A classic bid's row id is the same for every
+ * bid one bidder places on one token, so a bid placed after a cancelled one would read as cancelled too.
+ */
+export function offerKey(bid: { tradeId?: string; id: string; chainId: number; blockchainId?: string }): string {
+  return bid.tradeId || `${bid.chainId}:${bid.blockchainId ?? bid.id}`;
+}
+
 /** Whether the chain said that the offer of `tradeId` can't be accepted any more. */
 export function isOfferCancelled(tradeId: string | undefined): boolean {
   return tradeId !== undefined && cancelled.has(tradeId);

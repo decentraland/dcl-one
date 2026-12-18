@@ -22,7 +22,7 @@ import { acceptablePrice, bidPrice, isBidExpired } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useShopProvider } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
-import { useCancelledOffers } from "../store/cancelledOffers";
+import { offerKey, useCancelledOffers } from "../store/cancelledOffers";
 import emptyBids from "./empty-bids.png";
 import "./acceptbid.css";
 
@@ -47,7 +47,7 @@ function dateAndMonth(ms: number): string {
 /** A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. */
 function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; canAccept: boolean; isMine: boolean; onAccept: () => void; onCancel: () => void }) {
   const provider = useShopProvider();
-  const gone = useCancelledOffers().has(bid.tradeId || bid.id);
+  const gone = useCancelledOffers().has(offerKey(bid));
   const price = bidPrice(bid);
   const offered = canAccept && !isBidExpired(bid);
   const unreadable = offered && acceptablePrice(bid) === null;

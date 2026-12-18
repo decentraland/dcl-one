@@ -221,6 +221,17 @@ export function FeeRow({ label, value, worth, testId }: { label: string; value: 
 }
 
 /** A contract by its name and short address: on one line where both fit, else the address under the name, with no dot. */
+/** A contract's whole address, for a row that names which one it is: a name can be anyone's. */
+export function WholeAddress({ address, testId }: { address: string; testId: string }) {
+  return (
+    <span className={styles.addressLines}>
+      <span className={styles.addressWhole} dir="ltr" data-testid={testId}>
+        {address}
+      </span>
+    </span>
+  );
+}
+
 export function ContractLine({ name, address }: { name: string; address: string }) {
   return (
     <span className={styles.contract}>

@@ -1475,7 +1475,7 @@ describe("Accept a bid", () => {
     expect(wallet.sent).toHaveLength(0);
     fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
-    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent(`You'll receive ${price} MANA as Neon Jacket is transferred to the buyer.`);
+    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent(`You sold Neon Jacket for ${price} MANA. Any fees and royalties came out of that amount before it reached your wallet.`);
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
     // The list still has the offers until it learns of the sale: no other can be accepted.
     expect(within(row).queryByRole("button", { name: "Accept" })).toBeNull();

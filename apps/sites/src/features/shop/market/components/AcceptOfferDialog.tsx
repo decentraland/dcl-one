@@ -30,7 +30,7 @@ import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { listingLabel } from "./AssetTile";
 import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { AddressLines, BlockedBody, ContractLine, DialogHint, DialogLead, SummaryRows, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
+import { AddressLines, BlockedBody, ContractLine, DialogHint, DialogLead, SummaryRows, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, WholeAddress, type Block } from "./tokenDialog";
 
 type Phase =
   | { kind: "review" }
@@ -147,8 +147,9 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
   });
   /** Acceptance found the permission missing after the review said nothing of it, so it asked for nothing. */
   const [needed, setNeeded] = useState(false);
-  // Held, the review says nothing of it. Missing, it says the wallet will ask. Unread, it says the wallet may.
-  const notice = !marketplace || !version ? null : needed || approval.data === false ? "asks" : approval.data === true ? null : "may";
+  // Held, the review says nothing of it. Missing, it says the wallet will ask. Unread, or a read again that failed, it says the
+  // wallet may.
+  const notice = !marketplace || !version ? null : needed ? "asks" : approval.isError ? "may" : approval.data === false ? "asks" : approval.data === true ? null : "may";
   const price = acceptablePrice(bid);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
@@ -188,6 +189,8 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // The offer's MANA reaches the seller's wallet: the header's balances read it again.
       void qc.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] });
+      // The permission may have been given on the way: the next offer on this collection reads it again.
+      void qc.invalidateQueries({ queryKey: approvalKey });
     } catch (error) {
       // What the permission covers is said before it is asked for.
       if (error instanceof ApprovalNotShownError) {
@@ -265,12 +268,15 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
             testId="shop-accept-summary"
             rows={[
               { label: "You send", value: name },
-              { label: "You receive", value: <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />, testId: "shop-accept-price" },
+              { label: "Offer amount", value: <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />, testId: "shop-accept-price" },
               // Anyone can pick a name, so who gets the token is also said by their whole address, which no name can change.
               { label: "To", value: <AddressLines address={bid.bidder} testId="shop-accept-bidder" /> },
-              ...(contract ? [{ label: "Contract", value: <ContractLine name={contract.name} address={contract.address} />, testId: "shop-accept-contract" }] : []),
+              // The collection the token is from, apart from the contract that takes it: two collections can share a name.
+              { label: "Collection", value: <WholeAddress address={bid.contractAddress} testId="shop-accept-collection" /> },
+              ...(contract ? [{ label: "Marketplace", value: <ContractLine name={contract.name} address={contract.address} />, testId: "shop-accept-contract" }] : []),
             ]}
           />
+          <DialogHint>Fees and royalties, if any, are taken from the offer amount before it reaches your wallet.</DialogHint>
           {token.isOnSale ? <DialogHint>Your open listing for this item stops working once it is sold.</DialogHint> : null}
           {token.openRentalId ? <DialogHint>This LAND has an open rental listing, and accepting ends it.</DialogHint> : null}
           {needed ? (
@@ -347,7 +353,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
       ) : null}
 
       {phase.kind === "done" ? (
-        <TokenDoneBody testId="shop-accept-done" text={`You'll receive ${amount} MANA as ${name} is transferred to the buyer.`}>
+        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name} for ${amount} MANA. Any fees and royalties came out of that amount before it reached your wallet.`}>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
               My items
