@@ -12099,6 +12099,39 @@ mod supervisor {
         assert!(within(20, 25, check).await, "timed out waiting: {what}");
     }
 
+    async fn expect_polygon_observation(pool: &PgPool, url: &str, head: u64) {
+        eventually(
+            "the walk recorded its verified Polygon RPC head",
+            || async {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT height FROM meta.index_head WHERE endpoint=$1 AND chain_id=137",
+                )
+                .bind(crate::chain_index::observation::endpoint(url))
+                .fetch_optional(pool)
+                .await
+                .unwrap()
+                    == Some(i64::try_from(head).unwrap())
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn single_projection_records_its_verified_head() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let url = serve(FakeChain::new(100, vec![], 1000, 1000)).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let net = ChainNet::Matic;
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let job = projection("mana-transfers-index", net, &url, mana(net));
+        chain_jobs::spawn(&jobs, supervisor(&st, net, vec![job]));
+        expect_polygon_observation(&db.pool, &url, 100).await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+    }
+
     async fn cursor(pool: &PgPool, indexer: &str, net: ChainNet) -> Option<chain_walk::Cursor> {
         chain_walk::cursor(pool, indexer, net).await.unwrap()
     }
@@ -12157,7 +12190,28 @@ mod supervisor {
         let Some(db) = ScratchDb::create().await else {
             return;
         };
+        let recorder = dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         run_idle_heads(db, 1, true).await;
+        // Either projection can lead. Only the follower of the successful
+        // observation records a reuse. The failed observation adds none.
+        let scrape = handle.render();
+        let followers: Vec<_> = scrape
+            .lines()
+            .filter(|line| line.starts_with("catalyst_index_shared_heads_total{"))
+            .collect();
+        assert_eq!(followers.len(), 1, "{scrape}");
+        assert!(
+            [chain_walk::INDEXER_MANA, INDEXER_TRADE_EVENTS].iter().any(|index| {
+                followers[0] == format!(r#"catalyst_index_shared_heads_total{{indexer="{index}",network="matic"}} 1"#)
+            }),
+            "{scrape}"
+        );
     }
 
     async fn run_idle_heads(db: ScratchDb, passes: usize, check_repair_and_failure: bool) {
@@ -13011,6 +13065,7 @@ mod supervisor {
             admission.as_deref(),
         )
         .await;
+        expect_polygon_observation(&together.pool, &url, s + 1_500).await;
         let sent = counted.load(Ordering::SeqCst);
         for (slot, end) in ends {
             let chain_group::MemberEnd::Walked {
@@ -16139,7 +16194,9 @@ mod recovery {
         let st = state_over(db.pool.clone(), &url, index_settings(100, 1_000), false);
         let err = try_pass(&st, &url, &ix).await.unwrap_err();
         assert!(format!("{err:#}").contains("invalid MANA amount width"));
-        assert!(!handle.render().contains("catalyst_index_committed_"));
+        let failed = handle.render();
+        assert!(!failed.contains("catalyst_index_committed_"));
+        assert!(!failed.contains("catalyst_index_commit_seconds_count"));
 
         *chain.logs.lock() = vec![log_json(&event)];
         chain.calls.lock().clear();
@@ -16157,6 +16214,7 @@ mod recovery {
         );
         let scrape = handle.render();
         for (name, expected) in [
+            ("commit_seconds_count", 1),
             ("committed_blocks_total", 89),
             ("committed_logs_total", 1),
             ("committed_rows_total", 1),

@@ -156,6 +156,7 @@ impl Publisher {
     ) -> sqlx::Result<()> {
         let mut reports = jobs.report();
         reports.extend(jobs.file_maintenance_reports());
+        reports.extend(jobs.media_reports());
         reports.extend(jobs.expiry_reports());
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
@@ -219,6 +220,7 @@ fn samples(
         .map(|r| r.name)
         .collect();
     maintenance_handlers.extend(jobs.expiry_names());
+    maintenance_handlers.extend(jobs.media_reports().into_iter().map(|r| r.name));
     let mut matched = HashSet::new();
     let mut handlers = jobs.delivery_names();
     handlers.extend(jobs.cache_reports().into_iter().map(|r| r.name));

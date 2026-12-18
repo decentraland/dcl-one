@@ -46,6 +46,7 @@ mod declarations;
 pub mod limits;
 pub use declarations::FAMILIES;
 mod metrics;
+mod socket_presence;
 #[cfg(test)]
 pub(crate) fn metrics_builder() -> anyhow::Result<dcl_metrics::PrometheusBuilder> {
     dcl_metrics::Registry::new(&[FAMILIES])?.builder(dcl_metrics::PrometheusBuilder::new())
@@ -287,11 +288,7 @@ impl State {
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => {}
                     _ = server.run() => {}
-                    _ = async {
-                        let period = Duration::from_secs(30);
-                        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-                        loop { tick.tick().await; sockets.report_subscriber_metrics(); }
-                    } => {}
+                    _ = sockets.maintain_voice_presence() => {}
                 }
                 let (code, reason) = SHUTTING_DOWN;
                 sockets.end_sockets(code, reason, SHUTDOWN_BUDGET).await;
@@ -387,14 +384,7 @@ fn build_rpc_server(
         forget_ctx
             .admission()
             .release(&address, &transport.close_handle());
-        if forget_ctx.mark_offline(&address) {
-            let voice_ctx = forget_ctx.clone();
-            crate::shared::task::spawn(async move {
-                voice_ctx
-                    .end_private_voice_chat_on_disconnect(&address)
-                    .await;
-            });
-        }
+        forget_ctx.mark_offline(&address);
     });
     server.set_module_registrator_handler(service::register_service);
     (sender, server)

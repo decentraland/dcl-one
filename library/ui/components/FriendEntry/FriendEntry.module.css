@@ -15,28 +15,73 @@
     white-space: nowrap;
   }
 
+  /* Figma FriendEntry type=friend: 50px high, a 10px inset and 10px from the picture to the name and status, which sit
+     with no gap between them; hover is White 10. The link fills the row by its overlay, so the cta beside it lets
+     the press through. */
+  .webRow {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    block-size: 50px;
+    padding-inline: 10px;
+    border-radius: var(--dcl-radius-md);
+  }
+
+  .webRow:is(:hover, :focus-within) {
+    background: var(--dcl-bg-hover);
+  }
+
   .web {
     display: flex;
     align-items: center;
-    gap: var(--dcl-space-16);
-    padding: var(--dcl-space-8);
-    border-radius: var(--dcl-radius-md);
+    gap: 10px;
+    min-width: 0;
     color: var(--dcl-text-primary);
     text-decoration: none;
   }
 
-  .web:is(:hover, :focus-visible) {
-    background: var(--dcl-bg-hover);
+  .web::before {
+    position: absolute;
+    inset: 0;
+    border-radius: var(--dcl-radius-md);
+    content: '';
   }
 
   .web:focus-visible {
+    outline: none;
+  }
+
+  .web:focus-visible::before {
     outline: 2px solid var(--dcl-text-primary);
     outline-offset: -2px;
+  }
+
+  .web .identity {
+    gap: 0;
   }
 
   .web .description {
     color: var(--dcl-text-secondary);
     font-size: var(--dcl-font-size-body-xs);
+  }
+
+  .cta {
+    display: none;
+    margin-inline-start: var(--dcl-space-8);
+    pointer-events: none;
+  }
+
+  @media (hover: hover) {
+    .webRow:is(:hover, :focus-within) .cta {
+      display: flex;
+    }
+  }
+
+  @media (hover: none) {
+    .cta {
+      display: flex;
+    }
   }
 
   .hud {

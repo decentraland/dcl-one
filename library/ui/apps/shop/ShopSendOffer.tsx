@@ -20,6 +20,7 @@ import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import illustrationSuccess from './assets/modal/illustration-success.png'
+import { fitsManaAction, ShopManaAction } from './ShopManaAction'
 import { ShopManaMark } from './ShopManaMark'
 import styles from './ShopSendOffer.module.css'
 
@@ -119,9 +120,6 @@ export type ShopSendOfferProps = {
   onClose: () => void
 }
 
-/** The longest amount that fits on the button, at the dialog's narrowest. */
-const BUTTON_AMOUNT = 8
-
 /** The offer dialog: `form` while the buyer sets it, `message` when they can't, `sent` once it is out. */
 export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSendOfferProps) {
   const formId = useId()
@@ -160,7 +158,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
     onClose
   } as const
   // An amount too long for the button is never left out: an email account signs it without being asked again.
-  const spelledOut = step.kind === 'form' && step.amount && step.amount.length > BUTTON_AMOUNT ? { amount: step.amount, network: step.network } : null
+  const spelledOut = step.kind === 'form' && step.amount && !fitsManaAction(step.amount) ? { amount: step.amount, network: step.network } : null
   const terms = step.kind === 'form' && (step.approval || step.beyondBalance) ? { approval: step.approval, beyond: step.beyondBalance } : null
   const mark = step.kind === 'form' ? <ShopManaMark network={step.network} size={16} tip={false} /> : null
   const body = (
@@ -309,9 +307,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           {busy ? (
             'Sending…'
           ) : step.amount && !spelledOut ? (
-            <span className={styles.offer}>
-              Offer <ShopManaMark network={step.network} size={18} tip={false} /> {step.amount} MANA
-            </span>
+            <ShopManaAction action="Offer" amount={step.amount} network={step.network} />
           ) : (
             'Send offer'
           )}

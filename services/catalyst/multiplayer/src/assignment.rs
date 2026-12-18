@@ -17,6 +17,7 @@ pub const LABEL_MANAGED_BY: &str = "app.kubernetes.io/managed-by";
 pub const LABEL_ENTITY_HASH: &str = "multiplayer.decentraland.org/entity-hash";
 pub const LABEL_SCHEMA: &str = "multiplayer.decentraland.org/schema";
 
+pub const ANNOTATION_DO_NOT_DISRUPT: &str = "karpenter.sh/do-not-disrupt";
 pub const ANNOTATION_ROOM: &str = "multiplayer.decentraland.org/room";
 pub const ANNOTATION_REALM: &str = "multiplayer.decentraland.org/realm";
 pub const ANNOTATION_SCENE_KEY: &str = "multiplayer.decentraland.org/scene-key";
