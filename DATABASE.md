@@ -596,9 +596,13 @@ locks its candidates. Locked rows wait for a later pass. A persistent
 backlog or repeated failure extends retention.
 
 The scheduled client event, profile image, retired World scene and both
-account listing handlers return after one batch. The profile and scene
-handlers resume after 10 ms when a batch fills. Listing handlers use the
-same delay for more work. The listing handlers retry a serialization conflict (SQLSTATE
+account listing handlers return after one batch. Profile images, retired
+scenes, both listing handlers and auth normally resume after 10 ms when
+there is more work. A batch lasting at least 100 ms waits its elapsed time
+up to 250 ms. A full local pool with no idle connection at batch start
+always selects 250 ms for a continuation. The sample includes sibling
+background work. Idle intervals and error retries are independent.
+The listing handlers retry a serialization conflict (SQLSTATE
 `40001`) up to three times in the same pass, with 10 ms between attempts.
 A fourth conflict fails the pass and activates the dispatcher backoff.
 Full client event batches use 18 seconds to pace writes to the primary.

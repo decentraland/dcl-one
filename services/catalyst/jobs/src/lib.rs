@@ -1989,28 +1989,42 @@ pub fn expiry_batch_delay(more: bool, idle: Duration) -> Duration {
     }
 }
 
+/// A continuation is explicit even if the idle interval is also 10 ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetentionBatch {
+    More,
+    Idle(Duration),
+}
+
+impl RetentionBatch {
+    pub fn new(more: bool, idle: Duration) -> Self {
+        if more { Self::More } else { Self::Idle(idle) }
+    }
+}
+
 /// Feedback for non-urgent retention only. Sample before starting the batch
 /// so its own checkout cannot make a small pool look busy. Never sleep while
 /// holding a transaction or change the handler's error or idle schedule.
+/// The local pool sample includes sibling background handlers and API work.
 pub struct RetentionPace {
-    started: Instant,
+    started: tokio::time::Instant,
     busy: bool,
 }
 
 impl RetentionPace {
     pub fn start(pool: &PgPool) -> Self {
         Self {
-            started: Instant::now(),
+            started: tokio::time::Instant::now(),
             busy: pool.size() >= pool.options().get_max_connections() && pool.num_idle() == 0,
         }
     }
 
-    pub fn after(self, delay: Duration) -> Duration {
-        Self::pace(delay, self.started.elapsed(), self.busy)
+    pub fn after(self, batch: RetentionBatch) -> Duration {
+        Self::pace(batch, self.started.elapsed(), self.busy)
     }
 
-    fn pace(delay: Duration, elapsed: Duration, busy: bool) -> Duration {
-        if delay != expiry_batch_delay(true, Duration::ZERO) {
+    fn pace(batch: RetentionBatch, elapsed: Duration, busy: bool) -> Duration {
+        if let RetentionBatch::Idle(delay) = batch {
             return delay;
         }
         // Give queued API calls a turn. Even a long batch cannot add more
@@ -2020,7 +2034,7 @@ impl RetentionPace {
         } else if elapsed >= Duration::from_millis(100) {
             elapsed.min(Duration::from_millis(250))
         } else {
-            delay
+            expiry_batch_delay(true, Duration::ZERO)
         }
     }
 }
@@ -2199,11 +2213,41 @@ mod tests {
     fn retention_pacing_relaxes_only_full_batches_under_pressure() {
         let ms = Duration::from_millis;
         let pace = RetentionPace::pace;
-        assert_eq!(pace(ms(10), ms(5), false), ms(10));
-        assert_eq!(pace(ms(10), ms(100), false), ms(100));
-        assert_eq!(pace(ms(10), ms(900), false), ms(250));
-        assert_eq!(pace(ms(10), ms(5), true), ms(250));
-        assert_eq!(pace(ms(5000), ms(900), true), ms(5000));
+        use RetentionBatch::{Idle, More};
+        assert_eq!(pace(More, ms(5), false), ms(10));
+        assert_eq!(pace(More, ms(100), false), ms(100));
+        assert_eq!(pace(More, ms(900), false), ms(250));
+        assert_eq!(pace(More, ms(5), true), ms(250));
+        assert_eq!(pace(Idle(ms(5000)), ms(900), true), ms(5000));
+        assert_eq!(pace(Idle(ms(10)), ms(900), true), ms(10));
+    }
+
+    #[tokio::test]
+    async fn retention_pacing_samples_saturation_before_the_batch_and_uses_dispatcher_time() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let available = RetentionPace::start(&pool);
+        let held = pool.acquire().await.unwrap();
+        let saturated = RetentionPace::start(&pool);
+        assert!(!available.busy);
+        assert!(saturated.busy);
+        drop(held);
+        assert_eq!(
+            saturated.after(RetentionBatch::More),
+            Duration::from_millis(250)
+        );
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let timed = RetentionPace {
+            started,
+            busy: false,
+        };
+        tokio::time::advance(Duration::from_millis(137)).await;
+        assert_eq!(
+            timed.after(RetentionBatch::More),
+            Duration::from_millis(137)
+        );
     }
 
     #[test]

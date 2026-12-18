@@ -1900,7 +1900,7 @@ pub(super) fn spawn_prune(
             let pace = crate::jobs::RetentionPace::start(&pool);
             scheduled_missing(&pool)
                 .await
-                .map(|delay| pace.after(delay))
+                .map(|batch| pace.after(batch))
         }
     });
     let pool = state.pool.clone();
@@ -1911,7 +1911,7 @@ pub(super) fn spawn_prune(
             let pool = pool.clone();
             async move {
                 let pace = crate::jobs::RetentionPace::start(&pool);
-                scheduled_prune(&pool).await.map(|delay| pace.after(delay))
+                scheduled_prune(&pool).await.map(|batch| pace.after(batch))
             }
         },
     );
@@ -1919,12 +1919,15 @@ pub(super) fn spawn_prune(
 
 // Retry a rolled-back batch with a fresh transaction. Bound retries inside
 // one dispatcher deadline so persistent contention reaches normal backoff.
-async fn listing_batch_delay<F>(batch: impl FnMut() -> F, idle: Duration) -> Result<Duration>
+async fn listing_batch_schedule<F>(
+    batch: impl FnMut() -> F,
+    idle: Duration,
+) -> Result<crate::jobs::RetentionBatch>
 where
     F: std::future::Future<Output = sqlx::Result<(i32, bool)>>,
 {
     let (_, more) = retry_listing_batch(batch).await?;
-    Ok(crate::jobs::expiry_batch_delay(more, idle))
+    Ok(crate::jobs::RetentionBatch::new(more, idle))
 }
 
 async fn retry_listing_batch<F>(mut batch: impl FnMut() -> F) -> Result<(i32, bool)>
@@ -1948,20 +1951,20 @@ where
     }
 }
 
-async fn scheduled_missing(pool: &PgPool) -> Result<Duration> {
-    listing_batch_delay(|| missing_batch(pool), MISSING_INTERVAL).await
+async fn scheduled_missing(pool: &PgPool) -> Result<crate::jobs::RetentionBatch> {
+    listing_batch_schedule(|| missing_batch(pool), MISSING_INTERVAL).await
 }
 
-async fn scheduled_prune(pool: &PgPool) -> Result<Duration> {
+async fn scheduled_prune(pool: &PgPool) -> Result<crate::jobs::RetentionBatch> {
     let capturing: bool =
         sqlx::query_scalar("SELECT capturing FROM shop.account_listing_state WHERE singleton")
             .fetch_one(pool)
             .await?;
     if !capturing {
-        return Ok(PRUNE_INTERVAL);
+        return Ok(crate::jobs::RetentionBatch::Idle(PRUNE_INTERVAL));
     }
     let before = Utc::now().naive_utc() - PRUNE_MARGIN;
-    listing_batch_delay(|| prune_batch(pool, before), PRUNE_INTERVAL).await
+    listing_batch_schedule(|| prune_batch(pool, before), PRUNE_INTERVAL).await
 }
 
 /// Raise the watermark to `before` and drop the rows and offers expired by

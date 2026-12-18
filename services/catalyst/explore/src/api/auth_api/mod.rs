@@ -142,7 +142,7 @@ pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
                         sweep_expired_requests(&mut conn, now).await?,
                         accounts::sweep_attempts(&mut conn).await?,
                     ];
-                    return Ok(pace.after(crate::jobs::expiry_batch_delay(
+                    return Ok(pace.after(crate::jobs::RetentionBatch::new(
                         relay_full || rows.iter().any(|n| i32::try_from(*n) == Ok(SWEEP_BATCH)),
                         IDENTITY_SWEEP_INTERVAL,
                     )));

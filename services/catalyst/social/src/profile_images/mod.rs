@@ -327,11 +327,11 @@ impl ProfileImagesState {
                 let pool = pool.clone();
                 async move {
                     let pace = crate::jobs::RetentionPace::start(&pool);
-                    let (most, delay) = jobs::retention_pass(&pool, RETAIN_ROWS).await?;
+                    let (most, batch) = jobs::retention_pass(&pool, RETAIN_ROWS).await?;
                     if most > 0 {
                         ctx.progress(format!("at least {most} profile image jobs dropped"));
                     }
-                    Ok(pace.after(delay))
+                    Ok(pace.after(batch))
                 }
             },
         );
