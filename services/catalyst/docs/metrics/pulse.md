@@ -44,8 +44,14 @@ estimate of the connections the server did not choose to end; it is exact for no
 ## Handshakes and dropped input
 
 `pulse_handshakes_total{protocol,outcome}` counts handshake steps; `protocol` is `legacy`. One
-admission records `player_attempt` or `listener_attempt`, then one of the outcomes below. A repeated
-identical handshake from an admitted peer is answered again and is not a new acceptance.
+admission records `player_attempt` or `listener_attempt`. Most attempts then end in one of the
+outcomes below, but not all. A banned wallet, a replay-table duplicate (`handshake_replay_rejected`),
+an invalid initial state, a scene listener over its IP limit, a ban found when a held admission is
+released, a held admission replaced by the overflow refusal, and a handshake sent to a peer that is
+already authenticated or not awaiting authentication record no outcome. They appear only in
+`pulse_disconnects_total` or `pulse_messages_ignored_total`. So `attempt - accepted - sum of
+outcomes` is not zero. A repeated identical handshake from an admitted peer is answered again and is
+not a new acceptance.
 
 | Outcome | Meaning |
 |---|---|
@@ -57,7 +63,7 @@ identical handshake from an admitted peer is answered again and is not a new acc
 | `replay_source_quota`, `replay_whitelisted_quota`, `replay_wallet_quota` | A replay-table quota refused the handshake. |
 | `listener_build_failed` | The scene listener's area of interest could not be built. |
 | `listener_not_allowed`, `grant_out_of_scope`, `grant_overlap_over_area`, `grant_malformed`, `grant_signature`, `grant_signer`, `grant_expired`, `grant_session`, `grant_session_expired` | A scene listener was refused or ended on its grant or allow list. |
-| `held_packets_overflow` | A peer sent too much while its handshake awaited the replay journal. |
+| `held_packets_overflow` | A peer sent too much while its handshake awaited the replay journal. The peer is then disconnected with `input_rate_exceeded`. |
 
 `pulse_messages_ignored_total{transport,reason}` counts messages from a connected peer that the
 server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `pending_disconnect`
@@ -69,7 +75,8 @@ WebTransport input (a stream frame over the message cap but within twice it, or 
 for its header) and ENet packets over 4096 bytes, whether or not they ended the connection. All of
 these are charged to the corruption budget except an ENet packet over 8192 bytes, which ends the
 connection at once. A WebTransport stream frame over twice the message cap ends the connection
-without being counted here.
+without being counted here. A WebTransport message over 4096 bytes that carries a gameplay field
+is counted and ends the connection at once.
 
 `pulse_webtransport_drops_total{kind}` counts what the WebTransport host dropped: `datagram_stale`,
 `datagram_oversize`, `message_oversize`, and `refused_full`, a session refused because the host was
@@ -156,12 +163,12 @@ All of these are recorded once per base tick.
 
 | Legacy series | dcl-one series | Status | Notes |
 |---|---|---|---|
-| `active_peers` | `pulse_connections` | replaced | Per transport; sum over `transport` for the old total. |
+| `active_peers` | `pulse_connections` | replaced | Per transport; sum over `transport` for the old total. That sum equals `pulse_admitted_connections`. |
 | `peers_connected_total` | `pulse_connections_opened_total` | replaced | Per transport. |
 | `peers_disconnected_total` | `pulse_connections_closed_total` | replaced | Counts every release, the server's choice or not. |
 | `pre_auth_ip_limit_refused_total` | `pulse_disconnects_total{reason="pre_auth_ip_limit_exhausted"}` | replaced | Wider than the C# counter, which counted only the pre-auth admission check: this reason also counts handshake replay-table quota refusals. |
 | `pre_auth_refused_total` | `pulse_disconnects_total{reason="pre_auth_budget_exhausted"}` | replaced | Wider than the C# counter, for the same reason. |
-| (none) | `pulse_disconnects_total{reason="server_full"}` | new | Admission capacity, and also handshake replay capacity or storage and held-handshake overflow. |
+| (none) | `pulse_disconnects_total{reason="server_full"}` | new | Admission capacity, and also handshake replay capacity or storage. |
 | `pre_auth_in_flight` | `pulse_pending_auth_connections` | same meaning | |
 | `ip_limit_refused_total{class}` | `pulse_disconnects_total{reason="ip_connection_limit_exceeded"}` and `{reason="scene_listener_ip_limit_exceeded"}` | replaced | One reason for each class. |
 | `banned_refused_total` | `pulse_disconnects_total{reason="banned"}` | replaced | Also counts a connected wallet banned later. |

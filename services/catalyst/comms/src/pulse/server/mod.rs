@@ -278,7 +278,7 @@ pub struct PulseServer {
     /// The transport of each admitted connection, until it is released.
     connection_transports: HashMap<u32, Transport>,
     /// Admitted connections per transport, indexed by [`Transport::index`].
-    open_connections: [usize; 2],
+    open_connections: [usize; Transport::ALL.len()],
 
     /// Ignored messages and corrupt packets since the last flush, and the WebTransport drops
     /// already recorded.
@@ -394,7 +394,7 @@ impl PulseServer {
             attempt_policy: HandshakeAttemptPolicy::new(DEFAULT_MAX_HANDSHAKE_ATTEMPTS),
             admitted_connections: HashSet::new(),
             connection_transports: HashMap::new(),
-            open_connections: [0; 2],
+            open_connections: [0; Transport::ALL.len()],
             hardening: HardeningTallies::default(),
             traffic: TrafficTallies::default(),
             disconnects_counted: HashSet::new(),
@@ -438,6 +438,7 @@ impl PulseServer {
         now: u32,
     ) -> Action {
         if data.len() > 4096 && top_level_has_arm(data, 12, 14) {
+            self.count_corrupted(peer);
             return self.reject_gameplay(peer, DisconnectReason::PacketCorrupted);
         }
         // Reserved V4 Hello/Auth arms must never enter legacy admission, even when
@@ -469,7 +470,7 @@ impl PulseServer {
         };
         if let Some(protocol) = protocol {
             let Some(state) = self.peers.get_mut(&peer) else {
-                return Action::Ignore;
+                return self.ignore(peer, self.unready_reason(peer));
             };
             if state
                 .handshake_protocol

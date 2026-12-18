@@ -175,18 +175,21 @@ fn open_and_closed_connections_are_counted_per_transport() {
         server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
-        for series in [
-            "pulse_connections_opened_total{transport=\"enet\"} 1",
-            "pulse_connections_opened_total{transport=\"webtransport\"} 1",
-            "pulse_connections_closed_total{transport=\"enet\"} 1",
-            "pulse_connections_closed_total{transport=\"webtransport\"} 0",
-            "pulse_connections{transport=\"enet\"} 0",
-            "pulse_connections{transport=\"webtransport\"} 1",
+        for (series, want) in [
+            ("pulse_connections_opened_total{transport=\"enet\"}", 1),
+            (
+                "pulse_connections_opened_total{transport=\"webtransport\"}",
+                1,
+            ),
+            ("pulse_connections_closed_total{transport=\"enet\"}", 1),
+            (
+                "pulse_connections_closed_total{transport=\"webtransport\"}",
+                0,
+            ),
+            ("pulse_connections{transport=\"enet\"}", 0),
+            ("pulse_connections{transport=\"webtransport\"}", 1),
         ] {
-            assert!(
-                rendered.contains(series),
-                "{series} missing in `{rendered}`"
-            );
+            assert_eq!(reading(&rendered, series), want, "{series}");
         }
     });
 }
@@ -571,6 +574,7 @@ fn input_queued_behind_an_ended_peer_counts_pending_disconnect_on_its_transport(
 
         let rendered = handle.render();
         for (series, want) in [
+            ("pulse_disconnects_total{reason=\"duplicate_session\"}", 1),
             (
                 "pulse_messages_ignored_total{transport=\"webtransport\",reason=\"pending_disconnect\"}",
                 1,
@@ -592,4 +596,237 @@ fn input_queued_behind_an_ended_peer_counts_pending_disconnect_on_its_transport(
             assert_eq!(reading(&rendered, series), want, "{series}");
         }
     });
+}
+
+/// Starts a server with peer 1 connected on ENet, then lets `setup` shape its state.
+async fn server_with_peer(setup: impl FnOnce(&mut PulseServer)) -> (PulseServer, Transports) {
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    server
+        .on_connect(&mut transports, 1, Some(IP.into()), None, 0)
+        .await
+        .unwrap();
+    setup(&mut server);
+    (server, transports)
+}
+
+fn authenticated(server: &mut PulseServer, features: u32) {
+    let mut state = PeerState::new(PeerConnectionState::Authenticated, 0);
+    state.wallet_id = Some("0xabc".into());
+    state.features = features;
+    server.peers.insert(1, state);
+    server.identity.set(1, "0xabc".into());
+    server.board.set_active(1);
+}
+
+fn pending_disconnect(server: &mut PulseServer) {
+    server.peers.get_mut(&1).unwrap().connection_state = PeerConnectionState::PendingDisconnect;
+}
+
+struct NobodyAdmitted;
+
+#[async_trait::async_trait]
+impl AvatarAuthority for NobodyAdmitted {
+    async fn admit(&self, _: &str, _: &str, _: &str) -> AvatarAdmissionVerdict {
+        AvatarAdmissionVerdict::Denied
+    }
+}
+
+#[tokio::test]
+async fn every_ignored_reason_is_counted_where_the_server_ignores() {
+    use crate::protocol::pulse::decentraland::pulse::{ApplicationJoin, SceneContentRegistration};
+
+    let input = client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(PlayerState::default()),
+    }));
+    let join = client_msg(client_message::Message::ApplicationJoin(
+        ApplicationJoin::default(),
+    ));
+    let handshake = player_handshake(&[]);
+    let scene_content = client_msg(client_message::Message::SceneContent(
+        SceneContentRegistration::default(),
+    ));
+    let empty = ClientMessage { message: None }.encode_to_vec();
+
+    type Setup = Box<dyn FnOnce(&mut PulseServer)>;
+    let cases: Vec<(IgnoredReason, Setup, u8, &[u8])> = vec![
+        (
+            IgnoredReason::Unauthenticated,
+            Box::new(|_| {}),
+            channel::UNRELIABLE_SEQUENCED,
+            &input,
+        ),
+        (
+            IgnoredReason::PendingDisconnect,
+            Box::new(pending_disconnect),
+            channel::UNRELIABLE_SEQUENCED,
+            &input,
+        ),
+        (
+            IgnoredReason::RelayNotEnabled,
+            Box::new(|server| authenticated(server, 0)),
+            channel::RELIABLE,
+            &join,
+        ),
+        (
+            IgnoredReason::NotPendingAuth,
+            Box::new(pending_disconnect),
+            channel::RELIABLE,
+            &handshake,
+        ),
+        (
+            IgnoredReason::AlreadyAuthenticated,
+            Box::new(|server| authenticated(server, 0)),
+            channel::RELIABLE,
+            &handshake,
+        ),
+        (
+            IgnoredReason::WrongChannel,
+            Box::new(|server| authenticated(server, FEATURE_APPLICATION_RELAY)),
+            channel::UNRELIABLE_SEQUENCED,
+            &join,
+        ),
+        (
+            IgnoredReason::SceneContentRate,
+            Box::new(|server| {
+                authenticated(server, 0);
+                while server.gameplay_limiter.try_accept_registration(1, 1000) {}
+            }),
+            channel::RELIABLE,
+            &scene_content,
+        ),
+        (
+            IgnoredReason::AvatarNotAdmitted,
+            Box::new(|server| {
+                authenticated(server, 0);
+                server.avatar_admissions = Some(AvatarAdmissions::new(Arc::new(NobodyAdmitted)));
+            }),
+            channel::UNRELIABLE_SEQUENCED,
+            &input,
+        ),
+        (
+            IgnoredReason::EmptyMessage,
+            Box::new(|_| {}),
+            channel::RELIABLE,
+            &empty,
+        ),
+    ];
+    assert_eq!(cases.len(), IgnoredReason::ALL.len());
+
+    for (reason, setup, channel, data) in cases {
+        let (handle, _guard) = recorder();
+        let (mut server, transports) = server_with_peer(setup).await;
+        assert_eq!(
+            server.dispatch(1, channel, data, 1000, 1000),
+            Action::Ignore,
+            "{reason:?}"
+        );
+        server.flush_metrics(&transports);
+
+        let rendered = handle.render();
+        for other in IgnoredReason::ALL {
+            let series = format!(
+                "pulse_messages_ignored_total{{transport=\"enet\",reason=\"{}\"}}",
+                other.label()
+            );
+            let want = u64::from(other == reason);
+            assert_eq!(reading(&rendered, &series), want, "{reason:?}: {series}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconnect() {
+    let (handle, _guard) = recorder();
+    let (bytes, _, now_ms) = signed_handshake_request().await;
+    let (mut server, transports) = server_with_peer(|server| {
+        // The server ended the peer and removed its state; the transport has not released it.
+        server.peers.remove(&1);
+    })
+    .await;
+    for data in [player_handshake(&[]), listener_handshake(&bytes)] {
+        assert_eq!(
+            server.dispatch(1, channel::RELIABLE, &data, now_ms, 0),
+            Action::Ignore
+        );
+    }
+    server.flush_metrics(&transports);
+
+    assert_eq!(
+        reading(
+            &handle.render(),
+            "pulse_messages_ignored_total{transport=\"enet\",reason=\"pending_disconnect\"}"
+        ),
+        2
+    );
+}
+
+#[test]
+fn an_oversized_webtransport_message_with_a_reserved_field_counts_as_corrupt() {
+    let (handle, _guard) = recorder();
+    let listening = testing::listen(1);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async move {
+        let (mut transports, connected) = testing::connect(listening, 1).await;
+        let wt_peer = connected[0].0;
+        let mut server = PulseServer::new();
+        server
+            .on_connect(&mut transports, wt_peer, None, None, 0)
+            .await
+            .unwrap();
+
+        // Field 12, length-delimited, with 4100 bytes of payload: over the 4096-byte cap.
+        let mut data = vec![0x62, 0x84, 0x20];
+        data.resize(data.len() + 4100, 0);
+        assert!(matches!(
+            server.dispatch(wt_peer, channel::RELIABLE, &data, 0, 0),
+            Action::Reject {
+                reason: DisconnectReason::PacketCorrupted,
+                ..
+            }
+        ));
+        server.flush_metrics(&transports);
+
+        let rendered = handle.render();
+        assert_eq!(
+            reading(
+                &rendered,
+                "pulse_corrupted_packets_total{transport=\"webtransport\"}"
+            ),
+            1
+        );
+        assert_eq!(
+            reading(
+                &rendered,
+                "pulse_corrupted_packets_total{transport=\"enet\"}"
+            ),
+            0
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_banned_wallet_counts_one_banned_disconnect() {
+    let (handle, _guard) = recorder();
+    let (bytes, wallet, now_ms) = signed_handshake_request().await;
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    server.ban_list.replace([wallet]);
+    server
+        .on_connect(&mut transports, 1, Some(IP.into()), None, 0)
+        .await
+        .unwrap();
+
+    let action = server.dispatch(1, channel::RELIABLE, &bytes, now_ms, 0);
+    assert!(matches!(
+        action,
+        Action::Reject {
+            reason: DisconnectReason::Banned,
+            ..
+        }
+    ));
+    server.apply(&mut transports, 1, action, 0).await.unwrap();
+    server.flush_metrics(&transports);
+
+    assert_only(&handle.render(), DisconnectReason::Banned, 1);
 }
