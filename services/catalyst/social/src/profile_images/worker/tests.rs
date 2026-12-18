@@ -516,6 +516,14 @@ async fn a_retry_is_claimed_before_new_work() {
     for at in 10..14 {
         deploy(&f.pool, &entity("p"), Some(&avatar()), at).await;
     }
+    let backfill = entity("b");
+    deploy(&f.pool, &backfill, Some(&avatar()), 20).await;
+    sqlx::query("UPDATE social.profile_image_jobs SET priority = $2 WHERE entity_id = $1")
+        .bind(&backfill)
+        .bind(jobs::PRIORITY_BACKFILL)
+        .execute(&f.pool)
+        .await
+        .unwrap();
     // As after a shared run that wrote nothing for it.
     sqlx::query("UPDATE social.profile_image_jobs SET alone = true WHERE entity_id = $1")
         .bind(&retry)
@@ -531,6 +539,7 @@ async fn a_retry_is_claimed_before_new_work() {
         vec![vec![retry]],
         "older than every new job, and first"
     );
+    assert_eq!(status(&f.pool, &backfill).await, "queued");
     f.stub.release(1);
     while runs.join_next().await.is_some() {}
 }
