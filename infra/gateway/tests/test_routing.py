@@ -296,11 +296,22 @@ class PrimaryUpstreamTest(unittest.TestCase):
         self.assertEqual(config.count("proxy_next_upstream error timeout http_503;\n"
                                       "proxy_next_upstream_tries 2;"), 6)
 
+    def test_two_distinct_ip_candidates(self):
+        config, named, _ = self.targets({
+            "GATEWAY_PRIMARY_UPSTREAMS": "cast:5210",
+            "GATEWAY_CONNECTOR_UPSTREAMS": "192.0.2.1:5210,192.0.2.2:5210",
+        })
+        self.assertEqual(named["/ws"], "connector")
+        for host in ("192.0.2.1", "192.0.2.2"):
+            self.assertIn(f"server {host}:5210 resolve max_fails=0;", config)
+
     def test_connector_discovery_settings_are_checked_before_render(self):
         for invalid in [{"GATEWAY_PRIMARY_UPSTREAMS": ""},
                         {"GATEWAY_CONNECTOR_UPSTREAMS": "a:1 b:2 c:3"},
                         {"GATEWAY_CONNECTOR_UPSTREAMS": "a:1 a:01"},
                         {"GATEWAY_CONNECTOR_UPSTREAMS": "[::1]:1 [0::1]:1"},
+                        {"GATEWAY_CONNECTOR_UPSTREAMS": "127.0.0.1:1 127.000.000.001:1"},
+                        {"GATEWAY_CONNECTOR_UPSTREAMS": "127.0.0.1:1 [::ffff:7f00:1]:1"},
                         {"GATEWAY_CONNECTOR_UPSTREAMS": "holder:5210;"},
                         {"GATEWAY_MODE": "scene-storage"},
                         {"GATEWAY_DNS_VALID_SECONDS": "0"},

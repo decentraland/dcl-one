@@ -102,6 +102,13 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 
 ### Connector handoff
 
+Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with
+[leased candidate support](https://github.com/decentraland/dcl-one/pull/5112).
+Set `CONNECTOR_ENABLED=true` and `CONNECTOR_ROLE_LEASED=true` on both
+candidates with the same lease namespace. Verify one answers `/health/connector`
+with 200 and the other refuses WebSocket upgrades with 503. A candidate can also
+serve API traffic. Never use the address of a pool containing API-only replicas.
+
 Choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
 
 - With role discovery, name one service that publishes only the candidate
@@ -114,12 +121,20 @@ Choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
   DNS aliases or multiple records. Both must mount the socket routes and
   compete for the same lease. A standby must answer 503 to an upgrade.
   A plain API replica returning 404 prevents retry. Standby responses never
-  quarantine the peer, so a new owner is eligible immediately. This can
-  add a round trip or a connection timeout to new handshakes.
+  quarantine the peer, so a new owner is eligible immediately. With two
+  healthy peers, round robin sends roughly half of new handshakes to the
+  standby first, adding a round trip to those requests.
 
 The connector pool receives `/ws`, `/archipelago-ea-ws-connector/ws`,
-`/archipelago-ea-stats/ws` and their subpaths. A new handshake can try one other resolved peer after a connection error,
-timeout or 503. With a single destination the client must retry. Existing
+`/archipelago-ea-stats/ws` and their subpaths. A new handshake can try one
+other resolved peer after a connection error, timeout or 503. The 2 second
+connect timeout only covers TCP establishment. A peer that accepts TCP and
+stalls before sending headers can delay retry for the full 600 second
+`proxy_read_timeout`. Lowering that timeout would also shorten the idle life
+of established sockets. Use readiness-filtered discovery to remove stalled
+peers and bound the handshake wait in the client.
+
+With a single destination the client must retry. Existing
 connections still require client reconnection when the owner exits.
 Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
 

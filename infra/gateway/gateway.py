@@ -194,13 +194,17 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     if len(connector) > 2:
         raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS names one service or two candidates")
     if len(connector) == 2:
-        endpoints = set()
-        for address in connector:
+        def endpoint(address):
             host, port = address.rsplit(":", 1)
             if host.startswith("["):
-                host = str(ipaddress.IPv6Address(host[1:-1]))
-            endpoints.add((host, port))
-        if len(endpoints) != 2:
+                ipv6 = ipaddress.IPv6Address(host[1:-1])
+                host = str(ipv6.ipv4_mapped or ipv6)
+            elif re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", host):
+                # Reject leading zeroes rather than letting nginx interpret aliases.
+                host = str(ipaddress.IPv4Address(host))
+            return host, port
+
+        if endpoint(connector[0]) == endpoint(connector[1]):
             raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS requires distinct candidates")
     dns_valid = count(env.get("GATEWAY_DNS_VALID_SECONDS", "10"), "GATEWAY_DNS_VALID_SECONDS")
     mode = env.get("GATEWAY_MODE", "").strip()
@@ -357,8 +361,8 @@ def render(table, cfg, mime):
         connector = "connector"
         peers = " ".join(f"server {host} resolve max_fails=0;" for host in cfg["connector"])
         upstreams += f"upstream connector {{ zone connector 64k; {peers} }}\n"
-        # Try one alternate peer before an upgrade succeeds. Never
-        # replay a sent POST or extend these retries to the Cast or API upstreams.
+        # Only these locations retry 503. Nginx can replay idempotent requests
+        # (including PUT and DELETE), but not a POST already sent upstream.
         socket_options = ("proxy_connect_timeout 2s;\n"
                           "proxy_next_upstream error timeout http_503;\n"
                           "proxy_next_upstream_tries 2;")
