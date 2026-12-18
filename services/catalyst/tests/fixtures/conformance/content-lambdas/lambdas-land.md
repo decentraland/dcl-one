@@ -38,7 +38,7 @@ dcl-one files read:
 
 **What a node answers, by posture** (`NODE_POSTURE`, `services/catalyst/config/src/posture.rs`). Content sync feeds none of these routes.
 
-- `NODE_POSTURE=mirror` turns on `LAND_AUTHZ_INDEX_ENABLED` and `MARKETPLACE_NFT_INDEX_ENABLED`, and off mainnet sets `MARKETPLACE_SUBGRAPH_URL` to the marketplace subgraph lamb2 defaults to; a mainnet node reads LAND and NAMEs from its indexes, the subgraph a settable fallback (`services/catalyst/config/src/posture.rs`).
+- `NODE_POSTURE=mirror` turns on `LAND_AUTHZ_INDEX_ENABLED` and `MARKETPLACE_NFT_INDEX_ENABLED`, and off mainnet sets `MARKETPLACE_SUBGRAPH_URL` to Sepolia's marketplace subgraph; a mainnet node reads LAND and NAMEs from its indexes, the subgraph a settable fallback (`services/catalyst/config/src/posture.rs`).
   - Until the indexes publish, names, name owner and lands come from the marketplace subgraph upstream reads where it is set, with the divergences listed below. That is off mainnet by default, or on mainnet when an operator sets it as a fallback. Without it they answer the index's 503 envelope, as operators, lands-permissions and permissions always do before the land-authz index publishes. After that everything comes from the indexes.
 - With `NODE_POSTURE` unset (the binary's defaults), `island` or `journey`, no subgraph URL is set and `LAND_AUTHZ_INDEX_ENABLED` is false (`services/catalyst/config/src/land_authz.rs:10`, `services/catalyst/land-authz/src/lib.rs:173-174`).
   - Every route answers the 503 `unavailable` envelope.
