@@ -2597,7 +2597,7 @@ mod tests {
                 buffer.points(),
                 t,
                 EdgeMode::default(),
-                EXTRAPOLATE_REACH_SECS,
+                RunOnSpan::of(EXTRAPOLATE_REACH_SECS, RunOnMode::Decay),
             )
             .unwrap()
             .yaw
